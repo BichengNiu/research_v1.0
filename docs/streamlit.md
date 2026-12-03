@@ -11,7 +11,7 @@
 在「新建项目」页选择 AI 服务。项目会记住初始化时选择的服务。AI 提取、检索和综合都需要联网。
 
 - **OpenAI · ChatGPT 订阅**可在本地版使用。安装官方 Codex CLI，选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。也可在终端运行 `codex login`。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
-- **DeepSeek API**可在本地版和云端版使用。在新建项目时填写 API Key，执行任务需要重新连接时可在对应页签补填。密钥只留在当前会话和已提交的任务内。本地未设置密钥时仍可上传并解析资料。
+- **DeepSeek API**可在本地版和云端版使用。初始化时填写 API Key，之后同一项目的资料补充、检索和综合会自动复用。密钥单独加密保存。Windows 本地版由当前 Windows 用户保护，云端由部署配置中的 OIDC Cookie 密钥保护。旧项目会迁移当前会话里已有的 Key。原会话已结束且未加密保存过 Key 时，需要重新连接一次。
 
 ## Streamlit 云端部署
 

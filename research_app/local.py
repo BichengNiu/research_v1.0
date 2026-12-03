@@ -12,7 +12,9 @@ import webbrowser
 
 ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
-REQUIRED_MODULES = ("streamlit", "requests", "filelock", "bs4", "pymupdf", "openpyxl")
+REQUIRED_MODULES = ("streamlit", "requests", "filelock", "bs4", "pymupdf", "openpyxl", "cryptography")
+if sys.platform == "win32":
+    REQUIRED_MODULES += ("win32crypt",)
 
 
 def local_port():

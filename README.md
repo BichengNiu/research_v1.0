@@ -1,6 +1,6 @@
 # Jinxuan Research Skills — v0.1.5
 
-Windows 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。首次安装和离线功能见 [金轩写作启动指南](docs/streamlit.md)。
+Windows 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。首次安装和 AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
 
 Master 0.1.5 / Retrieve 0.9.1 / Synthesize 0.5.1。Discover、Write、Verify 保留为扩展模块。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
 

@@ -11,7 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 
 FIELDS = ("author", "date", "title", "publisher", "container", "doi", "url",
-          "volume", "issue", "pages", "report_number", "version")
+          "volume", "issue", "pages", "report_number", "version", "isbn", "editors")
 DOI = re.compile(r"10\.\d{4,9}/[^\s?#]+", re.I)
 MODEL = "deepseek-flash"
 API_URL = "https://api.deepseek.com/chat/completions"

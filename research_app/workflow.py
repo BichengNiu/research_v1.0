@@ -8,13 +8,15 @@ import os
 import re
 import sys
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
 from threading import Lock
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock, Timeout
 
-from research_app import chatgpt, host
+from research_app import chatgpt, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
@@ -37,18 +39,97 @@ def data_root():
     return Path(os.environ.get("RESEARCH_DATA_DIR", ROOT / ".research-data")).resolve()
 
 
+def owner_folder(owner):
+    return data_root() / hashlib.sha256(owner.encode()).hexdigest()
+
+
+def project_lock(folder, name="write", *, timeout=0):
+    # Keep locks outside the project directory so it can be moved while locked on Windows.
+    return FileLock(folder.parent / f".{folder.name}.{name}.lock", timeout=timeout)
+
+
+def purge_deleted_project(folder):
+    if folder.resolve() != folder:
+        raise ValueError("删除目录的位置无效。")
+    if folder.is_dir():
+        shutil.rmtree(folder)
+
+
 def projects(owner):
-    folder = data_root() / hashlib.sha256(owner.encode()).hexdigest()
-    return sorted((p for p in folder.glob("*/state.json") if UUID.fullmatch(p.parent.name)),
-                  key=lambda p: p.stat().st_mtime, reverse=True)
+    folder = owner_folder(owner)
+    for removed in (folder / ".deleted-projects").glob("*"):
+        if UUID.fullmatch(removed.name):
+            try:
+                with project_lock(folder / removed.name):
+                    purge_deleted_project(removed)
+            except (Timeout, OSError, ValueError):
+                # A later workbench visit can retry cleanup if a file is still open.
+                pass
+    entries = []
+    for path in folder.glob("*/state.json"):
+        if UUID.fullmatch(path.parent.name):
+            try:
+                entries.append((path.stat().st_mtime, path))
+            except FileNotFoundError:
+                continue
+    return [path for _, path in sorted(entries, reverse=True)]
+
+
+def delete_project(owner, project_id):
+    if not UUID.fullmatch(project_id):
+        raise ValueError("项目不存在。")
+    workspace = owner_folder(owner)
+    folder = workspace / project_id
+    removed = workspace / ".deleted-projects" / project_id
+    if folder.resolve() != folder or removed.resolve() != removed:
+        raise ValueError("项目目录的位置无效。")
+    if not workspace.is_dir():
+        raise ValueError("项目不存在。")
+    with project_lock(folder), project_lock(folder, "credential"):
+        if (folder / "state.json").is_file():
+            removed.parent.mkdir(exist_ok=True)
+            folder.rename(removed)
+        elif not removed.is_dir():
+            raise ValueError("项目不存在或已删除。")
+        purge_deleted_project(removed)
 
 
 def read(path):
     return common.read_json(path)
 
 
+def read_project(folder):
+    path = folder / "state.json"
+    try:
+        return read(path)
+    except (FileNotFoundError, ValueError):
+        if path.exists():
+            raise
+        return None
+
+
 def save(path, value):
     common.write_json(path, value, overwrite=True)
+
+
+def save_project_key(folder, key, secret, *, only_if_missing=False):
+    with project_lock(folder, "credential", timeout=5):
+        if not folder.is_dir():
+            raise ValueError("项目不存在或已删除。")
+        if only_if_missing:
+            existing = read_project_key(folder, secret)
+            if existing:
+                return existing
+        common.atomic(folder / ".deepseek-key", credentials.protect(folder, key, secret))
+        return key
+
+
+def read_project_key(folder, secret):
+    try:
+        protected = common.read_bytes(folder / ".deepseek-key")
+    except (OSError, ValueError):
+        return None
+    return credentials.unprotect(folder, protected, secret)
 
 
 def project_input_errors(name, uploads):
@@ -60,16 +141,11 @@ def project_input_errors(name, uploads):
     return errors
 
 
-def create(owner, name, uploads, online, *, local_only=False, provider='deepseek'):
-    errors = project_input_errors(name, uploads)
-    if errors:
-        raise ValueError("\n".join(errors))
-    if len(uploads) > 20:
+def upload_inventory(uploads, prefix, *, existing_count=0, existing_size=0):
+    if len(uploads) + existing_count > 20:
         raise ValueError("资料数量超过 20 份，请减少上传文件")
-    if sum(len(raw) for _, raw in uploads) > 60 * 1024 * 1024:
+    if sum(len(raw) for _, raw in uploads) + existing_size > 60 * 1024 * 1024:
         raise ValueError("资料总大小超过 60 MiB，请减少上传文件")
-    folder = data_root() / hashlib.sha256(owner.encode()).hexdigest() / uuid4().hex
-    sources = folder / "sources"
     inventory = []
     for index, (filename, raw) in enumerate(uploads, 1):
         filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
@@ -87,23 +163,75 @@ def create(owner, name, uploads, online, *, local_only=False, provider='deepseek
                         raise ValueError(f"{filename} 解压后超过 64 MiB")
             except (BadZipFile, OSError) as exc:
                 raise ValueError(f"{filename} 无法打开") from exc
-        inventory.append(dict(label=filename, source=f"sources/{index:03}.{suffix}",
+        inventory.append(dict(label=filename, source=f"{prefix}/{index:03}.{suffix}",
                               hash=common.digest(raw)))
-    sources.mkdir(parents=True)
+    return inventory
+
+
+def create(owner, name, uploads, online, *, provider='deepseek', api_key=None, credential_secret=None):
+    errors = project_input_errors(name, uploads)
+    if errors:
+        raise ValueError("\n".join(errors))
+    inventory = upload_inventory(uploads, "sources")
+    folder = owner_folder(owner) / uuid4().hex
+    (folder / "sources").mkdir(parents=True)
     for record, (_, raw) in zip(inventory, uploads, strict=True):
         common.atomic(folder / record["source"], raw)
-    phase = "local_import_queued" if local_only else "bibliography_queued"
-    state = dict(name=name.strip(), sources=inventory, online=online and not local_only, phase=phase,
+    if provider == "deepseek" and api_key:
+        save_project_key(folder, api_key, credential_secret)
+    state = dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
                  revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider)
     save(folder / "state.json", state)
     return folder
 
 
-def mutate(folder, revision, expected, **changes):
-    with FileLock(folder / ".write.lock", timeout=0):
+def activate_upload(folder, state):
+    batch = state.get("pending_upload")
+    if batch is None:
+        return
+    if not UUID.fullmatch(batch):
+        raise ValueError("补充资料的批次标识无效")
+    destination = folder / "sources" / batch
+    if not destination.is_dir():
+        (folder / ".pending-sources" / batch).replace(destination)
+    del state["pending_upload"]
+
+
+def append_sources(folder, revision, uploads):
+    if not uploads:
+        raise ValueError("请上传需要补充的资料")
+    with project_lock(folder):
         path = folder / "state.json"
-        state = read(path)
-        if state["revision"] != revision or state["phase"] != expected:
+        state = read_project(folder)
+        if state is None or state["revision"] != revision:
+            raise ValueError("项目已更新，请核对当前资料后重试")
+        activate_upload(folder, state)
+        batch = uuid4().hex
+        existing_size = sum(common.source_path(folder / "sources", row["source"]).stat().st_size
+                            for row in state["sources"])
+        added = upload_inventory(uploads, f"sources/{batch}", existing_count=len(state["sources"]),
+                                 existing_size=existing_size)
+        stage = folder / ".pending-sources" / batch
+        stage.parent.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=folder) as temporary:
+            for record, (_, raw) in zip(added, uploads, strict=True):
+                common.atomic(Path(temporary) / Path(record["source"]).name, raw)
+            Path(temporary).replace(stage)
+
+        for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
+                      "progress", "parse_issues", "retry", "error"):
+            state.pop(field, None)
+        state.update(sources=state["sources"] + added, pending_upload=batch, feedback=[],
+                     phase="bibliography_queued", revision=revision + 1)
+        # The worker can finish activating this batch after a restart. Uncommitted files stay outside sources.
+        save(path, state)
+
+
+def mutate(folder, revision, expected, **changes):
+    with project_lock(folder):
+        path = folder / "state.json"
+        state = read_project(folder)
+        if state is None or state["revision"] != revision or state["phase"] != expected:
             raise ValueError("运行已更新，请刷新后重试")
         save(path, dict(state, **changes) | {"revision": revision + 1})
 
@@ -138,13 +266,12 @@ def bibliographic_blocks(folder, source, document):
 
 
 def bibliography(folder, state, generate):
-    local_only = state["phase"] == "local_import_queued"
     for item in state["sources"]:
         source = item["source"]
         if source in state["books"]:
             continue
         document = parsed_upload(folder, source)
-        blocks = [] if local_only else bibliographic_blocks(folder, source, document)
+        blocks = bibliographic_blocks(folder, source, document)
         fields = {}
         for offset in range(0, len(blocks), 20):
             group = blocks[offset:offset + 20]
@@ -171,7 +298,7 @@ def bibliography(folder, state, generate):
                 fields.setdefault(key, {"value": value.strip(), "status": "原件提取",
                                         "source": block["location"], "quote": quote})
         candidates, lookup_note = ([], "")
-        if not local_only and state["online"] and set(host.FIELDS) - fields.keys():
+        if state["online"] and set(host.FIELDS) - fields.keys():
             candidates, lookup_note = host.lookup(fields)
             if len(candidates) == 1 and candidates[0]["matched"] and not candidates[0]["conflicts"]:
                 for field, value in candidates[0]["fields"].items():
@@ -351,7 +478,8 @@ def reference_rows(candidate, evidence, books):
             groups.setdefault(row["source"], []).append(row["id"])
     references = []
     for source, ids in groups.items():
-        fields = books[source]["fields"]
+        book = books[source]
+        fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         locations = list(dict.fromkeys(f"{key}: {field['source']}" for key, field in fields.items()))
         date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
@@ -362,6 +490,21 @@ def reference_rows(candidate, evidence, books):
             reference["description"] = f"标题未注明的上传资料（{source}）"
         if value.get("publisher"):
             reference["publisher"] = value["publisher"]
+        source_type = book.get("source_type")
+        if source_type in {"book", "report", "webpage"}:
+            reference["type"] = source_type
+        elif source_type == "journal_article" and value.get("container"):
+            reference["type"] = source_type
+            reference.update({key: value[key] for key in ("container", "volume", "issue", "pages")
+                              if value.get(key)})
+        elif source_type == "chapter" and value.get("container") and value.get("editors"):
+            reference["type"] = source_type
+            reference.update({key: value[key] for key in ("container", "editors", "pages") if value.get(key)})
+        if reference.get("type") in {"book", "report", "chapter"}:
+            report_number = value.get("report_number") if source_type == "report" else None
+            edition = ", ".join(filter(None, (report_number, value.get("version"))))
+            if edition:
+                reference["edition"] = edition
         url = value.get("url") or (host.works_url(value["doi"]) if host.DOI.fullmatch(value.get("doi", "")) else "")
         if re.fullmatch(r"https?://[^\s]+", url):
             reference["url"] = url
@@ -425,23 +568,29 @@ def publish(folder, state, _generate):
     state["phase"] = "published"
 
 
+# Treat queued imports written by older versions as AI bibliography jobs.
 JOBS = {"local_import_queued": bibliography, "bibliography_queued": bibliography,
         "retrieve_queued": retrieve_job,
         "synthesis_queued": synthesis_job, "publish_queued": publish}
-AI_JOBS = JOBS.keys() - {"local_import_queued", "publish_queued"}
+AI_JOBS = JOBS.keys() - {"publish_queued"}
 
 
 def work_once(folder, api_key, expected_revision=None):
     try:
-        with FileLock(folder / ".write.lock", timeout=0):
+        with project_lock(folder):
             path = folder / "state.json"
-            state = read(path)
+            state = read_project(folder)
+            if state is None:
+                return
             phase = state["phase"]
             if phase not in JOBS or (expected_revision is not None and
                                      state["revision"] != expected_revision):
                 return
+            provider = state.get("provider", "deepseek")
+            if phase in AI_JOBS and provider == "deepseek" and not api_key:
+                return
             try:
-                provider = state.get("provider", "deepseek")
+                activate_upload(folder, state)
                 if phase in AI_JOBS:
                     if provider == "chatgpt" and chatgpt.local_mode():
                         generate = chatgpt.generate

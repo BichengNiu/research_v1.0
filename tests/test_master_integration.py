@@ -42,9 +42,16 @@ class MasterContracts(unittest.TestCase):
     def setUpClass(cls):
         cls.fixture_tmp=tempfile.TemporaryDirectory()
         cls.fixture=Path(cls.fixture_tmp.name)/'project'
-        shutil.copytree(ROOT/'project',cls.fixture,ignore=shutil.ignore_patterns('output','evidence','parsed')); (cls.fixture/'output').mkdir()
+        project = ROOT / 'project'
+        visuals = QA / 'word-visuals.json'
+        shutil.copytree(project, cls.fixture, ignore=shutil.ignore_patterns('output', 'evidence', 'parsed', 'sources'))
+        (cls.fixture / 'output').mkdir()
+        for source in read(visuals):
+            target = cls.fixture / source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project / source, target)
         # Never consume production output: initialize the test copy from explicit simulated annotations.
-        p=rplan(cls.fixture,NEW_R,[TOPIC],QA/'word-visuals.json');
+        p=rplan(cls.fixture,NEW_R,[TOPIC],visuals);
         assert p['metrics']['parsed']==1 and p['metrics']['parse_reused']==0
         j=p['jobs'][0]
         bundle=read(QA/'word-annotations.json'); bundle['parse_checksum']=j['parse_checksum']; bundle['topic_hash']=j['topic_hash']
