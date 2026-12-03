@@ -27,9 +27,12 @@ SIDEBAR_STYLE = """
 [data-testid="stSidebarUserContent"] { padding: .35rem 1rem 1.25rem; }
 .jinxuan-brand {
     display: block;
-    width: 10rem;
+    width: 14rem;
     max-width: 100%;
     height: auto;
+    aspect-ratio: 2.65;
+    object-fit: cover;
+    object-position: center 52%;
     margin: 0 auto .65rem;
 }
 .jinxuan-brand-divider {
