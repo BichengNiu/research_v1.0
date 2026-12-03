@@ -1,0 +1,39 @@
+# 金轩写作
+
+金轩写作是 Streamlit 个人研究工作台。上传 DOCX、PDF、HTML、TXT、XLSX 或 CSV 后，后台先提取上传资料本身的书目信息。确认书目和主题范围后，依次检查证据和综合稿，再生成交付文件。
+
+## Windows 双击启动
+
+在项目根目录双击 `Start-Jinxuan.bat`。应用就绪后会自动用 Windows 默认浏览器打开，只监听本机 `127.0.0.1`。本地启动免登录，按启动窗口里的 Ctrl+C 可停止应用。
+
+首次使用需要安装 Python 3 和项目依赖。已有依赖后，双击启动无需联网。若启动窗口提示缺少依赖，按窗口给出的命令安装一次。启动器优先使用项目根目录下 `.venv` 的 Python。
+
+在「新建项目」页选择 AI 服务。项目会记住初始化时选择的服务。AI 提取、检索和综合都需要联网。
+
+- **OpenAI · ChatGPT 订阅**可在本地版使用。安装官方 Codex CLI，选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。也可在终端运行 `codex login`。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
+- **DeepSeek API**可在本地版和云端版使用。在新建项目时填写 API Key，执行任务需要重新连接时可在对应页签补填。密钥只留在当前会话和已提交的任务内。本地未设置密钥时仍可上传并解析资料。
+
+## Streamlit 云端部署
+
+云端以 `streamlit_app.py` 为入口，只提供 DeepSeek API。Streamlit Community Cloud 会读取根目录的 `requirements.txt`。在云端的 Secrets 设置中配置 OIDC，保持 `RESEARCH_LOCAL_DEV` 未设置。如需跨重启保留资料和成果，将 `RESEARCH_DATA_DIR` 指向部署环境提供的持久化磁盘，默认路径是仓库根目录下的 `.research-data/`。 [Streamlit 依赖配置](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies)
+
+在 `.streamlit/secrets.toml` 配置 Streamlit OIDC 登录。将回调 URL 同时登记到身份提供商，使用项目自己的随机 Cookie 密钥。
+
+```toml
+[auth]
+redirect_uri = "https://your-host.example/oauth2callback"
+cookie_secret = "replace-with-a-long-random-secret"
+client_id = "your-client-id"
+client_secret = "your-client-secret"
+server_metadata_url = "https://your-idp.example/.well-known/openid-configuration"
+```
+
+联网补齐书目默认启用，使用 Crossref、DataCite 和资料所载的 HTTPS 网址，查询时只发送用于匹配的书目信息。运行默认采用同上下文复查，书目确认和阶段验收不代表独立事实核查。独立复查及发现、写作、事实核查模块留待后续接入。扫描型 PDF、未核对的图表及没有缓存值的 XLSX 公式会提示解析不全。
+
+## 验证
+
+```powershell
+python -X utf8 -m unittest discover -s tests -p 'test_streamlit_workflow.py' -v
+```
+
+测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置模型与 OIDC 后，部署验收使用自有授权资料另行跑一次完整流程。

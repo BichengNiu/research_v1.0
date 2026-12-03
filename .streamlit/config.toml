@@ -1,0 +1,12 @@
+[theme]
+base = "light"
+primaryColor = "#1A5284"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5FA"
+textColor = "#263442"
+linkColor = "#3074B4"
+font = "Microsoft YaHei, Microsoft YaHei UI, sans-serif"
+codeFont = "Microsoft YaHei, Microsoft YaHei UI, sans-serif"
+
+[server]
+maxUploadSize = 20

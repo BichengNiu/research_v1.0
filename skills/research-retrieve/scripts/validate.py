@@ -97,7 +97,8 @@ def validate_parse(doc):
     if doc['parse_status']=='parsed' and (not chunks or issues): raise ValueError('inconsistent complete parse')
     if doc['parse_status']!='parsed' and not issues: raise ValueError('incomplete parse requires issues')
     if (doc['parse_status']=='failed' and chunks) or (doc['parse_status']=='partial' and not chunks): raise ValueError('inconsistent incomplete parse')
-    kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block'}}[doc['backend']]
+    kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block'},
+           'html-local':{'heading','paragraph','csv_row'},'xlsx-local':{'csv_row'}}[doc['backend']]
     for c in chunks:
         fields(c, ('chunk_id','location','kind','text','text_hash'), ('page','bbox') if doc['backend']=='pdf-local' else (), 'chunk')
         if not all(nonempty(c[k]) for k in ('location','kind','text')) or c['kind'] not in kinds: raise ValueError('invalid chunk fields')

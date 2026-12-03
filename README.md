@@ -1,6 +1,8 @@
 # Jinxuan Research Skills — v0.1.5
 
-Master 0.1.5 / Retrieve 0.9.1 / Synthesize 0.5.1。Discover、Write、Verify 保持空目录。三个现行模块、六个 Python 运行时文件，无新增运行时依赖、旧版接受、迁移或降级回退。Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
+Windows 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。首次安装和离线功能见 [金轩写作启动指南](docs/streamlit.md)。
+
+Master 0.1.5 / Retrieve 0.9.1 / Synthesize 0.5.1。Discover、Write、Verify 保留为扩展模块。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
 
 ## 使用
 
@@ -21,7 +23,7 @@ Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结�
 ## 验证
 
 ```sh
-python -m pip install -r skills/research-retrieve/requirements.txt
+python -m pip install -r requirements-app.txt
 python -m unittest discover -s tests -v
 sha256sum -c SHA256SUMS.txt
 ```

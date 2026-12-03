@@ -2,7 +2,8 @@
 import hashlib, json, math, os, tempfile, uuid
 from pathlib import Path
 VERSION = '0.9.1'
-PARSE_VERSIONS = {'text':'text-3','docx':'docx-4','web':'web-4','pdf-local':'pdf-local-2'}
+PARSE_VERSIONS = {'text':'text-3','docx':'docx-4','web':'web-4','pdf-local':'pdf-local-2',
+                  'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
 RETRIEVE_VERSION = 'retrieve-6'
 TAXONOMY_VERSION = 'taxonomy-1'
 
@@ -136,6 +137,8 @@ def nonempty(x): return isinstance(x,str) and bool(x.strip())
 def parser_backend(source):
     suffix=Path(source).suffix.lower()
     if suffix=='.pdf': return 'pdf-local'
+    if suffix=='.html': return 'html-local'
+    if suffix=='.xlsx': return 'xlsx-local'
     return 'docx' if suffix=='.docx' else 'web' if suffix=='.json' else 'text'
 
 def fields(obj, required, optional=(), label='object'):

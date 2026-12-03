@@ -1,0 +1,4 @@
+-r skills/research-retrieve/requirements.txt
+streamlit[auth]>=1.67,<2
+requests>=2.32,<3
+filelock>=3.16,<4

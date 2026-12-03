@@ -78,6 +78,9 @@ def parse_pdf(raw):
     return units,issues
 
 def parse(raw,suffix):
+    if suffix in ('.html', '.xlsx'):
+        from local_sources import html_units, xlsx_units
+        return (html_units if suffix == '.html' else xlsx_units)(raw)
     if suffix in ('.csv','.tsv'):
         text=raw.decode('utf-8-sig')
         lines=io.StringIO(text,newline='').readlines()
