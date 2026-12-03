@@ -195,11 +195,17 @@ class FinalReview(unittest.TestCase):
         self.assertEqual({n:counts.get(n) for n in ('plan.json','evidence.jsonl','audit.json')},{n:1 for n in ('plan.json','evidence.jsonl','audit.json')})
 
     def test_second_review_nonregular_input_fails_before_open(self):
-        self.baseline(); f=self.root/'output/R/audit.json'; f.unlink(); os.mkfifo(f)
-        with self.assertRaisesRegex(ValueError,'non-regular'): r.verify_run(self.root,'R')
-        f.unlink()
-        f=self.root/'source.fifo'; os.mkfifo(f)
-        with self.assertRaisesRegex(ValueError,'non-regular'): common.file_digest(f)
+        self.baseline()
+        audit = self.root / 'output/R/audit.json'
+        audit.unlink()
+        source = self.root / 'source'
+        make_nonregular = getattr(os, 'mkfifo', Path.mkdir)
+        make_nonregular(audit)
+        make_nonregular(source)
+        with self.assertRaisesRegex(ValueError, 'non-regular'):
+            r.verify_run(self.root, 'R')
+        with self.assertRaisesRegex(ValueError, 'non-regular'):
+            common.file_digest(source)
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

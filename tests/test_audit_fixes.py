@@ -2,7 +2,7 @@
 import html, io, json, re, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest.mock import patch
-from test_synthesize import project, retrieval, candidate, s, TASK, validate as validate_s
+from test_synthesize import project, retrieval, candidate, s, TASK, symlink_fixture, validate as validate_s
 import common, ingest, retrieve as r, validate as v, report
 
 class AuditFixes(unittest.TestCase):
@@ -94,7 +94,13 @@ class AuditFixes(unittest.TestCase):
     def test_P1_08_comments(self):
         d=ingest.parse_html(b'<html><head><title>Title</title></head><body><article><p>Substantive article text with sufficient words for an ordinary saved HTML capture.</p><!-- invisible comment --></article></body></html>','https://example.com/article'); self.assertNotIn('invisible comment',str(d)); self.assertTrue(d['units'])
     def test_P1_09_safe_saved_html(self):
-        f=self.root.parent/'raw.html'; f.write_text('<title>x</title><p>text</p>'); link=f.with_name('link.html'); link.symlink_to(f); result=self.web(html=link); self.assertEqual(result['status'],'failed'); self.assertIn('symlink',str(result['issues']))
+        source = self.root.parent / 'raw.html'
+        source.write_text('<title>x</title><p>text</p>', encoding='utf-8')
+        link = source.with_name('link.html')
+        with symlink_fixture(link, source):
+            result = self.web(html=link)
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('symlink', str(result['issues']))
     def test_P1_10_atomic_cleanup(self):
         p=self.root/'target'; p.write_bytes(b'old'); before=set(self.root.iterdir())
         with patch('common.os.fsync',side_effect=OSError('test')), self.assertRaises(OSError): common.atomic(p,b'new')

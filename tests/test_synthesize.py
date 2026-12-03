@@ -3,6 +3,7 @@
 Usage: python -m unittest discover -s tests -v
 """
 import copy
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'skills/research-retrieve/scripts'))
@@ -32,6 +34,24 @@ def render(c,md,es,task,snap):
 
 def contract(subject):
     return {'subject':subject,'geography':'示例经济体','period':'2026','dimensions':['产出','增长动力'],'include':['直接相关'],'exclude':['无关背景'],'relation_policy':'source_explicit','context_policy':'necessary_only','dependency':'document_local'}
+
+
+@contextmanager
+def symlink_fixture(link, target, *, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as error:
+        if getattr(error, 'winerror', None) != 1314:
+            raise
+        # Exercise the rejection branch when Windows denies symlink creation.
+        is_symlink = Path.is_symlink
+        with patch.object(Path, 'is_symlink', lambda path: path == link or is_symlink(path)):
+            yield
+    else:
+        try:
+            yield
+        finally:
+            link.unlink()
 
 
 def project(root, empty=False):
@@ -185,11 +205,22 @@ class Tests(unittest.TestCase):
     def test_web_import_rejects_symlink_root_and_subdirectory(self):
         from ingest import import_web
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); outside=root/'outside'; outside.mkdir()
-            sources=root/'sources'; sources.symlink_to(outside,target_is_directory=True)
-            with self.assertRaisesRegex(ValueError,'symlink'): import_web('https://example.com/a',sources,root/'library/web',fetcher=lambda u: (b'<p>text</p>',u,{}))
-            sources.unlink();sources.mkdir(); (sources/'web').symlink_to(outside,target_is_directory=True)
-            with self.assertRaisesRegex(ValueError,'symlink'): import_web('https://example.com/a',sources,root/'library/web',fetcher=lambda u: (b'<p>text</p>',u,{}))
+            root = Path(tmp)
+            outside = root / 'outside'
+            outside.mkdir()
+            sources = root / 'sources'
+            store = root / 'library/web'
+
+            def fetcher(url):
+                return b'<p>text</p>', url, {}
+
+            with symlink_fixture(sources, outside, target_is_directory=True):
+                with self.assertRaisesRegex(ValueError, 'symlink'):
+                    import_web('https://example.com/a', sources, store, fetcher=fetcher)
+            sources.mkdir()
+            with symlink_fixture(sources / 'web', outside, target_is_directory=True):
+                with self.assertRaisesRegex(ValueError, 'symlink'):
+                    import_web('https://example.com/a', sources, store, fetcher=fetcher)
             self.assertFalse(list(outside.iterdir()))
 
     def test_invalid_host_refresh_invalidates_success(self):

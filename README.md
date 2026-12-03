@@ -28,6 +28,13 @@ python -m unittest discover -s tests -v
 sha256sum -c SHA256SUMS.txt
 ```
 
+在 Windows PowerShell 中运行测试时，先为 Python 和测试启动的子进程启用 UTF-8。
+
+```powershell
+$env:PYTHONUTF8 = '1'
+python -m unittest discover -s tests -v
+```
+
 工程样例只读验收（不要据此进行研究结论推断）：
 
 ```sh
