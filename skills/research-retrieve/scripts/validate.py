@@ -1,0 +1,412 @@
+"""Deterministic quality gate; no inference of relevance, truth or model independence."""
+import re, unicodedata, math
+from collections import defaultdict
+from decimal import Decimal
+from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
+                    canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata)
+
+TAXONOMY = {
+    '事实事件': ('事件','行动','制度与规则','客观状态'),
+    '事实数据': ('水平数据','变化数据','结构数据','比较数据','统计关系'),
+    '预测/估计数据': ('估计数据','预测数据','情景测算'),
+    '观点判断': ('评价判断','趋势判断','风险判断','建议主张'),
+    '情景假设': ('待检验假设','条件假设','情景设定','方法假设'),
+    '分析解释': ('关系分析','原因解释','机制解释','理论命题','逻辑推演','概念与方法说明'),
+}
+REL={'direct','indirect','necessary_context'}
+# One numeric grammar for both audit and validation. Grouped thousands are indivisible.
+NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?'
+NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
+NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
+VALUE = re.compile(NUMBER)
+UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
+PAT = re.compile(rf'(?<![\d.．+−-])(?<!\d[,，]){NUMBER}\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')')
+FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四分之三':'3/4','二分之一':'1/2'}
+
+def normalize_number(value):
+    return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
+
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'relevance', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'context_for', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'relevance_reason', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'topics', 'reference_period'}
+
+def evidence_id(topic,e):
+    return 'E'+key([topic,e['chunk_id'],e['quote'],e.get('quote_start'),e.get('value_start'),e['summary']])[:24]
+
+def locate(text, quote, quote_start):
+    if not nonempty(quote):
+        raise ValueError('empty quote')
+    if type(quote_start) is not int:
+        raise ValueError('explicit quote_start required')
+    if quote_start<0 or text[quote_start:quote_start+len(quote)]!=quote:
+        raise ValueError('missing or ambiguous quote')
+    return quote_start,quote_start+len(quote)
+
+def check_classification(e):
+    p=e.get('information_type')
+    s=e.get('information_subtype')
+    errs=[]
+    if p not in TAXONOMY: errs.append('missing/invalid primary class')
+    if s not in TAXONOMY.get(p,()): errs.append('missing/invalid subtype')
+    if e.get('taxonomy_version')!=TAXONOMY_VERSION: errs.append('taxonomy version mismatch')
+    if not nonempty(e.get('classification_reason')): errs.append('missing classification reason')
+    tags=e.get('attribute_tags')
+    if not isinstance(tags,list) or not all(nonempty(t) for t in tags) or len(set(tags))!=len(tags): errs.append('invalid attribute tags')
+    return errs
+
+def bundle_fields(bundle):
+    fields(bundle, ('topic_hash','parse_checksum','retrieval_version','review_method',
+                    'review_provenance','evidence','reviews'), label='bundle')
+    fields(bundle['review_provenance'], ('origin',), ('scope','first_context','second_context'), 'review provenance')
+    for e in sequence(bundle['evidence'],'evidence'):
+        if not isinstance(e,dict): raise ValueError('invalid evidence object')
+        for anchor in sequence(e.get('relation_anchors',[]),'relation anchors'):
+            fields(anchor, ('chunk_id','quote','quote_start'), label='relation anchor')
+    for r in sequence(bundle['reviews'],'reviews'):
+        fields(r, ('chunk_id','first_pass','second_pass','final_ids','numeric_dispositions',
+                   'relevance_candidates','unresolved'), ('resolution','rejected_candidates'), 'review')
+        for name in ('first_pass','second_pass'):
+            fields(r[name], ('decision','candidates','reason'), label=name)
+        for n in sequence(r['numeric_dispositions'],'numeric dispositions'):
+            fields(n, ('start','end','token','decision','reason'), label='numeric disposition')
+        for c in sequence(r['relevance_candidates'],'relevance candidates'):
+            fields(c, ('quote','summary','decision','reason'), label='relevance candidate')
+        for c in sequence(r.get('rejected_candidates',[]),'rejected candidates'):
+            fields(c, ('id','summary','quote','quote_start','decision','reason'), ('replacement_ids',), 'rejected candidate')
+            if 'replacement_ids' in c and c['decision']!='replace': raise ValueError('unexpected replacement IDs')
+        sequence(r['unresolved'],'unresolved')
+
+
+def validate_parse(doc):
+    fields(doc, ('source','source_hash','size','backend','parse_version','adapter_hash','parse_status','issues','chunks','visuals'), ('web',), 'parsed document')
+    if type(doc['size']) is not int or doc['size']<0: raise ValueError('invalid document size')
+    if 'web' in doc and doc['backend']!='web': raise ValueError('unexpected web provenance')
+    for visual in sequence(doc['visuals'],'visuals'):
+        fields(visual, ('location','media','media_hash','resolved'), ('method','review_note','status'), label='visual')
+        if not all(nonempty(visual[k]) for k in ('location','media')) or not isinstance(visual['media_hash'],str) or not re.fullmatch(r'sha256:[0-9a-f]{64}',visual['media_hash']) or type(visual['resolved']) is not bool: raise ValueError('invalid visual identity/status')
+        if visual['resolved'] and (visual.get('status') not in ('transcribed','no_research_text') or visual.get('method') not in ('visual_transcription','ocr_reviewed') or not nonempty(visual.get('review_note'))): raise ValueError('missing visual review')
+        if doc['parse_status']=='parsed' and not visual['resolved']: raise ValueError('unresolved visual in complete parse')
+    if len({v['location'] for v in doc['visuals']})!=len(doc['visuals']): raise ValueError('duplicate visual location')
+    if doc.get('backend') not in PARSE_VERSIONS or doc.get('parse_version')!=PARSE_VERSIONS[doc['backend']]: raise ValueError('parse version mismatch')
+    if not nonempty(doc.get('source')) or not re.fullmatch(r'sha256:[0-9a-f]{64}',str(doc.get('source_hash'))) or not re.fullmatch(r'[0-9a-f]{64}',str(doc.get('adapter_hash'))): raise ValueError('missing document identity')
+    if doc['backend']!=parser_backend(doc['source']): raise ValueError('backend/source mismatch')
+    if doc.get('parse_status') not in ('parsed','partial','failed'): raise ValueError('invalid parse status')
+    chunks=sequence(doc['chunks'],'chunks')
+    issues=sequence(doc['issues'],'issues')
+    if not all(nonempty(x) for x in issues): raise ValueError('invalid parse issues')
+    seen=set()
+    locs=set()
+    if doc['parse_status']=='parsed' and (not chunks or issues): raise ValueError('inconsistent complete parse')
+    if doc['parse_status']!='parsed' and not issues: raise ValueError('incomplete parse requires issues')
+    if (doc['parse_status']=='failed' and chunks) or (doc['parse_status']=='partial' and not chunks): raise ValueError('inconsistent incomplete parse')
+    kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block'}}[doc['backend']]
+    for c in chunks:
+        fields(c, ('chunk_id','location','kind','text','text_hash'), ('page','bbox') if doc['backend']=='pdf-local' else (), 'chunk')
+        if not all(nonempty(c[k]) for k in ('location','kind','text')) or c['kind'] not in kinds: raise ValueError('invalid chunk fields')
+        loc=c['location']
+        h=digest(c['text'].encode())
+        cid='CH'+key([doc['source'],doc['source_hash'],loc,h])[:24]
+        if c['chunk_id']!=cid or c['text_hash']!=h or cid in seen or loc in locs: raise ValueError('invalid parsed chunk')
+        seen.add(cid)
+        locs.add(loc)
+    if {c['location'] for c in chunks if c['kind']=='visual_transcription'}!={v['location'] for v in doc['visuals'] if v['resolved'] and v.get('status')=='transcribed'}: raise ValueError('visual transcription/record mismatch')
+    if doc['backend']=='web' and doc['parse_status']!='failed':
+        web=doc.get('web')
+        validate_web_metadata(web)
+        if doc['parse_status']=='parsed' and web['capture_kind'] not in ('html','host_rendered'): raise ValueError('incomplete web provenance')
+    if doc['backend']=='pdf-local':
+        for c in chunks:
+            bbox=c.get('bbox')
+            page=c.get('page')
+            if type(page) is not int or page<1: raise ValueError('invalid PDF page')
+            if not isinstance(bbox,list) or len(bbox)!=4 or any(type(x) not in (int,float) or not math.isfinite(x) for x in bbox) or bbox[0]>bbox[2] or bbox[1]>bbox[3]: raise ValueError('invalid PDF coordinates')
+    return doc
+
+def numeric_cells(text,kind):
+    if kind in ('csv_row','tsv_row'):
+        sep=',' if kind=='csv_row' else '\t'
+        # A CSV comma is a delimiter unless inside a quoted cell. Keep original offsets.
+        cell=re.compile(r'(?:^|'+re.escape(sep)+r')(?P<cell>"(?:[^"]|"")*"|[^'+re.escape(sep)+r']*)')
+        cells=[]
+        for m in cell.finditer(text):
+            value=m.group('cell'); offset=m.start('cell')
+            if value.startswith('"') and value.endswith('"'): value=value[1:-1]; offset+=1
+            cells.append((offset,value))
+    elif kind in ('table_row','visual_text','visual_transcription'):
+        cells=[(m.start(),m.group()) for m in re.finditer(r'[^|\n]+',text)]
+    else:
+        cells=[(0,text)]
+    return cells
+
+def numeric_spans(chunk):
+    text=chunk['text']; kind=chunk['kind']
+    cells=numeric_cells(text,kind)
+    bare=kind in ('csv_row','tsv_row','table_row','visual_text','visual_transcription')
+    matches=[]
+    for offset,value in cells:
+        found=[(m.start(),m.end(),m.group()) for m in PAT.finditer(value)]
+        if bare:
+            m=re.fullmatch(rf'\s*({NUMBER})\s*',value)
+            if m and not found: found.append((m.start(1),m.end(1),m.group(1)))
+        matches.extend((offset+a,offset+b,token) for a,b,token in found)
+    return sorted(matches)
+
+
+def number_candidates(chunks,evidence):
+    """Enumerate unit-bearing numbers and exact bare cell spans."""
+    by=defaultdict(list)
+    for e in evidence: by[e['chunk_id']].append(e)
+    rows=[]
+    for c in chunks:
+        cid=c['chunk_id']
+        for a,b,token in numeric_spans(c):
+            mapped=[e['id'] for e in by[cid] if e.get('value') is not None and type(e.get('value_start')) is int and nonempty(e.get('value_literal')) and e['value_start']<=a and b<=e['value_start']+len(e['value_literal'])]
+            rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
+    return rows
+
+def check_numeric(e,text,a,b,bad,kind=None):
+    literal=e['value_literal']
+    value=e['value']
+    unit=e['unit']
+    start=e['value_start']
+    if not isinstance(value,str) or not isinstance(unit,str):
+        bad('numeric value/unit must be strings')
+        return
+    cell=next(((offset,offset+len(v)) for offset,v in numeric_cells(text,kind) if offset<=start and start+len(literal)<=offset+len(v)),None)
+    if cell is None:
+        bad('numeric literal crosses cell boundary'); return
+    lo,hi=cell
+    # Keep lexical checks and local qualifiers within the same cell.
+    # No numeric conversions, except documented common exact Chinese fractions and explicit direction.
+    if literal in FRACTIONS:
+        if value!=FRACTIONS[literal] or unit!='比例': bad('fraction mismatch')
+        check_qualifier(e,text,bad,lo,hi)
+        return
+    normalized=lambda x:unicodedata.normalize('NFKC',x).replace('−','-')
+    lit=normalized(literal)
+    val=normalized(value)
+    match=re.search(VALUE,lit)
+    if not match or not VALUE.fullmatch(val):
+        bad('unsupported or nonnumeric value; retain as qualitative claim for review')
+        return
+    raw=match.group()
+    suffix=lit[match.end():].strip()
+    # Require the full source number, not a suffix or a truncated grouped value.
+    number_start=start+match.start()
+    number_end=start+match.end()
+    before=text[max(lo,number_start-1):number_start]
+    after_number=text[number_end:min(hi,number_end+2)]
+    if re.search(r'\d(?:\s*[%％])?\s*[-—–]\s*$',text[lo:number_start]) or re.match(r'\s*[-—–]\s*[+−-]?\d',text[start+len(literal):hi]): bad('partial numeric range')
+    if (before and (before.isdigit() or before in '.．+-−' or before in ',，' and number_start>=lo+2 and text[number_start-2].isdigit())) or re.match(r'[,，.．]\d|\d',after_number): bad('partial numeric token')
+    # Reject unrelated additional digits and unsupported range syntaxes instead of guessing.
+    if re.search(r'\d',lit[:match.start()]+suffix): bad('ambiguous numeric literal')
+    vals=lambda x:[Decimal(normalize_number(z)) for z in NUMBER_PARTS.fullmatch(x).groups() if z is not None]
+    expected=vals(raw)
+    actual=vals(val)
+    if expected!=actual:
+        # Negative semantic direction must be locally supported; no arbitrary sign inversion.
+        left=text[max(a,lo,start-14):start]
+        right=text[start+len(literal):min(b,hi,start+len(literal)+10)]
+        negative=not raw.startswith(('-', '+')) and len(expected)==1 and actual==[-expected[0]] and (re.search(r'(下降|下跌|减少|收缩|降低|负增长)(约|近|了|逾|超过)?\s*(?:\d+(?:\.\d+)?\s*[%％]\s*[和及、与]\s*)?$',left) or re.match(r'(的)?财政赤字',right))
+        if not negative: bad('numeric magnitude/sign mismatch')
+    literal_unit=re.sub(r'(?:以上|以下|左右|或更多|或更少)$','',suffix).strip()
+    base=literal_unit if literal_unit in UNITS else None
+    context=text[max(a,lo):min(b,hi)]
+    # A quoted row/header anchor can establish a compound unit, not a numeric token.
+    anchors=[x['quote'] for x in e.get('relation_anchors',[]) if isinstance(x,dict) and isinstance(x.get('quote'),str)]
+    unit_context=' '.join([context,*anchors])
+    # Compound rate unit may be explicit in the same quote or row header.
+    permitted={base} if base else set()
+    # Exact nonstandard units are allowed only when the full suffix literally matches.
+    if literal_unit and literal_unit==normalized(unit): permitted.add(unit)
+    if base=='个百分点': permitted.add('百分点')
+    if base in ('万桶','桶') and re.search(r'日产[量能]|每日|每桶/日|桶/日|bpd',unit_context,re.I): permitted.add(base+'/日')
+    if base in ('美元','迪拉姆'):
+        if '每桶' in unit_context: permitted.add(base+'/桶')
+        if '每升' in unit_context: permitted.add(base+'/升')
+    # For header-only units, require explicit anchor to exact unit, not inference from indicator.
+    if not base and any(x.strip()==unit for x in anchors): permitted.add(unit)
+    if not base and not any(literal_unit.startswith(u) for u in UNITS):
+        # Small explicit bilingual lexicon for units/counted entities in the same quoted clause or table row.
+        # Semantic association of a count to its entity still belongs to the reviewer.
+        english={'家':r'\b(?:firms|businesses|companies|enterprises)\b','份':r'\bapplications\b','次':r'\b(?:resubmissions|times)\b','个百分点':r'\bpercentage points?\b','%':r'\bpercent\b','美元':r'\bUSD\b','天':r'\bdays?\b'}
+        for u,pattern in english.items():
+            if re.search(pattern,context,re.I): permitted.add(u)
+    if unit not in permitted: bad('unit not supported by literal/quoted unit context')
+    attached=PAT.match(text[lo:hi],number_start-lo)
+    if attached and lo+attached.end()>start+len(literal):
+        bad('partial numeric token or missing attached unit')
+    after=text[start+len(literal):min(hi,start+len(literal)+32)]
+    # A numeric literal must not stop before another digit, a range endpoint, or an attached Chinese unit.
+    if re.search(r'\d$',lit) and (re.match(r'[.,]\d|[—–-]\d|[eE][+-]?\d',after) or any(after.startswith(u) for u in UNITS)):
+        bad('partial numeric token or missing attached unit')
+    if literal_unit and any(after.startswith(u) for u in ('万','亿','/','美元','迪拉姆','元','桶','吨')): bad('partial unit expression')
+    check_qualifier(e,text,bad,lo,hi)
+
+QUALIFIERS = {
+    'gt': r'超过|逾|over|more than', 'ge': r'以上|至少|at least',
+    'lt': r'不足|低于|less than', 'le': r'以下|至多|at most',
+    'approx': r'大约|约|近|左右|approximately|about',
+}
+
+def qualifier_kinds(text):
+    return {k for k,p in QUALIFIERS.items() if re.search(p,text,re.I)}
+
+def check_qualifier(e,text,bad,lo,hi):
+    pos=e['value_start']
+    literal=e['value_literal']
+    end=pos+len(literal)
+    left=text[max(lo,pos-60):pos]
+    right=text[end:min(hi,end+16)]
+    prefix=r'(?:大约|超过|不足|低于|至少|至多|约|近|逾|more than|less than|approximately|about|at least|at most|over)'
+    before=re.search(prefix+r'\s*(?:为|每桶|每升|每吨|每人|每年|每日|每月|为每桶|为每升)?\s*$',left,re.I)
+    after=re.match(r'\s*(?:以上|以下|左右)',right)
+    near=(before.group() if before else '')+literal+(after.group() if after else '')
+    required=qualifier_kinds(near)
+    # A single approximation can govern a coordinated list (约7%和26%).
+    coordinated=re.search(prefix+r'\s*'+NUMBER+r'\s*(?:%|％|个百分点)\s*(?:和|及|、|与)\s*$',left,re.I)
+    if not required and coordinated:
+        required=qualifier_kinds(coordinated.group()) & {'approx'}
+    actual=qualifier_kinds(str(e.get('qualifier') or ''))
+    if actual!=required or (e.get('qualifier') is not None and not actual):
+        bad('numeric qualifier missing, inconsistent or unsupported by source')
+
+
+def validate(doc,topic_hash,bundle,*,parsed_checksum=None):
+    errs=[]
+    add=errs.append
+    # Only retrieve's checked record loader supplies parsed_checksum. Direct callers validate the parse.
+    if parsed_checksum is None:
+        try: validate_parse(doc)
+        except Exception as e: add(str(e))
+        parsed_checksum=digest(canonical(doc))
+    bundle_fields(bundle)
+    chunks={c['chunk_id']:c for c in doc.get('chunks',[])}
+    if doc.get('parse_status')!='parsed': add('incomplete source: '+str(doc.get('issues')))
+    if bundle.get('topic_hash')!=topic_hash or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
+    method=bundle.get('review_method')
+    if method not in ('same_context','independent_context'): add('missing/invalid review method')
+    provenance=bundle.get('review_provenance',{})
+    if not isinstance(provenance,dict) or not nonempty(provenance.get('origin')):
+        add('missing review provenance origin')
+        provenance={}
+    if any(not nonempty(provenance[k]) for k in ('scope','first_context','second_context') if k in provenance): add('invalid review provenance metadata')
+    if method=='independent_context':
+        if not distinct_contexts(provenance): add('independent review requires distinct context identifiers')
+    es=bundle.get('evidence',[])
+    reviews=bundle.get('reviews',[])
+    byid={}
+    bychunk=defaultdict(set)
+    located=0
+    for e in es:
+        problems=[]
+        bad=problems.append
+        eid=e.get('id')
+        cid=e.get('chunk_id')
+        ch=chunks.get(cid)
+        if not nonempty(eid) or eid in byid: bad('missing or duplicate ID')
+        else: byid[eid]=e
+        if set(e)-EVIDENCE_FIELDS: bad('unknown evidence fields: '+str(sorted(set(e)-EVIDENCE_FIELDS)))
+        if ch is None: bad('unknown chunk')
+        else:
+            if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')
+            try:
+                a,b=locate(ch['text'],e.get('quote'),e.get('quote_start'))
+                if eid!=evidence_id(topic_hash,e): bad('invalid evidence ID')
+                if e.get('value') is not None:
+                    v=e.get('value_literal')
+                    st=e.get('value_start')
+                    if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
+                    check_numeric(e,ch['text'],a,b,bad,ch['kind'])
+                elif e.get('value_literal') is not None or e.get('value_start') is not None:
+                    # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
+                    v=e.get('value_literal')
+                    st=e.get('value_start')
+                    if not nonempty(v) or v!=e.get('qualifier') or e.get('unit') is not None or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('invalid qualitative value anchor')
+                    elif re.search(r'\d',v) or v in FRACTIONS: bad('numeric token cannot be a qualitative value anchor')
+            except Exception as ex: bad(str(ex))
+        if e.get('relevance') not in REL or not nonempty(e.get('relevance_reason')): bad('invalid relevance or missing justification')
+        anchors=e.get('relation_anchors',[])
+        if not isinstance(anchors,list) or (e.get('relevance') in ('indirect','necessary_context') and not anchors): bad('missing relation anchors')
+        else:
+            for anchor in anchors:
+                try: locate(chunks[anchor['chunk_id']]['text'],anchor['quote'],quote_start=anchor.get('quote_start'))
+                except Exception: bad('invalid relation anchor')
+        for k in ('summary','geography','indicator','report_label'):
+            if not nonempty(e.get(k)): bad('missing '+k)
+        for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
+            if k not in e: bad('missing field '+k)
+        for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
+            if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
+        if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
+        if e.get('relevance')!='necessary_context' and 'context_for' in e: bad('unexpected context links')
+        if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
+        if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
+        if not isinstance(e.get('topics'),list) or not e['topics'] or not all(nonempty(t) for t in e['topics']) or len(set(e['topics']))!=len(e['topics']): bad('missing topics')
+        if 'web' in doc:
+            expected={k:doc['web'].get(k) for k in ('url','title','publisher','publication_date','capture_kind')}
+            if e.get('web_source')!=expected: bad('web provenance mismatch')
+        elif 'web_source' in e: bad('unexpected web provenance')
+        ce=check_classification(e)
+        problems.extend(ce)
+        if problems: errs.extend(f'{eid}: {x}' for x in problems)
+        else: located+=1
+        bychunk[cid].add(eid)
+    for e in es:
+        if e.get('relevance')=='necessary_context':
+            links=e.get('context_for')
+            if not isinstance(links,list) or not links or not all(nonempty(k) for k in links) or len(set(links))!=len(links) or any(k not in byid or byid[k].get('relevance') not in ('direct','indirect') for k in links): add('context without retained non-context claim: '+str(e.get('id')))
+    seen=set()
+    first_done=set()
+    second_done=set()
+    differences=0
+    disposed={}
+    for r in reviews:
+        cid=r.get('chunk_id')
+        ch=chunks.get(cid)
+        if not ch or cid in seen:
+            add('unknown/duplicate review '+str(cid))
+            continue
+        seen.add(cid)
+        sets=[]
+        for name,done in [('first_pass',first_done),('second_pass',second_done)]:
+            raw=r.get(name,{})
+            cs=raw.get('candidates',[])
+            if not isinstance(cs,list) or not all(nonempty(x) for x in cs) or len(set(cs))!=len(cs) or not nonempty(raw.get('reason')) or raw.get('decision')!=('include' if cs else 'exclude'):
+                add('invalid/missing '+name+' '+cid)
+                sets.append(set())
+                continue
+            sets.append(set(cs))
+            done.add(cid)
+        final=r.get('final_ids',[])
+        if not isinstance(final,list) or not all(nonempty(x) for x in final) or len(set(final))!=len(final) or set(final)!=bychunk[cid]: add('final evidence mismatch '+cid)
+        if sets[0]!=sets[1] or any(s!=set(final) for s in sets):
+            differences+=1
+            if not nonempty(r.get('resolution')): add('unresolved pass differences '+cid)
+        rejected=(sets[0]|sets[1])-set(final)
+        # Rejected IDs must resolve to a real source span and individual disposition.
+        tracked=set()
+        for candidate in r.get('rejected_candidates',[]):
+            try:
+                k=candidate['id']
+                if k in tracked or k not in rejected or not all(nonempty(candidate.get(x)) for x in ('summary','reason')) or candidate.get('decision') not in ('exclude','replace'):
+                    raise ValueError('invalid rejected candidate')
+                locate(ch['text'],candidate['quote'],candidate['quote_start'])
+                if candidate.get('decision')=='replace' and (not candidate.get('replacement_ids') or not set(candidate['replacement_ids'])<=set(final)):
+                    raise ValueError('invalid replacement IDs')
+                tracked.add(k)
+            except Exception as exc: add('invalid rejected candidate '+cid+': '+str(exc))
+        if tracked!=rejected: add('untraceable rejected candidates '+cid)
+        if not set(final)<=sets[0]|sets[1]: add('final evidence missing from both passes '+cid)
+        if r.get('unresolved'): add('unresolved semantic candidates '+cid)
+        for c in r.get('relevance_candidates',[]):
+            if c.get('decision')!='exclude' or not nonempty(c.get('reason')) or not nonempty(c.get('summary')) or not nonempty(c.get('quote')) or c['quote'] not in ch['text']: add('invalid or unresolved relevance candidate '+cid)
+        for n in r.get('numeric_dispositions',[]):
+            ident=(cid,n.get('start'),n.get('end'),n.get('token'))
+            if type(n.get('start')) is not int or type(n.get('end')) is not int or ident in disposed or n.get('decision') not in ('out_of_scope','metadata','context_only') or not nonempty(n.get('reason')): add('invalid/unresolved numeric disposition '+str(ident))
+            disposed[ident]=n
+    if seen!=set(chunks): add('missing review rows')
+    if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
+    numbers=number_candidates(list(chunks.values()),es)
+    need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
+    if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
+    status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')
+    return dict(status=status,review_method=method,expected_chunks=len(chunks),first_pass_chunks=len(first_done),second_pass_chunks=len(second_done),evidence_count=len(es),located_evidence=located,pass_differences=differences,numeric_candidates=len(numbers),numeric_mapped=len(numbers)-len(need),numeric_disposed=len(need&set(disposed)),issues=errs,source_truth='unverified')

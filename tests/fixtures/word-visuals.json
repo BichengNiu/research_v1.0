@@ -1,0 +1,39 @@
+{
+  "sources/分析框架.docx": {
+    "source_hash": "sha256:17628d6014a6b2a8131d32c64dbf4e4ba6925e4874a4bb2b3203ec779ed0e1ca",
+    "images": [
+      {
+        "location": "word/document.xml/image 1/word/media/image1.png",
+        "media_hash": "sha256:07f7e425f09f6a5cbfc31010515624b0f8be42cf7e1c2adedec376058115caf2",
+        "status": "transcribed",
+        "method": "visual_transcription",
+        "review_note": "TEST FIXTURE ONLY: retained previous transcription, not a new visual review",
+        "text": "行业 | 实际增速 | 名义增速 | 实际增加值（亿迪拉姆） | GDP占比\nGDP总量 | -2.3% | 0.2% | 4730 | 100%\n批发与零售业 | -6.0% | 2.0% | 969 | 20.5%\n金融与保险业 | 8.8% | 8.1% | 659 | 14.0%\n房地产业 | -2.5% | 5.4% | 558 | 11.8%\n交通运输与仓储业 | -7.4% | — | 506 | 10.7%\n建筑业 | 2.4% | 8.6% | 332 | —\n信息与通信业 | 2.7% | 1.6% | 247 | —\n制造业 | -0.9% | 0.5% | 237 | —\n电力、燃气、供水及废弃物管理 | 5.4% | 7.4% | 102 | —\n医疗卫生与社会工作 | 14.3% | 16.7% | 62 | —\n政府服务业 | 2.9% | 5.7% | — | —\n教育业 | 1.2% | 1.5% | — | —"
+      },
+      {
+        "location": "word/document.xml/image 2/word/media/image2.png",
+        "media_hash": "sha256:fa174ad5efdf5498ba2b7baebd14c259763188a85856dc274a9fe8e547ab51d6",
+        "status": "transcribed",
+        "method": "visual_transcription",
+        "review_note": "TEST FIXTURE ONLY: retained previous transcription, not a new visual review",
+        "text": "2026年上半年迪拜各行业实际增长率 | 同比变化（%）\n医疗卫生与社会工作 | +14.3%\n金融与保险业 | +8.8%\n电力、燃气、供水等 | +5.4%\n政府服务业 | +2.9%\n信息与通信业 | +2.7%\n建筑业 | +2.4%\n教育业 | +1.2%\n制造业 | -0.9%\n实际GDP | -2.3%\n房地产业 | -2.5%\n批发与零售业 | -6.0%\n交通运输与仓储业 | -7.4%\n数据来源：迪拜数据与统计机构"
+      },
+      {
+        "location": "word/document.xml/image 3/word/media/image3.png",
+        "media_hash": "sha256:44f82f3854f8bd03520d6366a501ab40263174d1701e8b04c24dbc3d72972c43",
+        "status": "transcribed",
+        "method": "visual_transcription",
+        "review_note": "TEST FIXTURE ONLY: retained previous transcription, not a new visual review",
+        "text": "指标 | 阿联酋 | 沙特\n2026年第二季度石油GDP增速 | -13.6% | 近-25%\n2026年底石油日产量 | 430万桶 | 870万桶\n2026年全年原油产量增速 | 小幅增长 | 约-15%\n2026年全年石油GDP增速 | 0.8% | 两位数负增长\n2027年原油产量增速 | 39% | 超过25%\n2027年石油GDP增速 | 25.1% | 约28%\n2027年石油日产量目标水平（预测） | 500万桶 | 1070万桶\n2027年石油经济对整体GDP增速的贡献 | 约5个百分点 | 超过6个百分点\n2026年财政盈余占GDP比重 | 5.6% | 未披露\n2027年财政盈余占GDP比重 | 近7% | 未披露"
+      },
+      {
+        "location": "word/document.xml/image 4/word/media/image4.png",
+        "media_hash": "sha256:4b9a90bf9c0111392689eacbdcab84fa9855cd8f231f5b6f9d191c222621a570",
+        "status": "transcribed",
+        "method": "visual_transcription",
+        "review_note": "TEST FIXTURE ONLY: retained previous transcription, not a new visual review",
+        "text": "二、宏观经济历史数据及预测\n指标 | 2023 | 2024 | 2025 | 2026e | 2027f | 2028f\n实际GDP增速（市场价格） | 4.3 | 6.6 | 6.2 | -1.6 | 9.5 | 7.1\n实际GDP增速（要素价格） | 4.3 | 6.6 | 6.2 | -1.6 | 9.5 | 7.1\n农业增速 | 1.2 | 3.5 | -0.5 | 3.2 | 2.7 | 2.7\n工业增速 | 0.9 | 4.8 | 5.5 | 2.0 | 13.8 | 9.8\n服务业增速 | 7.5 | 8.2 | 7.0 | -4.7 | 5.7 | 4.6\n就业率（15岁及以上人口） | 76.7 | 76.8 | 76.9 | 76.8 | 77.3 | 77.5\nCPI通胀率 | 1.6 | 1.7 | 1.3 | 2.7 | 1.8 | 1.3\n经常账户余额/GDP | 13.9 | 15.0 | 13.3 | 8.2 | 13.4 | 15.1\n财政余额/GDP | 5.8 | 6.2 | 3.7 | 4.2 | 5.0 | 5.7\n财政收入/GDP | 28.5 | 26.4 | 25.0 | 27.8 | 29.1 | 29.7\n公共债务/GDP | 31.9 | 29.7 | 29.3 | 28.4 | 25.6 | 23.1\n基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4\n温室气体排放量增速 | 4.4 | 2.9 | 1.7 | -2.6 | 2.8 | 2.9"
+      }
+    ]
+  }
+}

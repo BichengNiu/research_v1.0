@@ -1,0 +1,525 @@
+"""Authorized files and web snapshots: one parser and one canonical document record."""
+import argparse, csv, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
+import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
+                    nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, validate_web_metadata)
+
+W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+M='{http://schemas.openxmlformats.org/officeDocument/2006/math}'
+
+def short_heading(text):
+    t=text.strip()
+    return 0<len(t)<=48 and '\n' not in t and re.fullmatch(r'[^。！？；:：.!?;]+[:：]',t) is not None and not re.match(r'\d+[.、)]',t)
+
+def parse_docx(raw, adapter=None):
+    units=[]
+    issues=[]
+    def text(node):
+        return ''.join(e.text or '' if e.tag in (W+'t',M+'t') else '\t' if e.tag==W+'tab' else '\n' for e in node.iter() if e.tag in (W+'t',M+'t',W+'tab',W+'br'))
+    def walk(node, prefix):
+        for i, child in enumerate(node,1):
+            loc=f'{prefix}/{i}'
+            if child.tag==W+'p':
+                v=text(child)
+                if v.strip():
+                    style=child.find(W+'pPr/'+W+'pStyle')
+                    outline=child.find(W+'pPr/'+W+'outlineLvl')
+                    runs=[r for r in child.iter(W+'r') if text(r).strip()]
+                    bold=bool(runs) and all((b:=r.find(W+'rPr/'+W+'b')) is not None and b.get(W+'val','1') not in ('0','false','off') for r in runs)
+                    title=(style is not None and re.search(r'heading|title|标题',style.get(W+'val',''),re.I)) or outline is not None or (bold and len(v.strip())<=100 and not re.search(r'[。！？；.!?;]$',v.strip()))
+                    units.append(dict(location=loc,kind='heading' if title or short_heading(v) else 'paragraph',text=v))
+            elif child.tag==W+'tbl':
+                for j,row in enumerate(child.findall(W+'tr'),1):
+                    v=' | '.join('\n'.join(text(para) for para in cell.findall(W+'p')) for cell in row.findall(W+'tc'))
+                    if v.strip(' |'): units.append(dict(location=f'{loc}/row {j}',kind='table_row',text=v))
+            elif child.tag in (W+'sectPr',W+'pPr',W+'tblPr'): continue
+            else: walk(child,loc)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names=z.namelist()
+        xml={n:ET.fromstring(z.read(n)) for n in names if n.startswith('word/') and n.endswith('.xml')}
+        if 'word/document.xml' not in names: raise ValueError('missing document.xml')
+        for n in sorted(names,key=lambda x:(x!='word/document.xml',x)):
+            if not re.fullmatch(r'word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml',n): continue
+            root=xml[n]
+            suspicious={'drawing','pict','object','altChunk','ins','del','moveFrom','moveTo','fldSimple','instrText','txbxContent','sdt','vMerge','gridSpan'}
+            found=sorted({e.tag.split('}')[-1] for e in root.iter() if e.tag.split('}')[-1] in suspicious})
+            if any(e.tag.startswith(M) and e.tag not in (M+'oMath',M+'oMathPara',M+'r',M+'t',M+'rPr',M+'oMathParaPr') for e in root.iter()): issues.append(f'{n}: structured mathematical expression needs review')
+            if found: issues.append(f'{n}: complex content needs review: {", ".join(found)}')
+            if any(t.find('.//'+W+'tbl') is not None for t in root.iter(W+'tbl')): issues.append(f'{n}: nested tables')
+            if n.endswith('document.xml'): walk(root.find(W+'body'),n+'/body')
+            elif n.endswith(('footnotes.xml','endnotes.xml','comments.xml')):
+                for note in root:
+                    if note.get(W+'type') in ('separator','continuationSeparator'): continue
+                    walk(note,n+'/id '+str(note.get(W+'id')))
+            else: walk(root,n)
+        if any(n.startswith(('word/embeddings/','word/media/','word/charts/','word/diagrams/')) for n in names): issues.append('embedded media/objects need inspection')
+        return supplement(z,xml,units,issues,adapter)
+
+def parse_pdf(raw):
+    import fitz
+    units=[]
+    issues=[]
+    with fitz.open(stream=raw,filetype='pdf') as doc:
+        if doc.needs_pass: raise ValueError('encrypted PDF')
+        if doc.embfile_count(): issues.append('embedded files need inspection')
+        for i,page in enumerate(doc,1):
+            blocks=page.get_text('blocks',sort=True)
+            if page.get_images() or page.get_drawings() or page.first_annot or page.first_widget: issues.append(f'page {i}: images/drawings/annotations/forms outside supported PDF text extraction')
+            found=0
+            for j,b in enumerate(blocks,1):
+                if b[6]!=0: continue
+                v=b[4].strip('\n')
+                if v.strip():
+                    found+=1
+                    units.append(dict(location=f'page {i}/block {j}',kind='text_block',text=v,page=i,bbox=list(b[:4])))
+            if not found: issues.append(f'page {i}: no extractable text; OCR unsupported')
+    return units,issues
+
+def parse(raw,suffix):
+    if suffix in ('.csv','.tsv'):
+        text=raw.decode('utf-8-sig')
+        lines=io.StringIO(text,newline='').readlines()
+        units=[]; previous=0
+        reader=csv.reader(io.StringIO(text,newline=''),delimiter=',' if suffix=='.csv' else '\t',strict=True)
+        for _ in reader:
+            # Reader's line_num tracks physical source lines even for quoted multiline cells.
+            end=reader.line_num
+            v=''.join(lines[previous:end]).rstrip('\r\n')
+            if v.strip(): units.append(dict(location=f'line {previous+1}' if end==previous+1 else f'lines {previous+1}-{end}',kind=suffix[1:]+'_row',text=v))
+            previous=end
+        return units,[]
+    if suffix in ('.txt','.md','.markdown'):
+        return [dict(location=f'line {i}',kind='heading' if short_heading(t) else 'line',text=t) for i,t in enumerate(raw.decode('utf-8-sig').splitlines(),1) if t.strip()],[]
+    if suffix=='.pdf': return parse_pdf(raw)
+    raise ValueError('unsupported format; no parser available')
+
+
+R='{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+A='{http://schemas.openxmlformats.org/drawingml/2006/main}'
+
+def image_occurrences(z, xml):
+    names=set(z.namelist())
+    for part,root in sorted(xml.items()):
+        rel=posixpath.join(posixpath.dirname(part),'_rels',posixpath.basename(part)+'.rels')
+        if rel not in names:
+            continue
+        targets={r.get('Id'):posixpath.normpath(posixpath.join(posixpath.dirname(part),r.get('Target',''))) for r in ET.fromstring(z.read(rel)) if r.get('Type','').endswith('/image') and r.get('TargetMode')!='External'}
+        for i,node in enumerate(root.iter(A+'blip'),1):
+            target=targets.get(node.get(R+'embed'))
+            if target not in names:
+                continue
+            data=z.read(target)
+            yield dict(location=f'{part}/image {i}/{target}',media=target,media_hash=digest(data)),data
+
+def images(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        xml={n:ET.fromstring(z.read(n)) for n in z.namelist() if n.startswith('word/') and n.endswith('.xml')}
+        return list(image_occurrences(z,xml))
+
+def validate_adapter(adapter,source_hash):
+    fields(adapter,('source_hash','images'),label='adapter')
+    if adapter['source_hash']!=source_hash: raise ValueError('adapter hash mismatch')
+    locations=set()
+    for e in sequence(adapter['images'],'adapter images'):
+        fields(e,('location','media_hash','status','method','review_note'),('text',),'adapter image')
+        if not all(nonempty(e[k]) for k in ('location','media_hash','review_note')) or e['location'] in locations: raise ValueError('invalid or duplicate visual entry')
+        if e['method'] not in ('visual_transcription','ocr_reviewed') or e['status'] not in ('transcribed','no_research_text'): raise ValueError('invalid visual method/status')
+        if e['status']=='transcribed' and not nonempty(e.get('text')): raise ValueError('missing visual transcription')
+        if e['status']=='no_research_text' and 'text' in e: raise ValueError('unexpected visual transcription')
+        locations.add(e['location'])
+
+def supplement(z, xml, units, issues, adapter):
+    inv=[m for m,_ in image_occurrences(z,xml)]
+    entries=adapter.get('images',[]) if adapter else []
+    by={e['location']:e for e in entries}
+    expected={m['location'] for m in inv}
+    if set(by)-expected: raise ValueError('unknown visual occurrence')
+    resolved=[]
+    for m in inv:
+        e=by.get(m['location'])
+        loc=m['location']
+        if not e: continue
+        if e.get('media_hash')!=m['media_hash']: raise ValueError('media hash mismatch')
+        if e.get('status')=='no_research_text':
+            resolved.append(loc)
+            continue
+        text=e['text']
+        # Retain entire visual as a single contextual unit, not headerless cells.
+        units.append(dict(location=loc,kind='visual_transcription',text=text))
+        resolved.append(loc)
+    # Only discharge pure drawing/media flags when all embedded assets and drawings are simple images.
+    media={n for n in z.namelist() if n.startswith('word/media/') and not n.endswith('/')}
+    other=any(n.startswith(('word/embeddings/','word/charts/','word/diagrams/')) for n in z.namelist())
+    drawings=[d for root in xml.values() for d in root.iter(W+'drawing')]
+    simple=all(len(list(d.iter(A+'blip')))==1 and not any(x.get(R+'link') for x in d.iter(A+'blip')) for d in drawings)
+    if inv and len(resolved)==len(inv) and media=={m['media'] for m in inv} and len(drawings)==len(inv) and simple and not other:
+        issues=[x for x in issues if not (x.endswith('complex content needs review: drawing') or x=='embedded media/objects need inspection')]
+    for m in inv:
+        if m['location'] not in resolved: issues.append('unresolved visual: '+m['location'])
+    return units,issues,[dict(m,resolved=m['location'] in resolved,**({k:by[m['location']][k] for k in ('method','review_note','status')} if m['location'] in resolved else {})) for m in inv]
+
+
+SCHEMA='research-web/v1'
+MAX_BYTES=12*1024*1024
+
+def url_key(url):
+    p=urllib.parse.urlsplit(url)
+    if p.scheme.lower() not in ('http','https') or not p.hostname or p.username or p.password or p.port not in (None,80,443):
+        raise ValueError('only public HTTP(S) URLs without credentials or nonstandard ports')
+    host=p.hostname.lower().encode('idna').decode()
+    if host=='localhost' or host.endswith(('.localhost','.local','.internal')): raise ValueError('local URL blocked')
+    try:
+        ip=ipaddress.ip_address(host)
+        if not ip.is_global: raise ValueError('non-public IP blocked')
+        if ip.version==6: host='['+host+']'
+    except ValueError as e:
+        if str(e)=='non-public IP blocked': raise
+    port=p.port
+    netloc=host+(f':{port}' if port and port!=(443 if p.scheme.lower()=='https' else 80) else '')
+    return urllib.parse.urlunsplit((p.scheme.lower(),netloc,p.path or '/',p.query,''))
+
+def check_public(url):
+    u=url_key(url)
+    p=urllib.parse.urlsplit(u)
+    ips={r[4][0] for r in socket.getaddrinfo(p.hostname,p.port or (443 if p.scheme=='https' else 80),type=socket.SOCK_STREAM)}
+    if not ips or any(not ipaddress.ip_address(x).is_global for x in ips): raise ValueError('non-public destination blocked')
+    return u
+
+class PublicRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req,fp,code,msg,headers,check_public(newurl))
+
+def fetch(url):
+    u=check_public(url)
+    # Run only in a network sandbox; DNS checks alone are not a complete SSRF boundary.
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),PublicRedirect())
+    with opener.open(urllib.request.Request(u,headers={'User-Agent':f'JinxuanResearch/{VERSION} (user-requested article capture)','Accept':'text/html,application/xhtml+xml'}),timeout=15) as r:
+        content_type=r.headers.get_content_type()
+        if content_type not in ('text/html','application/xhtml+xml'): raise ValueError('unsupported HTTP media type: '+content_type)
+        data=r.read(MAX_BYTES+1)
+        if len(data)>MAX_BYTES: raise ValueError('response exceeds capture limit')
+        return data,url_key(r.geturl()),dict(status=r.status,content_type=content_type,etag=r.headers.get('ETag'),last_modified=r.headers.get('Last-Modified'))
+
+def clean_text(s): return re.sub(r'\s+',' ',s).strip()
+
+def parse_html(raw,url):
+    from bs4 import BeautifulSoup
+    soup=BeautifulSoup(raw,'html.parser')
+    def meta(*names):
+        for n in names:
+            t=soup.find('meta',attrs={'property':n}) or soup.find('meta',attrs={'name':n})
+            if t and t.get('content'): return clean_text(t['content'])
+        return None
+    root=soup.select_one('article') or soup.select_one('[itemprop="articleBody"]') or soup.select_one('main') or soup.select_one('[role="main"]')
+    title=meta('og:title','twitter:title') or (clean_text(soup.h1.get_text(' ',strip=True)) if soup.h1 else None) or (clean_text(soup.title.get_text(' ',strip=True)) if soup.title else None)
+    pub=meta('article:published_time','datePublished')
+    if not pub and root:
+        dt=root.select_one('time[itemprop="datePublished"][datetime]')
+        if dt: pub=dt['datetime']
+    publisher=meta('og:site_name','publisher')
+    language=soup.html.get('lang') if soup.html else None
+    canonical_link=soup.find('link',rel='canonical')
+    canonical_hint=None
+    if canonical_link and canonical_link.get('href'):
+        try: canonical_hint=url_key(urllib.parse.urljoin(url,canonical_link['href']))
+        except ValueError: pass
+    issues=[]
+    units=[]
+    assets=[]
+    if root is None: issues.append('article/main container missing; host-rendered capture required')
+    else:
+        if len(soup.select('article'))>1: issues.append('multiple article containers; boundary needs review')
+        if root.name!='article' and not root.get('itemprop') and not root.select_one('article'): issues.append('generic main container; article boundary needs review')
+        for tag in root.select('script,style,nav,form,button,noscript,[hidden],[aria-hidden="true"]'):
+            if tag.parent is None: continue
+            if tag.has_attr('hidden') or tag.get('aria-hidden')=='true':
+                if clean_text(tag.get_text(' ',strip=True)): issues.append('hidden article text requires review')
+            tag.decompose()
+        for a in root.select('img,svg,canvas,video,iframe,object,embed'):
+            assets.append({'kind':a.name,'url':urllib.parse.urljoin(url,a.get('src','')) if a.get('src') else None,'alt':a.get('alt')})
+        if assets: issues.append('embedded visual/media requires inspection')
+        tags=root.select('h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,table,figcaption,dt,dd,time')
+        containers={id(t) for t in tags if t.name!='table' and t.find('table') is not None}
+        if containers:
+            issues.append('table nested within another text block; order needs review')
+        selected={id(t) for t in tags if id(t) not in containers}
+        for t in tags:
+            if id(t) in containers or any(id(a) in selected for a in t.parents):
+                continue
+            if t.name=='table':
+                if t.select('table') or t.select('[rowspan],[colspan]'): issues.append('complex table spans/nesting require review')
+                cap=t.find('caption')
+                if cap: units.append({'kind':'table_caption','text':clean_text(cap.get_text(' ',strip=True))})
+                for tr in t.find_all('tr'):
+                    cells=tr.find_all(['th','td'],recursive=False)
+                    if cells: units.append({'kind':'table_row','text':' | '.join(clean_text(c.get_text(' ',strip=True)) for c in cells)})
+            else:
+                text=clean_text(t.get_text(' ',strip=True))
+                if text: units.append({'kind': 'heading' if t.name.startswith('h') else 'paragraph','text':text})
+        # Detect text outside recognized blocks rather than silently dropping it.
+        from bs4 import NavigableString, Comment
+        for t in root.find_all(string=True):
+            if not isinstance(t,NavigableString) or isinstance(t,Comment) or not clean_text(str(t)): continue
+            if not any(id(a) in selected for a in t.parents):
+                issues.append('unmapped article text requires review')
+                break
+        if not units: issues.append('no extractable article blocks')
+    if not title: issues.append('title missing')
+    body=' '.join(u['text'] for u in units)
+    if re.search(r'captcha|verify you are human|access denied|enable javascript|subscribe to (?:read|continue)|sign in to continue',body,re.I): issues.append('access/interstitial or incomplete content suspected')
+    if len(body)<80: issues.append('very short article; completeness uncertain')
+    return dict(schema=SCHEMA,url=url_key(url),title=title,publisher=publisher,publication_date=pub,language=language,canonical_hint=canonical_hint,capture_kind='html',status='partial' if issues else 'parsed',issues=sorted(set(issues)),assets=assets,units=units)
+
+def parse_status(units,issues):
+    return 'failed' if not units else 'partial' if issues else 'parsed'
+
+def parse_snapshot(raw):
+    return snapshot_units(decode(raw))
+
+def snapshot_units(d):
+    required={'schema','status','issues','units',*WEB_METADATA_FIELDS}
+    if not isinstance(d,dict) or set(d)!=required or d['schema']!=SCHEMA or url_key(d['url'])!=d['url']: raise ValueError('invalid web snapshot schema')
+    metadata={k:d[k] for k in WEB_METADATA_FIELDS}
+    validate_web_metadata(metadata)
+    if d['status'] not in ('parsed','partial','failed'): raise ValueError('invalid capture status')
+    if not isinstance(d['issues'],list) or not all(isinstance(x,str) and x.strip() for x in d['issues']): raise ValueError('invalid issues')
+    if d['status']=='parsed' and (d['issues'] or not d['title'] or d['capture_kind'] not in ('html','host_rendered')): raise ValueError('inconsistent complete snapshot')
+    if d['status']!='parsed' and not d['issues']: raise ValueError('incomplete capture requires explanation')
+    if not isinstance(d['units'],list): raise ValueError('invalid unit list')
+    units=[]
+    for i,x in enumerate(d['units'],1):
+        if set(x)!= {'kind','text'} or x['kind'] not in ('heading','paragraph','table_caption','table_row','footnote','visual_text') or not isinstance(x['text'],str) or not x['text'].strip(): raise ValueError('invalid web text block')
+        units.append(dict(location=f'web/{i:05d}/{x["kind"]}',kind=x['kind'],text=x['text']))
+    issues=list(d['issues'])
+    if not units: issues.append('no extractable content')
+    elif all(u['kind']=='heading' for u in units): issues.append('no extractable article body')
+    if d['capture_kind'] in ('search_preview','failed'): issues.append('capture is not complete source content')
+    if d['assets']:
+        for asset in d['assets']:
+            if not isinstance(asset,dict) or not nonempty(asset.get('kind')):
+                raise ValueError('invalid web asset')
+            status=asset.get('status')
+            if status=='no_research_text' and nonempty(asset.get('review_note')):
+                continue
+            index=asset.get('unit_index')
+            if status=='transcribed' and nonempty(asset.get('review_note')) and type(index) is int and 0<=index<len(units) and units[index]['kind']=='visual_text':
+                continue
+            issues.append('unresolved web asset: '+str(asset.get('url') or asset['kind']))
+    return units,list(dict.fromkeys(issues)),metadata
+
+def event(store, data):
+    d=safe_path(Path(store)/'events')
+    d.mkdir(parents=True,exist_ok=True)
+    p=d/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')+'-'+uuid.uuid4().hex[:8]+'.json')
+    write_json(p,data)
+    return str(p)
+
+def recover_web(sources,store):
+    pending=safe_path(store/'pending.json')
+    if not pending.exists(): return
+    tx=unseal(read_json(pending))
+    target=safe_path(sources/tx['path'])
+    if sources not in target.parents: raise ValueError('unsafe pending web path')
+    current=file_digest(target)[0] if target.exists() else None
+    data=canonical(tx['snapshot'])+b'\n'
+    if current not in (tx['previous_hash'],digest(data)): raise ValueError('pending web source changed outside importer')
+    if current!=digest(data): atomic(target,data)
+    atomic(store/'registry.json',canonical(tx['registry'])+b'\n')
+    pending.unlink()
+
+def publish_web(sources,store,path,previous_hash,snapshot,registry):
+    write_json(store/'pending.json',seal(dict(path=path,previous_hash=previous_hash,snapshot=snapshot,registry=registry)))
+    recover_web(sources,store)
+
+def capture_receipts(store,rows):
+    if safe_path(store/'pending.json').exists(): raise ValueError('unfinished web import; retry importer first')
+    registry=safe_path(store/'registry.json')
+    if not registry.exists(): return []
+    by={row['source']:row['source_hash'] for row in rows}
+    result={}
+    for rec in read_json(registry).values():
+        source='sources/'+rec['path']
+        if source not in by: continue
+        if by[source]!=rec['source_hash']: raise ValueError('registered web source changed outside importer')
+        receipt={k:rec[k] for k in ('source_hash','status','url','last_access','raw_hash')}
+        if source in result:
+            if result[source]!=receipt: raise ValueError('inconsistent web aliases')
+            continue
+        if rec.get('raw_hash'):
+            archive=safe_path(store/'raw'/(rec['raw_hash'][7:]+'.html'))
+            if file_digest(archive)[0]!=rec['raw_hash']: raise ValueError('raw archive hash mismatch')
+        result[source]=receipt
+    return [dict(source=k,**v) for k,v in sorted(result.items())]
+
+def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch):
+    requested=url_key(requested)
+    sources,store=safe_path(sources),safe_path(store)
+    if sources==store or sources in store.parents or store in sources.parents: raise ValueError('web store must be separate from sources')
+    sources.mkdir(parents=True,exist_ok=True)
+    store.mkdir(parents=True,exist_ok=True)
+    # One writer per project. Stable identity follows requested URL; verified aliases may use --final-url.
+    registry=safe_path(store/'registry.json')
+    recover_web(sources,store)
+    reg=read_json(registry) if registry.exists() else {}
+    rec=reg.get(requested)
+    if rec and rec.get('raw_hash'):
+        rp=safe_path(store/'raw'/(rec['raw_hash'][7:]+'.html'))
+        if file_digest(rp)[0]!=rec['raw_hash']: raise ValueError('raw archive hash mismatch')
+    existing=rec and safe_path(sources/rec['path'])
+    if existing and sources not in existing.parents: raise ValueError('unsafe registered source path')
+    if existing and existing.exists() and file_digest(existing)[0]!=rec['source_hash']: raise ValueError('registered web source changed outside importer')
+    if rec and not refresh and html is None and host is None and existing.exists() and rec['status']=='parsed':
+        return dict(action='reuse_snapshot',**rec,requested_url=requested,network_called=False,freshness='snapshot_not_refreshed')
+    # Fail closed before replacement: a later acquisition/serialization/write failure
+    # must not leave a previous successful snapshot eligible for a current request.
+    if rec and (refresh or html is not None or host is not None):
+        invalid=dict(schema=SCHEMA,url=requested,title=None,publisher=None,publication_date=None,language=None,canonical_hint=None,capture_kind='failed',status='failed',issues=['replacement capture not completed'],assets=[],units=[])
+        data=canonical(invalid)+b'\n'
+        previous_hash=rec['source_hash'] if existing.exists() else None
+        rec={**rec,'source_hash':digest(data),'status':'failed','title':None,'raw_hash':None}
+        for k,v in list(reg.items()):
+            if v['path']==rec['path']: reg[k]=rec
+        publish_web(sources,store,rec['path'],previous_hash,invalid,reg)
+    raw=None
+    http={}
+    observed_url=requested
+    now=datetime.now(timezone.utc).isoformat()
+    try:
+        observed_url=url_key(final_url or requested)
+        if host is not None:
+            d=read_json(host)
+            if d['url']!=observed_url or d['capture_kind'] not in ('host_rendered','search_preview'): raise ValueError('host capture URL/type mismatch')
+            method=d['capture_kind']
+        else:
+            if html is not None:
+                raw=read_bytes(html)
+                method='saved_html'
+            else:
+                raw,observed_url,http=fetcher(requested)
+                method='http'
+            if len(raw)>MAX_BYTES: raise ValueError('capture exceeds limit')
+            d=parse_html(raw,observed_url)
+        units,issues,_=snapshot_units(d)
+        d['issues']=issues
+        d['status']=parse_status(units,issues)
+    except Exception as exc:
+        observed_url=requested
+        method='capture_failed'
+        d=dict(schema=SCHEMA,url=observed_url,title=None,publisher=None,publication_date=None,language=None,canonical_hint=None,capture_kind='failed',status='failed',issues=[f'{type(exc).__name__}: {exc}'],assets=[],units=[])
+    archive=safe_path(store/'raw')
+    rawhash=None
+    if raw is not None:
+        rawhash=digest(raw)
+        rp=safe_path(archive/(rawhash[7:]+'.html'))
+        if not rp.exists(): atomic(rp,raw)
+        elif file_digest(rp)[0]!=rawhash: raise ValueError('raw archive hash mismatch')
+    # Follow a previously observed URL alias only if already registered; do not guess canonical equivalence.
+    other=reg.get(observed_url)
+    if rec and other and rec['path']!=other['path']:
+        raise ValueError('URL alias conflicts with a separately registered source; review before merging')
+    prior=rec or other
+    path=prior['path'] if prior else 'web/'+digest(observed_url.encode())[7:31]+'.web.json'
+    target=safe_path(sources/path)
+    if sources not in target.parents: raise ValueError('unsafe registered source path')
+    target_hash=file_digest(target)[0] if target.exists() else None
+    if prior and target_hash is not None and target_hash!=prior['source_hash']: raise ValueError('registered web source changed outside importer')
+    data=canonical(d)+b'\n'
+    h=digest(data)
+    receipt=dict(requested_url=requested,final_url=observed_url,accessed_at=now,method=method,http=http,raw_hash=rawhash,attempt_status=d['status'],issues=d['issues'],path=path,attempt_hash=h)
+    if target.exists() and not prior: raise ValueError('source path occupied outside registry')
+    action='unchanged' if target_hash==h else 'updated' if prior else 'imported'
+    entry=dict(path=path,source_hash=h,status=d['status'],url=observed_url,title=d['title'],last_access=now,raw_hash=rawhash)
+    # Preserve aliases associated with same path. Raw capture and timestamp do not change semantic snapshot.
+    for k,v in list(reg.items()):
+        if v['path']==path: reg[k]=entry
+    reg[requested]=entry
+    reg[observed_url]=entry
+    publish_web(sources,store,path,target_hash,d,reg)
+    receipt.update(action=action,status=d['status'],source_hash=h,blocks=len(d['units']),title=d['title'])
+    event(store,receipt)
+    return receipt
+
+
+def text_segments(text):
+    start=0
+    while start<len(text):
+        end=min(start+4000,len(text))
+        if end<len(text):
+            # Prefer the last sentence/paragraph boundary near the limit, preserving exact text.
+            boundaries=[m.end() for m in re.finditer(r'[。！？；!?;\n]',text[start+3000:end])]
+            if boundaries:
+                end=start+3000+boundaries[-1]
+        yield start,text[start:end]
+        start=end
+
+def parse_document(raw, source, adapter=None):
+    """Parse once. Visual supplements may add units, never replace native text."""
+    h=digest(raw)
+    suffix=Path(source).suffix.lower()
+    backend=parser_backend(source)
+    rec=dict(source=source,source_hash=h,size=len(raw),backend=backend,parse_version=PARSE_VERSIONS[backend],parse_status='failed',issues=[],chunks=[],adapter_hash=key(adapter),visuals=[])
+    try:
+        if adapter is not None: validate_adapter(adapter,h)
+        if suffix=='.docx':
+            units,issues,rec['visuals']=parse_docx(raw,adapter)
+        elif adapter is not None:
+            raise ValueError('visual adapter only supports DOCX')
+        elif suffix=='.json':
+            units,issues,rec['web']=parse_snapshot(raw)
+        else:
+            units,issues=parse(raw,suffix)
+        seen=set()
+        for u in units:
+            loc,kind,text=u['location'],u['kind'],u['text']
+            if not all(nonempty(x) for x in (loc,kind,text)) or loc in seen: raise ValueError('invalid or duplicate unit')
+            seen.add(loc)
+            for start,t in ([(0,text)] if kind in ('table_row','csv_row','tsv_row','visual_text','visual_transcription') else text_segments(text)):
+                position=loc if len(t)==len(text) else f'{loc}/chars {start+1}-{start+len(t)}'
+                th=digest(t.encode())
+                cid='CH'+key([source,h,position,th])[:24]
+                rec['chunks'].append(dict(chunk_id=cid,location=position,kind=kind,text=t,text_hash=th,**{k:u[k] for k in ('page','bbox') if k in u}))
+        rec['issues']=list(dict.fromkeys(issues if units else [*issues,'no extractable content']))
+        rec['parse_status']=parse_status(rec['chunks'],rec['issues'])
+    except Exception as e:
+        message=f'{type(e).__name__}: {e}'
+        rec['issues']=[message]
+        rec['chunks']=[]
+        rec['visuals']=[]
+    return rec
+
+def main():
+    p=argparse.ArgumentParser()
+    sub=p.add_subparsers(dest='cmd',required=True)
+    a=sub.add_parser('web')
+    a.add_argument('url')
+    a.add_argument('--project',required=True)
+    a.add_argument('--refresh',action='store_true')
+    g=a.add_mutually_exclusive_group()
+    g.add_argument('--html')
+    g.add_argument('--host-capture')
+    a.add_argument('--final-url')
+    a=sub.add_parser('visuals')
+    a.add_argument('docx')
+    a.add_argument('output')
+    a=p.parse_args()
+    def operation():
+        if a.cmd=='visuals':
+            raw=read_bytes(a.docx)
+            records=images(raw)
+            out=safe_path(a.output)
+            out.mkdir(parents=True,exist_ok=False)
+            rows=[]
+            for i,(m,b) in enumerate(records,1):
+                name=f'{i:03d}'+Path(m['media']).suffix
+                atomic(out/name,b)
+                rows.append(dict(m,file=name))
+            write_json(out/'inventory.json',rows)
+            return rows
+        project=safe_path(a.project)
+        result=import_web(a.url,project/'sources',project/'library'/'web',refresh=a.refresh,html=a.html,host=a.host_capture,final_url=a.final_url)
+        if result['status']!='parsed': return {**result,'capture_status':result['status'],'status':'blocked'}
+        return result
+    raise SystemExit(cli_result(operation))
+if __name__=='__main__': main()

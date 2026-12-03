@@ -1,0 +1,158 @@
+"""Focused regression tests for the v0.1.3 audit. No model calls or network."""
+import html, io, json, re, tempfile, unittest, zipfile
+from pathlib import Path
+from unittest.mock import patch
+from test_synthesize import project, retrieval, candidate, s, TASK, validate as validate_s
+import common, ingest, retrieve as r, validate as v, report
+
+class AuditFixes(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root=project(Path(self.tmp.name)/'project')
+    def baseline(self):
+        retrieval(self.root,'R',['oil']); return s.upstream(self.root,'R')
+    def synthesis(self):
+        snap,es=self.baseline(); c,md=candidate(es)
+        s.prepare(self.root,'R','S',TASK); _,work=s.run_paths(self.root,'S','synthesize')
+        common.write_json(work/'candidate.json',c); (work/'candidate.md').write_text(md)
+        s.finish(self.root,'S'); return c,md,es
+    def bundle(self,j): return common.load_record(self.root/'library/evidence'/(j['key']+'.json'))
+    def parse(self,j): return common.load_record(self.root/'library/parsed'/(j['parse_key']+'.json'))
+    def host(self,empty=False):
+        f=self.root.parent/'host.json'; d=dict(schema=ingest.SCHEMA,url='https://example.com/article',title='Example',publisher=None,publication_date=None,language=None,canonical_hint=None,capture_kind='host_rendered',status='parsed',issues=[],assets=[],units=[] if empty else [{'kind':'paragraph','text':'Weather report.'}]); common.write_json(f,d,overwrite=True); return f
+    def web(self,**kw): return ingest.import_web('https://example.com/article',self.root/'sources',self.root/'library/web',**kw)
+    def test_P0_01_explicit_correction(self):
+        self.baseline(); old=common.file_digest(self.root/'output/R/evidence.jsonl')[0]
+        j=common.load_record(self.root/'output/R/plan.json')['jobs'][0]
+        p=r.plan(self.root,'C',['oil'],correct=[j['key']]); self.assertEqual(p['jobs'][0]['action'],'scan')
+        b=self.bundle(j); b['evidence'][0]['classification_reason']='修正分类理由（测试）'
+        r.commit(self.root,'C',j['key'],b); self.assertEqual(r.finish(self.root,'C')['status'],'provisional')
+        self.assertEqual(common.file_digest(self.root/'output/R/evidence.jsonl')[0],old)
+        self.assertNotEqual(common.file_digest(self.root/'output/C/evidence.jsonl')[0],old)
+        self.assertEqual(self.bundle(j)['evidence'][0]['classification_reason'],'修正分类理由（测试）')
+    def test_P0_02_strict_no_partial(self):
+        r.plan(self.root,'strict',['oil'],required='independent_context')
+        self.assertEqual(r.finish(self.root,'strict',allow_partial=True)['status'],'blocked')
+        self.assertFalse((self.root/'output/strict').exists())
+    def test_P0_03_all_cells(self):
+        for kind,text,expected in [('table_row','10 | 20 | 30',['10','20','30']),('visual_text','Oil | 20',['20']),('visual_transcription','20',['20']),('csv_row','Oil,20',['20']),('csv_row','10,20%',['10','20%']),('tsv_row','Oil\t20',['20']),('csv_row','Oil,"1,234"',['1,234'])]:
+            with self.subTest(kind=kind,text=text): self.assertEqual([x[2] for x in v.numeric_spans({'kind':kind,'text':text})],expected)
+        err=[]; v.check_numeric(dict(value='20',unit='%',value_literal='20%',value_start=3,qualifier=None),'10,20%',0,6,err.append,'csv_row'); self.assertEqual(err,[])
+    def test_P0_04_range(self):
+        for text in ('10–20%','10%–20%'):
+            err=[]; v.check_numeric(dict(value='20',unit='%',value_literal='20%',value_start=text.index('20%'),qualifier=None),text,0,len(text),err.append); self.assertTrue(err)
+        err=[]; v.check_numeric(dict(value='10–20',unit='%',value_literal='10–20%',value_start=0,qualifier=None),'10–20%',0,6,err.append); self.assertEqual(err,[])
+    def test_P0_05_field_types(self):
+        self.baseline(); j=common.load_record(self.root/'output/R/plan.json')['jobs'][0]; doc=self.parse(j)
+        for k,value in [('original_institution',123),('basis',{}),('reference_period',False),('context_for',[])]:
+            b=self.bundle(j); b['evidence'][0][k]=value; self.assertEqual(v.validate(doc,j['topic_hash'],b)['status'],'blocked',k)
+        doc['chunks'][0]['kind']=False
+        with self.assertRaises(ValueError): v.validate_parse(doc)
+    def test_P0_06_empty_host(self):
+        out=self.web(host=self.host(True)); self.assertEqual(out['status'],'failed'); d=ingest.parse_document((self.root/'sources'/out['path']).read_bytes(),'sources/'+out['path']); self.assertEqual(d['parse_status'],'failed')
+    def test_P0_07_journal_recovery(self):
+        f=self.host(); self.web(host=f); real=ingest.atomic
+        def fail(path,data):
+            if path.name=='registry.json': raise OSError('injected registry failure')
+            return real(path,data)
+        with patch('ingest.atomic',side_effect=fail), self.assertRaises(OSError): self.web(host=f,refresh=True)
+        self.assertTrue((self.root/'library/web/pending.json').exists())
+        with self.assertRaisesRegex(ValueError,'unfinished web import'): r.plan(self.root,'bad',['oil'])
+        result=self.web(host=f,refresh=True); self.assertEqual(result['status'],'parsed'); self.assertFalse((self.root/'library/web/pending.json').exists())
+        self.assertEqual(common.file_digest(self.root/'sources'/result['path'])[0],result['source_hash'])
+    def test_P0_08_claim_group(self):
+        _,es=self.baseline(); c,md=candidate(es); md=md.replace(']；机构B预计2026年石油GDP增长7.2%[','][')
+        with self.assertRaises(ValueError): validate_s(c,md,es,TASK)
+    def test_P0_09_docx(self):
+        buf=io.BytesIO(); w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'; m='http://schemas.openxmlformats.org/officeDocument/2006/math'; xml=f'<w:document xmlns:w="{w}" xmlns:m="{m}"><w:body><w:p><m:oMath><m:r><m:t>GDP=C+I+G+NX</m:t></m:r></m:oMath></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>2026</w:t></w:r></w:p><w:p><w:r><w:t>2027</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+        with zipfile.ZipFile(buf,'w') as z:z.writestr('word/document.xml',xml)
+        doc=ingest.parse_document(buf.getvalue(),'sources/test.docx'); self.assertEqual(doc['parse_status'],'parsed',doc); self.assertEqual([c['text'] for c in doc['chunks']],['GDP=C+I+G+NX','2026\n2027'])
+    def test_P1_01_extra_files(self):
+        self.synthesis(); (self.root/'output/S/extra.txt').write_text('x')
+        with self.assertRaisesRegex(ValueError,'publication files'): s.reuse(self.root,'R','S',TASK)
+    def test_P1_02_integrity_before_task(self):
+        self.synthesis(); (self.root/'output/S/synthesis.html').write_text('corrupt')
+        with self.assertRaisesRegex(ValueError,'output hash mismatch'): s.reuse(self.root,'R','S',dict(TASK,objective='changed'))
+    def test_P1_03_shared_gate(self):
+        self.baseline(); (self.root/'output/R/extra.txt').write_text('x')
+        for fn in (r.verify_run,s.upstream):
+            with self.assertRaisesRegex(ValueError,'published file hash mismatch'): fn(self.root,'R')
+    def test_P1_04_run_collision(self):
+        self.baseline(); r.plan(self.root,'A',['oil'])
+        with self.assertRaises(ValueError): s.prepare(self.root,'R','A',TASK)
+        s.prepare(self.root,'R','B',TASK)
+        with self.assertRaises(ValueError): r.plan(self.root,'B',['oil'])
+    def test_P1_05_unresolved_visual(self):
+        fixture=Path(__file__).parent/'fixtures/word-visuals.json'; raw=next((Path(__file__).parents[1]/'project/sources').glob('*.docx')).read_bytes(); adapter=next(iter(common.read_json(fixture).values())); doc=ingest.parse_document(raw,'sources/test.docx',adapter); v.validate_parse(doc)
+        doc['visuals'][0]['resolved']=False
+        with self.assertRaises(ValueError): v.validate_parse(doc)
+    def test_P1_06_normalized_context(self):
+        self.assertFalse(common.distinct_contexts({'first_context':'A','second_context':' A '}))
+        with self.assertRaisesRegex(ValueError,'distinct context'): s.validate_review(dict(method='independent_context',origin='test',coverage_note='test',fidelity_note='test',unresolved=[],first_context='A',second_context=' A '))
+    def test_P1_07_exact_overlap(self):
+        result=report.paint('abcdef',[(0,4,'quote-hit','E1'),(2,6,'value-hit','E2')]); pairs=[json.loads(html.unescape(x)) for x in re.findall('data-pairs="([^"]+)"',result)]; self.assertIn([['quote-hit','E1'],['value-hit','E2']],pairs)
+    def test_P1_08_comments(self):
+        d=ingest.parse_html(b'<html><head><title>Title</title></head><body><article><p>Substantive article text with sufficient words for an ordinary saved HTML capture.</p><!-- invisible comment --></article></body></html>','https://example.com/article'); self.assertNotIn('invisible comment',str(d)); self.assertTrue(d['units'])
+    def test_P1_09_safe_saved_html(self):
+        f=self.root.parent/'raw.html'; f.write_text('<title>x</title><p>text</p>'); link=f.with_name('link.html'); link.symlink_to(f); result=self.web(html=link); self.assertEqual(result['status'],'failed'); self.assertIn('symlink',str(result['issues']))
+    def test_P1_10_atomic_cleanup(self):
+        p=self.root/'target'; p.write_bytes(b'old'); before=set(self.root.iterdir())
+        with patch('common.os.fsync',side_effect=OSError('test')), self.assertRaises(OSError): common.atomic(p,b'new')
+        self.assertEqual(set(self.root.iterdir()),before); self.assertEqual(p.read_bytes(),b'old')
+    def test_P1_11_markdown(self):
+        for text in ('`code`','![image](x)','**`code`**','**![image]**','~~text~~'):
+            with self.subTest(text=text), self.assertRaises(ValueError): s.check_inline_syntax(text,bold=True)
+        s.check_inline_syntax('**bold**',bold=True)
+    def test_P1_12_work_identity(self):
+        _,es=self.baseline(); c,md=candidate(es)
+        for ref in c['references']: ref.update(author='同一作者',title='《同一报告》')
+        with self.assertRaisesRegex(ValueError,'duplicate bibliography work'): validate_s(c,md,es,TASK)
+    def test_P1_13_search_fields(self):
+        self.baseline(); h=(self.root/'output/R/report.html').read_text(); fields=[json.loads(html.unescape(x)) for x in re.findall('data-search="([^"]+)"',h)]; self.assertTrue(fields); self.assertTrue(all('indicator' in f and 'reference_period' in f for f in fields))
+    def test_P1_14_visual_metadata(self):
+        raw=next((Path(__file__).parents[1]/'project/sources').glob('*.docx')).read_bytes(); adapter=next(iter(common.read_json(Path(__file__).parent/'fixtures/word-visuals.json').values())); doc=ingest.parse_document(raw,'sources/test.docx',adapter); self.assertTrue(doc['visuals']); self.assertTrue(all(x.get('method') and x.get('review_note') for x in doc['visuals']))
+    def test_P1_15_raw_archive(self):
+        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>'); self.web(html=f); raw=next((self.root/'library/web/raw').glob('*.html')); raw.write_text('corrupt')
+        with self.assertRaisesRegex(ValueError,'raw archive hash mismatch'): self.web()
+        with self.assertRaisesRegex(ValueError,'raw archive hash mismatch'): r.plan(self.root,'bad',['oil'])
+    def test_P1_16_all_important_omitted(self):
+        _,es=self.baseline(); c,md=candidate(es); omit=set(c['units'][0]['evidence_ids']); uid=c['units'][0]['id']; c['units']=c['units'][1:]; c['paragraphs'][0]['unit_ids'].remove(uid)
+        for eid,d in c['dispositions'].items(): d.update(important=eid in omit)
+        for eid in omit:c['dispositions'][eid]=dict(status='omitted',important=True,reason='test')
+        md=re.sub(r'机构A预计2026年石油GDP增长6\.5%\[E[0-9a-f]{24}\]；','',md); c['abstract']=md.split('<!-- P001 -->\n')[1].split('\n')[0]
+        for ref in c['references']:ref['evidence_ids']=[x for x in ref['evidence_ids'] if x not in omit]
+        with self.assertRaisesRegex(ValueError,'all important evidence omitted'): validate_s(c,md,es,TASK)
+    def test_P1_17_frozen_capture_receipts(self):
+        f=self.host(); self.web(host=f); a=r.plan(self.root,'A',['oil']); self.web(host=f,refresh=True); b=r.plan(self.root,'B',['oil']); self.assertEqual(a['inventory'],b['inventory']); self.assertNotEqual(a['web_captures'],b['web_captures']); self.assertEqual(a['web_captures'][0]['source_hash'],b['web_captures'][0]['source_hash'])
+    def test_P1_18_shared_cli(self):
+        self.assertIs(r.cli_result,s.cli_result); self.assertIs(r.cli_result,ingest.cli_result)
+    def test_P2_05_and_06_frozen_acceptance(self):
+        self.baseline(); r.plan(self.root,'reuse',['oil'])
+        with patch('retrieve.validate',side_effect=AssertionError('unnecessary revalidation')): a=r.finish(self.root,'reuse')
+        self.assertEqual(a['metrics']['reused'],2); self.assertTrue(all('coverage' in p for p in a['profiles']))
+
+
+    def test_second_audit_publication_empty_directory(self):
+        self.baseline(); (self.root/'output/R/unused').mkdir()
+        for fn in (r.verify_run,s.upstream):
+            with self.assertRaisesRegex(ValueError,'empty publication directory'): fn(self.root,'R')
+    def test_second_audit_unsupported_chunk_kind(self):
+        self.baseline(); j=common.load_record(self.root/'output/R/plan.json')['jobs'][0]; doc=self.parse(j)
+        doc['chunks'][0]['kind']='not_a_supported_kind'
+        with self.assertRaisesRegex(ValueError,'invalid chunk fields'): v.validate_parse(doc)
+    def test_second_audit_naked_citation(self):
+        _,es=self.baseline(); c,md=candidate(es)
+        md=md.replace('；机构B预计2026年石油GDP增长7.2%','；')
+        with self.assertRaisesRegex(ValueError,'preceding claim'): validate_s(c,md,es,TASK)
+    def test_second_audit_basis_mismatch(self):
+        _,es=self.baseline(); a,b=[e for e in es.values() if e['value'] is not None]; b.update(value=a['value'],basis='different basis')
+        with self.assertRaisesRegex(ValueError,'distinct quantitative claims'): s.check_claim_group([a['id'],b['id']],es,'test')
+    def test_second_audit_alias_archive_checked_once(self):
+        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>'); result=self.web(html=f)
+        reg=self.root/'library/web/registry.json'; data=common.read_json(reg); data['https://example.com/alias']=next(iter(data.values())); common.write_json(reg,data,overwrite=True)
+        row={'source':'sources/'+result['path'],'source_hash':result['source_hash']}
+        with patch('ingest.file_digest',wraps=ingest.file_digest) as check:
+            self.assertEqual(len(ingest.capture_receipts(reg.parent,[row])),1)
+            self.assertEqual(check.call_count,1)
+
+if __name__=='__main__': unittest.main()

@@ -1,0 +1,191 @@
+"""Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
+import hashlib, json, math, os, tempfile, uuid
+from pathlib import Path
+VERSION = '0.9.1'
+PARSE_VERSIONS = {'text':'text-3','docx':'docx-4','web':'web-4','pdf-local':'pdf-local-2'}
+RETRIEVE_VERSION = 'retrieve-6'
+TAXONOMY_VERSION = 'taxonomy-1'
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+def digest(data): return 'sha256:' + hashlib.sha256(data).hexdigest()
+def file_digest(path):
+    path=regular_file(path)
+    h=hashlib.sha256()
+    size=0
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda:stream.read(1024*1024),b''):
+            h.update(block)
+            size+=len(block)
+    return 'sha256:'+h.hexdigest(),size
+
+def key(value): return digest(canonical(value))[7:]
+def decode(data):
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result: raise ValueError('duplicate JSON key: '+k)
+            result[k]=v
+        return result
+    def invalid(value): raise ValueError('invalid JSON constant: '+value)
+    def finite(value):
+        number=float(value)
+        if not math.isfinite(number): invalid(value)
+        return number
+    return json.loads(data,object_pairs_hook=pairs,parse_constant=invalid,parse_float=finite)
+def read_bytes(path): return regular_file(path).read_bytes()
+def read_json(path): return decode(read_bytes(path))
+def safe_path(path):
+    path=Path(path).absolute()
+    if '..' in path.parts: raise ValueError('unsafe parent traversal: '+str(path))
+    if any(p.is_symlink() for p in (path,*path.parents)): raise ValueError('unsafe symlink path: '+str(path))
+    return path
+
+def regular_file(path):
+    path=safe_path(path)
+    if not path.is_file(): raise ValueError('missing or non-regular file: '+str(path))
+    return path
+
+def project_root(project):
+    p=safe_path(project)
+    for name in ('sources','library','output'): safe_path(p/name)
+    return p
+
+def seal(value): return {**value,'checksum':digest(canonical(value))}
+def unseal(value):
+    if not isinstance(value,dict): raise ValueError('invalid publication object')
+    payload={k:v for k,v in value.items() if k!='checksum'}
+    if value.get('checksum')!=digest(canonical(payload)): raise ValueError('publication checksum mismatch')
+    return payload
+
+def publication_files(folder, *, captured=None):
+    captured={} if captured is None else captured
+    paths=sorted(folder.rglob('*'))
+    files={}; directories=set(); used=set()
+    for p in paths:
+        safe_path(p)
+        if p.is_dir(): directories.add(p); continue
+        if not p.is_file(): raise ValueError('invalid publication file type')
+        used.update(parent for parent in p.parents if parent!=folder and folder in parent.parents)
+        name=p.relative_to(folder).as_posix()
+        if name in captured:
+            captured[name]=p.read_bytes()
+            files[name]=digest(captured[name])
+        elif name!='audit.json': files[name]=file_digest(p)[0]
+    if directories!=used: raise ValueError('unexpected empty publication directory')
+    return files
+
+def write_json(path, value, overwrite=False):
+    if Path(path).exists() and not overwrite: raise FileExistsError(path)
+    atomic(path, json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode()+b'\n')
+def write_jsonl(path, rows):
+    if Path(path).exists(): raise FileExistsError(path)
+    atomic(path,b''.join(canonical(x)+b'\n' for x in rows))
+def atomic(path,data):
+    path=safe_path(path)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            tmp=f.name
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        if tmp and os.path.exists(tmp): os.unlink(tmp)
+def save_record(path,payload):
+    write_json(path,{'payload':payload,'checksum':digest(canonical(payload))})
+def read_record(path):
+    record=read_json(path)
+    return record_payload(record),record['checksum']
+
+def load_record(path):
+    return read_record(path)[0]
+def quarantine(path, library):
+    path=Path(path)
+    target=Path(library)/'quarantine'/(path.stem+'-'+uuid.uuid4().hex+path.suffix)
+    target.parent.mkdir(parents=True,exist_ok=True)
+    path.rename(target)
+    return target
+
+def inventory(root):
+    root=Path(root)
+    if not root.is_dir(): raise ValueError('sources must be a directory')
+    result=[]
+    def fail(error): raise error
+    for base,dirs,files in os.walk(root,followlinks=False,onerror=fail):
+        for d in list(dirs):
+            p=Path(base)/d
+            if p.is_symlink():
+                result.append(p)
+                dirs.remove(d)
+        result.extend(Path(base)/n for n in files)
+    return sorted(result,key=lambda p:p.relative_to(root).as_posix())
+def source_name(root,p): return 'sources/'+p.relative_to(root).as_posix()
+def source_path(root,source):
+    root=safe_path(root)
+    rel=Path(source).relative_to('sources')
+    if '..' in rel.parts or rel.is_absolute(): raise ValueError('invalid source path')
+    p=safe_path(root/rel)
+    if p.is_symlink() or not p.is_file() or root not in p.resolve().parents: raise ValueError('blocked source '+source)
+    return p
+def nonempty(x): return isinstance(x,str) and bool(x.strip())
+
+
+def parser_backend(source):
+    suffix=Path(source).suffix.lower()
+    if suffix=='.pdf': return 'pdf-local'
+    return 'docx' if suffix=='.docx' else 'web' if suffix=='.json' else 'text'
+
+def fields(obj, required, optional=(), label='object'):
+    if not isinstance(obj,dict):
+        raise ValueError('invalid '+label)
+    missing=set(required)-set(obj)
+    extra=set(obj)-set(required)-set(optional)
+    if missing or extra:
+        raise ValueError(f'{label}: missing fields {sorted(missing)}, unknown fields {sorted(extra)}')
+
+
+def sequence(obj, label):
+    if not isinstance(obj,list):
+        raise ValueError('invalid '+label+' list')
+    return obj
+
+
+WEB_METADATA_FIELDS=('url','title','publisher','publication_date','language','canonical_hint','capture_kind','assets')
+
+def validate_web_metadata(web):
+    fields(web,WEB_METADATA_FIELDS,label='web provenance')
+    if not nonempty(web['url']) or web['capture_kind'] not in ('html','host_rendered','search_preview','failed') or not isinstance(web['assets'],list): raise ValueError('invalid web provenance')
+    if any(web[k] is not None and not nonempty(web[k]) for k in WEB_METADATA_FIELDS[1:6]): raise ValueError('invalid web metadata')
+
+def distinct_contexts(provenance):
+    a,b=(provenance.get(k) for k in ('first_context','second_context'))
+    return nonempty(a) and nonempty(b) and a.strip()!=b.strip()
+
+def run_paths(project,run,stage):
+    import re
+    if not isinstance(run,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',run): raise ValueError('invalid run ID')
+    base=project_root(project)/'output'
+    return safe_path(base/run),safe_path(base/('.'+stage+'-'+run))
+
+def ensure_available(project,run):
+    final,r=run_paths(project,run,'retrieve')
+    _,s=run_paths(project,run,'synthesize')
+    if any(p.exists() for p in (final,r,s)): raise ValueError('run already exists: '+run)
+
+def record_payload(obj):
+    fields(obj,('payload','checksum'),label='record')
+    if obj['checksum']!=digest(canonical(obj['payload'])): raise ValueError('record checksum mismatch')
+    return obj['payload']
+
+def cli_result(operation):
+    import sys
+    try:
+        result=operation()
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        return 2 if isinstance(result,dict) and result.get('status') in ('blocked','not_applicable') else 0
+    except (ValueError,OSError,KeyError,TypeError,AttributeError) as exc:
+        print(json.dumps({'status':'blocked','reason':'validation_failed','error':str(exc)},ensure_ascii=False),file=sys.stderr)
+        return 2

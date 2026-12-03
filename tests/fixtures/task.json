@@ -1,0 +1,11 @@
+{
+  "objective": "以2026年阿联酋石油经济表现为主题，完整综合检索结果，呈现生产、出口、价格、增长、财政与非油传导、区域比较和中长期风险。",
+  "language": "zh-CN",
+  "scope_confirmation": "测试专用任务配置；模拟授权Word主题范围为2026年阿联酋石油经济及直接相关的历史基准、2027年预测和地区比较，不用于实际研究。",
+  "methods": [
+    "thematic",
+    "chronological",
+    "comparative",
+    "mechanism"
+  ]
+}

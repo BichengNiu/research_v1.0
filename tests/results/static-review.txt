@@ -1,0 +1,13 @@
+skills/research-retrieve/scripts/common.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+skills/research-retrieve/scripts/ingest.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+skills/research-retrieve/scripts/report.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+skills/research-retrieve/scripts/retrieve.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+skills/research-retrieve/scripts/validate.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+skills/research-synthesize/scripts/synthesize.py: compile=OK unused_imports=[] duplicate_top_level_functions=[]
+project/sources/分析框架.docx: original bytes identical
+skills/research-master/SKILL.md: 3871 -> 2875 bytes
+skills/research-retrieve/SKILL.md: 4398 -> 3385 bytes
+skills/research-synthesize/SKILL.md: 4120 -> 3146 bytes
+Manual review: no old-version acceptance, automatic migrations, fallback quality downgrade or obsolete entry points found in active runtime and instructions.
+Three intentionally empty modules preserved.
+Scope: static and finite test coverage, not proof of absolute defect freedom.
