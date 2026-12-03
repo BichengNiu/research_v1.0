@@ -328,38 +328,43 @@ def new_project(owner):
         st.rerun()
 
 
-def visuals(folder, state, source):
+def visuals(folder, state, source, *, inline=False):
     if not source.endswith(".docx"):
         return
     items = app.ingest.images((folder / source).read_bytes())
     if not items:
         return
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
-    with st.expander("原图核对与转录"):
+    with (st.container() if inline else st.expander("原图核对与转录")):
         key = f"{folder.name}-{source}-{state['revision']}"
         with st.form("visual-" + key):
             entries = []
+            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
             for index, (meta, raw) in enumerate(items):
-                earlier = saved.get(meta["location"], {})
-                st.caption(meta["location"])
-                try:
-                    st.image(raw)
-                except Exception:
-                    st.warning("浏览器无法预览此图，请从原件打开核对。")
-                text = st.text_area("已核对的转录（保留表头、行列及单位）",
-                                    value=earlier.get("text", ""), key=f"{key}-text-{index}")
-                empty = st.checkbox("已核对，该图没有研究文本", key=f"{key}-empty-{index}",
-                                    value=earlier.get("status") == "no_research_text")
-                note = st.text_input("核对说明", key=f"{key}-note-{index}",
-                                     value=earlier.get("review_note", ""))
-                if note.strip() and bool(text.strip()) != empty:
-                    entry = {field: meta[field] for field in ("location", "media_hash")}
-                    entry.update(method="visual_transcription", review_note=note.strip(),
-                                 status="no_research_text" if empty else "transcribed")
-                    if not empty:
-                        entry["text"] = text.strip()
-                    entries.append(entry)
-            if st.form_submit_button("保存图表核对"):
+                with pages[index]:
+                    earlier = saved.get(meta["location"], {})
+                    st.caption(f"图片 {index + 1} / {len(items)}")
+                    with st.expander("原件位置"):
+                        st.text(meta["location"])
+                    try:
+                        st.image(raw, width="stretch")
+                    except Exception:
+                        st.warning("浏览器无法预览此图，请从原件打开核对。")
+                    text = st.text_area("已核对的转录（保留表头、行列及单位）",
+                                        value=earlier.get("text", ""), key=f"{key}-text-{index}")
+                    empty = st.checkbox("已核对，该图没有研究文本", key=f"{key}-empty-{index}",
+                                        value=earlier.get("status") == "no_research_text")
+                    note = st.text_input("核对说明", key=f"{key}-note-{index}",
+                                         value=earlier.get("review_note", ""))
+                    if note.strip() and bool(text.strip()) != empty:
+                        entry = {field: meta[field] for field in ("location", "media_hash")}
+                        entry.update(method="visual_transcription", review_note=note.strip(),
+                                     status="no_research_text" if empty else "transcribed")
+                        if not empty:
+                            entry["text"] = text.strip()
+                        entries.append(entry)
+            st.caption("逐张核对后统一保存全部图片。")
+            if st.form_submit_button("保存图表核对", type="primary", width="stretch"):
                 if len(entries) != len(items):
                     st.warning("请逐张填写核对说明及转录，或确认图片没有研究文本。")
                     return
@@ -369,72 +374,113 @@ def visuals(folder, state, source):
 
 
 def bibliography_page(folder, state):
-    st.subheader("资料与书目")
     pending = sum(not book.get("confirmed") for book in state["books"].values())
-    if pending:
-        st.info(f"项目设置已保存。书目检查完成，{pending} 份资料待确认。")
-    else:
-        st.success("项目设置已保存，书目检查已完成。")
-    st.caption(f"可离线核对原文和编辑书目。开始检索后，{AI_LABELS[project_provider(state)]} 将处理授权资料。")
-    source_names = {row["source"]: row["label"] for row in state["sources"]}
-    st.dataframe([{"文件": label,
-                   "解析": state["books"][source]["parse_status"],
-                   "书目": ("自动确认" if state["books"][source].get("auto_confirmed") else
-                            "已确认" if state["books"][source].get("confirmed") else "待确认")}
-                  for source, label in source_names.items()], hide_index=True)
-    source = st.selectbox("选择资料", list(source_names), format_func=source_names.get)
-    book = state["books"][source]
-    key = f"{folder.name}-{source}-{state['revision']}"
-    if book["note"]:
-        st.warning(book["note"])
-    if book["issues"]:
-        with st.expander("解析问题"):
-            for issue in book["issues"]:
-                st.text(issue)
-    if source.endswith(".docx") and book["parse_status"] != "failed":
-        visuals(folder, state, source)
-    with st.expander("查看原文"):
-        document = app.parsed_upload(folder, source, state["adapters"].get(source))
-        if document["chunks"]:
-            chunk = st.selectbox("原文位置", document["chunks"],
-                                 format_func=lambda row: row["location"], key="preview-" + key)
-            st.text(chunk["text"])
+    heading, status = st.columns([3, 2], vertical_alignment="center")
+    with heading:
+        st.subheader("资料与书目")
+        st.caption("管理项目资料，提取并核验书目信息，为研究提供可靠依据。")
+    with status:
+        if pending:
+            st.info(f"项目设置已保存 · {pending} 份资料待确认")
         else:
-            st.info("暂无可读正文。请查看解析问题。")
-        st.download_button("下载原件", (folder / source).read_bytes(), file_name=source_names[source],
-                           key="original-" + key)
-    selected = st.selectbox("联网候选", [None, *range(len(book["candidates"]))],
-                            format_func=lambda index: "保留当前书目" if index is None else
-                            (book["candidates"][index]["fields"].get("title", "书目") + " · " +
-                             book["candidates"][index]["source"]), key="candidate-" + key)
-    candidate = book["candidates"][selected] if selected is not None else None
-    if candidate:
-        st.caption(f"查询时间 {candidate['checked']}")
-        st.link_button("查看候选来源", candidate["source"])
-        if candidate["conflicts"]:
-            st.warning("与原件记录冲突：" + "、".join(LABELS[field] for field in candidate["conflicts"]))
-    fields = book["fields"]
-    initial = {field: row.copy() for field, row in fields.items()}
-    if candidate:
-        for field, value in candidate["fields"].items():
-            if field not in initial or initial[field]["value"] != value:
-                initial[field] = dict(value=value, status="人工选择联网候选",
-                                      source=candidate["source"], checked=candidate["checked"])
-    with st.form(f"book-{key}-{selected}"):
-        updated = {}
-        for field in host.FIELDS:
-            previous = initial.get(field, {})
-            value = st.text_input(LABELS[field], value=previous.get("value", ""), max_chars=500)
-            if previous:
-                st.caption(f"{previous['status']} · {previous['source']}")
-                if previous.get("quote"):
-                    st.text(previous["quote"])
-            if value.strip():
-                updated[field] = (previous if value.strip() == previous.get("value") else
-                                  dict(value=value.strip(), status="人工修订", source="研究者录入"))
-        if st.form_submit_button("确认此份书目（允许未知字段）", type="primary"):
-            confirmed = dict(book, fields=updated, confirmed=True, auto_confirmed=False)
-            transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
+            st.success("项目设置已保存 · 书目检查已完成")
+    st.info(f"可离线核对原文和编辑书目。开始检索后，{AI_LABELS[project_provider(state)]} 将处理授权资料。")
+    source_names = {row["source"]: row["label"] for row in state["sources"]}
+    if not source_names:
+        st.warning("当前项目没有资料。")
+        return
+
+    def source_label(source):
+        book = state["books"][source]
+        parse = {"parsed": "已解析", "partial": "待复核", "failed": "解析失败"}.get(
+            book["parse_status"], "待检查")
+        review = ("自动确认" if book.get("auto_confirmed") else
+                  "已确认" if book.get("confirmed") else "书目待确认")
+        return f"{source_names[source]} · {parse} · {review}"
+
+    with st.container(key="bibliography-workspace"):
+        st.html("""<style>
+        .st-key-bibliography-workspace [data-testid="stRadio"] label {
+            align-items: flex-start;
+            padding: .5rem .65rem;
+            border-radius: .4rem;
+            overflow-wrap: anywhere;
+        }
+        .st-key-bibliography-workspace [data-testid="stRadio"] label:has(input:checked) {
+            background: #e6f0f9;
+            color: #1a5284;
+            font-weight: 600;
+        }
+        .st-key-bibliography-workspace [data-testid="stCodeBlock"] pre {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        </style>""")
+        files, original, metadata = st.columns([1.2, 2.75, 2.05], gap="medium")
+        with files, st.container(border=True):
+            st.markdown(f"#### 项目资料（{len(source_names)}）")
+            source = st.radio("选择资料", list(source_names), format_func=source_label,
+                              key=f"bibliography-source-{folder.name}", label_visibility="collapsed")
+        book = state["books"][source]
+        key = f"{folder.name}-{source}-{state['revision']}"
+        with original, st.container(border=True):
+            st.markdown("#### 原图核对与转录")
+            if source.endswith(".docx") and book["parse_status"] != "failed":
+                visuals(folder, state, source, inline=True)
+            with st.expander("查看原文"):
+                document = app.parsed_upload(folder, source, state["adapters"].get(source))
+                if document["chunks"]:
+                    chunk = st.selectbox("原文位置", document["chunks"],
+                                         format_func=lambda row: row["location"], key="preview-" + key)
+                    st.text(chunk["text"])
+                else:
+                    st.info("暂无可读正文。请查看解析问题。")
+                st.download_button("下载原件", (folder / source).read_bytes(), file_name=source_names[source],
+                                   key="original-" + key)
+        with metadata, st.container(border=True):
+            st.markdown("#### 解析信息")
+            if book["note"]:
+                st.warning(book["note"])
+            if book["issues"]:
+                st.caption(f"有 {len(book['issues'])} 项解析提示，请核对原件。")
+                with st.expander("查看技术详情"):
+                    for issue in book["issues"]:
+                        st.text(issue)
+            elif book["parse_status"] == "parsed":
+                st.caption("暂无解析问题。")
+            st.markdown("#### 书目信息")
+            selected = st.selectbox("联网候选", [None, *range(len(book["candidates"]))],
+                                    format_func=lambda index: "保留当前书目" if index is None else
+                                    (book["candidates"][index]["fields"].get("title", "书目") + " · " +
+                                     book["candidates"][index]["source"]), key="candidate-" + key)
+            candidate = book["candidates"][selected] if selected is not None else None
+            if candidate:
+                st.caption(f"查询时间 {candidate['checked']}")
+                st.link_button("查看候选来源", candidate["source"])
+                if candidate["conflicts"]:
+                    st.warning("与原件记录冲突：" + "、".join(LABELS[field] for field in candidate["conflicts"]))
+            fields = book["fields"]
+            initial = {field: row.copy() for field, row in fields.items()}
+            if candidate:
+                for field, value in candidate["fields"].items():
+                    if field not in initial or initial[field]["value"] != value:
+                        initial[field] = dict(value=value, status="人工选择联网候选",
+                                              source=candidate["source"], checked=candidate["checked"])
+            with st.form(f"book-{key}-{selected}"):
+                updated = {}
+                for field in host.FIELDS:
+                    previous = initial.get(field, {})
+                    value = st.text_input(LABELS[field], value=previous.get("value", ""), max_chars=500)
+                    if previous:
+                        st.caption(f"{previous['status']} · {previous['source']}")
+                        if previous.get("quote"):
+                            st.text(previous["quote"])
+                    if value.strip():
+                        updated[field] = (previous if value.strip() == previous.get("value") else
+                                          dict(value=value.strip(), status="人工修订", source="研究者录入"))
+                if st.form_submit_button("确认此份书目（允许未知字段）", type="primary"):
+                    confirmed = dict(book, fields=updated, confirmed=True, auto_confirmed=False)
+                    transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
     st.subheader("研究范围")
     with st.form("scope-" + folder.name):
         subject = st.text_input("主题", value=state.get("scope", {}).get("subject", state["name"]))
