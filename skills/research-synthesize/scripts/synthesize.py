@@ -41,7 +41,12 @@ def strings(value, label, *, allow_empty=False):
 
 def upstream(project, run):
     """Check the current producer's sealed publication; do not repeat semantic validation."""
-    plan,audit,evidence,audit_hash=read_publication(project,run)
+    return snapshot_from_publication(run, read_publication(project,run))
+
+
+def snapshot_from_publication(run, verified):
+    """Build the synthesis input from a publication verified in this execution."""
+    plan,audit,evidence,audit_hash=verified
     if not plan.get('selection'):
         raise ValueError('prepare a research selection from this atom catalog first')
     files=audit['files']; status=audit['status']; report=audit['report']; selection=plan['selection']

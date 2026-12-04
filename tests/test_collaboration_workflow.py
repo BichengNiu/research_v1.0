@@ -211,7 +211,7 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertIn("2026", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
             self.assertNotIn("2027", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
-            blocked = dict(state, synth_run="blocked", phase="synthesis_queued")
+            blocked = dict(state, synth_run="blocked", phase="synthesis_queued", history=[])
             with self.assertRaisesRegex(ValueError, "重大问题尚未解决"):
                 app.synthesis_job(folder, blocked, lambda p, d: model(p, d, unresolved=True))
             self.assertFalse((folder / "output/blocked").exists())
@@ -359,6 +359,46 @@ class CollaborationWorkflow(unittest.TestCase):
             decisions = publish.call_args.args[4]
             self.assertEqual(list(decisions), list(atoms))
             self.assertFalse((Path(temp) / "checkpoints" / "sel").exists())
+
+    def test_synthesis_transport_failure_resumes_completed_draft(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            calls = Counter()
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    role = "A" if "source fidelity" in prompt else "B"
+                    calls[role] += 1
+                    if role == "B" and calls[role] == 1:
+                        raise app.host.ModelTransportError("transport unavailable")
+                    return {"issues": []}
+                calls["draft"] += 1
+                return {"candidate": candidate, "markdown": markdown}
+            with self.assertRaises(app.host.ModelTransportError):
+                app.synthesis_job(folder, state, model)
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"draft": 1, "A": 1, "B": 2})
+            self.assertEqual(state["phase"], "draft_review")
+
+    def test_publication_view_reuses_bytes_and_invalidates_changed_file(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            cache = {}
+            with patch.object(app.retrieve, "read_publication", wraps=app.retrieve.read_publication) as read:
+                first = app.publication_view(folder, "r", cache)
+                self.assertIs(app.publication_view(folder, "r", cache), first)
+                self.assertEqual(read.call_count, 1)
+                path = folder / "output/r-catalog/report.html"
+                path.write_bytes(path.read_bytes() + b"changed")
+                with self.assertRaises(ValueError):
+                    app.publication_view(folder, "r", cache)
+                self.assertEqual(read.call_count, 2)
 
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]

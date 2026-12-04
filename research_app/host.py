@@ -22,6 +22,10 @@ API_URL = "https://api.deepseek.com/chat/completions"
 _sessions = local()
 
 
+class ModelTransportError(ValueError):
+    """Provider/network failure: preserve completed work and stop automatic semantic retries."""
+
+
 class InvalidModelOutput(ValueError):
     """The model completed but did not return a valid JSON object."""
 
@@ -61,20 +65,20 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
                 json=request, timeout=(10, 180), allow_redirects=False,
             )
         except requests.RequestException:
-            raise ValueError("无法连接 DeepSeek，请稍后重试") from None
+            raise ModelTransportError("无法连接 DeepSeek，请稍后重试") from None
         if response.status_code != 200:
             message = {
                 401: "DeepSeek API Key 无效，请更新后重试",
                 402: "DeepSeek 账户余额不足，请充值后重试",
                 429: "DeepSeek 请求受限，请稍后重试",
             }.get(response.status_code, f"DeepSeek 请求失败（HTTP {response.status_code}）")
-            raise ValueError(message)
+            raise ModelTransportError(message)
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise OutputTruncated("DeepSeek 输出达到长度上限")
             if choice.get("finish_reason") != "stop":
-                raise ValueError("DeepSeek 输出未完整结束，请重试或缩小研究范围")
+                raise ModelTransportError("DeepSeek 输出未完整结束，请重试或缩小研究范围")
             content = choice["message"]["content"]
             if isinstance(content, str) and content.strip():
                 result = json.loads(content)

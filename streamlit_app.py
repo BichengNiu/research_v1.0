@@ -877,6 +877,11 @@ def show_quote(row, chunks, label=None):
             markup + html.escape(text[end:]) + '</p>')
 
 
+def verified_publication_view(folder, run):
+    cache = st.session_state.setdefault("_verified_publication_view", {})
+    return app.publication_view(folder, run, cache)
+
+
 def retrieval_results(folder, state):
     run = state["catalog_run"]
     result_dir = folder / "output" / run
@@ -884,7 +889,7 @@ def retrieval_results(folder, state):
         st.error("原子资料库发布文件缺失。")
         return
 
-    plan, audit, evidence, _ = app.retrieve.read_publication(folder, run)
+    plan, audit, evidence, _ = verified_publication_view(folder, run)
     labels = {row["source"]: row["label"] for row in state["sources"]}
     jobs = {job["source"]: job for job in plan["jobs"]}
     st.subheader("原子信息清单")
@@ -990,7 +995,7 @@ def draft_view(folder, state, published=False):
     run = state["synth_run"]
     final, work = app.common.run_paths(folder, run, "synthesize")
     retrieval = state["retrieve_run"]
-    plan, audit, by_id, _ = app.retrieve.read_publication(folder, retrieval)
+    plan, audit, by_id, _ = verified_publication_view(folder, retrieval)
     view = app.read((final / "synthesis.json") if published else (work / "candidate.json"))
     if published:
         st.subheader("综合成果")

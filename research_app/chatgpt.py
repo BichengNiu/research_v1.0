@@ -12,7 +12,7 @@ from threading import Lock
 
 from PIL import Image, ImageOps
 
-from research_app.host import InvalidModelOutput
+from research_app.host import InvalidModelOutput, ModelTransportError
 
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
 MODEL = "gpt-6-luna"
@@ -110,11 +110,11 @@ def generate(instructions, payload, *, image=None, model_name=MODEL,
                 text=True, encoding="utf-8", errors="replace", timeout=300, check=False,
             )
     except subprocess.TimeoutExpired:
-        raise ValueError("ChatGPT 任务超时，请重试或缩小研究范围。") from None
+        raise ModelTransportError("ChatGPT 任务超时，请重试或缩小研究范围。") from None
     except OSError:
-        raise ValueError("无法启动 Codex CLI，请检查项目运行时文件是否完整。") from None
+        raise ModelTransportError("无法启动 Codex CLI，请检查项目运行时文件是否完整。") from None
     if result.returncode != 0:
-        raise ValueError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
+        raise ModelTransportError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
                          "请检查账号是否支持该模型、订阅额度和网络后重试。")
 
     answer = None

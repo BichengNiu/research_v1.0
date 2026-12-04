@@ -42,8 +42,13 @@ TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="u
 # Model instructions are the semantic/output sections of the authoritative contract.
 # Storage, reuse and renderer-owned references are enforced by Python, not the model.
 _synthesis_contract = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
-SYNTHESIS = "\n".join(line for line in _synthesis_contract.split("## 2.", 1)[1].split("## 6.", 1)[0].splitlines()
-                      if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序")))
+_model_contract = _synthesis_contract.split("| 方法 |", 1)[1].split("## 6.", 1)[0]
+_model_contract = "| 方法 |" + _model_contract
+_model_contract = re.sub(r'  "references": \[.*?\n  \],', '  "references": [],', _model_contract, flags=re.S)
+SYNTHESIS = "\n".join(line for line in _model_contract.splitlines()
+                      if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序",
+                                              "篇幅仅作审计统计", "中文正文自然段首行缩进")))
+del _model_contract
 del _synthesis_contract
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
@@ -1233,6 +1238,28 @@ def reference_rows(candidate, evidence, books):
     return references
 
 
+def publication_view(folder, run, cache):
+    """One read-only UI snapshot per session; publication gates still verify full bytes."""
+    def signature(runs):
+        records = []
+        for name in runs:
+            path, _ = common.run_paths(folder, name, "retrieve")
+            for item in [path, *sorted(path.rglob("*"))]:
+                common.safe_path(item)
+                stat = item.stat()
+                records.append((str(item), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino))
+        return tuple(records)
+
+    identity = (str(folder.resolve()), run)
+    if cache.get("identity") == identity and cache["signature"] == signature(cache["runs"]):
+        return cache["publication"]
+    result = retrieve.read_publication(folder, run)
+    catalog_run = result[0].get("selection", {}).get("catalog_run")
+    runs = (run, catalog_run) if catalog_run else (run,)
+    cache.update(identity=identity, runs=runs, signature=signature(runs), publication=result)
+    return result
+
+
 def new_selection(folder, catalog_run, objective):
     catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
     audit_hash = common.file_digest(catalog_path / "audit.json")[0]
@@ -1282,13 +1309,13 @@ def prepare_selection(folder, request, generate):
     run, catalog_run = request["run"], request["catalog_run"]
     final, _ = common.run_paths(folder, run, "retrieve")
     if final.exists():
-        plan, _, _, _ = retrieve.read_publication(folder, run)
-        frozen = plan.get("selection", {})
+        verified = retrieve.read_publication(folder, run)
+        frozen = verified[0].get("selection", {})
         if any(frozen.get(field) != request[field] for field in
                ("catalog_run", "catalog_audit_hash", "objective")):
             raise ValueError("研究选证与冻结请求不一致")
         clear_run_checkpoints(folder, run)
-        return
+        return verified
 
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
@@ -1365,9 +1392,11 @@ def prepare_selection(folder, request, generate):
         result, receipt = completed[start]
         decisions.update(result)
         receipts.append(receipt)
-    selection.publish(folder, run, catalog_run, request["objective"], decisions,
-                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts)
+    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
+                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
+                      return_publication=True)
     clear_run_checkpoints(folder, run)
+    return verified
 
 
 def synthesis_job(folder, state, generate):
@@ -1375,8 +1404,10 @@ def synthesis_job(folder, state, generate):
     if request := state.get("synthesis_selection"):
         if request["run"] != retrieval:
             raise ValueError("selection does not match the synthesis request")
-        prepare_selection(folder, request, generate)
-    snapshot, evidence = synthesize.upstream(folder, retrieval)
+        verified = prepare_selection(folder, request, generate)
+        snapshot, evidence = synthesize.snapshot_from_publication(retrieval, verified)
+    else:
+        snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
@@ -1435,9 +1466,15 @@ def synthesis_job(folder, state, generate):
             # A structural failure is repaired before paying for semantic reviews.
             initial = None
             if latest is not None and error:
-                initial = generate(instructions +
-                    "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings.",
-                    dict(payload, previous_candidate=latest, validation_feedback=error))
+                repair_prompt = instructions + "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings."
+                repair_payload = dict(payload, previous_candidate=latest, validation_feedback=error)
+                repair_key = common.key([collaboration.execution_key(generate), repair_prompt, repair_payload])
+                repair_path = folder / "checkpoints" / run / "repairs" / (repair_key + ".json")
+                if repair_path.is_file():
+                    initial = common.load_record(repair_path)
+                else:
+                    initial = generate(repair_prompt, repair_payload)
+                    common.save_record(repair_path, initial)
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
                 checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt,
@@ -1446,6 +1483,8 @@ def synthesis_job(folder, state, generate):
                 check(revision)
             candidate, markdown = validated
             candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
+        except host.ModelTransportError:
+            raise
         except (ValueError, KeyError, TypeError) as exc:
             error = collaboration.feedback(exc)
             continue
