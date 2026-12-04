@@ -406,8 +406,6 @@ def retrieval_progress(state):
             detail.append(labels.get(progress["stage"], "处理中"))
             if progress.get("missing"):
                 detail.append(f"{progress['missing']} 块待补查（第 {progress['attempt']} 次）")
-            if progress.get("retry"):
-                detail.append(f"本批第 {progress['retry']} 次重做")
             # Source titles are user input, so render them as literal text.
             st.text(" · ".join(detail))
 

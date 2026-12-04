@@ -1,11 +1,11 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
 import hashlib
 import csv
-from collections import deque
+from collections import defaultdict, deque
+from time import monotonic
 from functools import partial
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from contextlib import nullcontext
 from io import BytesIO
 import json
 import os
@@ -38,36 +38,29 @@ sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 import analyze
 
 WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
-TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
+TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8").split("## 存储与验收")[0]
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
+ATOM_CHECKPOINT_VERSION = "atom-direct-2"
 RETRIEVAL_BATCH_SIZE = 20
 ATOM_BATCH_CHARS = 2500
 ATOM_BATCH_NUMBERS = 48
 ATOM_FIELDS = (
-    'Each evidence item has chunk_id, quote (exact, preferably unique in the block), '
-    'summary (one independent claim, in the source language), subjects (nonempty array), '
-    'indicator, information_type, information_subtype, classification_reason, and optional '
-    'attribute_tags, geography, attribution, original_institution, publication_date, '
-    'reference_period, basis and qualifier. Give quote_start only to disambiguate a repeated '
-    'quote. For a quantitative claim give string value, unit, reference_period (unknown '
-    'if absent) and exact value_literal including its attached unit, plus value_start '
-    'if the literal repeats inside the quote. Keep the written numeric sign and describe '
-    'words indicating a decline in the summary. Use % as the unit when a percent has '
-    'a named denominator, and record that denominator in basis. Keep words such as '
-    '“翻倍” as qualitative claims when no source numeral is present. Refer to a table header or nearby source '
-    'using relation_anchors [{chunk_id,quote,quote_start}] when it supplies a unit, '
-    'period or attribution. Quote the exact unit in a separate relation anchor if it '
-    'appears only in a header. For a repeated anchor use a longer unique span, or use '
-    'its exact offset if the unit must stand alone. Do not write a computed difference as a source value. '
-    'For a bare table cell use unit unknown only if the source does not state a unit. '
-    'For changes between distinct endpoints, anchor each stated number separately. '
-    'A label that only names an institution is context for attribution. Preserve unclear '
-    'wording literally with attribution and uncertainty when the rest of the claim is recoverable. '
-    'Omit absent fields, and do not invent facts or context.\n'
+    "Atom: chunk_id, exact quote, summary (one independent claim in source language), "
+    "subjects (nonempty array), indicator, information_type, information_subtype, classification_reason. "
+    "Optional: geography, attribution, original_institution, publication_date, reference_period, "
+    "basis, qualifier, attribute_tags. For numeric claims supply string value/unit, reference_period "
+    "(unknown if absent), exact value_literal with printed unit and sign. Anchor separate endpoints; "
+    "never invent computed values. For a named percent denominator use % and record basis. "
+    "Use unknown unit only for a bare table value with no source unit. Preserve uncertainty, "
+    "decline wording, and qualitative expressions such as 翻倍. When necessary include "
+    "relation_anchors [{chunk_id,quote,quote_start}] for exact supporting context (unit, period, "
+    "attribution); use exact header unit quotes. Supply quote_start/value_start only to "
+    "disambiguate repeated text. Institution-only labels are attribution context. "
+    "Omit unknown optional fields; do not invent facts.\n"
 )
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
@@ -577,69 +570,72 @@ def model_block(row):
     return {key: row[key] for key in ("chunk_id", "location", "kind", "text")}
 
 
-def candidate_pass(document, chunks, context, checksum, feedback, generate, *,
-                   report_label, on_missing=None):
-    instructions = (
-        "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
-        "Give a reason for every target chunk, including structural headings. Output all "
-        "substantive claims in target, including individual table values, competing estimates, "
-        "explanations, assumptions, recommendations and negations. Never defer claims to a "
-        "later pass. Read adjacent for context, but do not extract evidence from adjacent. "
-        "Keep source attribution, scope, time, basis and qualifications. Apply human_feedback "
-        "only to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
-    by_chunk = {row["chunk_id"]: row for row in chunks}
-    visible_ids = {row["chunk_id"] for row in context} | by_chunk.keys()
-    reasons = {}
-    candidates, errors = {}, {}
-    pending = chunks
+def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None):
+    """Shared bounded repair driver; never retry a block that has passed its stage."""
+    done, errors = dict(accepted or {}), {}
     for attempt in range(3):
-        missing = [row["chunk_id"] for row in pending]
-        if attempt and on_missing:
-            on_missing(missing=len(missing), attempt=attempt)
+        pending = [row for row in chunks if row["chunk_id"] not in done]
+        if not pending:
+            return done
+        on_attempt(attempt, pending)
         try:
-            obj = generate(instructions, {
-                "parse_checksum": checksum, "target": [model_block(row) for row in pending],
-                "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] in reasons]],
-                "human_feedback": feedback, "validation_feedback": errors,
-                "coverage_feedback": {"missing_chunk_ids": missing} if attempt else None,
-            })
+            done.update(evaluate(pending, done, errors, attempt))
         except chatgpt.InvalidModelOutput:
             continue
-        returned_reasons, returned_evidence = obj.get("reasons"), obj.get("evidence")
-        if not isinstance(returned_reasons, dict) or not isinstance(returned_evidence, list):
-            continue
-        if any(not isinstance(row, dict) or not isinstance(row.get("chunk_id"), str)
-               or row["chunk_id"] not in visible_ids for row in returned_evidence):
-            continue
-        completed = {cid: returned_reasons[cid] for cid in missing if common.nonempty(returned_reasons.get(cid))}
-        for cid in list(completed):
+    pending = [row for row in chunks if row["chunk_id"] not in done]
+    if pending:
+        raise ValueError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
+    return done
+
+
+def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None):
+    instructions = (
+        "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
+        "Give a brief judgment for every target chunk, including headings; explain exclusions. "
+        "Extract every substantive claim including table values, competing estimates, explanations, "
+        "assumptions, recommendations and negations. Adjacent is context only. "
+        "Apply human_feedback to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
+    by_chunk = {row["chunk_id"]: row for row in chunks}
+
+    def evaluate(pending, done, errors, attempt):
+        ids = {row["chunk_id"] for row in pending}
+        obj = generate(instructions, {
+            "target": [model_block(row) for row in pending],
+            "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] in done]],
+            "human_feedback": feedback, "validation_feedback": errors,
+            "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
+        })
+        if not isinstance(obj, dict):
+            return {}
+        reasons, evidence = obj.get("reasons"), obj.get("evidence")
+        if not isinstance(reasons, dict) or not isinstance(evidence, list):
+            return {}
+        by_target = defaultdict(list)
+        for row in evidence:
+            if not isinstance(row, dict) or not isinstance(row.get("chunk_id"), str) or row["chunk_id"] not in ids:
+                return {}
+            by_target[row["chunk_id"]].append(row)
+        accepted = {}
+        for chunk in pending:
+            cid = chunk["chunk_id"]
+            if not common.nonempty(reasons.get(cid)):
+                continue
             try:
-                prepared = attach_candidates(
-                    [row for row in returned_evidence if row["chunk_id"] == cid],
-                    document, by_chunk, context, report_label)
-                for item in prepared.values():
-                    if item["value"] is not None:
-                        chunk = by_chunk[cid]
-                        lo, hi = validate.locate(chunk["text"], item["quote"], item["quote_start"])
-                        problems = []
-                        validate.check_numeric(item, chunk["text"], lo, hi, problems.append, chunk["kind"],
-                            allow_unknown_unit=chunk["kind"] in ("table_row", "csv_row", "tsv_row", "visual_transcription", "visual_text"))
-                        if problems:
-                            raise ValueError("; ".join(problems))
+                candidates = attach_candidates(by_target[cid], document, by_chunk, context, report_label)
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
-                del completed[cid]
             else:
-                candidates.update(prepared)
+                accepted[cid] = (candidates, reasons[cid])
                 errors.pop(cid, None)
-        reasons.update(completed)
-        pending = [row for row in pending if row["chunk_id"] not in completed]
-        if not pending:
-            break
-    else:
-        locations = "、".join(row["location"] for row in pending)
-        raise ValueError(f"自动补查后仍有 {len(pending)} 个原文块缺少提取判断（{locations}）。{errors or ''}")
-    return candidates, reasons
+        return accepted
+
+    def stage(attempt, pending):
+        if attempt and on_missing:
+            on_missing(missing=len(pending), attempt=attempt)
+
+    result = complete_blocks(chunks, evaluate, stage, "首轮提取仍有")
+    return ({eid: item for chunk in chunks for eid, item in result[chunk["chunk_id"]][0].items()},
+            {chunk["chunk_id"]: result[chunk["chunk_id"]][1] for chunk in chunks})
 
 
 def attach_candidates(raw_candidates, document, by_chunk, context, report_label):
@@ -704,67 +700,48 @@ def exact_offset(text, quote, offset):
 
 
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
-                 *, report_label, show_stage, checkpoint=None):
+                 *, report_label, show_stage, accepted=None, save_accepted=None):
     instructions = (
-        "Review each source chunk against its first extraction. Check omissions, attribution, "
-        "scope, numeric signs, units, periods, table columns, uncertainty and negative findings. "
-        "Keep supported distinct atoms, reject unsupported or duplicate atoms, and write only "
-        "new or corrected atoms. Use the source language. Return "
+        "Review each source chunk against its first extraction. Check omissions, fidelity, "
+        "classification, attribution, numeric accuracy, scope and uncertainty. Keep supported atoms; "
+        "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
         "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
-        "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. Use one review per chunk. "
-        "Use empty objects or arrays when nothing needs changing. For numbers that will still "
-        "be unmapped after these changes, use their numeric_index and mark metadata or "
-        "context_only with a reason. Extract substantive numbers as atoms. Report claims you "
-        "cannot resolve in unresolved. When feedback "
-        "contains errors, correct the responsible chunk.\n" + ATOM_FIELDS + TAXONOMY)
-    numbers = validate.number_candidates(group, list(first.values()))
-    numbered = {str(i): row for i, row in enumerate(numbers, 1)}
-    by_chunk = {chunk["chunk_id"]: chunk for chunk in group}
+        "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
+        "Give a brief judgment for every chunk. For unmapped numeric tokens explain metadata "
+        "or context_only; extract substantive numbers. Record unresolved claims. "
+        "Use validation_feedback to repair only the affected chunks.\n" + ATOM_FIELDS + TAXONOMY)
+    first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
+    for eid, row in first.items():
+        first_by_chunk[row["chunk_id"]][eid] = row
+    for index, token in enumerate(validate.number_candidates(group, list(first.values())), 1):
+        tokens_by_chunk[token["chunk_id"]][str(index)] = token
+    by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
-    pending = group
-    batches = {}
-    errors = {}
-    for attempt in range(3):
+
+    def stage(attempt, pending):
         show_stage("second_missing" if attempt else "second_pass",
                    **({"missing": len(pending), "attempt": attempt} if attempt else {}))
-        ids = {chunk["chunk_id"] for chunk in pending}
-        candidates = {eid: row for eid, row in first.items() if row["chunk_id"] in ids}
-        payload = {
+
+    def evaluate(pending, done, errors, attempt):
+        ids = {row["chunk_id"] for row in pending}
+        candidates = [row for chunk in pending for row in first_by_chunk[chunk["chunk_id"]].values()]
+        response = generate(instructions, {
             "chunks": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in adjacent + [row for row in group if row["chunk_id"] not in ids]],
             "first": [{key: value for key, value in row.items() if key not in
                        {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label"}}
-                      for row in candidates.values()],
-            "numeric_tokens": {index: row for index, row in numbered.items()
-                               if row["chunk_id"] in ids},
+                      for row in candidates],
+            "numeric_tokens": {index: token for cid in ids for index, token in tokens_by_chunk[cid].items()},
             "human_feedback": feedback, "validation_feedback": errors,
-        }
-        identity = common.key([instructions, payload, attempt])
-        receipt_dir = checkpoint / identity if checkpoint is not None else None
-        response_path = receipt_dir / "review.json" if receipt_dir is not None else None
-        try:
-            result = (common.load_record(response_path) if response_path is not None and response_path.is_file()
-                      else generate(instructions, payload))
-        except chatgpt.InvalidModelOutput:
-            continue
-        if not isinstance(result, dict) or not isinstance(result.get("reviews"), dict):
-            continue
-        if response_path is not None and not response_path.is_file():
-            common.save_record(response_path, result)
-        response = result["reviews"]
-        receipt = dict(identity=identity, stage="atom-review", result_hash=common.key(result))
-        if receipt_dir is not None:
-            receipt_path = receipt_dir / "receipt.json"
-            if receipt_path.is_file():
-                if common.load_record(receipt_path) != receipt:
-                    raise ValueError("复查凭据与实际结果不一致")
-            else:
-                common.save_record(receipt_path, receipt)
-        review_hash = common.key(receipt)
+        })
+        if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
+            return {}
+        response = response["reviews"]
         show_stage("validate_batch")
+        completed = {}
         for chunk in pending:
             cid = chunk["chunk_id"]
-            current = {eid: item for eid, item in candidates.items() if item["chunk_id"] == cid}
+            current = first_by_chunk[cid]
             try:
                 review = response[cid]
                 reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
@@ -775,54 +752,51 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 retained = {eid: item for eid, item in current.items() if eid not in reject}
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
-                added = attach_candidates([dict(item, chunk_id=cid) for item in additions],
-                                          document, {cid: chunk},
-                                          adjacent + [row for row in group if row["chunk_id"] != cid],
+                added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
+                                          {cid: chunk}, [row for key, row in anchor_chunks.items() if key != cid],
                                           report_label)
                 if retained.keys() & added.keys():
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
                 final = retained | added
-                unmapped = {(token["start"], token["end"]) for token in
-                            validate.number_candidates([chunk], list(final.values())) if not token["evidence_ids"]}
+                numbers = validate.number_candidates([chunk], list(final.values()))
+                unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
                 numeric = []
                 for index, decision in dispositions.items():
-                    token = numbered[index]
-                    if token["chunk_id"] != cid:
-                        raise ValueError("number belongs to a different chunk")
+                    token = tokens_by_chunk[cid][index]
                     if (token["start"], token["end"]) in unmapped:
                         numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
-                corrections = [f"{eid}: {why}" for eid, why in reject.items() if eid in added]
                 row = dict(chunk_id=cid,
                            first_pass=dict(decision="include" if current else "exclude",
                                            candidates=list(current), reason=first_reasons[cid]),
                            second_pass=dict(decision="include" if final else "exclude",
                                             candidates=list(final), reason=reason),
-                           final_ids=list(final), resolution="\n".join([reason, *corrections]),
-                           numeric_dispositions=numeric, review_receipt=review_hash,
-                           unresolved=review.get("unresolved", []),
-                           rejected_candidates=[{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
-                                                | dict(decision="exclude", reason=why) for eid, why in reject.items()
-                                                if eid not in added])
+                           final_ids=list(final), numeric_dispositions=numeric,
+                           unresolved=review.get("unresolved", []))
+                if current.keys() != final.keys() or reject:
+                    row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
+                rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
+                            | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in added]
+                if rejected:
+                    row["rejected_candidates"] = rejected
                 result = dict(evidence=list(final.values()), reviews=[row])
+                row["review_receipt"] = validate.review_record_hash(row, result["evidence"])
                 audit = validate.validate(dict(document, chunks=[chunk]), dict(bundle, **result),
-                                          parsed_checksum=bundle["parse_checksum"],
-                                          anchor_chunks=anchor_chunks)
+                                          parsed_checksum=bundle["parse_checksum"], anchor_chunks=anchor_chunks,
+                                          checked_numbers=numbers)
                 if audit["status"] == "blocked":
-                    # Send exact missing/extra tokens so repair need not recompute offsets.
-                    omitted = [token for token in validate.number_candidates([chunk], result["evidence"])
-                               if not token["evidence_ids"]]
+                    omitted = [token for token in numbers if not token["evidence_ids"]]
                     raise ValueError(json.dumps({"issues": audit["issues"], "unmapped": omitted,
                                                  "previous": review}, ensure_ascii=False))
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
-                batches[cid] = result
+                completed[cid] = result
                 errors.pop(cid, None)
-        pending = [row for row in pending if row["chunk_id"] not in batches]
-        if not pending:
-            return {"evidence": [e for row in group for e in batches[row["chunk_id"]]["evidence"]],
-                    "reviews": [batches[row["chunk_id"]]["reviews"][0] for row in group]}
-    raise ValueError(f"原子信息复核仍有 {len(pending)} 个待解决原文块：{json.dumps(errors, ensure_ascii=False)[:3000]}")
+        if save_accepted and completed and len(done) + len(completed) < len(group):
+            save_accepted(done | completed)
+        return completed
+
+    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted)
 
 
 def retrieval_worker_count():
@@ -869,128 +843,211 @@ def atom_batch_starts(chunks):
         yield start
 
 
-def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress, executor=None):
-    chunks = document["chunks"]
-    offsets = list(atom_batch_starts(chunks))
-    ends = dict(zip(offsets, offsets[1:] + [len(chunks)]))
-    batch_numbers = {offset: index for index, offset in enumerate(offsets, 1)}
-    table_blocks = table_context(chunks)
+def atom_checkpoint(checkpoint, document, job, feedback, generate, report_label):
+    identity = common.key([ATOM_CHECKPOINT_VERSION, common.RETRIEVE_VERSION, common.TAXONOMY_VERSION,
+        ATOM_FIELDS, TAXONOMY, job["parse_checksum"], getattr(generate, "execution_identity", None),
+        report_label, feedback, RETRIEVAL_BATCH_SIZE, ATOM_BATCH_CHARS, ATOM_BATCH_NUMBERS])
+    return checkpoint / identity
+
+
+def batch_context(chunks):
+    tables = table_context(chunks)
     headings = {}
-    checkpoint = checkpoint / ("atom-audit-" + common.key([collaboration.execution_key(generate),
-        "direct-review", RETRIEVAL_BATCH_SIZE, ATOM_BATCH_CHARS, ATOM_BATCH_NUMBERS]))
     heading = None
     for index, chunk in enumerate(chunks):
         if chunk["kind"] == "heading":
             heading = index
         if heading is not None and chunk["kind"] != "visual_transcription":
             headings[index] = heading
-    bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
-                  retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
-                  review_provenance={"origin": "后台逐块提取、直接原文复查及局部修复",
-                                     "protocol": "agent-review"},
-                  evidence=[], reviews=[])
-    paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
-    results = {offset: common.load_record(path) for offset, path in paths.items() if path.is_file()}
-    pending = iter(offset for offset in offsets if offset not in results)
-    events = SimpleQueue()
-    active = {}
-
-    def report_progress():
-        on_progress("batches", completed_batches=len(results), batches=len(offsets),
-                    active_batches=[active[offset] for offset in sorted(active)])
-
-    def process_batch(offset):
-        end = ends[offset]
+    offsets = list(atom_batch_starts(chunks))
+    for offset, end in zip(offsets, offsets[1:] + [len(chunks)]):
         group = chunks[offset:end]
-        nearby = set(range(max(0, offset - 1), offset)) | set(range(end, min(end + 1, len(chunks))))
-        for index in range(offset, min(end, len(chunks))):
-            nearby.update(table_blocks.get(index, ()))
+        nearby = set()
+        if not all(row["kind"] == "visual_transcription" for row in group):
+            nearby.update(index for index in (offset - 1, end) if 0 <= index < len(chunks)
+                          and chunks[index]["kind"] != "visual_transcription")
+        for index in range(offset, end):
+            nearby.update(tables.get(index, ()))
             if index in headings:
                 nearby.add(headings[index])
-        adjacent = [chunks[index] for index in sorted(nearby) if not offset <= index < end]
+        yield offset, end, group, [chunks[index] for index in sorted(nearby) if not offset <= index < end]
 
-        def progress(stage, **details):
-            events.put(("stage", offset, dict(stage=stage, **details)))
 
-        def save_pass(path, value):
-            # Later steps can normalize candidate fields while the writer saves the original pass.
-            events.put(("checkpoint", path, deepcopy(value)))
+def correction_blocks(previous, feedback):
+    if previous is None or not feedback:
+        return None
+    ids = {note.get("evidence") for note in feedback}
+    evidence = previous["evidence"]
+    affected = {row["chunk_id"] for row in evidence if row["id"] in ids}
+    if not affected:
+        raise ValueError("待修订证据不存在")
+    direct = affected | {anchor["chunk_id"] for row in evidence if row["chunk_id"] in affected
+                         for anchor in row.get("relation_anchors", [])}
+    return direct | {row["chunk_id"] for row in evidence
+                     if any(anchor["chunk_id"] in direct for anchor in row.get("relation_anchors", []))}
 
-        batch_number = batch_numbers[offset]
-        show_stage = partial(progress, retry=0)
-        path = checkpoint / f"{offset}-passes" / "first.json"
-        try:
-            if path.is_file():
-                show_stage("first_reused")
-                extracted = common.load_record(path)
-            else:
-                show_stage("first_pass")
-                candidates, reasons = candidate_pass(
-                    document, group, adjacent, job["parse_checksum"], feedback, generate,
-                    report_label=report_label, on_missing=partial(show_stage, "first_missing"))
-                extracted = dict(candidates=candidates, reasons=reasons)
-                save_pass(path, extracted)
-            return review_atoms(document, group, adjacent, extracted["candidates"], extracted["reasons"],
-                                bundle, feedback, generate, report_label=report_label, show_stage=show_stage,
-                                checkpoint=checkpoint / f"{offset}-review")
-        except ValueError as exc:
-            raise ValueError(f"第 {batch_number} 批：{exc}") from exc
 
-    def start_next(pool):
-        offset = next(pending, None)
-        if offset is None:
+def prepare_atom_work(document, job, feedback, checkpoint, generate, report_label, previous=None):
+    checkpoint = atom_checkpoint(checkpoint, document, job, feedback, generate, report_label)
+    bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
+                  retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
+                  review_provenance={"origin": "后台直接原文复查及局部修复", "protocol": "direct-review"},
+                  evidence=[], reviews=[])
+    affected = correction_blocks(previous, feedback)
+    retained = {}
+    if affected is not None:
+        if previous["review_method"] != "same_context":
+            raise ValueError("独立复查证据必须由独立宿主修订")
+        evidence = defaultdict(list)
+        for item in previous["evidence"]:
+            evidence[item["chunk_id"]].append(item)
+        for row in previous["reviews"]:
+            cid = row["chunk_id"]
+            if cid not in affected:
+                row = dict(row)
+                row["review_receipt"] = validate.review_record_hash(row, evidence[cid])
+                retained[cid] = dict(evidence=evidence[cid], reviews=[row])
+        bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
+    tasks = []
+    for offset, end, group, adjacent in batch_context(document["chunks"]):
+        if affected is not None:
+            targets = [row for row in group if row["chunk_id"] in affected]
+            if not targets:
+                continue
+            adjacent = adjacent + [row for row in group if row["chunk_id"] not in affected]
+            existing = {row["chunk_id"] for row in targets + adjacent}
+            target_ids = {row["chunk_id"] for row in targets}
+            linked = {anchor["chunk_id"] for item in previous["evidence"] if item["chunk_id"] in target_ids
+                      for anchor in item.get("relation_anchors", [])}
+            adjacent += [row for row in document["chunks"] if row["chunk_id"] in linked - existing]
+            group = targets
+        path = checkpoint / f"{offset}.json"
+        record = common.load_record(path) if path.is_file() else {"accepted": {}}
+        if not set(record["accepted"]) <= {row["chunk_id"] for row in group}:
+            raise ValueError("提取检查点的原文块不匹配")
+        tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path, record=record))
+    return dict(document=document, job=job, feedback=feedback, report_label=report_label,
+                bundle=bundle, tasks=tasks, retained=retained, active={})
+
+
+def extract_documents(requests, generate, on_progress, on_done):
+    """One project-level dispatcher, bounded workers, one checkpoint writer."""
+    works = [prepare_atom_work(*request[:4], generate, *request[4:]) for request in requests]
+    events = SimpleQueue()
+    waiting = deque()
+    for index in range(max((len(work["tasks"]) for work in works), default=0)):
+        for work in works:
+            if index < len(work["tasks"]):
+                task = work["tasks"][index]
+                task["number"] = index + 1
+                if len(task["record"]["accepted"]) != len(task["group"]):
+                    waiting.append((work, task))
+
+    def report(work):
+        on_progress(work["job"], "batches",
+            completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in work["tasks"]),
+            batches=len(work["tasks"]), active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
+
+    def finish(work):
+        if work.get("done") or work["active"] or any(len(t["record"]["accepted"]) != len(t["group"]) for t in work["tasks"]):
             return
-        active[offset] = dict(stage="pending", batch=batch_numbers[offset], batches=len(offsets),
-                              block_start=offset + 1, block_end=ends[offset],
-                              blocks=len(chunks))
-        future = pool.submit(process_batch, offset)
-        future.add_done_callback(lambda finished: events.put(("finished", offset, finished)))
+        blocks = dict(work["retained"])
+        for task in work["tasks"]:
+            blocks.update(task["record"]["accepted"])
+        for row in work["document"]["chunks"]:
+            result = blocks[row["chunk_id"]]
+            work["bundle"]["evidence"].extend(result["evidence"])
+            work["bundle"]["reviews"].extend(result["reviews"])
+        on_done(work["job"], work["bundle"])
+        work["done"] = True
 
-    # The project worker writes shared state and batch checkpoints; each collaboration writes only its own step records.
-    workers = min(retrieval_worker_count(), len(offsets) - len(results))
-    if workers:
-        failure = None
-        with (nullcontext(executor) if executor is not None else ThreadPoolExecutor(max_workers=workers)) as pool:
-            for _ in range(workers):
-                start_next(pool)
-            report_progress()
-            while active:
-                event, key, data = events.get()
-                if event == "checkpoint":
-                    common.save_record(key, data)
-                    continue
-                if event == "stage":
-                    active[key].update(data)
-                    for field in ("missing", "attempt"):
-                        if field not in data:
-                            active[key].pop(field, None)
-                else:
-                    del active[key]
-                    try:
-                        batch = data.result()
-                    except Exception as exc:
-                        if failure is None:
-                            failure = exc
-                    else:
-                        common.save_record(paths[key], batch)
-                        results[key] = batch
+    def run(work, task):
+        def stage(name, **details):
+            events.put(("stage", work, task, dict(stage=name, **details)))
+        def checkpoint(record):
+            events.put(("checkpoint", work, task, deepcopy(record)))
+        group, adjacent, record = task["group"], task["adjacent"], task["record"]
+        try:
+            if "first" in record:
+                stage("first_reused")
+                first = record["first"]
+            else:
+                stage("first_pass")
+                candidates, reasons = candidate_pass(work["document"], group, adjacent, work["feedback"], generate,
+                    report_label=work["report_label"], on_missing=partial(stage, "first_missing"))
+                first = dict(candidates=candidates, reasons=reasons)
+                checkpoint(dict(first=first, accepted=record["accepted"]))
+            return {"accepted": review_atoms(work["document"], group, adjacent, first["candidates"],
+                first["reasons"], work["bundle"], work["feedback"], generate,
+                report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
+                save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)))}
+        except ValueError as exc:
+            raise ValueError(f"第 {task['number']} 批：{exc}") from exc
+
+    def persist(task, record):
+        common.save_record(task["path"], record, overwrite=task["path"].exists())
+        task["record"] = record
+
+    active, failure = 0, None
+    workers = retrieval_worker_count()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        def start_next():
+            nonlocal active
+            if not waiting:
+                return
+            work, task = waiting.popleft()
+            work["active"][task["offset"]] = dict(stage="pending", batch=task["number"],
+                batches=len(work["tasks"]), block_start=task["offset"]+1, block_end=task["end"],
+                blocks=len(work["document"]["chunks"]))
+            future = pool.submit(run, work, task)
+            future.add_done_callback(lambda result: events.put(("finished", work, task, result)))
+            active += 1
+        for work in works:
+            finish(work)
+        for _ in range(workers):
+            start_next()
+        for work in works:
+            if not work.get("done"):
+                report(work)
+        while active:
+            event, work, task, value = events.get()
+            if event == "checkpoint":
+                persist(task, value)
+                continue
+            if event == "stage":
+                detail = work["active"][task["offset"]]
+                detail.update(value)
+                for field in ("missing", "attempt"):
+                    if field not in value:
+                        detail.pop(field, None)
+            else:
+                active -= 1
+                del work["active"][task["offset"]]
+                try:
+                    persist(task, value.result())
+                    finish(work)
+                except Exception as exc:
                     if failure is None:
-                        start_next(pool)
-                if active or failure:
-                    report_progress()
-        if failure is not None:
-            raise failure
-    report_progress()
-    for offset in offsets:
-        batch = results[offset]
-        bundle["evidence"].extend(batch["evidence"])
-        bundle["reviews"].extend(batch["reviews"])
-    return bundle
+                        failure = exc
+                if failure is None:
+                    start_next()
+            if not work.get("done"):
+                report(work)
+            if event == "finished":
+                for other in works:
+                    if other is not work and other["active"]:
+                        report(other)
+    if failure is not None:
+        raise failure
 
 
-def retrieval_stage(folder, state, source, stage, **details):
-    state["progress"]["documents"][source] = {"stage": stage, **details}
-    save(folder / "state.json", state)
+def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
+    """Single-document entry uses the same dispatcher as multi-document runs."""
+    result = []
+    extract_documents([(document, job, feedback, checkpoint, report_label)], generate,
+                      lambda _, stage, **details: on_progress(stage, **details),
+                      lambda _, bundle: result.append(bundle))
+    return result[0]
 
 
 def retrieve_job(folder, state, generate):
@@ -1021,80 +1078,42 @@ def retrieve_job(folder, state, generate):
         raise ValueError("以下资料尚未完整解析，请处理后新建检索运行")
     filenames = {row["source"]: row["label"] for row in state["sources"]}
     books = state.get("frozen_books", state["books"])
-    scans = []
+    requests = []
     for job in plan["jobs"]:
         source = job["source"]
         if job["action"] == "scan" and not (work / (job["key"] + ".json")).is_file():
-            scans.append(job)
+            doc = retrieve.read_parse(lib, job)
+            title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
+            report_label = title.strip() if common.nonempty(title) else filenames[source]
+            feedback = [note for note in state["feedback"] if note["source"] == source]
+            previous = common.load_record(retrieve.evidence_path(lib, job)) if job.get("correction") else None
+            requests.append((doc, job, feedback, folder / "checkpoints" / run / job["key"], report_label, previous))
         else:
             state["progress"]["done"] += 1
-            retrieval_stage(folder, state, source, "reused" if job["action"] == "reuse" else "done")
+            state["progress"]["documents"][source] = {"stage": "reused" if job["action"] == "reuse" else "done"}
+    last_progress = monotonic()
 
-    def extract(job, notify, executor=None):
-        source = job["source"]
-        notify("load")
-        doc = retrieve.read_parse(lib, job)
-        title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
-        report_label = title.strip() if common.nonempty(title) else filenames[source]
-        checkpoint = folder / "checkpoints" / run / job["key"]
-        feedback = [note for note in state["feedback"] if note["source"] == source]
-        return extract_bundle(doc, job, feedback, checkpoint, generate,
-                              report_label=report_label, on_progress=notify, executor=executor)
+    def progress(job, stage, **details):
+        nonlocal last_progress
+        state["progress"]["documents"][job["source"]] = {"stage": stage, **details}
+        now = monotonic()
+        if now - last_progress >= .25:
+            save(folder / "state.json", state)
+            last_progress = now
 
     def submit(job, bundle):
-        source = job["source"]
-        retrieval_stage(folder, state, source, "submit")
         retrieve.commit(folder, run, job["key"], bundle)
         state["progress"]["done"] += 1
-        retrieval_stage(folder, state, source, "done")
+        state["progress"]["documents"][job["source"]] = {"stage": "done"}
+        save(folder / "state.json", state)
 
-    workers = retrieval_worker_count()
-    if len(scans) <= 1 or workers == 1:
-        for job in scans:
-            submit(job, extract(job, partial(retrieval_stage, folder, state, job["source"])))
-    else:
-        # Document coordinators share one bounded batch executor; they never write state or publish.
-        events = SimpleQueue()
-        pending = iter(scans)
-        active = {}
-        failure = None
-        with ThreadPoolExecutor(max_workers=workers) as batches, ThreadPoolExecutor(
-                max_workers=min(workers, len(scans))) as documents:
-            def start_next():
-                job = next(pending, None)
-                if job is None:
-                    return
-                source = job["source"]
-                def notify(stage, **details):
-                    events.put(("progress", source, (stage, details)))
-                future = documents.submit(extract, job, notify, batches)
-                active[source] = job
-                future.add_done_callback(lambda f: events.put(("finished", source, f)))
-            for _ in range(min(workers, len(scans))):
-                start_next()
-            while active:
-                event, source, value = events.get()
-                if event == "progress":
-                    stage, details = value
-                    retrieval_stage(folder, state, source, stage, **details)
-                    continue
-                job = active.pop(source)
-                try:
-                    submit(job, value.result())
-                except Exception as exc:
-                    if failure is None:
-                        failure = exc
-                if failure is None:
-                    start_next()
-        if failure is not None:
-            raise failure
+    extract_documents(requests, generate, progress, submit)
     state["progress"]["stage"] = "finish"
     save(folder / "state.json", state)
     audit = retrieve.finish(folder, run)
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
-    retrieve.verify_run(folder, run)
     state["catalog_run"] = run
     state["phase"] = "evidence_review"
 

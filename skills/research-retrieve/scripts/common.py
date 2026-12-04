@@ -95,8 +95,8 @@ def atomic(path,data):
         os.replace(tmp,path)
     finally:
         if tmp and os.path.exists(tmp): os.unlink(tmp)
-def save_record(path,payload):
-    write_json(path,{'payload':payload,'checksum':digest(canonical(payload))})
+def save_record(path,payload,*,overwrite=False):
+    write_json(path,{'payload':payload,'checksum':digest(canonical(payload))},overwrite=overwrite)
 def read_record(path):
     record=read_json(path)
     return record_payload(record),record['checksum']

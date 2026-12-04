@@ -196,6 +196,28 @@ class AtomWorkflow(unittest.TestCase):
                 app.prepare_selection(folder, request, Mock(return_value={"decisions": {}}, execution_identity=None))
             self.assertFalse((folder / "output" / request["run"]).exists())
 
+    def test_targeted_correction_reuses_unaffected_blocks(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            state = app.read_project(folder)
+            plan, _, original, _ = self.run_catalog(folder, state, "original", self.extraction)
+            target = next(row for row in original.values() if "tourism" in row["quote"])
+            state.update(retrieve_run="targeted", correct=[plan["jobs"][0]["key"]],
+                         feedback=[dict(source=target["source"], evidence=target["id"], note="Refine summary")])
+            calls = []
+            def corrected(prompt, payload):
+                calls.append([row["chunk_id"] for row in payload.get("target", payload.get("chunks", []))])
+                result = self.extraction(prompt, payload)
+                for item in result.get("evidence", []):
+                    item["summary"] = "Tourism demand is expected to improve."
+                return result
+            app.retrieve_job(folder, state, corrected)
+            self.assertEqual(calls, [[target["chunk_id"]], [target["chunk_id"]]])
+            revised = app.retrieve.read_publication(folder, "targeted")[2]
+            self.assertEqual(len(revised), len(original))
+            self.assertEqual({eid: row for eid,row in original.items() if eid != target["id"]},
+                             {eid: row for eid,row in revised.items() if eid in original})
+
     def test_accepted_correction_retains_prior_document_revision(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = app.create("alice", "Research", [("report.docx", word_document())], False)

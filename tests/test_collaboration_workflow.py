@@ -57,9 +57,12 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(atoms), 4)
             atom_receipts = catalog_audit["profiles"][0]["coverage"]["review_receipts"]
             self.assertTrue(atom_receipts)
-            receipt_hashes = {app.common.key(app.common.load_record(path)) for path in
-                              (folder / "checkpoints" / "catalog").rglob("receipt.json")}
-            self.assertTrue(set(atom_receipts.values()) <= receipt_hashes)
+            self.assertTrue(all(len(receipt) == 64 for receipt in atom_receipts.values()))
+            for path in (folder / "checkpoints" / "catalog").rglob("*.json"):
+                for block in app.common.load_record(path)["accepted"].values():
+                    row = block["reviews"][0]
+                    self.assertEqual(row["review_receipt"], app.validate.review_record_hash(row, block["evidence"]))
+                    self.assertEqual(atom_receipts[row["chunk_id"]], row["review_receipt"])
             request = app.new_selection(folder, "catalog", "Compare oil growth")
             app.prepare_selection(folder, request, model)
             _, evidence = app.synthesize.upstream(folder, request["run"])
@@ -149,6 +152,33 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertIn(omitted, {row["quote"] for row in evidence.values()})
             self.assertEqual(calls, ["extract"])
             self.assertEqual(audit["status"], "provisional")
+
+    def test_failed_review_retries_only_unaccepted_blocks(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            state = app.read_project(folder)
+            state.update(retrieve_run="retry", feedback=[], correct=[])
+            failed = []
+            def bad(prompt, payload):
+                result = fixture.extraction(prompt, payload)
+                if "extraction pass" not in prompt:
+                    cid = payload["chunks"][0]["chunk_id"]
+                    failed.append(cid)
+                    result["reviews"][cid]["unresolved"] = ["Simulated persistent failure"]
+                return result
+            with self.assertRaisesRegex(ValueError, "待解决原文块"):
+                app.retrieve_job(folder, state, bad)
+            self.assertEqual(len(failed), 3)
+            self.assertEqual(len(set(failed)), 1)
+            calls = []
+            def repaired(prompt, payload):
+                self.assertNotIn("extraction pass", prompt)
+                calls.append([row["chunk_id"] for row in payload["chunks"]])
+                return fixture.extraction(prompt, payload)
+            app.retrieve_job(folder, state, repaired)
+            self.assertEqual(calls, [[failed[0]]])
+            self.assertEqual(len(app.retrieve.read_publication(folder, "retry")[2]), 4)
 
     def test_atom_review_retries_with_structured_feedback(self):
         fixture = atoms_fixture.AtomWorkflow()

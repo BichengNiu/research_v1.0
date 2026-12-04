@@ -62,6 +62,46 @@ class Initialization(unittest.TestCase):
                 self.assertEqual(plan["metrics"]["parsed"], 1)
                 self.assertEqual(plan["jobs"][0]["action"], "blocked")
 
+    def test_initialization_shared_workers_and_image_dedup(self):
+        from test_streamlit_workflow import StreamlitWorkflow
+        raw = StreamlitWorkflow.image_document()
+        from zipfile import ZipFile
+        from io import BytesIO
+        modified = BytesIO()
+        with ZipFile(BytesIO(raw)) as original, ZipFile(modified, "w") as copy:
+            for name in original.namelist():
+                copy.writestr(name, original.read(name))
+            copy.writestr("test-fixture.txt", "different package")
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            active = peak = 0
+            lock = Lock()
+            def call(*args, **kwargs):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                sleep(.05)
+                with lock:
+                    active -= 1
+                return {"fields": {}, "source_type": "report"}
+            with patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=call) as books, patch.object(
+                app.chatgpt, "transcribe_image", return_value="transcription"
+            ) as images:
+                folder = app.initialize("test", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
+                    ("c.txt", b"third report"), ("d.txt", b"fourth report")], provider="chatgpt",
+                    api_key=None, credential_secret=None)
+            self.assertEqual(books.call_count, 4)
+            self.assertEqual(images.call_count, 2)
+            self.assertEqual(peak, 4)
+            state = app.read_project(folder)
+            self.assertEqual(len(state["books"]), 4)
+            self.assertTrue(all(book["source_type"] == "report" for book in state["books"].values()))
+            self.assertEqual(sum(len(rows) for rows in app.extraction_readiness(state)[1].values()), 4)
+            with self.assertRaisesRegex(ValueError, "请先确认"):
+                app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
+            self.assertFalse((folder / "library" / "parsed").exists())
+
     def test_image_failure_rolls_back(self):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
         with TemporaryDirectory() as scratch, patch.dict(

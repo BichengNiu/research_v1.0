@@ -288,7 +288,13 @@ def check_qualifier(e,text,bad,lo,hi):
         bad('numeric qualifier missing, inconsistent or unsupported by source')
 
 
-def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
+def review_record_hash(row,evidence):
+    """Bind the actual accepted block judgment to its complete evidence."""
+    return key([dict((k,v) for k,v in row.items() if k!='review_receipt'),
+                sorted(evidence,key=lambda e:e['id'])])
+
+
+def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_numbers=None):
     errs=[]
     add=errs.append
     # Only retrieve's checked record loader supplies parsed_checksum. Direct callers validate the parse.
@@ -314,7 +320,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
     reviews=bundle.get('reviews',[])
     receipts={}
     if 'protocol' in provenance:
-        if provenance['protocol'] != 'agent-review': add('unknown review protocol')
+        if provenance['protocol'] not in ('agent-review','direct-review'): add('unknown review protocol')
         for row in reviews:
             receipt=row.get('review_receipt')
             if not isinstance(receipt,str) or not re.fullmatch(r'[0-9a-f]{64}',receipt):
@@ -395,6 +401,8 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
             add('unknown/duplicate review '+str(cid))
             continue
         seen.add(cid)
+        if provenance.get('protocol')=='direct-review' and r.get('review_receipt')!=review_record_hash(r,[byid[eid] for eid in bychunk[cid]]):
+            add('review record hash mismatch '+cid)
         sets=[]
         for name,done in [('first_pass',first_done),('second_pass',second_done)]:
             raw=r.get(name,{})
@@ -432,7 +440,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
             disposed[ident]=n
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
-    numbers=number_candidates(list(chunks.values()),es)
+    numbers=checked_numbers if checked_numbers is not None else number_candidates(list(chunks.values()),es)
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
     if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
     status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')

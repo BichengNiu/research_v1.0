@@ -254,8 +254,11 @@ class StreamlitWorkflow(unittest.TestCase):
                                  "Annual report")
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
+                with self.assertRaisesRegex(ValueError, "请先确认"):
+                    app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
+                state["books"]["sources/001.txt"]["confirmed"] = True
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve",
+                           retrieve_run="retrieve", books=state["books"],
                            frozen_books=state["books"], feedback=[])
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
@@ -336,7 +339,7 @@ class StreamlitWorkflow(unittest.TestCase):
             dict(chunk_id=chunks[3]["chunk_id"], quote=chunks[3]["text"], quote_start=0,
                  summary="Lower bound on turnover", value="30", value_literal="30%", unit="%"),
         ], "reasons": {row["chunk_id"]: "Reviewed" for row in chunks}})
-        evidence, _ = app.candidate_pass(document, chunks, [], "test", [], model,
+        evidence, _ = app.candidate_pass(document, chunks, [], [], model,
                                          report_label="Sales")
         self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
 
@@ -349,7 +352,7 @@ class StreamlitWorkflow(unittest.TestCase):
             {"evidence": [], "reasons": {second["chunk_id"]: "Publication credits are outside the topic"}},
         ])
         on_missing = Mock()
-        evidence, reasons = app.candidate_pass(document, document["chunks"], [], "test", [], model,
+        evidence, reasons = app.candidate_pass(document, document["chunks"], [], [], model,
                                                report_label="Report", on_missing=on_missing)
         self.assertEqual([row["quote"] for row in evidence.values()], [first["text"]])
         self.assertEqual(list(reasons), [first["chunk_id"], second["chunk_id"]])
@@ -399,23 +402,21 @@ class StreamlitWorkflow(unittest.TestCase):
 
         original_save = app.common.save_record
 
-        def save(path, value):
-            if path.name == "first.json" or path.parent == records:
+        def save(path, value, **options):
+            if path.parent == records:
                 writes.append(get_ident())
-            original_save(path, value)
+            original_save(path, value, **options)
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(app.common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
-            records = checkpoint / ("atom-audit-" + app.common.key([app.collaboration.execution_key(interrupted),
-                "direct-review", app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS]))
+            records = app.atom_checkpoint(checkpoint, document, job, [], interrupted, "Report")
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
-            self.assertTrue((records / "0-passes" / "first.json").is_file())
-            self.assertFalse((records / "0.json").exists())
-            self.assertTrue((records / "20.json").is_file())
-            self.assertFalse((records / "40-passes").exists())
+            self.assertIn("first", app.common.load_record(records / "0.json"))
+            self.assertNotIn("first", app.common.load_record(records / "20.json"))
+            self.assertFalse((records / "40.json").exists())
 
             resumed_calls = []
 
@@ -678,8 +679,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn("4 个项目 · 2 个待你处理", [item.value for item in ui.caption])
             self.assertRegex(cards[0].p.get_text(), r"1 份资料 · .+ 更新")
             statuses = [card.select_one(".workbench-project-status").get_text(" ", strip=True) for card in cards]
-            self.assertIn("信息核对 1 份资料信息待确认", statuses)
-            self.assertFalse(any("张图片待核对" in status for status in statuses))
+            self.assertIn("信息核对 1 份资料信息待确认 · 1 张图片待核对", statuses)
             self.assertIn("正在提取并校验证据 已验收 1 / 3 份资料", statuses)
             expected = ((drafting, "审阅稿件"), (waiting.name, "去核对"),
                         (processing, "查看进度"), (published, "查看成果"))
