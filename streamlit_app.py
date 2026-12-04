@@ -387,6 +387,48 @@ def active_project(folder):
     return state
 
 
+def retrieval_progress(state):
+    counts = state.get("progress") or {}
+    stage = counts.get("stage")
+    if stage == "web":
+        st.caption("正在根据项目资料识别信息缺口、搜索和核对网页正文。")
+        return
+    if stage == "plan":
+        st.caption("正在检查资料是否可读取，并查找可复用的检索结果。")
+    elif stage == "finish":
+        st.caption("正在核对整次检索的证据和出处，并生成报告。")
+    if counts.get("total"):
+        st.progress(counts["done"] / counts["total"],
+                    text=f"已验收 {counts['done']} / {counts['total']} 份资料")
+    names = {row["source"]: row["label"] for row in state["sources"]}
+    labels = {"pending": "等待检索", "blocked": "资料解析待处理", "load": "读取已解析原文",
+              "reuse_batch": "恢复已校验批次", "first_pass": "首轮提取相关信息",
+              "first_reused": "恢复本批已完成的首轮结果", "second_reused": "恢复本批已完成的第二轮结果",
+              "first_missing": "首轮补查遗漏的原文块", "second_pass": "第二轮逐块复查",
+              "second_missing": "第二轮补查遗漏的原文块", "adjudication": "对照两轮结果",
+              "adjudication_missing": "补查遗漏的对照复核记录",
+              "validate_batch": "校验引文、数值及出处", "submit": "验收本份资料证据",
+              "reused": "已复用通过校验的证据", "done": "本次证据校验完成"}
+    for source, document in counts.get("documents", {}).items():
+        name = names.get(source, source)
+        if document["stage"] == "batches":
+            completed, total = document["completed_batches"], document["batches"]
+            st.progress(completed / total if total else 1.0,
+                        text=f"已校验 {completed} / {total} 批")
+        for progress in document.get("active_batches", [document]):
+            detail = [name]
+            if "batch" in progress:
+                detail.append(f"第 {progress['batch']} / {progress['batches']} 批")
+                detail.append(f"原文块 {progress['block_start']}–{progress['block_end']} / {progress['blocks']}")
+            detail.append(labels.get(progress["stage"], "处理中"))
+            if progress.get("missing"):
+                detail.append(f"{progress['missing']} 块待补查（第 {progress['attempt']} 次）")
+            if progress.get("retry"):
+                detail.append(f"本批第 {progress['retry']} 次重做")
+            # Source titles are user input, so render them as literal text.
+            st.text(" · ".join(detail))
+
+
 @st.fragment(run_every=3)
 def live_status(folder, key):
     state = active_project(folder)
@@ -395,14 +437,19 @@ def live_status(folder, key):
     background_worker().submit(folder, key, state["revision"])
     st.info(PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued", "local_import_queued"}:
-        done, total = len(state["books"]), len(state["sources"])
-        if done == total and app.pending_chatgpt_image_sources(state):
-            st.info("正在识别资料图片。")
-        else:
+        pending_images = set(app.pending_chatgpt_image_sources(state))
+        done, total = len(state["books"].keys() - pending_images), len(state["sources"])
+        if progress := state.get("initialization_progress"):
+            names = {row["source"]: row["label"] for row in state["sources"]}
+            stage = {"parse": "读取资料", "bibliography": "提取出版信息", "lookup": "联网核对出版信息",
+                     "images": "识别内嵌图片"}[progress["stage"]]
+            if progress["stage"] == "images":
+                stage += f" {progress['current']} / {progress['total']}"
+            st.caption(f"{names.get(progress['source'], progress['source'])} · {stage}")
+        if total:
             st.progress(done / total, text=f"已处理 {done} / {total} 份资料")
-    elif state["phase"] == "retrieve_queued" and (counts := state.get("progress")) and counts["total"]:
-        st.progress(counts["done"] / counts["total"],
-                    text=f"已验收 {counts['done']} / {counts['total']} 份资料")
+    elif state["phase"] == "retrieve_queued":
+        retrieval_progress(state)
 
 
 def upload_materials(key, label="上传资料"):
@@ -419,19 +466,29 @@ def new_project(owner):
     with st.container(border=True, key="new-project"):
         name = st.text_input("项目名称", max_chars=120)
         files = upload_materials("project")
-        provider = "deepseek"
-        if chatgpt.local_mode():
-            provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
-                                    key="new-ai-provider")
-        else:
-            st.caption("项目 AI 服务 · DeepSeek API")
-        project_key = ""
-        if provider == "chatgpt":
-            chatgpt_connection("new")
-        with st.form("initialize-project", border=False):
-            if provider == "deepseek":
-                project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
-            initialize = st.form_submit_button("初始化项目", type="primary")
+        with st.container(key="new-project-ai", border=True):
+            st.markdown("#### AI 相关设置")
+            provider = "deepseek"
+            if chatgpt.local_mode():
+                provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
+                                        key="new-ai-provider")
+            else:
+                st.caption("项目 AI 服务 · DeepSeek API")
+            project_key = ""
+            if provider == "chatgpt":
+                chatgpt_connection("new")
+            service = app.AI_PROVIDERS[provider]
+            with st.form("initialize-project", border=False):
+                model_col, effort_col = st.columns(2)
+                model_name = model_col.selectbox("AI 模型", service.MODELS, key=f"new-ai-{provider}-model")
+                reasoning_effort = effort_col.selectbox(
+                    "推理强度", service.REASONING_EFFORTS,
+                    index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
+                    format_func=lambda effort: "关闭" if effort == "none" else effort,
+                    key=f"new-ai-{provider}-effort")
+                if provider == "deepseek":
+                    project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
+                initialize = st.form_submit_button("初始化项目", type="primary")
     if initialize:
         errors = app.project_input_errors(name, files)
         if project_key and not valid_key(project_key):
@@ -445,8 +502,10 @@ def new_project(owner):
             return
         try:
             secret = credential_secret() if key else None
+            ai_settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
             folder = app.create(owner, name, [(file.name, file.getvalue()) for file in files],
-                                online=True, provider=provider, api_key=key, credential_secret=secret)
+                                online=True, provider=provider, api_key=key, credential_secret=secret,
+                                ai_settings=ai_settings)
         except (ValueError, OSError, Timeout) as exc:
             st.error(str(exc))
             return
@@ -756,7 +815,53 @@ def bibliography_page(folder, state):
                         confirmed = dict(book, fields=updated | values, source_type=source_type,
                                          confirmed=True, auto_confirmed=False)
                         transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
-    research_scope_form(folder, state)
+
+
+def inline_parse_warnings(folder, state):
+    issues = state.get("parse_issues") or [
+        {"source": source, "reason": "；".join(book["issues"])}
+        for source, book in state["books"].items() if book.get("issues") and book.get("parse_status") != "parsed"
+    ]
+    if not issues:
+        return False
+    labels = {row["source"]: row["label"] for row in state["sources"]}
+    adapters = app.retrieval_adapters(folder, state)
+    shown = False
+    for issue in issues:
+        source = issue["source"]
+        reason = issue["reason"]
+        images = []
+        if source.endswith(".docx"):
+            try:
+                document = app.parsed_upload(folder, source, adapters.get(source))
+            except (OSError, ValueError):
+                pass
+            else:
+                if document["parse_status"] == "parsed":
+                    continue
+                images = [item for item in document["visuals"] if not item["resolved"]]
+                reason = "；".join(value for value in document["issues"] if not images or not (
+                    value.startswith("unresolved visual:") or value.endswith("complex content needs review: drawing")
+                    or value == "embedded media/objects need inspection"))
+        shown = True
+        label = labels.get(source, source)
+        if images:
+            drafts = state.get("image_drafts", {}).get(source, {})
+            ready = 0
+            for image in images:
+                draft = drafts.get(image["location"], {})
+                if draft.get("media_hash") == image["media_hash"] and draft.get("text"):
+                    ready += 1
+            count = len(images)
+            detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
+                      f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
+            location = "下方" if state["phase"] == "blocked" else "「项目资料」中选中该文件后，在「图表转录」里"
+            st.warning(f"{label} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
+            if state["phase"] == "blocked":
+                visuals(folder, state, source, inline=True)
+        if reason or not images:
+            st.warning(f"{label} 解析未完成。{reason}")
+    return shown
 
 
 def research_scope_form(folder, state):
@@ -765,13 +870,20 @@ def research_scope_form(folder, state):
     notice_key = f"pending-bibliography-{folder.name}"
     if not pending_books:
         st.session_state.pop(notice_key, None)
+    blocked = state["phase"] == "blocked"
+    initialization_failed = blocked and state.get("retry") in {"bibliography_queued", "local_import_queued"}
     with st.container(border=True, key="research-scope"):
         st.markdown("#### 研究范围")
         with st.form("scope-" + folder.name, border=False):
             subject = st.text_input("研究主题", value=state.get("scope", {}).get("subject", state["name"]),
                                     placeholder="例如：2026 年阿联酋石油经济，重点看产量、出口和财政收入",
                                     help="有明确的时期、重点或排除项时，直接写在主题里。AI 会据此检索。").strip()
-            submitted = st.form_submit_button("开始检索", type="primary")
+            search_help = "根据主题和已解析资料查找缺失信息。符合条件的网页会加入项目资料。"
+            if project_provider(state) == "deepseek":
+                search_help += "DeepSeek 网页搜索按成功请求计费。"
+            search_web = st.checkbox("AI 联网搜索", value=state.get("search_web", False),
+                                     disabled=initialization_failed, help=search_help)
+            submitted = st.form_submit_button("开始检索", type="primary", disabled=initialization_failed)
             if submitted and pending_books:
                 st.session_state[notice_key] = True
             elif submitted and not subject:
@@ -786,8 +898,25 @@ def research_scope_form(folder, state):
                     exclude=["主题明确排除的内容，以及与主题无明确关联的一般背景"],
                     relation_policy="source_explicit", context_policy="necessary_only", dependency="document_local",
                 ))
-                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, scope=scope,
-                           frozen_books=state["books"], feedback=[], correct=[], progress=None, parse_issues=[])
+                same_scope = (state.get("scope") == scope and state.get("search_web", False) == search_web)
+                if blocked and same_scope and state.get("retrieve_run") and not state.get("parse_issues"):
+                    transition(folder, state, "retrieve_queued", error=None)
+                else:
+                    transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, scope=scope,
+                               frozen_books=state["books"], feedback=[], correct=[], progress=None, parse_issues=[],
+                               error=None, search_web=search_web,
+                               web_discovery=state.get("web_discovery") if blocked and same_scope else None)
+        issues_shown = inline_parse_warnings(folder, state)
+        if initialization_failed:
+            st.warning(f"资料初始化遇到问题。{state.get('error') or '请重试资料解析。'}")
+            if st.button("重试资料解析"):
+                transition(folder, state, state["retry"], error=None)
+        elif blocked and not issues_shown:
+            if state.get("parse_issues"):
+                st.info("资料核对已保存，可以重新开始检索。")
+            else:
+                st.warning(f"检索暂停。{state.get('error') or '请重新开始检索。'}")
+                retrieval_progress(state)
 
     if pending_books and notice_key in st.session_state:
         with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
@@ -812,6 +941,10 @@ def research_scope_form(folder, state):
 
 def show_quote(row, chunks, label=None):
     st.caption(f"{label or row['source']} · {row['location']}")
+    if web := row.get("web_source"):
+        if web["capture_kind"] == "article_excerpt":
+            st.caption("网页正文摘录 · 未覆盖全部页面内容")
+        st.link_button("打开网页原文", web["url"])
     block = chunks.get(row["chunk_id"])
     if not block:
         st.text(row["quote"])
@@ -896,6 +1029,11 @@ def retrieval_results(folder, state):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     jobs = {job["source"]: job for job in plan["jobs"]}
     st.subheader("原子信息清单")
+    if discovery := state.get("web_discovery"):
+        if discovery["added"]:
+            st.caption(f"本次联网补充了 {discovery['added']} 份网页资料。")
+        for warning in discovery["warnings"]:
+            st.warning(warning)
     quality = "同上下文复查" if audit["status"] == "provisional" else "已通过复查"
     st.caption(f"{len(evidence)} 条原子信息 · {audit['documents']} 份资料 · {quality} · 来源未独立核查")
     search, source_filter, class_filter = st.columns([2, 1, 1])
@@ -1080,7 +1218,7 @@ def project_job_status(folder, state):
     elif phase in app.JOBS:
         live_status(folder, key)
     elif phase == "blocked":
-        if not state.get("parse_issues"):
+        if state.get("retry") in {"synthesis_queued", "publish_queued"}:
             st.error(state["error"])
         if provider == "deepseek" and state.get("retry") in app.AI_JOBS:
             if st.button("更新 DeepSeek API Key"):
@@ -1119,39 +1257,11 @@ def project_page(owner, folder):
             project_materials(folder, state)
         if phase == "bibliography_review":
             bibliography_page(folder, state)
+            research_scope_form(folder, state)
         elif phase in {"evidence_review", "synthesis_setup"}:
             retrieval_results(folder, state)
         elif phase == "blocked" and active == search_tab:
-            if state.get("parse_issues"):
-                labels = {row["source"]: row["label"] for row in state["sources"]}
-                adapters = app.retrieval_adapters(folder, state)
-                unresolved = []
-                for issue in state["parse_issues"]:
-                    source = issue["source"]
-                    try:
-                        document = app.parsed_upload(folder, source, adapters.get(source))
-                    except (OSError, ValueError):
-                        unresolved.append((source, [], [issue["reason"]]))
-                    else:
-                        if document["parse_status"] != "parsed":
-                            images = [index for index, item in enumerate(document["visuals"], 1) if not item["resolved"]]
-                            unresolved.append((source, images, document["issues"]))
-                if unresolved:
-                    with st.expander("需要处理的资料", expanded=True):
-                        for source, images, issues in unresolved:
-                            detail = "、".join(f"图片 {index}" for index in images)
-                            st.text(f"{labels[source]} · {detail or '解析未完整'}")
-                            if images:
-                                visuals(folder, state, source, inline=True)
-                            with st.expander("技术详情"):
-                                st.text("\n".join(issues))
-                else:
-                    st.caption("已找到此前保存的图表核对结果，可以继续检索。")
-                if st.button("开始检索", type="primary"):
-                    transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                               correct=[], parse_issues=[], progress=None)
-            elif st.button("继续此运行"):
-                transition(folder, state, state["retry"], error=None)
+            research_scope_form(folder, state)
         elif state.get("retrieve_run") and (folder / "output" / state["retrieve_run"]).is_dir():
             retrieval_results(folder, state)
         elif phase not in app.JOBS:

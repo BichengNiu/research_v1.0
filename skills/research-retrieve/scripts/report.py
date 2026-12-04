@@ -217,7 +217,11 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
         default_hits.update(hits)
         default_context.update(context-hits)
         structural.update(headings)
-        H.append('<h3>'+esc(Path(src).name)+'</h3>')
+        web=f.get('web')
+        H.append('<h3>'+esc(web['title'] if web and web['title'] else Path(src).name)+'</h3>')
+        if web and web['url'].startswith(('https://','http://')):
+            scope=' · 网页正文摘录' if web['capture_kind']=='article_excerpt' else ''
+            H.append(f'<p><a href="{esc(web["url"])}">打开网页原文</a>{scope}</p>')
         if src in assets:
             name=Path(src).name
             shown_assets.add(src)

@@ -157,10 +157,11 @@ def sequence(obj, label):
 
 
 WEB_METADATA_FIELDS=('url','title','publisher','publication_date','language','canonical_hint','capture_kind','assets')
+WEB_TEXT_CAPTURE_KINDS=('html','host_rendered','article_excerpt')
 
 def validate_web_metadata(web):
     fields(web,WEB_METADATA_FIELDS,label='web provenance')
-    if not nonempty(web['url']) or web['capture_kind'] not in ('html','host_rendered','search_preview','failed') or not isinstance(web['assets'],list): raise ValueError('invalid web provenance')
+    if not nonempty(web['url']) or web['capture_kind'] not in (*WEB_TEXT_CAPTURE_KINDS,'search_preview','failed') or not isinstance(web['assets'],list): raise ValueError('invalid web provenance')
     if any(web[k] is not None and not nonempty(web[k]) for k in WEB_METADATA_FIELDS[1:6]): raise ValueError('invalid web metadata')
 
 def distinct_contexts(provenance):

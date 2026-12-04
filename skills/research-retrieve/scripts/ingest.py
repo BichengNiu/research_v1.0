@@ -4,7 +4,7 @@ import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
-                    nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, validate_web_metadata)
+                    nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
 W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 M='{http://schemas.openxmlformats.org/officeDocument/2006/math}'
@@ -207,7 +207,7 @@ def fetch(url):
 
 def clean_text(s): return re.sub(r'\s+',' ',s).strip()
 
-def parse_html(raw,url):
+def parse_html(raw,url,*,allow_excerpt=False):
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,'html.parser')
     def meta(*names):
@@ -273,7 +273,17 @@ def parse_html(raw,url):
     body=' '.join(u['text'] for u in units)
     if re.search(r'captcha|verify you are human|access denied|enable javascript|subscribe to (?:read|continue)|sign in to continue',body,re.I): issues.append('access/interstitial or incomplete content suspected')
     if len(body)<80: issues.append('very short article; completeness uncertain')
-    return dict(schema=SCHEMA,url=url_key(url),title=title,publisher=publisher,publication_date=pub,language=language,canonical_hint=canonical_hint,capture_kind='html',status='partial' if issues else 'parsed',issues=sorted(set(issues)),assets=assets,units=units)
+    capture_kind='html'
+    excerpt_issues={'generic main container; article boundary needs review',
+                    'unmapped article text requires review', 'embedded visual/media requires inspection',
+                    'hidden article text requires review', 'complex table spans/nesting require review',
+                    'table nested within another text block; order needs review'}
+    if allow_excerpt and issues and set(issues)<=excerpt_issues:
+        prose=[unit for unit in units if unit['kind'] in ('heading','paragraph')]
+        if sum(len(unit['text']) for unit in prose if unit['kind']=='paragraph')>=80:
+            # Preserve only prose actually read from a bounded portion of the original HTML.
+            capture_kind,units,issues,assets='article_excerpt',prose,[],[]
+    return dict(schema=SCHEMA,url=url_key(url),title=title,publisher=publisher,publication_date=pub,language=language,canonical_hint=canonical_hint,capture_kind=capture_kind,status='partial' if issues else 'parsed',issues=sorted(set(issues)),assets=assets,units=units)
 
 def parse_status(units,issues):
     return 'failed' if not units else 'partial' if issues else 'parsed'
@@ -288,13 +298,16 @@ def snapshot_units(d):
     validate_web_metadata(metadata)
     if d['status'] not in ('parsed','partial','failed'): raise ValueError('invalid capture status')
     if not isinstance(d['issues'],list) or not all(isinstance(x,str) and x.strip() for x in d['issues']): raise ValueError('invalid issues')
-    if d['status']=='parsed' and (d['issues'] or not d['title'] or d['capture_kind'] not in ('html','host_rendered')): raise ValueError('inconsistent complete snapshot')
+    if d['status']=='parsed' and (d['issues'] or not d['title'] or d['capture_kind'] not in WEB_TEXT_CAPTURE_KINDS): raise ValueError('inconsistent parsed snapshot')
     if d['status']!='parsed' and not d['issues']: raise ValueError('incomplete capture requires explanation')
     if not isinstance(d['units'],list): raise ValueError('invalid unit list')
     units=[]
     for i,x in enumerate(d['units'],1):
         if set(x)!= {'kind','text'} or x['kind'] not in ('heading','paragraph','table_caption','table_row','footnote','visual_text') or not isinstance(x['text'],str) or not x['text'].strip(): raise ValueError('invalid web text block')
         units.append(dict(location=f'web/{i:05d}/{x["kind"]}',kind=x['kind'],text=x['text']))
+    if d['capture_kind']=='article_excerpt' and (d['assets'] or any(u['kind'] not in ('heading','paragraph') for u in units)
+            or sum(len(u['text']) for u in units if u['kind']=='paragraph')<80):
+        raise ValueError('invalid article excerpt')
     issues=list(d['issues'])
     if not units: issues.append('no extractable content')
     elif all(u['kind']=='heading' for u in units): issues.append('no extractable article body')
@@ -356,7 +369,7 @@ def capture_receipts(store,rows):
         result[source]=receipt
     return [dict(source=k,**v) for k,v in sorted(result.items())]
 
-def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch):
+def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch,allow_excerpt=False):
     requested=url_key(requested)
     sources,store=safe_path(sources),safe_path(store)
     if sources==store or sources in store.parents or store in sources.parents: raise ValueError('web store must be separate from sources')
@@ -403,7 +416,8 @@ def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final
                 raw,observed_url,http=fetcher(requested)
                 method='http'
             if len(raw)>MAX_BYTES: raise ValueError('capture exceeds limit')
-            d=parse_html(raw,observed_url)
+            d=parse_html(raw,observed_url,allow_excerpt=allow_excerpt)
+            if d['capture_kind']=='article_excerpt': method='article_excerpt'
         units,issues,_=snapshot_units(d)
         d['issues']=issues
         d['status']=parse_status(units,issues)

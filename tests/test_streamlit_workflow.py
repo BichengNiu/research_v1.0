@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, get_ident
 import unittest
 from unittest.mock import Mock, patch
 
@@ -105,19 +106,162 @@ class StreamlitWorkflow(unittest.TestCase):
         success = Mock(status_code=200)
         success.json.return_value = {"choices": [{"finish_reason": "stop",
                                                   "message": {"content": '{"ok": true}'}}]}
-        with patch.object(app.host.requests, "post", side_effect=[blank, success]) as post:
+        with patch.object(app.host.requests, "post", side_effect=[blank, success, success]) as post:
             with self.assertRaisesRegex(ValueError, "API Key"):
                 app.host.model("test", {}, api_key=None)
             self.assertFalse(post.called)
             self.assertEqual(app.host.model("test", {"source": "text"}, api_key="test-key"),
                              {"ok": True})
-        self.assertEqual(post.call_count, 2)
-        args, kwargs = post.call_args
+            self.assertEqual(post.call_count, 2)
+            args, kwargs = post.call_args
+            app.host.model("test", {}, api_key="test-key", model_name="deepseek-v4-pro",
+                           reasoning_effort="max")
+            selected_request = post.call_args.kwargs["json"]
         self.assertEqual(args, ("https://api.deepseek.com/chat/completions",))
         self.assertEqual(kwargs["headers"], {"Authorization": "Bearer test-key"})
         self.assertEqual(kwargs["json"]["model"], "deepseek-flash")
+        self.assertEqual(kwargs["json"]["thinking"], {"type": "disabled"})
+        self.assertEqual(kwargs["json"]["max_tokens"], 16384)
+        self.assertEqual(selected_request["model"], "deepseek-v4-pro")
+        self.assertEqual(selected_request["thinking"], {"type": "enabled"})
+        self.assertEqual(selected_request["reasoning_effort"], "max")
+        self.assertNotIn("max_tokens", selected_request)
         self.assertFalse(kwargs["allow_redirects"])
         self.assertNotIn("test-key", str(kwargs["json"]))
+
+    def test_initialization_saves_ai_settings_and_passes_them_to_worker(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit"):
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-new").click().run()
+            self.assertIn("#### AI 相关设置", [heading.value for heading in ui.markdown])
+            next(field for field in ui.text_input if field.label == "项目名称").set_value("Model settings")
+            ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
+            model = ui.selectbox(key="new-ai-deepseek-model")
+            effort = ui.selectbox(key="new-ai-deepseek-effort")
+            self.assertEqual((model.value, effort.value), ("deepseek-flash", "none"))
+            model.set_value("deepseek-v4-pro")
+            effort.set_value("high")
+            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
+            next(button for button in ui.button if button.label == "初始化项目").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(any(widget.label == "AI 模型" for widget in ui.selectbox))
+            state_path, = app.projects("local-dev")
+            folder = state_path.parent
+            state = app.read_project(folder)
+            self.assertEqual(state["ai_settings"], {"model_name": "deepseek-v4-pro", "reasoning_effort": "high"})
+            with patch.object(app.host, "model", return_value={"fields": {}}) as generate:
+                app.work_once(folder, "test-key")
+            generate.assert_called_once()
+            self.assertEqual(generate.call_args.kwargs, {"api_key": "test-key", **state["ai_settings"]})
+
+    def test_long_material_initialization_sends_one_metadata_batch(self):
+        lines = ["Cover title", *(f"Body paragraph {index}" for index in range(60)), "Publisher: Example Press"]
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
+            state = app.read_project(folder)
+            generate = Mock(return_value={"fields": {}})
+            app.bibliography(folder, state, generate)
+            generate.assert_called_once()
+            submitted = [row["text"] for row in generate.call_args.args[1]["blocks"]]
+            self.assertLessEqual(len(submitted), 20)
+            self.assertIn(lines[0], submitted)
+            self.assertIn(lines[-1], submitted)
+
+    def test_parse_warning_and_web_toggle_appear_in_inline_retrieval_form(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = app.create("local-dev", "Parse problems", [("report.txt", b"Report")], False)
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", dict(state, phase="blocked", retry="retrieve_queued",
+                     parse_issues=[{"source": "sources/001.txt", "reason": "无法读取正文"}]))
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any(button.label == "开始检索" for button in ui.button))
+            self.assertFalse(next(box for box in ui.checkbox if box.label == "AI 联网搜索").value)
+            self.assertTrue(any("report.txt 解析未完成" in warning.value for warning in ui.warning))
+
+    def test_web_search_fills_gaps_registers_sources_and_publishes_web_evidence(self):
+        url = "https://example.org/research"
+        quote = "The public research publication provides complementary evidence about the region's export strategy and outcomes."
+        html = (f'<html><head><title>Public research</title></head><body><main>'
+                f'<img src="chart.png"><p>{quote}</p></main></body></html>').encode()
+        self.assertEqual(app.ingest.parse_html(html, url)["status"], "partial")
+
+        def generate(instructions, payload):
+            if "Identify information missing" in instructions:
+                self.assertIn("Local report", payload["parsed_materials"][0]["excerpts"])
+                return {"queries": ["region export strategy primary source"]}
+            if "extraction pass" in instructions:
+                return {"evidence": [dict(chunk_id=row["chunk_id"], quote=row["text"], quote_start=0,
+                         summary=row["text"], topics=["exports"], geography="region", reference_period="unknown",
+                         indicator="strategy", value=None, unit=None, basis=None, qualifier=None,
+                         original_institution=None, publication_date=None, relevance="direct",
+                         relevance_reason="The source discusses export strategy", relation_anchors=[],
+                         information_type="分析解释", information_subtype="原因解释",
+                         classification_reason="Strategy explanation", attribute_tags=[])
+                         for row in payload["target"]],
+                        "reasons": {row["chunk_id"]: "Relevant" for row in payload["target"]}}
+            return {"reviews": {row["chunk_id"]: {"final_ids": [item["id"] for item in payload["first"]
+                     if item["chunk_id"] == row["chunk_id"]], "numeric_dispositions": [],
+                     "relevance_candidates": [], "unresolved": []}
+                     for row in payload["chunks"]}}
+
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Exports", [("report.txt", b"Local report")], False)
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state.update(retrieve_run="web-run", search_web=True, frozen_books=state["books"].copy(), scope={
+                "subject": "Export strategy", "geography": "region", "period": "open",
+                "dimensions": ["strategy"], "include": ["exports"], "exclude": ["unrelated sectors"],
+                "relation_policy": "source_explicit", "context_policy": "necessary_only",
+                "dependency": "document_local"})
+            search = Mock(return_value=[url])
+            with patch.object(app.host, "capture_public_html", return_value=(html, url, {"status": 200})):
+                app.retrieve_job(folder, state, generate, search=search)
+            search.assert_called_once_with(["region export strategy primary source"])
+            self.assertEqual(state["phase"], "evidence_review")
+            self.assertEqual(state["web_discovery"]["added"], 1)
+            web_row = state["sources"][-1]
+            self.assertEqual(web_row["url"], url)
+            self.assertIn(web_row["source"], state["frozen_books"])
+            _, audit, evidence, _ = app.retrieve.read_publication(folder, "web-run")
+            web_evidence, = [row for row in evidence.values() if row.get("web_source")]
+            self.assertEqual(web_evidence["quote"], quote)
+            self.assertEqual(web_evidence["web_source"]["url"], url)
+            self.assertEqual(web_evidence["web_source"]["capture_kind"], "article_excerpt")
+            self.assertEqual(audit["evidence_count"], 2)
+            report = (folder / "output" / "web-run" / "report.html").read_text(encoding="utf-8")
+            self.assertIn(f'href="{url}"', report)
+            self.assertIn("网页正文摘录", report)
+            references = app.reference_rows({"units": [{"evidence_ids": [web_evidence["id"]]}]},
+                                            evidence, state["frozen_books"])
+            self.assertEqual(references[0]["url"], url)
+            self.assertIn("网页正文摘录", references[0]["provenance"])
+            state.update(retrieve_run="later", search_web=False)
+            no_model = Mock(side_effect=AssertionError("Existing evidence should be reused"))
+            app.retrieve_job(folder, state, no_model)
+            no_model.assert_not_called()
+            self.assertEqual(app.retrieve.read_publication(folder, "later")[1]["evidence_count"], 2)
+
+    def test_deepseek_search_uses_existing_key_and_public_query(self):
+        reply = Mock()
+        reply.json.return_value = {"results": [{"url": "https://example.org/report"}]}
+        with patch.object(app.host.requests, "post", return_value=reply) as post:
+            self.assertEqual(app.host.search_web(["public export data"], api_key="project-key"),
+                             ["https://example.org/report"])
+        self.assertEqual(post.call_args.args, ("https://api.deepseek.com/v1/tools/search",))
+        self.assertEqual(post.call_args.kwargs["json"], {"query": "public export data", "count": 5})
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer project-key")
 
     def test_local_formats_keep_locations_and_formula_issues(self):
         html = b"<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>"
@@ -140,6 +284,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_two_review_gates_and_publication(self):
         topic_subject = "UAE sales in 2026, including annual growth and excluding ads"
+        repaired_passes = []
 
         def fake_model(system, data, *, api_key):
             self.assertEqual(api_key, "test-key")
@@ -150,17 +295,27 @@ class StreamlitWorkflow(unittest.TestCase):
             if "extraction pass" in system:
                 self.assertEqual(data["topic"]["contract"]["subject"], topic_subject)
                 rows = data["target"]
+                retry = data["validation_feedback"]
+                is_supplement = any(row["text"] == "Supplementary report" for row in rows)
+                if retry:
+                    self.assertTrue(any("invalid relevance" in issue for issue in retry["issues"]))
+                    self.assertEqual(retry["previous_batch"]["evidence"][0]["relevance"], "high")
+                    repaired_passes.append(retry)
                 return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Sales recovered.",
                            quote_start=200, summary="Sales recovered", topics=["sales"],
                            geography="UAE", reference_period="unknown", indicator="sales",
                            value=None, unit=None, basis=None, qualifier=None,
-                           original_institution=None, publication_date=None, report_label="Annual report",
-                           relevance="direct", relevance_reason="Sales is in scope", relation_anchors=[],
+                           original_institution=None, publication_date=None,
+                           relevance="direct" if is_supplement or retry else "high",
+                           relevance_reason="Sales is in scope", relation_anchors=[], context_for=None,
                            information_type="事实数据", information_subtype="变化数据",
                            classification_reason="Reported change", attribute_tags=[])
                            for row in rows if "Sales recovered." in row["text"]],
                         "reasons": {row["chunk_id"]: "Reviewed scope" for row in rows}}
             if "Compare the two" in system:
+                for evidence in data["first"] + data["second"]:
+                    expected = "Annual report" if evidence["source"] == "sources/001.txt" else "supplement.txt"
+                    self.assertEqual(evidence["report_label"], expected)
                 return {"reviews": {row["chunk_id"]: {
                     "final_ids": [e["id"] for e in data["first"] if e["chunk_id"] == row["chunk_id"]],
                     "numeric_dispositions": [],
@@ -203,7 +358,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(state["phase"], "evidence_review", state)
                 _, audit, evidence, _ = app.retrieve.read_publication(folder, "retrieve")
                 self.assertEqual(audit["evidence_count"], 1)
+                self.assertEqual(len(repaired_passes), 2)
                 self.assertEqual([row["summary"] for row in evidence.values()], ["Sales recovered"])
+                self.assertEqual([row["report_label"] for row in evidence.values()], ["Annual report"])
+                self.assertTrue(all("context_for" not in row for row in evidence.values()))
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     app.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
@@ -224,7 +382,8 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(publication["publication"]["references"][0]["title"], "Annual report")
                 self.assertNotIn("test-key", state_path.read_text(encoding="utf-8"))
 
-                app.append_sources(folder, state["revision"], [("supplement.txt", b"Supplementary report")])
+                supplement = b"Supplementary report\nSales recovered."
+                app.append_sources(folder, state["revision"], [("supplement.txt", supplement)])
                 queued = app.read(state_path)
                 self.assertEqual(queued["phase"], "bibliography_queued")
                 new_source = queued["sources"][-1]["source"]
@@ -238,7 +397,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(reset["phase"], "bibliography_review", reset)
                 self.assertEqual(reset["books"]["sources/001.txt"], state["books"]["sources/001.txt"])
                 self.assertFalse(reset["books"][new_source]["confirmed"])
-                self.assertEqual((folder / new_source).read_bytes(), b"Supplementary report")
+                self.assertEqual((folder / new_source).read_bytes(), supplement)
                 for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "pending_upload"):
                     self.assertNotIn(field, reset)
                 self.assertEqual(reset["history"], state["history"])
@@ -255,6 +414,192 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(updated["phase"], "evidence_review", updated)
                 self.assertEqual({job["source"] for job, _, _ in app.evidence_view(folder, updated)},
                                  {"sources/001.txt", new_source})
+                _, _, evidence, _ = app.retrieve.read_publication(folder, "retrieve-updated")
+                self.assertEqual({row["source"]: row["report_label"] for row in evidence.values()},
+                                 {"sources/001.txt": "Annual report", new_source: "supplement.txt"})
+
+    def test_numeric_qualifier_comes_from_anchored_original_text(self):
+        text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"
+        document = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        chunks = document["chunks"]
+        model = Mock(return_value={"evidence": [
+            dict(chunk_id=chunks[0]["chunk_id"], quote=chunks[0]["text"], quote_start=0,
+                 summary="Approximate growth", value="26", value_literal="26%", qualifier=None),
+            dict(chunk_id=chunks[1]["chunk_id"], quote=chunks[1]["text"], quote_start=0,
+                 summary="Actual growth", value="9", value_literal="9%", qualifier="约"),
+            dict(chunk_id=chunks[2]["chunk_id"], quote=chunks[2]["text"], quote_start=0,
+                 summary="Exact turnover", value="20", value_literal="20%", qualifier="over"),
+            dict(chunk_id=chunks[3]["chunk_id"], quote=chunks[3]["text"], quote_start=0,
+                 summary="Lower bound on turnover", value="30", value_literal="30%"),
+        ], "reasons": {row["chunk_id"]: "Reviewed" for row in chunks}})
+        evidence, _ = app.candidate_pass(document, chunks, [], {"hash": "test"}, "test", [], model,
+                                         report_label="Sales")
+        self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
+
+    def test_candidate_pass_rechecks_only_chunks_missing_a_judgment(self):
+        document = app.ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
+        first, second = document["chunks"]
+        model = Mock(side_effect=[
+            {"evidence": [dict(chunk_id=first["chunk_id"], quote=first["text"], quote_start=0,
+                               summary="Export strategy")], "reasons": {first["chunk_id"]: "Relevant"}},
+            {"evidence": [], "reasons": {second["chunk_id"]: "Publication credits are outside the topic"}},
+        ])
+        on_missing = Mock()
+        evidence, reasons = app.candidate_pass(document, document["chunks"], [], {"hash": "test"}, "test", [], model,
+                                               report_label="Report", on_missing=on_missing)
+        self.assertEqual([row["quote"] for row in evidence.values()], [first["text"]])
+        self.assertEqual(list(reasons), [first["chunk_id"], second["chunk_id"]])
+        retry = model.call_args.args[1]
+        self.assertEqual(retry["target"], [second])
+        self.assertEqual(retry["coverage_feedback"], {"missing_chunk_ids": [second["chunk_id"]]})
+        on_missing.assert_called_once_with(missing=1, attempt=1)
+
+    def test_interrupted_second_pass_resumes_with_saved_first_pass(self):
+        document = app.ingest.parse_document(b"Publication credits", "sources/001.txt")
+        chunk, = document["chunks"]
+        cid = chunk["chunk_id"]
+        first = {"evidence": [], "reasons": {cid: "First pass found publication credits"}}
+        second = {"evidence": [], "reasons": {cid: "Second pass found publication credits"}}
+        decision = {"reviews": {cid: {"final_ids": [], "numeric_dispositions": [],
+                                      "relevance_candidates": [], "unresolved": []}}}
+        stages = Mock()
+        with TemporaryDirectory() as scratch:
+            settings = {"report_label": "Report", "validation_feedback": None, "show_stage": stages,
+                        "pass_checkpoint": Path(scratch) / "first-batch"}
+            interrupted = Mock(side_effect=[first, ValueError("Connection interrupted")])
+            with self.assertRaisesRegex(ValueError, "Connection interrupted"):
+                app.extract_batch(document, [chunk], [], {"hash": "test"}, "test", [], interrupted, **settings)
+            resumed = Mock(side_effect=[second, decision])
+            stages.reset_mock()
+            result = app.extract_batch(document, [chunk], [], {"hash": "test"}, "test", [], resumed, **settings)
+        self.assertEqual(resumed.call_count, 2)
+        self.assertEqual([call.args[0] for call in stages.call_args_list],
+                         ["first_reused", "second_pass", "adjudication"])
+        review, = result["reviews"]
+        self.assertEqual(review["first_pass"]["reason"], first["reasons"][cid])
+        self.assertEqual(review["second_pass"]["reason"], second["reasons"][cid])
+
+    def test_adjudication_rechecks_only_omitted_review_rows(self):
+        document = app.ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
+        first, second = document["chunks"]
+        empty_review = {"final_ids": [], "numeric_dispositions": [], "relevance_candidates": [], "unresolved": []}
+        model = Mock(side_effect=[app.chatgpt.InvalidModelOutput("Malformed JSON"),
+                                  {"reviews": [dict(empty_review, chunk_id=first["chunk_id"],
+                                                    resolution="First reviewed")]},
+                                  {"reviews": {second["chunk_id"]: dict(empty_review, resolution="Second reviewed")}}])
+        progress = Mock()
+        result = app.adjudicate_batch(document["chunks"], {}, {}, {"hash": "test"}, [], model, None, progress)
+        self.assertEqual([result[row["chunk_id"]]["resolution"] for row in (first, second)],
+                         ["First reviewed", "Second reviewed"])
+        self.assertEqual(model.call_args.args[1]["chunks"], [second])
+        progress.assert_called_with("adjudication_missing", missing=1, attempt=2)
+
+    def test_parallel_retrieval_keeps_completed_batches_and_resumes_in_source_order(self):
+        raw = b"\n".join([b"Publication credits"] * 25)
+        document = app.ingest.parse_document(raw, "sources/001.txt")
+        chunks = document["chunks"]
+        job = {"topic_hash": "topic", "parse_checksum": "test-parse"}
+        first_id, second_id = chunks[0]["chunk_id"], chunks[8]["chunk_id"]
+        second_started = Event()
+        first_failed = Event()
+        calls = []
+        writes = []
+        writer = get_ident()
+
+        def respond(instructions, payload):
+            if "target" in payload:
+                return {"evidence": [], "reasons": {row["chunk_id"]: "Out of scope"
+                                                    for row in payload["target"]}}
+            return {"reviews": {row["chunk_id"]: {"final_ids": [], "numeric_dispositions": [],
+                                                  "relevance_candidates": [], "unresolved": []}
+                                for row in payload["chunks"]}}
+
+        def interrupted(instructions, payload):
+            cid = (payload.get("target") or payload["chunks"])[0]["chunk_id"]
+            calls.append(cid)
+            if cid == first_id:
+                self.assertTrue(second_started.wait(5), "The second batch must run while the first waits")
+                if calls.count(first_id) == 2:
+                    raise ValueError("Connection interrupted")
+            elif cid == second_id:
+                second_started.set()
+                self.assertTrue(first_failed.wait(5), "The project worker must observe the failed batch")
+            else:
+                self.fail("Started another batch after the failure")
+            return respond(instructions, payload)
+
+        def progress(_stage, *, active_batches, **_details):
+            if [batch["batch"] for batch in active_batches] == [2]:
+                first_failed.set()
+
+        original_save = app.save
+
+        def save(path, value):
+            writes.append(get_ident())
+            original_save(path, value)
+
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
+                patch.object(app, "save", side_effect=save):
+            checkpoint = Path(scratch) / "checkpoints"
+            with self.assertRaisesRegex(ValueError, "Connection interrupted"):
+                app.extract_bundle(document, job, {"hash": "topic"}, [], checkpoint, interrupted,
+                                   report_label="Report", on_progress=progress)
+            self.assertTrue((checkpoint / "0-passes" / "first.json").is_file())
+            self.assertFalse((checkpoint / "0.json").exists())
+            self.assertTrue((checkpoint / "8.json").is_file())
+            self.assertFalse((checkpoint / "16-passes").exists())
+
+            resumed_calls = []
+
+            def resumed(instructions, payload):
+                resumed_calls.append((payload.get("target") or payload["chunks"])[0]["chunk_id"])
+                return respond(instructions, payload)
+
+            bundle = app.extract_bundle(document, job, {"hash": "topic"}, [], checkpoint, resumed,
+                                        report_label="Report", on_progress=Mock())
+            self.assertEqual(resumed_calls.count(first_id), 2)
+            self.assertNotIn(second_id, resumed_calls)
+            self.assertEqual(len(resumed_calls), 8)
+            self.assertEqual([row["chunk_id"] for row in bundle["reviews"]],
+                             [row["chunk_id"] for row in chunks])
+            self.assertEqual(set(writes), {writer})
+
+    def test_retrieval_progress_shows_each_source_and_current_review_step(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit"):
+            folder = app.create("local-dev", "Progress", [("first.txt", b"Report"), ("second.txt", b"Report")],
+                                False, provider="chatgpt")
+            state = app.read_project(folder)
+            state.update(phase="retrieve_queued", progress={"done": 1, "total": 2, "stage": "scan",
+                "documents": {"sources/001.txt": {"stage": "done"},
+                              "sources/002.txt": {"stage": "second_missing", "batch": 2, "batches": 3,
+                                                  "block_start": 9, "block_end": 16, "blocks": 20,
+                                                  "missing": 2, "attempt": 1}}})
+            app.save(folder / "state.json", state)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            lines = [text.value for text in ui.text]
+            self.assertTrue(any("first.txt · 本次证据校验完成" in line for line in lines))
+            self.assertTrue(any("second.txt · 第 2 / 3 批 · 原文块 9–16 / 20 · 第二轮补查遗漏" in line
+                                and "2 块待补查" in line for line in lines))
+
+            old_batch = state["progress"]["documents"]["sources/002.txt"]
+            state["progress"]["documents"]["sources/002.txt"] = {
+                "stage": "batches", "completed_batches": 1, "batches": 3,
+                "active_batches": [old_batch, dict(old_batch, stage="adjudication", batch=3,
+                                                  block_start=17, block_end=20, missing=0)],
+            }
+            app.save(folder / "state.json", state)
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any(item.proto.text == "已校验 1 / 3 批" for item in ui.get("progress")))
+            lines = [text.value for text in ui.text]
+            self.assertIn("second.txt · 第 3 / 3 批 · 原文块 17–20 / 20 · 对照两轮结果", lines)
 
     def test_subject_only_queues_retrieval_and_synthesis_is_configured_after_evidence_review(self):
         from streamlit.testing.v1 import AppTest
@@ -654,17 +999,29 @@ class StreamlitWorkflow(unittest.TestCase):
             {"type": "turn.completed"},
         ]
 
+        requests = []
+
         def run(args, **options):
+            requests.append((args[args.index("--model") + 1],
+                             next(arg for arg in args if arg.startswith("model_reasoning_effort="))))
             attachment = Path(options["cwd"]) / args[args.index("--image") + 1]
             self.assertTrue(attachment.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertIn("original language", options["input"])
             self.assertIn("every table and statistical chart as a Markdown table", options["input"])
-            return Mock(returncode=0, stdout="\n".join(map(json.dumps, events)))
+            output = events
+            if len(requests) == 2:
+                message = dict(events[0]["item"], text=f'```json\n{events[0]["item"]["text"]}\n```')
+                output = [dict(events[0], item=message), events[1]]
+            return Mock(returncode=0, stdout="\n".join(map(json.dumps, output)))
 
         with patch.object(app.chatgpt, "check_login", return_value=("codex", {})), patch.object(
             app.chatgpt.subprocess, "run", side_effect=run
         ):
             self.assertEqual(app.chatgpt.transcribe_image(raw), expected)
+            self.assertEqual(app.chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
+                                                         reasoning_effort="high"), expected)
+        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="max"'),
+                                    ("gpt-6.1-terra", 'model_reasoning_effort="high"')])
 
     def test_chatgpt_image_drafts_are_prefilled_and_editable_before_saving(self):
         import streamlit
@@ -690,6 +1047,9 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = folder.name
             ui.run()
             self.assertFalse(ui.exception)
+            warnings = [warning.value for warning in ui.warning]
+            self.assertTrue(any("2 张图片的转录草稿已生成，等待核对" in warning for warning in warnings))
+            self.assertFalse(any("unresolved visual:" in warning for warning in warnings))
             self.assertEqual(len(ui.dataframe), 1)
             self.assertEqual(ui.dataframe[0].value.iloc[0].tolist(), ["实际 GDP | 增速", "-1.6"])
             self.assertEqual([field.value for field in ui.text_area[:3]], ["单位：%", "说明：初值", second])
@@ -713,6 +1073,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             images = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["text"] for image in images], [edited, second])
+            self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
 
     def test_saved_plain_text_chart_opens_as_an_editable_table(self):
         import streamlit
@@ -887,7 +1248,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertFalse(ui.sidebar.text_input)
             ui.button(key="nav-new").click().run()
-            self.assertFalse(ui.selectbox)
+            self.assertNotIn("new-ai-provider", [field.key for field in ui.selectbox])
+            self.assertEqual(ui.selectbox(key="new-ai-deepseek-model").value, app.host.MODEL)
             self.assertTrue(any(field.label == "项目 DeepSeek API Key" for field in ui.text_input))
 
     def test_cloud_welcome_offers_login_before_project_access(self):
@@ -943,6 +1305,8 @@ class StreamlitWorkflow(unittest.TestCase):
                 ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
                 ui.selectbox(key="new-ai-provider").select(provider).run()
                 if provider == "chatgpt":
+                    self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6-luna")
+                    self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "max")
                     ui.button(key="chatgpt-login-new").click().run()
                     login.assert_called_once()
                 else:

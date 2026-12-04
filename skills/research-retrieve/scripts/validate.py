@@ -2,7 +2,7 @@
 import re, unicodedata, math
 from collections import defaultdict
 from decimal import Decimal
-from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
+from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata)
 
 TAXONOMY = {
@@ -112,7 +112,7 @@ def validate_parse(doc):
     if doc['backend']=='web' and doc['parse_status']!='failed':
         web=doc.get('web')
         validate_web_metadata(web)
-        if doc['parse_status']=='parsed' and web['capture_kind'] not in ('html','host_rendered'): raise ValueError('incomplete web provenance')
+        if doc['parse_status']=='parsed' and web['capture_kind'] not in WEB_TEXT_CAPTURE_KINDS: raise ValueError('incomplete web provenance')
     if doc['backend']=='pdf-local':
         for c in chunks:
             bbox=c.get('bbox')
@@ -163,6 +163,11 @@ def number_candidates(chunks,evidence):
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
 
+def numeric_cell_bounds(text,kind,start,end):
+    return next(((offset,offset+len(value)) for offset,value in numeric_cells(text,kind)
+                 if offset<=start and end<=offset+len(value)),None)
+
+
 def check_numeric(e,text,a,b,bad,kind=None):
     literal=e['value_literal']
     value=e['value']
@@ -171,7 +176,7 @@ def check_numeric(e,text,a,b,bad,kind=None):
     if not isinstance(value,str) or not isinstance(unit,str):
         bad('numeric value/unit must be strings')
         return
-    cell=next(((offset,offset+len(v)) for offset,v in numeric_cells(text,kind) if offset<=start and start+len(literal)<=offset+len(v)),None)
+    cell=numeric_cell_bounds(text,kind,start,start+len(literal))
     if cell is None:
         bad('numeric literal crosses cell boundary'); return
     lo,hi=cell
@@ -243,29 +248,38 @@ def check_numeric(e,text,a,b,bad,kind=None):
     check_qualifier(e,text,bad,lo,hi)
 
 QUALIFIERS = {
-    'gt': r'超过|逾|over|more than', 'ge': r'以上|至少|at least',
-    'lt': r'不足|低于|less than', 'le': r'以下|至多|at most',
-    'approx': r'大约|约|近|左右|approximately|about',
+    'gt': r'超过|逾|\b(?:over|more than)\b', 'ge': r'以上|至少|\bat least\b',
+    'lt': r'不足|低于|\bless than\b', 'le': r'以下|至多|\bat most\b',
+    'approx': r'大约|约|近|左右|\b(?:approximately|about)\b',
 }
 
 def qualifier_kinds(text):
     return {k for k,p in QUALIFIERS.items() if re.search(p,text,re.I)}
 
-def check_qualifier(e,text,bad,lo,hi):
+def source_numeric_qualifier(e,text,lo,hi):
     pos=e['value_start']
     literal=e['value_literal']
     end=pos+len(literal)
     left=text[max(lo,pos-60):pos]
     right=text[end:min(hi,end+16)]
-    prefix=r'(?:大约|超过|不足|低于|至少|至多|约|近|逾|more than|less than|approximately|about|at least|at most|over)'
+    prefix=r'(?:大约|超过|不足|低于|至少|至多|约|近|逾|\b(?:more than|less than|approximately|about|at least|at most|over)\b)'
     before=re.search(prefix+r'\s*(?:为|每桶|每升|每吨|每人|每年|每日|每月|为每桶|为每升)?\s*$',left,re.I)
     after=re.match(r'\s*(?:以上|以下|左右)',right)
     near=(before.group() if before else '')+literal+(after.group() if after else '')
-    required=qualifier_kinds(near)
+    matches=[m for pattern in QUALIFIERS.values() for m in re.finditer(pattern,near,re.I)]
+    if matches:
+        return ' '.join(m.group() for m in sorted(matches,key=lambda match: match.start()))
     # A single approximation can govern a coordinated list (约7%和26%).
     coordinated=re.search(prefix+r'\s*'+NUMBER+r'\s*(?:%|％|个百分点)\s*(?:和|及|、|与)\s*$',left,re.I)
-    if not required and coordinated:
-        required=qualifier_kinds(coordinated.group()) & {'approx'}
+    if coordinated:
+        approx=re.search(QUALIFIERS['approx'],coordinated.group(),re.I)
+        if approx:
+            return approx.group()
+    return None
+
+
+def check_qualifier(e,text,bad,lo,hi):
+    required=qualifier_kinds(source_numeric_qualifier(e,text,lo,hi) or '')
     actual=qualifier_kinds(str(e.get('qualifier') or ''))
     if actual!=required or (e.get('qualifier') is not None and not actual):
         bad('numeric qualifier missing, inconsistent or unsupported by source')
