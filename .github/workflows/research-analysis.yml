@@ -1,9 +1,8 @@
 name: Research analysis regression
 on:
   push:
-    branches: [feature/research-analyze]
-  pull_request:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
