@@ -27,11 +27,14 @@ import ingest
 import retrieve
 import synthesize
 import validate
+sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
+import analyze
 
 WORKER_VERSION = common.file_digest(Path(__file__))
 SCHEMA = (SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
+ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -234,7 +237,8 @@ def append_sources(folder, revision, uploads):
             Path(temporary).replace(stage)
 
         for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
-                      "progress", "parse_issues", "retry", "error"):
+                      "progress", "parse_issues", "retry", "error", "analysis_run", "analysis_request",
+                      "analysis_revision", "analysis_reply"):
             state.pop(field, None)
         state.update(sources=state["sources"] + added, pending_upload=batch, feedback=[],
                      phase="bibliography_queued", revision=revision + 1)
@@ -700,10 +704,105 @@ def publish(folder, state, _generate):
     state["phase"] = "published"
 
 
+
+def analysis_prompt(*references):
+    return (ANALYSIS_ROOT / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(
+        (ANALYSIS_ROOT / "references" / (name + ".md")).read_text(encoding="utf-8")
+        for name in references)
+
+
+def analysis_payload(folder, request, research, evidence):
+    source = request["input"]["synthesis"]
+    synthesis = None
+    if source:
+        final, _ = common.run_paths(folder, source["run"], "synthesize")
+        synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
+    return dict(task=request["task"], scope=request["input"]["retrieve"]["topics"],
+                research=research, evidence=evidence, synthesis=synthesis,
+                web_search_available=False)
+
+
+def analysis_dialogue_job(folder, state, generate):
+    run = state["analysis_run"]
+    _, work = analyze.paths(folder, run)
+    task = state["analysis_request"]
+    if not work.exists():
+        analyze.prepare(folder, task["retrieve_run"], task["synthesis_run"], run, task["task"])
+    request, research, evidence = analyze.context(folder, run)
+    if (request["task"] != task["task"] or request["input"]["retrieve"]["retrieve_run"] != task["retrieve_run"]
+            or (request["input"]["synthesis"] or {}).get("run") != task["synthesis_run"]):
+        raise ValueError("分析任务与冻结请求不一致")
+    expected = state["analysis_revision"]
+    if research["revision"] == expected + 1:
+        state["phase"] = "analysis_review"
+        state["analysis_revision"] = research["revision"]
+        return
+    if research["revision"] != expected or research["confirmed"]:
+        raise ValueError("研究对话已更新")
+    reply = state.get("analysis_reply")
+    if reply:
+        question = (research["next_question"] or {}).get("question") or f"修改研究契约（第{expected}轮）"
+        research["decisions"].append(dict(question=question, answer=reply))
+    response = generate(analysis_prompt("contract", "dialogue") +
+                        "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
+                        "Respect prior user decisions; no fabricated browsing or user confirmation. "
+                        "The application cannot search the web; identify supplementation needs explicitly.",
+                        analysis_payload(folder, request, research, evidence))
+    common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
+    research.update(response, revision=expected+1)
+    analyze.write_research(folder, run, research, expected)
+    state["analysis_revision"] = research["revision"]
+    state.pop("analysis_reply", None)
+    state["phase"] = "analysis_review"
+
+
+def analysis_execute_job(folder, state, generate):
+    run = state["analysis_run"]
+    final, work = analyze.paths(folder, run)
+    if not final.exists():
+        request, research, evidence = analyze.context(folder, run)
+        expected = state["analysis_revision"]
+        if not research["confirmed"]:
+            research = analyze.confirm(folder, run, expected)
+        elif research["revision"] != expected + 1:
+            raise ValueError("分析确认版本不一致")
+        payload = analysis_payload(folder, request, research, evidence)
+        error = ""
+        for _ in range(3):
+            candidate = generate(analysis_prompt("contract", "methods") +
+                                 "\nReturn the complete candidate object exactly as specified. No external facts or invented review.",
+                                 dict(payload, validation_feedback=error))
+            reviewed = generate(analysis_prompt("contract", "methods") +
+                                "\nReview the candidate against all evidence; challenge assumptions, alternatives, source dependence and uncertainty. "
+                                "Return corrected complete candidate, with honest same_context review findings.",
+                                dict(payload, candidate=candidate))
+            try:
+                review = reviewed["review"]
+                review["method"] = "same_context"
+                review["origin"] = "应用后台依据相同证据上下文执行的二次审查"
+                review.pop("first_context", None)
+                review.pop("second_context", None)
+                analyze.validate_candidate(reviewed, evidence)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                error = str(exc)[:4000]
+                continue
+            common.write_json(work / "candidate.json", reviewed, overwrite=True)
+            analyze.finish(folder, run)
+            break
+        else:
+            raise ValueError("分析候选稿未通过验收：" + error)
+    checked = analyze.verify(folder, run)
+    previous = [x for x in state.get("analysis_history", []) if x["run"] != run]
+    state["analysis_history"] = previous + [dict(run=run, objective=state["analysis_request"]["task"]["objective"], status=checked["status"])]
+    state["phase"] = "analysis_published"
+
+
 # Treat queued imports written by older versions as AI bibliography jobs.
 JOBS = {"local_import_queued": bibliography, "bibliography_queued": bibliography,
         "retrieve_queued": retrieve_job,
-        "synthesis_queued": synthesis_job, "publish_queued": publish}
+        "synthesis_queued": synthesis_job, "publish_queued": publish,
+        "analysis_explore_queued": analysis_dialogue_job, "analysis_focus_queued": analysis_dialogue_job,
+        "analysis_execute_queued": analysis_execute_job}
 AI_JOBS = JOBS.keys() - {"publish_queued"}
 
 

@@ -180,9 +180,14 @@ PHASES = {
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
     "published": "已交付",
+    "analysis_explore_queued": "正在发现分析方向",
+    "analysis_focus_queued": "正在收敛研究问题",
+    "analysis_review": "待确认研究问题",
+    "analysis_execute_queued": "正在分析及反向审查",
+    "analysis_published": "情报分析已交付",
     "blocked": "运行受阻",
 }
-WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "blocked"}
+WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "analysis_review", "blocked"}
 WORKBENCH_ACTIONS = {
     "local_import_queued": "查看进度",
     "bibliography_queued": "查看进度",
@@ -194,6 +199,11 @@ WORKBENCH_ACTIONS = {
     "draft_review": "审阅稿件",
     "publish_queued": "查看进度",
     "published": "查看成果",
+    "analysis_explore_queued": "查看进度",
+    "analysis_focus_queued": "查看进度",
+    "analysis_review": "继续研究对话",
+    "analysis_execute_queued": "查看进度",
+    "analysis_published": "查看研判",
     "blocked": "处理问题",
 }
 WORKBENCH_STYLE = """
@@ -248,7 +258,7 @@ WORKBENCH_STYLE = """
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
-FEATURE_TABS = ("资料搜索", "信息综合", "主题研究", "文稿写作")
+FEATURE_TABS = ("资料搜索", "信息综合", "情报分析", "文稿写作")
 
 
 @st.cache_resource
@@ -1046,7 +1056,7 @@ def draft_view(folder, state, published=False):
         st.download_button("下载证据报告、附件与审计", archive.getvalue(), "retrieval.zip")
     objective = st.text_area("沿用已冻结证据发起综合", value=state["task"]["objective"],
                              key="reuse-objective-" + run)
-    if st.button("发起新综合", disabled=state["phase"] != "published" or not objective.strip()):
+    if st.button("发起新综合", disabled=state["phase"] not in {"published","analysis_published"} or not objective.strip()):
         transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
                    task=state["task"] | {"objective": objective.strip()}, feedback=[])
 
@@ -1087,6 +1097,113 @@ def project_job_status(folder, state):
                 project_key_dialog(folder)
 
 
+
+def analysis_page(folder, state):
+    phase = state["phase"]
+    run = state.get("analysis_run")
+    if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
+        project_job_status(folder, state)
+        if phase == "blocked":
+            if st.button("继续情报分析", key="analysis-retry"):
+                transition(folder, state, state["retry"], error=None)
+            return
+        if phase in app.JOBS:
+            return
+    st.caption("分析使用已验收冻结证据；当前应用不自动搜索互联网。资料缺口可按建议补充后重新检索。")
+    if phase == "analysis_review":
+        try:
+            request, research, evidence = app.analyze.context(folder, run)
+        except (OSError, ValueError, KeyError) as exc:
+            st.error(str(exc))
+            return
+        left, right = st.columns([2, 3])
+        with left:
+            st.subheader("研究契约")
+            if research["proposal"]:
+                for key, label in (("question","核心问题"),("scope","范围"),("purpose","目的"),("criteria","判断标准"),("constraints","限制")):
+                    st.text(label + "：" + research["proposal"][key])
+            if research["gaps"]:
+                st.text("信息缺口")
+                for gap in research["gaps"]:
+                    st.text(gap)
+        with right:
+            st.subheader("研究对话")
+            for direction in research["directions"]:
+                with st.expander(direction["question"]):
+                    for key in ("value","hypothesis","method","gap","limitation"):
+                        st.text(direction[key])
+                    for eid in direction["evidence_ids"]:
+                        e = evidence[eid]
+                        st.text(f"{eid} | {e['source']} | {e['location']}\n{e['quote']}")
+            st.text(research["recommendation"])
+            for decision in research["decisions"]:
+                with st.chat_message("assistant"):
+                    st.text(decision["question"])
+                with st.chat_message("user"):
+                    st.text(decision["answer"])
+            question = research["next_question"]
+            if question:
+                st.text(question["question"])
+                st.text("建议：" + question["recommendation"])
+            with st.form("analysis-dialogue-" + run + str(research["revision"])):
+                reply = st.text_area("研究意见或回答")
+                if st.form_submit_button("继续聚焦"):
+                    if reply.strip():
+                        transition(folder, state, "analysis_focus_queued",
+                                   analysis_revision=research["revision"], analysis_reply=reply.strip())
+                    else:
+                        st.warning("请填写研究意见。")
+            if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
+                transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
+        return
+    history = state.get("analysis_history", [])
+    if history:
+        selected = st.selectbox("已交付情报分析", history, index=len(history)-1,
+                                format_func=lambda row: row["objective"]+" · "+row["run"])
+        try:
+            checked = app.analyze.verify(folder, selected["run"])
+            final, _ = app.analyze.paths(folder, selected["run"])
+            body = app.common.unseal(app.read(final/"analysis.json"))
+        except (OSError, ValueError, KeyError) as exc:
+            st.error(str(exc))
+        else:
+            st.caption(f"验收 {checked['status']} · 来源未独立核查")
+            for judgment in body["candidate"]["judgments"]:
+                with st.expander(judgment["statement"], expanded=True):
+                    st.text("置信度："+judgment["confidence"]+"；"+judgment["confidence_basis"])
+                    st.text(judgment["rationale"])
+                    st.json(judgment)
+            with st.expander("分析方法、假设、证据缺口及审查"):
+                st.json(body["candidate"])
+            for name, mime in (("analysis.html","text/html"),("analysis.md","text/markdown"),("analysis.json","application/json")):
+                st.download_button("下载 "+name, (final/name).read_bytes(), name, mime=mime)
+    if phase not in {"published","analysis_published","evidence_review","synthesis_setup"}:
+        st.info("请先完成检索或综合。")
+        return
+    choices = state["history"]
+    if choices:
+        source = st.selectbox("使用已冻结综合材料", choices, index=len(choices)-1,
+                              format_func=lambda row: row["synth_run"], key="analysis-input")
+        retrieval, synthesis = source["retrieve_run"], source["synth_run"]
+    else:
+        retrieval, synthesis = state.get("retrieve_run"), None
+        if not retrieval or not (folder/"output"/retrieval/"audit.json").exists():
+            st.info("请先完成并交付检索成果。")
+            return
+    with st.form("new-analysis"):
+        objective = st.text_area("研究主题或具体研究问题")
+        confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")
+        if st.form_submit_button("发现分析方向", type="primary"):
+            if not objective.strip() or not confirmed_scope:
+                st.warning("请填写主题并确认范围。")
+            else:
+                task = dict(objective=objective.strip(), language="zh-CN",
+                            scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
+                transition(folder, state, "analysis_explore_queued", analysis_run=uuid4().hex,
+                           analysis_request=dict(retrieve_run=retrieval,synthesis_run=synthesis,task=task),
+                           analysis_revision=0, analysis_reply=None)
+
+
 def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
@@ -1106,9 +1223,13 @@ def project_page(owner, folder):
     if (phase in {"synthesis_setup", "synthesis_queued", "draft_review", "publish_queued", "published"}
             or (phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"})):
         active = synthesis_tab
+    if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
+        active = FEATURE_TABS[2]
     tabs = st.tabs([*FEATURE_TABS, "文稿校对"], default=active,
                    key=f"tabs-{folder.name}-{phase}")
-    for index, message in ((2, "研究问题与资料线索"), (3, "正式文稿编写与导出"),
+    with tabs[2]:
+        analysis_page(folder, state)
+    for index, message in ((3, "正式文稿编写与导出"),
                            (4, "文稿文字校验与事实核查")):
         with tabs[index]:
             st.info(f"{message}尚未开放。")
@@ -1216,7 +1337,7 @@ def welcome_page(signed_out=False):
     descriptions = (
         "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
         "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
-        "深入挖掘综合性材料，辅助发现新的研究方向并补充相关资料。",
+        "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
         "辅助生成最终文稿，并自动完成事实和文字校验。",
     )
     cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"

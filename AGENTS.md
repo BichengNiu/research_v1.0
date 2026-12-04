@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-- `skills/research-master/SKILL.md` coordinates the research workflow. `skills/research-retrieve/` contains ingestion, retrieval, validation, and reporting code. `skills/research-synthesize/` contains synthesis and reuse code. Keep the three active skill directories adjacent and consult each skill’s `references/` for its contracts.
+- `skills/research-master/SKILL.md` coordinates the research workflow. `skills/research-retrieve/` contains ingestion, retrieval, validation, and reporting code. `skills/research-synthesize/` contains synthesis and reuse code. `skills/research-analyze/` contains structured analysis, dialogue and publication. Keep the four active skill directories adjacent and consult each skill’s `references/` for its contracts.
 - `project/` contains the original Word source under `sources/`, the topic contract at `library/topics.json`, and the synthesis task at `task.json`.
 - `tests/` contains Python tests, simulated inputs in `fixtures/`, and recorded regression artifacts in `results/`. See `docs/acceptance.md` for release acceptance checks.
 

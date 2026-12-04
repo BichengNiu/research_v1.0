@@ -43,3 +43,7 @@ server_metadata_url = "https://your-idp.example/.well-known/openid-configuration
 ```
 
 测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置模型与 OIDC 后，部署验收使用自有授权资料另行跑一次完整流程。
+
+## 情报分析（开发候选）
+
+在已交付检索或综合成果的项目内打开情报分析页，确认冻结证据范围，填写问题，提交研究意见直至确认契约，再执行研判。结果提供 HTML、Markdown 和 JSON。应用模型传输当前不提供通用网络搜索，缺口补充使用授权材料的新检索，或在具备搜索工具的 Skill 宿主使用 Retrieve 的网页导入契约。应用审查为 same_context，保留 provisional 状态。

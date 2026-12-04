@@ -1,10 +1,8 @@
 """Actual producer/consumer contract integration; synthetic evidence, no model-quality claims."""
-import copy
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from test_synthesize import project, retrieval, candidate, TASK, s
 
@@ -146,7 +144,7 @@ class AnalyzeContracts(unittest.TestCase):
         with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
 
     def test_partial_scope_remains_blocked(self):
-        retrieval(self.root,'partial',['oil'],partial=True)
+        retrieval(self.root,'partial',['oil2'],partial=True)
         with self.assertRaises(ValueError): a.prepare(self.root,'partial',None,'a',TASK_A)
         a.prepare(self.root,'partial',None,'a',TASK_A,allow_partial=True)
         _, state, evidence=a.context(self.root,'a')
@@ -161,6 +159,39 @@ class AnalyzeContracts(unittest.TestCase):
         a.finish(self.root,'a')
         retrieval(self.root,'r2',['oil2'])
         self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['reason'],'input_changed')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+
+
+    def test_synthesis_input_and_mismatch(self):
+        s.prepare(self.root,'r','s',TASK)
+        _,work=common.run_paths(self.root,'s','synthesize')
+        c,md=candidate(self.evidence)
+        common.write_json(work/'candidate.json',c)
+        (work/'candidate.md').write_text(md,encoding='utf-8')
+        s.finish(self.root,'s')
+        a.prepare(self.root,'r','s','a',TASK_A)
+        self.assertEqual(a.context(self.root,'a')[0]['input']['synthesis']['run'],'s')
+        retrieval(self.root,'r2',['oil2'])
+        with self.assertRaises(ValueError): a.prepare(self.root,'r2','s','other',TASK_A)
+
+    def test_application_model_dialogue_and_analysis_jobs(self):
+        from research_app import workflow as app
+        direction=dict(question='为何增长？',value='解释',hypothesis='候选机制',method='ACH',
+                       gap='缺实际数据',limitation='合成资料',evidence_ids=[next(iter(self.evidence))])
+        state=dict(analysis_run='a',analysis_request=dict(retrieve_run='r',synthesis_run=None,task=TASK_A),
+                   analysis_revision=0,phase='analysis_explore_queued')
+        def initial(*_):
+            return dict(directions=[direction],recommendation='建议研究机制',proposal=CONTRACT,
+                        next_question=dict(question='指标？',recommendation='GDP'),gaps=['缺统计'])
+        app.analysis_dialogue_job(self.root,state,initial)
+        self.assertEqual(state['phase'],'analysis_review')
+        self.assertEqual(state['analysis_revision'],1)
+        state.update(phase='analysis_focus_queued',analysis_reply='GDP')
+        app.analysis_dialogue_job(self.root,state,lambda *_:dict(initial(),next_question=None))
+        self.assertEqual(a.context(self.root,'a')[1]['decisions'],[dict(question='指标？',answer='GDP')])
+        self.assertEqual(state['analysis_revision'],2)
+        app.analysis_execute_job(self.root,state,lambda *_:valid_candidate(self.evidence))
+        self.assertEqual(state['phase'],'analysis_published')
         self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
 
 

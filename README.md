@@ -2,11 +2,11 @@
 
 Windows x64 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。项目已内置 Python、应用依赖和 Codex CLI，可以离线启动。AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
 
-Master 0.1.5 / Retrieve 0.9.1 / Synthesize 0.5.1。Discover、Write、Verify 保留为扩展模块。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
+Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析开发候选，Write、Verify 尚未实现。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
 
 ## 使用
 
-三个 Skill 目录保持相邻部署，交给支持 Agent Skills 的宿主。单写入者、共享 Run ID；Retrieve 扫描整个授权 `sources/`。子集使用独立项目。按 Master 确认范围、任务和质量；专业模块详细指令见各自 SKILL.md 及 references。独立复查须有实际宿主能力，不因部分交付授权降低要求。明确授权的证据纠错以新 Run 的 `plan --correct KEY` 进入现有主路径；原正式成果不变。
+四个 Skill 目录保持相邻部署，交给支持 Agent Skills 的宿主。单写入者、共享 Run ID；Retrieve 扫描整个授权 `sources/`。子集使用独立项目。按 Master 确认范围、任务和质量；专业模块详细指令见各自 SKILL.md 及 references。独立复查须有实际宿主能力，不因部分交付授权降低要求。明确授权的证据纠错以新 Run 的 `plan --correct KEY` 进入现有主路径；原正式成果不变。
 
 ## 数据契约
 
@@ -14,11 +14,15 @@ Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结�
 
 ## 目录
 
-- `skills/`：三个现行模块、三个空目录。
+- `skills/`：四个现行开发模块。
 - `project/`：未改动的原始 Word、主题合同、综合任务及空输出目录。旧版缓存和正式输出不进入现行运行环境（原 v0.1.4 压缩包未改动）。
 - `tests/fixtures/`：工程测试模拟标注、视觉转录、候选稿；不是正式研究输入。
 - `tests/results/word-regression/`：由冷启动测试重建的检索和综合交付格式样例，**仅工程测试用途**。没有实际新语义提取、独立视觉核对或事实核查。
 - `tests/results/`：实测日志；`docs/acceptance.md`：22 项修正、二次复审及逐项验收记录。
+
+## 情报分析
+
+详见 [Analyze Skill](skills/research-analyze/SKILL.md) 与 [数据契约](skills/research-analyze/references/contract.md)。支持基于冻结证据发现方向、研究对话确认、结构化方法研判及正式成果验收。应用内联网搜索暂不可用；使用具备搜索工具的 Skill 宿主补充网页并交 Retrieve，或补充授权原件后重新检索。来源事实仍未独立核查。
 
 ## 验证
 
