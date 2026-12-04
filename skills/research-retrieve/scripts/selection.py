@@ -3,9 +3,10 @@ from pathlib import Path
 import argparse
 from html import escape
 import tempfile
+import re
 
 from common import (VERSION, atomic, canonical, cli_result, decode, digest, ensure_available,
-                    fields, nonempty, publication_files, read_json, record_payload,
+                    fields, key, nonempty, publication_files, read_json, record_payload,
                     run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
@@ -31,12 +32,33 @@ def validate_decisions(decisions, atoms):
             raise ValueError('invalid selection role or missing reason')
 
 
-def selection_plan(catalog_run, catalog_hash, plan, objective, decisions):
+def validate_receipts(receipts, decisions):
+    if not isinstance(receipts, list): raise ValueError('invalid selection review receipts')
+    seen=set()
+    for receipt in receipts:
+        fields(receipt, ('ids','receipt_hash','result_hash'), label='selection review receipt')
+        ids=receipt['ids']
+        if (not isinstance(ids,list) or not ids or not all(isinstance(i,str) for i in ids)
+                or ids!=sorted(set(ids)) or seen.intersection(ids) or not set(ids)<=decisions.keys()):
+            raise ValueError('invalid selection review receipt coverage')
+        if not isinstance(receipt['receipt_hash'],str) or not re.fullmatch(r'[0-9a-f]{64}',receipt['receipt_hash']):
+            raise ValueError('invalid selection review receipt hash')
+        if receipt['result_hash']!=key({'decisions': {i: decisions[i] for i in ids}}):
+            raise ValueError('selection decisions differ from reviewed result')
+        seen.update(ids)
+    if seen!=decisions.keys(): raise ValueError('incomplete selection review receipts')
+
+
+def selection_plan(catalog_run, catalog_hash, plan, objective, decisions, *, review_receipts=None):
     if not nonempty(objective):
         raise ValueError('missing research question and selection scope')
-    return dict(selection_version=VERSION_SELECTION, catalog_run=catalog_run,
-                catalog_audit_hash=catalog_hash, atom_version=plan['atom_version'],
-                objective=objective.strip(), method='full_catalog', decisions=decisions)
+    snapshot = dict(selection_version=VERSION_SELECTION, catalog_run=catalog_run,
+                    catalog_audit_hash=catalog_hash, atom_version=plan['atom_version'],
+                    objective=objective.strip(), method='full_catalog', decisions=decisions)
+    if review_receipts is not None:
+        validate_receipts(review_receipts, decisions)
+        snapshot['review_receipts'] = review_receipts
+    return snapshot
 
 
 def selected_atoms(atoms, decisions):
@@ -71,13 +93,13 @@ def selection_audit(plan, upstream, chosen, files):
                 files=files)
 
 
-def publish(project, run, catalog_run, objective, decisions, *, catalog_hash):
+def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, review_receipts=None):
     final, _ = run_paths(project, run, 'retrieve')
     plan, audit, atoms, current_hash = catalog(project, catalog_run)
     if current_hash != catalog_hash:
         raise ValueError('catalog changed since selection began')
     validate_decisions(decisions, atoms)
-    snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions)
+    snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions, review_receipts=review_receipts)
     if final.exists():
         if record_payload(read_json(final / 'plan.json')) != snapshot:
             raise ValueError('selection run already belongs to a different request')
@@ -105,12 +127,12 @@ def read_selection(project, run, final, audit, audit_bytes):
         raise ValueError('selection publication file mismatch')
     snapshot = record_payload(decode(captured['plan.json']))
     fields(snapshot, ('selection_version', 'catalog_run', 'catalog_audit_hash', 'atom_version',
-                      'objective', 'method', 'decisions'), label='selection plan')
+                      'objective', 'method', 'decisions'), ('review_receipts',), label='selection plan')
     if snapshot['catalog_run'] == run:
         raise ValueError('selection cannot reference itself')
     plan, upstream, atoms, catalog_hash = catalog(project, snapshot['catalog_run'])
     if snapshot != selection_plan(snapshot['catalog_run'], catalog_hash, plan,
-                                  snapshot['objective'], snapshot['decisions']):
+                                  snapshot['objective'], snapshot['decisions'], review_receipts=snapshot.get('review_receipts')):
         raise ValueError('selection catalog or schema mismatch')
     validate_decisions(snapshot['decisions'], atoms)
     chosen = selected_atoms(atoms, snapshot['decisions'])

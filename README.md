@@ -31,17 +31,17 @@ Retrieve 使用 retrieve-7、taxonomy-1 和 atom-1。计划冻结已验收缓存
 
 ## 验证
 
-Windows 发行包可直接用内置 Python 运行测试。
+Windows 发行包可直接用内置 Python 运行相关测试。
 
 ```powershell
-.\runtime\python\python.exe -s -B -X utf8 -m unittest discover -s tests -v
+.\runtime\python\python.exe -s -B -X utf8 tests/run_related.py research_app/collaboration.py
 ```
 
 从源码验证或检查发行文件时，可使用以下命令。
 
 ```sh
 python -m pip install -r requirements-app.txt
-python -m unittest discover -s tests -v
+python tests/run_related.py research_app/collaboration.py
 sha256sum -c SHA256SUMS.txt
 sha256sum -c runtime/SHA256SUMS.txt
 ```
@@ -50,7 +50,7 @@ sha256sum -c runtime/SHA256SUMS.txt
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-python -m unittest discover -s tests -v
+python tests/run_related.py research_app/collaboration.py
 ```
 
 现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和选证。测试从原件和模拟标注现场构建，不使用历史发布结果。

@@ -16,9 +16,11 @@ CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deploym
 
 
 def fixture_collaboration(generate, prompt, data, **options):
+    result = generate(prompt, data)
     if options.get("audit") is not None:
-        options["audit"]["receipt_hash"] = "test-fixture"
-    return generate(prompt, data)
+        options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
+                                result_hash=app.common.key(result))
+    return result
 
 
 class StreamlitWorkflow(unittest.TestCase):
@@ -431,7 +433,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.BackgroundWorker, "submit"):
-            folder = app.create("local-dev", "Progress", [("first.txt", b"Report"), ("second.txt", b"Report")],
+            folder = app.create("local-dev", "Progress", [("first.txt", b"First report"), ("second.txt", b"Second report")],
                                 False, provider="chatgpt")
             state = app.read_project(folder)
             state.update(phase="retrieve_queued", progress={"done": 1, "total": 2, "stage": "scan",
@@ -567,6 +569,10 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("确认证据并设置综合任务", [widget.label for widget in ui.button])
             self.assertNotIn("task", setup)
             self.assertEqual(submit.call_count, retrieval_submissions)
+            ui.session_state[f"tabs-{folder.name}-evidence_review"] = "信息综合"
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(any(h.value == "原子信息清单" for h in ui.subheader))
             synthesis_tab = next(tab for tab in ui.tabs if tab.label == "信息综合")
             language = next(field for field in synthesis_tab.selectbox if field.label == "输出语言")
             methods = next(field for field in synthesis_tab.multiselect if field.label == "综合方法")
@@ -923,47 +929,41 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
 
-    def test_identical_docx_uses_existing_image_drafts_and_enters_review(self):
+    def test_duplicate_upload_rejected_without_mutating_project(self):
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ):
             original = self.image_document()
-            folder = app.create("local-dev", "重复资料", [("report.docx", original)], False, provider="chatgpt")
-            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-                app.chatgpt, "transcribe_image", side_effect=["第一张图", "第二张图"]
-            ):
-                app.work_once(folder, None)
-            previous = app.read_project(folder)
-            app.append_sources(folder, previous["revision"], [("copy.docx", original)])
-            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-                app.chatgpt, "transcribe_image", return_value="不需要重新识别"
-            ) as transcribe:
-                app.work_once(folder, None)
-                transcribe.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "内容完全相同"):
+                app.create("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
+            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            first, second = [item["source"] for item in state["sources"]]
-            self.assertEqual(state["image_drafts"][first], state["image_drafts"][second])
-            self.assertEqual(state["phase"], "bibliography_review")
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", state)
+            before = app.read_project(folder)
+            with self.assertRaisesRegex(ValueError, "内容完全相同"):
+                app.append_sources(folder, before["revision"], [("copy.docx", original)])
+            self.assertEqual(app.read_project(folder), before)
+            self.assertFalse((folder / ".pending-sources").exists())
+            app.append_sources(folder, before["revision"], [("report.txt", b"Different text")])
+            self.assertEqual(len(app.read_project(folder)["sources"]), 2)
 
-    def test_retrieve_reuses_saved_image_review_for_verified_identical_docx(self):
+    def test_confirmed_visual_adapter_reuses_parser_cache(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
-            folder = app.create("alice", "图表核对", [("report.docx", original), ("copy.docx", original)], False)
+            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            source, duplicate = state["sources"]
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", state)
+            source = state["sources"][0]["source"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"],
                            status="transcribed", method="visual_transcription",
                            review_note="已核对原图", text="经核对的转录") for meta, _ in app.ingest.images(original)]
-            state["adapters"][source["source"]] = {"source_hash": source["hash"], "images": images}
-            effective = app.retrieval_adapters(folder, state)
-            self.assertEqual(effective[duplicate["source"]], effective[source["source"]])
-            self.assertNotIn(duplicate["source"], state["adapters"])
-            doc = app.parsed_upload(folder, duplicate["source"], effective[duplicate["source"]])
-            self.assertEqual(doc["parse_status"], "parsed")
-            self.assertTrue(all(item["resolved"] for item in doc["visuals"]))
-            changed = original + b"changed document bytes"
-            (folder / duplicate["source"]).write_bytes(changed)
-            self.assertNotIn(duplicate["source"], app.retrieval_adapters(folder, state))
+            adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
+            app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+                self.assertEqual(app.parsed_upload(folder, source, adapter)["parse_status"], "parsed")
+                self.assertEqual(app.retrieve.plan(folder, "cached-adapter")["metrics"]["parse_reused"], 1)
 
     def test_cloud_access_without_login_or_secrets(self):
         import streamlit

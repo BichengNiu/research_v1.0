@@ -31,9 +31,11 @@ def word_document():
 
 
 def fixture_collaboration(generate, prompt, data, **options):
+    result = generate(prompt, data)
     if options.get("audit") is not None:
-        options["audit"]["receipt_hash"] = "test-fixture"
-    return generate(prompt, data)
+        options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
+                                result_hash=app.common.key(result))
+    return result
 
 
 class AtomWorkflow(unittest.TestCase):

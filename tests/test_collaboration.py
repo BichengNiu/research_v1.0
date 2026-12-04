@@ -183,3 +183,20 @@ class CollaborationTests(unittest.TestCase):
             path.write_text('{"payload":{},"checksum":"bad"}')
             with self.assertRaises(c.CheckpointCorrupt):
                 c.run(self.model(), "produce", {}, stage="test", checkpoint=Path(temp))
+
+    def test_seeded_draft_reuses_first_extraction_and_verification_has_no_old_draft(self):
+        original = self.model()
+        prompts = []
+        def model(prompt, payload):
+            prompts.append(prompt)
+            if prompt.startswith("COLLABORATION targeted"):
+                self.assertNotIn("draft", payload)
+                self.assertNotIn("debate", payload)
+                self.assertIn("verdict", payload)
+            self.assertTrue(prompt.startswith("COLLABORATION"))
+            return original(prompt, payload)
+        with TemporaryDirectory() as temp:
+            result = c.run(model, "produce", {}, stage="test", checkpoint=Path(temp), initial={"year": 2026})
+            self.assertEqual(result, {"year": 2027})
+            self.assertFalse(list(Path(temp).rglob("draft.json")))
+            self.assertEqual(len(prompts), 6)

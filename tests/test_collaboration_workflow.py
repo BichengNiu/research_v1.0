@@ -43,6 +43,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if "Select evidence" in prompt:
                 return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
                                       for row in data["atoms"]}}
+            self.assertIn("extraction pass", prompt)
             return fixture.extraction(prompt, data)
 
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
@@ -52,11 +53,26 @@ class CollaborationWorkflow(unittest.TestCase):
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             self.assertEqual(state["phase"], "evidence_review")
-            self.assertEqual(len(app.retrieve.read_publication(folder, "catalog")[2]), 4)
+            _, catalog_audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
+            self.assertEqual(len(atoms), 4)
+            atom_receipts = catalog_audit["profiles"][0]["coverage"]["review_receipts"]
+            self.assertTrue(atom_receipts)
+            receipt_hashes = {app.common.key(app.common.load_record(path)) for path in
+                              (folder / "checkpoints" / "catalog").rglob("receipt.json")}
+            self.assertTrue(set(atom_receipts.values()) <= receipt_hashes)
             request = app.new_selection(folder, "catalog", "Compare oil growth")
             app.prepare_selection(folder, request, model)
             _, evidence = app.synthesize.upstream(folder, request["run"])
             self.assertEqual(len(evidence), 1)
+            plan, _, _, _ = app.retrieve.read_publication(folder, request["run"])
+            receipts = plan["selection"]["review_receipts"]
+            app.selection.validate_receipts(receipts, plan["selection"]["decisions"])
+            self.assertEqual(set(receipts[0]["ids"]), set(atoms))
+            changed = dict(plan["selection"]["decisions"])
+            eid = receipts[0]["ids"][0]
+            changed[eid] = dict(changed[eid], reason="tampered")
+            with self.assertRaisesRegex(ValueError, "differ from reviewed result"):
+                app.selection.validate_receipts(receipts, changed)
             self.assertEqual(Counter(seen), {"bibliography": 2, "atom-review": 2, "selection": 2})
             self.assertTrue(list((folder / "checkpoints" / request["run"]).rglob("verdict.json")))
             app.prepare_selection(folder, request, lambda *_: self.fail("Selection should be reused"))
@@ -163,6 +179,8 @@ class CollaborationWorkflow(unittest.TestCase):
                  "evidence": "The UAE reported higher oil output.", "suggestion": "Recheck the exact source"}
         def model(prompt, data):
             if prompt.startswith("COLLABORATION independent"):
+                if "source fidelity" in prompt and data["input"]["validation_feedback"]:
+                    observed.append(data["input"]["validation_feedback"]["collaboration"]["issues"]["A1"])
                 if "source fidelity" in prompt and not data["input"]["validation_feedback"]:
                     return {"issues": [issue]}
                 return {"issues": []}
@@ -172,8 +190,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"result": data["draft"], "decisions": {"A1": {"status": "accept", "reason": "Needs checking"}}}
             if prompt.startswith("COLLABORATION targeted"):
                 return {"checks": {"A1": {"status": "unresolved", "reason": "Recheck original block"}}, "regressions": []}
-            if "Review each source chunk" in prompt and data["validation_feedback"]:
-                observed.append(data["validation_feedback"]["collaboration"]["issues"]["A1"])
+            self.assertIn("extraction pass", prompt)
             return fixture.extraction(prompt, data)
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
@@ -233,3 +250,88 @@ class CollaborationWorkflow(unittest.TestCase):
                 plan = app.retrieve.plan(folder, "cached")
                 self.assertEqual(plan["metrics"]["parse_reused"], 1)
                 self.assertEqual(plan["metrics"]["parsed"], 0)
+
+    def test_clean_batch_needs_only_extraction_and_two_reviews(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        calls = []
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Research", [("report.txt", b"Oil output increased.")], False)
+            state = app.read_project(folder)
+            def model(prompt, data):
+                calls.append(prompt)
+                if prompt.startswith("COLLABORATION independent"):
+                    self.assertIn("first", data["input"])
+                    return {"issues": []}
+                self.assertIn("extraction pass", prompt)
+                return fixture.extraction(prompt, data)
+            state.update(retrieve_run="catalog", feedback=[], correct=[])
+            app.retrieve_job(folder, state, model)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(sum("extraction pass" in p for p in calls), 1)
+            self.assertFalse(list((folder / "checkpoints" / "catalog").rglob("draft.json")))
+
+    def test_unmapped_numbers_force_adjudication_even_if_reviewers_miss_them(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Research", [("report.txt", b"Oil output increased 4%.")], False)
+            state = app.read_project(folder)
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("COLLABORATION cross"):
+                    return {"opinions": {key: dict(status="support", reason="Unmapped number")
+                                         for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION main"):
+                    self.assertTrue(any(key.startswith("P") for key in data["issues"]))
+                    # Leave the numeric value unresolved: deterministic validation must block.
+                    return {"result": data["draft"], "decisions": {key: dict(status="accept", reason="Checked")
+                                                               for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {key: dict(status="resolved", reason="Checked")
+                                       for key in data["issues"]}, "regressions": []}
+                return {"evidence": [], "reasons": {row["chunk_id"]: "No claim extracted" for row in data["target"]}}
+            state.update(retrieve_run="catalog", feedback=[], correct=[])
+            with self.assertRaisesRegex(ValueError, "待解决原文块"):
+                app.retrieve_job(folder, state, model)
+            self.assertFalse((folder / "output" / "catalog").exists())
+
+    def test_document_batch_concurrency_profile(self):
+        import time
+        from threading import Lock
+        lock = Lock()
+        fixture = atoms_fixture.AtomWorkflow()
+
+        def measure(uploads):
+            active = peak = calls = 0
+            def model(prompt, data):
+                nonlocal active, peak, calls
+                with lock:
+                    active += 1
+                    calls += 1
+                    peak = max(peak, active)
+                try:
+                    time.sleep(.035)
+                    if prompt.startswith("COLLABORATION independent"):
+                        return {"issues": []}
+                    return fixture.extraction(prompt, data)
+                finally:
+                    with lock:
+                        active -= 1
+            with TemporaryDirectory() as temp, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": temp, "RESEARCH_RETRIEVAL_WORKERS": "4"
+            }):
+                folder = app.create("alice", "Concurrency", uploads, False)
+                state = app.read_project(folder)
+                state.update(retrieve_run="catalog", feedback=[], correct=[])
+                start = time.perf_counter()
+                app.retrieve_job(folder, state, app.collaboration.bounded(model))
+                elapsed = time.perf_counter() - start
+                self.assertEqual(state["phase"], "evidence_review")
+                return peak, calls, round(elapsed, 3)
+        short = measure([(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
+                         for i, letter in enumerate("ABCD")])
+        long = measure([("long.txt", "\n".join(
+            f"Oil output increased in region {chr(65 + i % 26)}." for i in range(32)).encode())])
+        print("CONCURRENCY_PROFILE short_files=%s multi_batch=%s" % (short, long), flush=True)
+        self.assertEqual(short[:2], (2, 12))
+        self.assertEqual(long[:2], (4, 12))

@@ -50,7 +50,7 @@ def upstream(project, run):
               'jobs':[{k:j[k] for k in ('source','parse_checksum') if k in j} for j in plan['jobs']],
               'profiles':[{k:v for k,v in p.items() if k!='action'} for p in audit['profiles']],
               'status':status,'report_status':report['report_status'],'issues':audit['issues'],'report_issues':report['issues']}
-    identity['selection'] = selection
+    identity['selection'] = {k: v for k, v in selection.items() if k != 'review_receipts'}
     snapshot={'retrieve_run':run,'retrieve_version':RETRIEVE_SKILL_VERSION,
               'plan_hash':files['plan.json'],'audit_hash':audit_hash,
               'evidence_hash':files['evidence.jsonl'],'evidence_count':len(evidence),'input_identity':digest(canonical(identity)),

@@ -176,12 +176,13 @@ def project_input_errors(name, uploads):
     return errors
 
 
-def upload_inventory(uploads, prefix, *, existing_count=0, existing_size=0):
+def upload_inventory(uploads, prefix, *, existing_count=0, existing_size=0, existing_hashes=()):
     if len(uploads) + existing_count > MAX_PROJECT_SOURCES:
         raise ValueError("资料数量超过 20 份，请减少上传文件")
     if sum(len(raw) for _, raw in uploads) + existing_size > MAX_PROJECT_BYTES:
         raise ValueError("资料总大小超过 60 MiB，请减少上传文件")
     inventory = []
+    seen = set(existing_hashes)
     for index, (filename, raw) in enumerate(uploads, 1):
         filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
         suffix = Path(filename).suffix.lower().lstrip(".")
@@ -198,8 +199,11 @@ def upload_inventory(uploads, prefix, *, existing_count=0, existing_size=0):
                         raise ValueError(f"{filename} 解压后超过 64 MiB")
             except (BadZipFile, OSError) as exc:
                 raise ValueError(f"{filename} 无法打开") from exc
-        inventory.append(dict(label=filename, source=f"{prefix}/{index:03}.{suffix}",
-                              hash=common.digest(raw)))
+        digest = common.digest(raw)
+        if digest in seen:
+            raise ValueError(f"「{filename}」与已上传资料内容完全相同，请移除重复文件")
+        seen.add(digest)
+        inventory.append(dict(label=filename, source=f"{prefix}/{index:03}.{suffix}", hash=digest))
     return inventory
 
 
@@ -307,7 +311,8 @@ def append_sources(folder, revision, uploads):
         existing_size = sum(common.source_path(folder / "sources", row["source"]).stat().st_size
                             for row in state["sources"])
         added = upload_inventory(uploads, f"sources/{batch}", existing_count=len(state["sources"]),
-                                 existing_size=existing_size)
+                                 existing_size=existing_size,
+                                 existing_hashes=[row["hash"] for row in state["sources"]])
         stage = folder / ".pending-sources" / batch
         stage.parent.mkdir(exist_ok=True)
         with TemporaryDirectory(dir=folder) as temporary:
@@ -334,19 +339,30 @@ def mutate(folder, revision, expected, **changes):
         state = read_project(folder)
         if state is None or state["revision"] != revision or state["phase"] != expected:
             raise ValueError("运行已更新，请刷新后重试")
+        prepared_adapters = []
+        if "adapters" in changes:
+            for source, adapter in changes["adapters"].items():
+                if state["adapters"].get(source) != adapter:
+                    prepared_adapters.append(prepare_upload_parse(folder, source, adapter))
         save(path, dict(state, **changes) | {"revision": revision + 1})
+        # Never publish a visual parse before the user's confirmed adapter is saved.
+        for prepared, metrics in prepared_adapters:
+            retrieve.publish_parse(folder / "library", prepared, metrics)
 
 
-def parsed_upload(folder, source, adapter=None, *, persist=False):
-    """Use the same parse identity as Retrieve; only the worker writes the cache."""
+def prepare_upload_parse(folder, source, adapter):
     source_file = common.source_path(folder / "sources", source)
     h, size = common.file_digest(source_file)
     row = dict(source=source, source_hash=h, size=size)
-    lib = folder / "library"
     metrics = dict(parsed=0, parse_reused=0, quarantined=0)
-    prepared = retrieve.prepare_parse(lib, row, source_file, adapter, metrics)
+    return retrieve.prepare_parse(folder / "library", row, source_file, adapter, metrics), metrics
+
+
+def parsed_upload(folder, source, adapter=None, *, persist=False):
+    """Read Retrieve parse records; persist only under the project writer lock."""
+    prepared, metrics = prepare_upload_parse(folder, source, adapter)
     if persist:
-        return retrieve.publish_parse(lib, prepared, metrics)[1]
+        return retrieve.publish_parse(folder / "library", prepared, metrics)[1]
     return prepared[1]
 
 
@@ -645,13 +661,24 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                    **({"missing": len(pending), "attempt": attempt} if attempt else {}))
         ids = {chunk["chunk_id"] for chunk in pending}
         candidates = {eid: row for eid, row in first.items() if row["chunk_id"] in ids}
+        initial = {"reviews": {cid: dict(reason="首轮候选无预设修改", reject={}, add=[], numbers={}, unresolved=[])
+                               for cid in sorted(ids)}}
+        required_issues = [dict(severity="major", target=token["chunk_id"],
+                                problem="Numeric token requires source-backed disposition", evidence=token["token"],
+                                suggestion=f"Resolve numeric_index {index}: extract the claim or classify justified metadata/context")
+                           for index, token in numbered.items() if token["chunk_id"] in ids and not token["evidence_ids"]]
+        required_issues.extend(dict(severity="major", target=cid, problem="Deterministic validation failed",
+                                    evidence=detail, suggestion="Repair the reported chunk and satisfy the original schema")
+                               for cid, detail in errors.items() if cid in ids)
+        review_audit = {}
         try:
             response = collaboration.run(generate, instructions, {
                 "chunks": pending, "adjacent": adjacent + [row for row in group if row["chunk_id"] not in ids],
                 "first": list(candidates.values()),
                 "numeric_tokens": {index: row for index, row in numbered.items() if row["chunk_id"] in ids},
                 "human_feedback": feedback, "validation_feedback": errors,
-            }, stage="atom-review", expected={"reviews": "dict"}, checkpoint=checkpoint, attempt=attempt).get("reviews")
+            }, stage="atom-review", expected={"reviews": "dict"}, checkpoint=checkpoint, attempt=attempt,
+                initial=initial, required_issues=required_issues, audit=review_audit)["reviews"]
         except collaboration.ReviewBlocked as exc:
             errors["collaboration"] = {"message": str(exc), "issues": exc.issues}
             continue
@@ -696,7 +723,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                            second_pass=dict(decision="include" if final else "exclude",
                                             candidates=list(final), reason=reason),
                            final_ids=list(final), resolution="\n".join([reason, *corrections]),
-                           numeric_dispositions=numeric,
+                           numeric_dispositions=numeric, review_receipt=review_audit["receipt_hash"],
                            unresolved=review.get("unresolved", []),
                            rejected_candidates=[{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
                                                 | dict(decision="exclude", reason=why) for eid, why in reject.items()
@@ -780,7 +807,8 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
             headings[index] = heading
     bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
-                  review_provenance={"origin": "后台逐块提取、原文查漏纠错、双子 Agent 审查与主 Agent 裁决"},
+                  review_provenance={"origin": "后台逐块提取、双子 Agent 原文审查及按需裁决",
+                                     "protocol": "agent-review"},
                   evidence=[], reviews=[])
     paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
     results = {offset: common.load_record(path) for offset, path in paths.items() if path.is_file()}
@@ -1055,6 +1083,7 @@ def prepare_selection(folder, request, generate):
         raise ValueError("资料快照已变化，请重新提交研究问题")
     rows = list(atoms.values())
     decisions = {}
+    receipts = []
     checkpoint = folder / "checkpoints" / run / ("selection-" + collaboration.execution_key(generate))
     for start in range(0, len(rows), 24):
         batch = rows[start:start + 24]
@@ -1066,9 +1095,12 @@ def prepare_selection(folder, request, generate):
                 raise ValueError("研究选证断点与冻结请求不一致")
             result = previous["decisions"]
             selection.validate_decisions(result, ids)
+            receipt = previous["receipt"]
+            selection.validate_receipts([receipt], result)
         else:
             error = ""
             for attempt in range(3):
+                review_audit = {}
                 try:
                     response = collaboration.run(generate,
                         "Select evidence for this research question from already accepted source claims. "
@@ -1078,7 +1110,7 @@ def prepare_selection(folder, request, generate):
                         "time, entities and scope. Check every exclusion for overlooked counterevidence. "
                         "Do not edit or invent any claims. Explain every decision.",
                         {"objective": request["objective"], "atoms": batch, "validation_feedback": error},
-                        stage="selection", expected={"decisions": "dict"}, checkpoint=checkpoint / "collaboration", attempt=attempt)
+                        stage="selection", expected={"decisions": "dict"}, checkpoint=checkpoint / "collaboration", attempt=attempt, audit=review_audit)
                     common.fields(response, ("decisions",), label="research selection response")
                     result = response["decisions"]
                     selection.validate_decisions(result, ids)
@@ -1088,10 +1120,14 @@ def prepare_selection(folder, request, generate):
             else:
                 raise ValueError("选证校验失败：" + error)
             path.parent.mkdir(parents=True, exist_ok=True)
-            common.save_record(path, dict(request=request, decisions=result))
+            receipt = dict(ids=sorted(ids), receipt_hash=review_audit["receipt_hash"],
+                           result_hash=review_audit["result_hash"])
+            selection.validate_receipts([receipt], result)
+            common.save_record(path, dict(request=request, decisions=result, receipt=receipt))
+        receipts.append(receipt)
         decisions.update(result)
     selection.publish(folder, run, catalog_run, request["objective"], decisions,
-                      catalog_hash=request["catalog_audit_hash"])
+                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts)
 
 
 def synthesis_job(folder, state, generate):

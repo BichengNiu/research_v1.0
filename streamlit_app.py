@@ -1321,53 +1321,59 @@ def project_page(owner, folder):
         active = synthesis_tab
     if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
         active = FEATURE_TABS[2]
-    tabs = st.tabs(FEATURE_TABS, default=active,
+    tabs = st.tabs(FEATURE_TABS, default=active, on_change="rerun",
                    key=f"tabs-{folder.name}-{phase}")
-    with tabs[2]:
-        analysis_page(folder, state)
-    with tabs[0]:
-        if active == search_tab:
-            project_job_status(folder, state)
-        if phase != "bibliography_review":
-            project_materials(folder, state)
-        if phase == "bibliography_review":
-            bibliography_page(folder, state)
-            extraction_form(folder, state)
-        elif phase in {"evidence_review"}:
-            retrieval_results(folder, state)
-        elif phase == "blocked" and active == search_tab:
-            extraction_form(folder, state)
-        elif (material_run := state.get("catalog_run")) and (
-            folder / "output" / material_run
-        ).is_dir():
-            retrieval_results(folder, state)
-        elif phase not in app.JOBS:
-            st.caption("可在「信息综合」中通过引用查回原文。")
+    active_index = FEATURE_TABS.index(active)
+    if phase in app.JOBS and not tabs[active_index].open:
+        project_job_status(folder, state)
+    if tabs[2].open:
+        with tabs[2]:
+            analysis_page(folder, state)
+    if tabs[0].open:
+        with tabs[0]:
+            if active == search_tab:
+                project_job_status(folder, state)
+            if phase != "bibliography_review":
+                project_materials(folder, state)
+            if phase == "bibliography_review":
+                bibliography_page(folder, state)
+                extraction_form(folder, state)
+            elif phase in {"evidence_review"}:
+                retrieval_results(folder, state)
+            elif phase == "blocked" and active == search_tab:
+                extraction_form(folder, state)
+            elif (material_run := state.get("catalog_run")) and (
+                folder / "output" / material_run
+            ).is_dir():
+                retrieval_results(folder, state)
+            elif phase not in app.JOBS:
+                st.caption("可在「信息综合」中通过引用查回原文。")
     history_rows = state["history"]
-    with tabs[1]:
-        if active == synthesis_tab:
-            project_job_status(folder, state)
-        if phase in {"evidence_review"} or (
-            state.get("catalog_run") and phase in {"published", "analysis_published"}
-        ):
-            synthesis_setup_form(folder, state)
-        elif phase == "draft_review":
-            draft_view(folder, state)
-        elif phase == "blocked" and active == synthesis_tab:
-            if st.button("继续此运行"):
-                transition(folder, state, state["retry"], error=None)
-            if state.get("catalog_run") and st.button("返回资料库重新选证"):
-                transition(folder, state, "evidence_review", error=None, synthesis_selection=None,
-                           retrieve_run=state["catalog_run"])
-        elif not state["history"] and active != synthesis_tab:
-            st.info("检索结果就绪后可开始综合。")
-        if history_rows:
-            history = st.selectbox("已交付运行", history_rows,
-                                   index=len(history_rows) - 1,
-                                   format_func=lambda row: row["synth_run"])
-            historical_view = dict(state, **history)
-            if phase != "draft_review":
-                draft_view(folder, historical_view, published=True)
+    if tabs[1].open:
+        with tabs[1]:
+            if active == synthesis_tab:
+                project_job_status(folder, state)
+            if phase in {"evidence_review"} or (
+                state.get("catalog_run") and phase in {"published", "analysis_published"}
+            ):
+                synthesis_setup_form(folder, state)
+            elif phase == "draft_review":
+                draft_view(folder, state)
+            elif phase == "blocked" and active == synthesis_tab:
+                if st.button("继续此运行"):
+                    transition(folder, state, state["retry"], error=None)
+                if state.get("catalog_run") and st.button("返回资料库重新选证"):
+                    transition(folder, state, "evidence_review", error=None, synthesis_selection=None,
+                               retrieve_run=state["catalog_run"])
+            elif not state["history"] and active != synthesis_tab:
+                st.info("检索结果就绪后可开始综合。")
+            if history_rows:
+                history = st.selectbox("已交付运行", history_rows,
+                                       index=len(history_rows) - 1,
+                                       format_func=lambda row: row["synth_run"])
+                historical_view = dict(state, **history)
+                if phase != "draft_review":
+                    draft_view(folder, historical_view, published=True)
 
     busy = phase in app.JOBS
     if st.button("返回项目设置", key="settings-" + folder.name, disabled=busy,

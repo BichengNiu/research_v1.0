@@ -1,0 +1,78 @@
+"""Run changed-feature tests, never discover the full suite implicitly."""
+import argparse
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT))
+
+# Test modules cover a feature; exact cases cover dependent interfaces.
+COLLAB = ("test_collaboration", "test_collaboration_workflow")
+UI = ("test_streamlit_workflow",)
+ATOM = ("test_atom_workflow",)
+UPSTREAM = (
+    "test_synthesize.Tests.test_changed_upstream_after_prepare",
+    "test_synthesize.Tests.test_reuse_missing_disposition_rejected",
+    "test_analyze.AnalyzeContracts.test_reject_tampered_output_and_upstream",
+    "test_analyze.AnalyzeContracts.test_publish_verify_and_exact_reuse",
+)
+ROUTES = {
+    "tests/run_related.py": ("test_related_runner",),
+    ".github/workflows/research-analysis.yml": ("test_related_runner",),
+    "research_app/collaboration.py": COLLAB,
+    "research_app/workflow.py": COLLAB + ATOM + UI,
+    "streamlit_app.py": UI,
+    "research_app/transcription.py": UI,
+    "research_app/chatgpt.py": UI + COLLAB,
+    "research_app/host.py": UI + COLLAB,
+    "research_app/credentials.py": UI,
+    "research_app/local.py": UI,
+    "skills/research-retrieve/scripts/selection.py": ATOM + COLLAB + UPSTREAM,
+    "skills/research-retrieve/scripts/validate.py": ATOM + COLLAB + (
+        "test_final_review.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
+        "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",
+        "test_master_integration.MasterContracts.test_02_current_inventory_reuses_valid_cache",
+    ),
+    "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_audit_fixes"),
+    "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize.Tests.test_reuse_rejects_unresolved_review", "test_collaboration_workflow"),
+    "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow"),
+    "skills/research-analyze/scripts/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
+    "tests/fixtures/": ("test_master_integration", "test_analysis_word", "test_synthesize"),
+    "requirements": UI + ATOM,
+}
+
+def related(paths):
+    names = set()
+    for raw in paths:
+        path = raw.replace("\\", "/")
+        if path.startswith("./"):
+            path = path[2:]
+        if path.startswith("tests/test_") and path.endswith(".py"):
+            if (ROOT / path).is_file():
+                names.add(Path(path).stem)
+            continue
+        if path in ROUTES:
+            names.update(ROUTES[path])
+            continue
+        for prefix, tests in ROUTES.items():
+            if path.startswith(prefix):
+                names.update(tests)
+    return sorted(name for name in names if not any(
+        name.startswith(module + ".") for module in names if module != name))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--test", action="append", default=[], help="explicit unittest module or method")
+    args = parser.parse_args()
+    names = sorted(set(related(args.paths)) | set(args.test))
+    print("Related tests:", ", ".join(names) or "none (no affected executable feature)", flush=True)
+    if not names:
+        return 0
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())
