@@ -484,8 +484,11 @@ class BusinessProfile(unittest.TestCase):
                 return batches, model.calls, model.bytes, elapsed
 
         baseline = trial((8, 650, 10**9))
+        conservative = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, 24))
         optimized = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS))
         self.assertEqual(baseline[0], 24)
+        self.assertLess(optimized[0], conservative[0])
+        self.assertLessEqual(optimized[0], 11)
         self.assertLess(optimized[0], baseline[0])
         self.assertLess(optimized[2], baseline[2])
         metric("word_replay_comparison", optimized[3], baseline_batches=baseline[0],
@@ -503,10 +506,11 @@ class BusinessProfile(unittest.TestCase):
             self.assertTrue(options["public_search"])
             sleep(DELAY)
             return search
-        with patch.object(app.chatgpt, "local_mode", return_value=True), patch.object(
+        with patch.object(app.chatgpt, "local_mode", return_value=True), patch.object(app.chatgpt, "check_login") as login, patch.object(
                 app.chatgpt, "generate", side_effect=fake_search) as call:
             timed("public_search_mock", lambda: app.analysis_search_job(folder, state, None), model_calls=1)
             self.assertEqual(call.call_count, 1)
+            login.assert_called_once()
             self.assertEqual(state["analysis_web_results"], search["results"])
         url = "https://example.com/report"
         raw = b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'

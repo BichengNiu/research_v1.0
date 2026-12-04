@@ -61,7 +61,7 @@ class StreamlitWorkflow(unittest.TestCase):
                               "quote": "Report"}}}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate:
+            with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate, patch.object(app.chatgpt, "check_login") as login:
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}):
                     cloud = app.create("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
@@ -77,6 +77,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
                                      "Report")
                     generate.assert_called_once()
+                    login.assert_called_once()
 
     def test_windows_uses_bundled_codex_without_searching_path(self):
         with TemporaryDirectory() as scratch:
@@ -894,11 +895,12 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             folder = app.create("local-dev", "图片识别", [("report.docx", self.image_document())],
                                 False, provider="chatgpt")
-            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(app.chatgpt, "check_login") as login, patch.object(
                 app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: {app.common.digest(image): text for (_, image), text in zip(app.ingest.images(self.image_document()), (first, second), strict=True)}[app.common.digest(raw)]
             ) as transcribe:
                 app.work_once(folder, None)
                 self.assertEqual(transcribe.call_count, 2)
+                login.assert_called_once()
             state_path = folder / "state.json"
             state = app.read(state_path)
             self.assertEqual(state["phase"], "bibliography_review")

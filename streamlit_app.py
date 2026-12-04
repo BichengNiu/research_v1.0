@@ -306,19 +306,6 @@ def credential(provider, folder):
             return None
 
 
-def allow_submission(provider, key=None):
-    if provider == "chatgpt":
-        try:
-            chatgpt.check_login()
-        except ValueError as exc:
-            st.warning(str(exc))
-            return False
-    elif not key:
-        st.warning("请填写项目的 DeepSeek API Key。")
-        return False
-    return True
-
-
 def chatgpt_connection(location):
     st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
     with st.container(horizontal=True, gap="small"):
@@ -366,8 +353,6 @@ def transition(folder, state, phase, **changes):
     if phase in app.AI_JOBS:
         if provider == "deepseek" and not key:
             project_key_dialog(folder)
-            return
-        if not allow_submission(provider, key):
             return
     try:
         app.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
@@ -561,10 +546,9 @@ def add_project_materials(folder, state):
 
     provider = project_provider(state)
     key = credential(provider, folder)
-    if not allow_submission(provider, key):
-        if provider == "chatgpt":
-            chatgpt_connection("add-materials-" + folder.name)
-        elif st.button("连接 DeepSeek", key="connect-add-materials-" + folder.name):
+    if provider == "deepseek" and not key:
+        st.warning("请填写项目的 DeepSeek API Key。")
+        if st.button("连接 DeepSeek", key="connect-add-materials-" + folder.name):
             project_key_dialog(folder)
         return
     try:
@@ -1146,6 +1130,8 @@ def project_job_status(folder, state):
         if provider == "deepseek" and state.get("retry") in app.AI_JOBS:
             if st.button("更新 DeepSeek API Key"):
                 project_key_dialog(folder)
+        elif provider == "chatgpt" and "登录" in (state.get("error") or ""):
+            chatgpt_connection("retry-" + folder.name)
 
 
 

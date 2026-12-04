@@ -44,7 +44,7 @@ MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
 RETRIEVAL_BATCH_SIZE = 20
 ATOM_BATCH_CHARS = 2500
-ATOM_BATCH_NUMBERS = 24
+ATOM_BATCH_NUMBERS = 48
 ATOM_FIELDS = (
     'Each evidence item has chunk_id, quote (exact, preferably unique in the block), '
     'summary (one independent claim, in the source language), subjects (nonempty array), '
@@ -1339,6 +1339,7 @@ def analysis_search_job(folder, state, _generate):
     query = state["analysis_web_query"]
     if not isinstance(query,str) or not query.strip() or len(query)>1000:
         raise ValueError("公开检索词不能为空或超过 1000 字符")
+    chatgpt.check_login()
     result = collaboration.bounded(chatgpt.generate)(
         "Search the public web for the approved query. Prefer primary sources. "
         "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
@@ -1440,6 +1441,7 @@ def work_once(folder, api_key, expected_revision=None):
                 if phase in AI_JOBS:
                     settings = state["ai_settings"]
                     if provider == "chatgpt" and chatgpt.local_mode():
+                        chatgpt.check_login()
                         generate = partial(chatgpt.generate, **settings)
                     elif provider == "deepseek":
                         generate = partial(host.model, api_key=api_key, **settings)

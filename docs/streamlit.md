@@ -13,7 +13,7 @@
 - **OpenAI · ChatGPT 订阅**可在本地版使用。选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
 - **DeepSeek API**可在本地版和云端版使用。初始化时填写 API Key，之后同一项目的资料提取、选证和综合会自动复用。密钥单独加密保存。Windows 本地版由当前 Windows 用户保护，云端由随机生成的当前会话密钥保护。云端项目只在同一 Streamlit 会话内可访问。
 
-在项目初始化页的「AI 相关设置」中选择服务、模型和推理强度，并完成登录或填写 API Key。OpenAI 默认使用 `gpt-6-luna` 和 `medium`，DeepSeek 默认使用 `deepseek-flash` 并关闭思考。初始化时保存的设置会用于该项目的 AI 调用。OpenAI 模型是否可用取决于当前账号和工作区。 [Codex 模型](https://learn.chatgpt.com/docs/models?surface=cli) [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+在项目初始化页的「AI 相关设置」中选择服务、模型和推理强度，并完成登录或填写 API Key。OpenAI 默认使用 `gpt-6-luna` 和 `medium`，DeepSeek 默认使用 `deepseek-flash` 并关闭思考。初始化时保存的设置会用于该项目的 AI 调用；已创建项目不会被静默改写。每个本地 ChatGPT 后台任务仅在开始时检查一次订阅登录状态，不按模型请求重复检查。OpenAI 模型是否可用取决于当前账号和工作区。 [Codex 模型](https://learn.chatgpt.com/docs/models?surface=cli) [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
 
 使用 ChatGPT 订阅初始化资料时，应用在四路全局模型预算内并行识别 DOCX 内嵌图片与书目。DeepSeek 模式保留原图供人工转录。图片识别失败会阻断初始化。识别出的表格会显示为可编辑网格，可逐格修改数值，并通过「编辑表头」修改列名。图注和其他说明可在文字栏修改。对照原图核对后，点击「保存图片核对结果」。
 
@@ -21,7 +21,7 @@
 
 需要补充公开资料时，在「情报分析」提交已确认的公开 HTTPS 页面。本地 ChatGPT 也可在独立公开搜索入口使用明确确认的公开搜索词。网页经正式导入并核对后进入增量提取。
 
-提取同一份资料时，后台默认同时处理最多 4 批，并显示首轮提取、直接复查、局部补查和程序校验阶段。普通批次最多 20 块、2500 字符、24 个可定位数字，单个超长原文块及图片转录独立处理。每批正常两次模型调用。程序校验引文、数值和覆盖，局部失败只补查受影响的原文块。续跑复用已保存的首轮提取和已验收批次。`RESEARCH_RETRIEVAL_WORKERS` 可设为 `1` 至 `4`。
+提取同一份资料时，后台默认同时处理最多 4 批，并显示首轮提取、直接复查、局部补查和程序校验阶段。普通批次最多 20 块、2500 字符、48 个可定位数字，单个超长原文块及图片转录独立处理。每批正常两次模型调用。程序校验引文、数值和覆盖，局部失败只补查受影响的原文块。续跑复用已保存的首轮提取和已验收批次。`RESEARCH_RETRIEVAL_WORKERS` 可设为 `1` 至 `4`。
 
 后台任务结束后，可在工作区底部点击「返回项目设置」。确认后会删除当前项目的资料、核对记录、交付成果和已保存的项目 AI 连接，然后打开空白的「新建项目」初始化页。
 

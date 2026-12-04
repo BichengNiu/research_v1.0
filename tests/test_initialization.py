@@ -31,7 +31,7 @@ class Initialization(unittest.TestCase):
                     with lock:
                         events.append(("image", start, perf_counter()))
                     return "模拟图表转录"
-                with patch.object(app.host, "model", side_effect=model), patch.object(
+                with patch.object(app.chatgpt, "check_login") as login, patch.object(app.host, "model", side_effect=model), patch.object(
                     app.chatgpt, "generate", side_effect=model
                 ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
                     app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
@@ -43,6 +43,7 @@ class Initialization(unittest.TestCase):
                                             provider=provider, api_key="test-key" if provider == "deepseek" else None,
                                             credential_secret="test-secret")
                     elapsed = perf_counter() - start
+                self.assertEqual(login.call_count, int(provider == "chatgpt"))
                 state = app.read_project(folder)
                 source = state["sources"][0]["source"]
                 self.assertEqual(state["phase"], "bibliography_review")
@@ -65,10 +66,23 @@ class Initialization(unittest.TestCase):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
             app.chatgpt, "transcribe_image", side_effect=ValueError("image failure")
         ):
             with self.assertRaisesRegex(ValueError, "image failure"):
                 app.initialize("test", "Word", [("分析框架.docx", raw)], provider="chatgpt",
                                api_key=None, credential_secret=None)
+            self.assertFalse(list(app.owner_folder("test").iterdir()))
+
+    def test_login_failure_rolls_back_before_model_calls(self):
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.chatgpt, "check_login", side_effect=ValueError("请登录")) as login, patch.object(
+            app.chatgpt, "generate"
+        ) as generate:
+            with self.assertRaisesRegex(ValueError, "请登录"):
+                app.initialize("test", "Login", [("test.txt", b"Report")], provider="chatgpt",
+                               api_key=None, credential_secret=None)
+            login.assert_called_once()
+            generate.assert_not_called()
             self.assertFalse(list(app.owner_folder("test").iterdir()))
