@@ -348,6 +348,18 @@ def chatgpt_connection(location):
 def owner_identity():
     if chatgpt.local_mode():
         return "local-dev"
+    try:
+        auth = st.secrets["auth"]
+        configured = all(
+            isinstance(auth.get(field), str) and auth[field].strip()
+            for field in ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url")
+        )
+    except (KeyError, FileNotFoundError, AttributeError, TypeError):
+        configured = False
+    if not configured or getattr(st.user, "is_logged_in", None) is None:
+        st.title("欢迎使用金轩写作系统", anchor=False)
+        st.error("云端登录尚未配置。请在 Streamlit 的 Secrets 中完整配置 [auth]，再重新加载。")
+        st.stop()
     if not st.user.is_logged_in:
         welcome_page(signed_out=True)
         st.stop()

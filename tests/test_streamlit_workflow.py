@@ -14,6 +14,13 @@ from research_app import workflow as app
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
 
+CLOUD_AUTH = {"auth": {
+            "redirect_uri": "https://example.test/oauth2callback",
+            "cookie_secret": "test-cookie-secret", "client_id": "test-id",
+            "client_secret": "test-secret", "server_metadata_url": "https://example.test/oidc",
+        }}
+
+
 class StreamlitWorkflow(unittest.TestCase):
     def setUp(self):
         if CREDENTIAL_SECRET:
@@ -882,7 +889,9 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
-        ), patch.object(streamlit, "user", SignedIn(sub="cloud-account")):
+        ), patch.object(streamlit, "secrets", CLOUD_AUTH), patch.object(
+            streamlit, "user", SignedIn(sub="cloud-account")
+        ):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             self.assertFalse(ui.exception)
             self.assertFalse(ui.sidebar.text_input)
@@ -896,13 +905,34 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}), patch.object(
             streamlit, "user", Mock(is_logged_in=False)
-        ), patch.object(streamlit, "login") as login:
+        ), patch.object(streamlit, "secrets", CLOUD_AUTH), patch.object(streamlit, "login") as login:
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             self.assertFalse(ui.exception)
             self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
             self.assertFalse(any(button.label == "新建项目" for button in ui.button))
             next(button for button in ui.button if button.label == "登录").click().run()
             login.assert_called_once()
+
+    def test_cloud_missing_auth_fails_closed_without_exception(self):
+        import streamlit
+        from streamlit.testing.v1 import AppTest
+
+        for secrets, user in (
+            ({}, {}),
+            ({"auth": {"cookie_secret": "only-secret"}}, {}),
+            (CLOUD_AUTH, {}),
+            ({}, Mock(is_logged_in=True)),
+        ):
+            with self.subTest(secrets=bool(secrets), user=type(user).__name__), patch.dict(
+                os.environ, {"RESEARCH_LOCAL_DEV": "0"}
+            ), patch.object(streamlit, "secrets", secrets), patch.object(
+                streamlit, "user", user
+            ), patch.object(app, "projects") as projects:
+                ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+                self.assertFalse(ui.exception)
+                self.assertIn("云端登录尚未配置", ui.error[0].value)
+                self.assertFalse(ui.button)
+                projects.assert_not_called()
 
     def test_new_project_requires_an_ai_key_before_initialization(self):
         from streamlit.testing.v1 import AppTest

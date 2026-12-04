@@ -23,7 +23,7 @@
 
 云端以 `streamlit_app.py` 为入口，只提供 DeepSeek API。Streamlit Community Cloud 会读取根目录的 `requirements.txt`。在云端的 Secrets 设置中配置 OIDC，保持 `RESEARCH_LOCAL_DEV` 未设置。如需跨重启保留资料和成果，将 `RESEARCH_DATA_DIR` 指向部署环境提供的持久化磁盘，默认路径是仓库根目录下的 `.research-data/`。 [Streamlit 依赖配置](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/app-dependencies)
 
-在 `.streamlit/secrets.toml` 配置 Streamlit OIDC 登录。将回调 URL 同时登记到身份提供商，使用项目自己的随机 Cookie 密钥。
+在 Streamlit Community Cloud 的 Manage app → Settings → Secrets 中配置以下 TOML；本地云端模拟可使用 `.streamlit/secrets.toml`。未配置或配置不完整时，应用显示配置提示并阻止项目访问。将回调 URL 同时登记到身份提供商，使用项目自己的随机 Cookie 密钥。
 
 ```toml
 [auth]
