@@ -12,7 +12,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from queue import SimpleQueue
+from queue import Empty, SimpleQueue
 import shutil
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -362,7 +362,10 @@ def validate_visual_confirmation(folder, state, source, adapter):
     if common.digest(raw) != record["hash"]:
         raise ValueError("原件已变化")
     ingest.validate_adapter(adapter, record["hash"])
-    expected = {meta["location"]: meta["media_hash"] for meta in state["books"][source]["images"]}
+    book = state["books"].get(source, {})
+    if not isinstance(book.get("images"), list):
+        raise ValueError("资料核对记录不完整，请重新初始化资料。")
+    expected = {meta["location"]: meta["media_hash"] for meta in book["images"]}
     supplied = {entry["location"]: entry["media_hash"] for entry in adapter["images"]}
     if supplied != expected:
         raise ValueError("请核对所有图片及原件标识")
@@ -489,8 +492,13 @@ def pending_visuals(state, source):
             if completed.get(row["location"]) != row["media_hash"]]
 
 
+def bibliography_ready(book):
+    return bool(book.get("confirmed") and isinstance(book.get("images"), list)
+                and book.get("source_type") in SOURCE_TYPES)
+
+
 def extraction_readiness(state):
-    books = [row for row in state["sources"] if not state["books"].get(row["source"], {}).get("confirmed")]
+    books = [row for row in state["sources"] if not bibliography_ready(state["books"].get(row["source"], {}))]
     images = {row["source"]: pending_visuals(state, row["source"]) for row in state["sources"]}
     return books, {source: rows for source, rows in images.items() if rows}
 
@@ -951,7 +959,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 bundle=bundle, tasks=tasks, retained=retained, active={})
 
 
-def extract_documents(requests, generate, on_progress, on_done):
+def extract_documents(requests, generate, on_progress, on_done, *, flush_progress=None):
     """One project-level dispatcher, bounded workers, one checkpoint writer."""
     works = [prepare_atom_work(*request[:4], generate, *request[4:]) for request in requests]
     events = SimpleQueue()
@@ -1031,7 +1039,11 @@ def extract_documents(requests, generate, on_progress, on_done):
             if not work.get("done"):
                 report(work)
         while active:
-            event, work, task, value = events.get()
+            try:
+                event, work, task, value = events.get(timeout=.25) if flush_progress else events.get()
+            except Empty:
+                flush_progress()
+                continue
             if event == "checkpoint":
                 persist(task, value)
                 continue
@@ -1112,23 +1124,30 @@ def retrieve_job(folder, state, generate):
         else:
             state["progress"]["done"] += 1
             state["progress"]["documents"][source] = {"stage": "reused" if job["action"] == "reuse" else "done"}
-    last_progress = 0.0
+    last_progress, dirty = 0.0, True
+
+    def flush_progress():
+        nonlocal last_progress, dirty
+        now = monotonic()
+        if dirty and now - last_progress >= .25:
+            save(folder / "state.json", state)
+            last_progress, dirty = now, False
 
     def progress(job, stage, **details):
-        nonlocal last_progress
+        nonlocal dirty
         state["progress"]["documents"][job["source"]] = {"stage": stage, **details}
-        now = monotonic()
-        if now - last_progress >= .25:
-            save(folder / "state.json", state)
-            last_progress = now
+        dirty = True
+        flush_progress()
 
     def submit(job, bundle):
+        nonlocal last_progress, dirty
         retrieve.commit(folder, run, job["key"], bundle)
         state["progress"]["done"] += 1
         state["progress"]["documents"][job["source"]] = {"stage": "done"}
         save(folder / "state.json", state)
+        last_progress, dirty = monotonic(), False
 
-    extract_documents(requests, generate, progress, submit)
+    extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     state["progress"]["stage"] = "finish"
     save(folder / "state.json", state)
     audit = retrieve.finish(folder, run)

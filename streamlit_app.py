@@ -692,6 +692,9 @@ def bibliography_page(folder, state):
 
         original, metadata = st.columns(2, gap="medium")
         book = state["books"][source]
+        if not isinstance(book.get("images"), list) or book.get("source_type") not in SOURCE_FORMS:
+            st.error("资料核对记录不完整，请新建项目重新初始化；原有交付文件保留。")
+            return
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
             st.markdown("#### 图表转录")

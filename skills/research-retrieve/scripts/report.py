@@ -211,6 +211,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     default_context=set()
     structural=set()
     shown_assets=set()
+    visual_links={}
     for src,f in docs.items():
         headings,hits,context=appendix_layout(f,spanmap)
         default_hits.update(hits)
@@ -241,11 +242,16 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
                 v=visuals.get((src,loc))
                 key=src+'#'+loc
                 if v:
-                    shown_assets.add(key)
-                    meta,b=v
-                    mime=mimetypes.guess_type(meta['media'])[0]
-                    if mime in ('image/png','image/jpeg','image/gif','image/webp'):H.append(f'<p><img data-asset="{esc(key)}" alt="原始嵌入图表" src="{asset_url(key,mime)}"></p>')
-                    else:H.append(f'<p><a data-asset="{esc(key)}" download="{esc(Path(meta["media"]).name)}" href="{asset_url(key,"application/octet-stream")}">下载原图（不支持预览）</a></p>')
+                    if key in visual_links:
+                        H.append(f'<p><a href="#{visual_links[key]}">查看同一原图</a></p>')
+                    else:
+                        shown_assets.add(key)
+                        anchor='visual-'+digest(key.encode())[7:27]
+                        visual_links[key]=anchor
+                        meta,b=v
+                        mime=mimetypes.guess_type(meta['media'])[0]
+                        if mime in ('image/png','image/jpeg','image/gif','image/webp'):H.append(f'<p id="{anchor}"><img data-asset="{esc(key)}" alt="原始嵌入图表" src="{asset_url(key,mime)}"></p>')
+                        else:H.append(f'<p id="{anchor}"><a data-asset="{esc(key)}" download="{esc(Path(meta["media"]).name)}" href="{asset_url(key,"application/octet-stream")}">下载原图（不支持预览）</a></p>')
                 else:issues.append('缺少图表原图：'+cid)
                 H.append('<p class="muted">以下为视觉转录文本，需与上方原图核对。</p>')
             H.append(f'<div class="source-text" data-chunk="{esc(cid)}">'+paint(ch['text'],spanmap[cid],targets[cid])+'</div>')

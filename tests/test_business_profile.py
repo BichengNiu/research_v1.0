@@ -432,18 +432,20 @@ class BusinessProfile(unittest.TestCase):
         self.assertTrue(all(parts[0]["chunk_id"] in {row["chunk_id"] for row in contexts[part["chunk_id"]]} for part in parts[1:]))
         # Render the actual original image for a claim located in a later segment.
         from report import render
-        chunk=parts[-1]
-        line=chunk["text"].splitlines()[0]
-        evidence=dict(id="E"+"1"*24, chunk_id=chunk["chunk_id"], source=doc["source"],
+        evidence=[]
+        for i,chunk in enumerate((parts[0],parts[-1]),1):
+            line=chunk["text"].splitlines()[0]
+            evidence.append(dict(id="E"+str(i)*24, chunk_id=chunk["chunk_id"], source=doc["source"],
                       source_hash=doc["source_hash"], location=chunk["location"], quote=line, quote_start=0,
-                      summary=line, information_type="事实数据", information_subtype="水平数据", relation_anchors=[])
+                      summary=line, information_type="事实数据", information_subtype="水平数据", relation_anchors=[]))
         with TemporaryDirectory() as scratch:
             path=Path(scratch)/"large.docx"
             path.write_bytes(raw)
-            html,audit=render({doc["source"]:doc},[evidence],{doc["source"]:path},
+            html,audit=render({doc["source"]:doc},evidence,{doc["source"]:path},
                               {"status":"provisional"},source_hashes={doc["source"]:doc["source_hash"]})
             self.assertEqual(audit["report_status"],"passed",audit["issues"])
-            self.assertIn("原始嵌入图表",html)
+            self.assertEqual(html.count('alt="原始嵌入图表"'),1)
+            self.assertIn("查看同一原图",html)
 
     def test_09_real_word_batch_replay(self):
         qa = app.ROOT / "tests" / "fixtures"

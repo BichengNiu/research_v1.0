@@ -433,6 +433,23 @@ class StreamlitWorkflow(unittest.TestCase):
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})
 
+    def test_long_request_flushes_actual_progress(self):
+        from time import sleep
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder=app.create("alice","Progress",[("source.txt",b"Report")],False)
+            state=app.read_project(folder)
+            state.update(retrieve_run="progress", feedback=[], correct=[])
+            observed=[]
+            def model(prompt,payload):
+                if "extraction pass" in prompt:
+                    sleep(.6)
+                    current=app.read_project(folder)["progress"]["documents"]["sources/001.txt"]
+                    observed.append(current["active_batches"][0]["stage"])
+                    return {"evidence":[],"reasons":{row["chunk_id"]:"Title" for row in payload["target"]}}
+                return {"reviews":{row["chunk_id"]:{"reason":"Checked","reject":{},"add":[],"numbers":{}} for row in payload["chunks"]}}
+            app.retrieve_job(folder,state,model)
+            self.assertEqual(observed,["first_pass"])
+
     def test_retrieval_progress_shows_each_source_and_current_review_step(self):
         from streamlit.testing.v1 import AppTest
 
