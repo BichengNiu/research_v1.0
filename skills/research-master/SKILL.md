@@ -12,7 +12,7 @@ metadata:
 
 ## Resolve
 
-确定任务、主题、授权原件、时效、语言、用途和质量，只问缺失的关键条件。Retrieve 扫描全部 `sources/`；部分授权时先建立仅含授权原件的独立项目。不得修改、移动或擅自外传原件。
+确定任务、授权原件、时效、语言、用途和质量。Retrieve 扫描全部 `sources/` 并按文档复用，研究问题在选证时确定。部分授权时先建立仅含授权原件的独立项目。不得修改、移动或擅自外传原件。
 
 正式论文/报告写作、独立事实核查、定长及自定义文风尚未实现。仅用户需要可独立交付的已实现上游成果时运行相应阶段，不执行无用步骤。
 
@@ -20,12 +20,12 @@ metadata:
 
 | 任务 | 最短路径 |
 |---|---|
-| 全量检索 | Retrieve |
-| 综合当前或更新材料 | Retrieve → Synthesize |
+| 全量信息提取 | Retrieve |
+| 综合当前或更新材料 | Retrieve → 研究选证 → Synthesize |
 | 综合明确适用的冻结证据 | Synthesize |
-| 情报分析 / 研究思路探索 | Retrieve → Synthesize（按需）→ Analyze |
+| 情报分析 / 研究思路探索 | Retrieve → 研究选证 → Synthesize（按需）→ Analyze |
 | 已有适用冻结证据的分析 | Analyze |
-| 补充分析证据 | Analyze → Retrieve → Analyze（新 Run） |
+| 补充分析证据 | Analyze → Retrieve 增量提取 → 研究选证 → Analyze（新 Run） |
 | 查看或复用现行成果 | Retrieve `verify` / Synthesize `reuse` / Analyze `verify` 或 `reuse` |
 
 ## Execute

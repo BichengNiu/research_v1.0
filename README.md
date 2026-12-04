@@ -8,9 +8,15 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析
 
 四个 Skill 目录保持相邻部署，交给支持 Agent Skills 的宿主。单写入者、共享 Run ID；Retrieve 扫描整个授权 `sources/`。子集使用独立项目。按 Master 确认范围、任务和质量；专业模块详细指令见各自 SKILL.md 及 references。独立复查须有实际宿主能力，不因部分交付授权降低要求。明确授权的证据纠错以新 Run 的 `plan --correct KEY` 进入现有主路径；原正式成果不变。
 
+## 全量信息提取与跨主题复用
+
+资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已冻结的资料库上逐项选证。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。历史主题报告可校验，也可从同一批原件补建全量资料库。
+
+命令行提取使用 `retrieve.py --project PROJECT plan --run R --atoms`，按计划提交并发布。研究选证使用 `selection.py`，将选证 Run 交给 Synthesize 或 Analyze。 [原子信息与选证契约](skills/research-retrieve/references/atoms.md)
+
 ## 数据契约
 
-Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结已验收缓存及网页抓取凭据；submit 完整验收，finish 核验冻结身份后整体发布，未完成可续跑。网页快照与登记表通过待提交事务恢复，未完成事务阻止检索。`verify` 只读验收。Synthesize：synthesis-8，唯一支持同包 Retrieve；原子主张与引用簇精确映射，复用先核验原成果完整性再判断任务适用性。Analyze：analysis-1；证据处置、研究确认、结构化方法产物、原子发布与复用。所有运行时接口仅接受现行契约。
+Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结已验收缓存及网页抓取凭据；submit 完整验收，finish 核验冻结身份后整体发布，未完成可续跑。网页快照与登记表通过待提交事务恢复，未完成事务阻止检索。`verify` 只读验收。Synthesize：synthesis-8，唯一支持同包 Retrieve；原子主张与引用簇精确映射，复用先核验原成果完整性再判断任务适用性。Analyze：analysis-1；证据处置、研究确认、结构化方法产物、原子发布与复用。默认提取使用 atom-1，研究选证使用 selection-1，旧主题成果继续使用原契约验收。
 
 ## 目录
 

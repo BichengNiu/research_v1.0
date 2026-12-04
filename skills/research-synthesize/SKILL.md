@@ -12,7 +12,7 @@ AI 作语义综合及审查，Python 作确定性验收。先读 [综合规范�
 
 ## 1. 输入验收
 
-核对任务、Retrieve Run 的主题合同、快照和质量；不足先交 Retrieve。按契约填写四字段 TASK.json。仅明确授权非严格部分交付时加 `--allow-partial`；独立复查必要时确认能力并加 `--require-independent`。
+核对任务、研究选证范围、快照和质量。使用全量目录时先交 Retrieve 按研究问题发布选证 Run，历史主题 Run 可沿用。按契约填写四字段 TASK.json。仅明确授权非严格部分交付时加 `--allow-partial`；独立复查必要时确认能力并加 `--require-independent`。
 
 有候选正式成果先 `reuse`（参数同 prepare，`--run` 为已有综合 Run）；符合则直接交付。`not_applicable` 表示任务、输入变化或可升级的质量要求，具备能力才建立新 Run；`blocked` 先处理原因。无适用成果时：
 

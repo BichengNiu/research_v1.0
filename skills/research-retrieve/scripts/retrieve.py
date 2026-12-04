@@ -9,7 +9,7 @@ from common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
                     parser_backend, quarantine, read_json, save_record, source_name,
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, sequence, record_payload, read_bytes)
 import ingest
-from validate import validate,validate_parse,number_candidates
+from validate import ATOM_VERSION,validate,validate_parse,number_candidates
 
 def normalized_contract(c):
     keys=('subject','geography','period','dimensions','include','exclude','relation_policy','context_policy','dependency')
@@ -39,7 +39,7 @@ def roots(project,run_id):
     p=project_root(project)
     root,lib=p/'sources',p/'library'
     if not root.is_dir(): raise ValueError('missing sources directory')
-    for d in ('parsed','evidence','quarantine'): safe_path(lib/d)
+    for d in ('parsed','evidence','atoms','atom-revisions','quarantine'): safe_path(lib/d)
     final,work=run_paths(p,run_id,'retrieve')
     return root,lib,final,work
 
@@ -128,14 +128,22 @@ def publish_parse(lib,prepared,metrics):
     return selected,doc,checksum
 
 
-def topic_key(j): return key([j['parse_key'],j['parse_checksum'],j['topic_hash'],RETRIEVE_VERSION])
+def record_key(j):
+    version = [j['topic_hash']] if 'topic_hash' in j else ['atoms', ATOM_VERSION, TAXONOMY_VERSION]
+    return key([j['parse_key'], j['parse_checksum'], *version, RETRIEVE_VERSION])
+
+
+def evidence_path(lib, job):
+    if 'topic_hash' in job:
+        return topic_path(lib, job['key'])
+    return lib / 'atoms' / (job['key'] + '.json')
 
 def reusable(lib,j,doc,required,metrics):
-    path=topic_path(lib,j['key'])
+    path=evidence_path(lib,j)
     if not path.exists(): return 'scan'
     try:
         bundle,checksum=read_record(path)
-        full=validate(doc,j['topic_hash'],bundle,parsed_checksum=j['parse_checksum'])
+        full=validate(doc,j.get('topic_hash'),bundle,parsed_checksum=j['parse_checksum'])
         if full['status']=='blocked':
             raise ValueError(str(full['issues']))
         j['record_checksum']=checksum
@@ -151,8 +159,10 @@ def reusable(lib,j,doc,required,metrics):
 def plan(project,run_id,requested,adapter_path=None,required='same_context',*,retry_parse=False,correct=()):
     root,lib,final,out=roots(project,run_id)
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
-    registry=registered_topics(lib)
-    topics=resolve(registry,requested)
+    atoms = requested is None
+    topics = [] if atoms else resolve(registered_topics(lib), requested)
+    scopes = [dict(topic='?????')] if atoms else [
+        dict(topic=t['name'], topic_hash=t['hash']) for t in topics]
     provided=read_json(adapter_path) if adapter_path else {}
     ensure_available(project,run_id)
     entries=list(read_inventory(root))
@@ -167,14 +177,14 @@ def plan(project,run_id,requested,adapter_path=None,required='same_context',*,re
             for row,path in entries if row['source'] in provided}
     for row,source_file in entries:
         if source_file is None:
-            for t in topics: jobs.append(dict(row,topic=t['name'],topic_hash=t['hash'],action='blocked',reason=row['error']))
+            for scope in scopes: jobs.append(dict(row,**scope,action='blocked',reason=row['error']))
             continue
         metrics['files_hashed']+=1
         prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse)
         pk,doc,checksum=publish_parse(lib,prepared,metrics)
-        for t in topics:
-            j=dict(row,topic=t['name'],topic_hash=t['hash'],parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
-            j['key']=topic_key(j)
+        for scope in scopes:
+            j=dict(row,**scope,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
+            j['key']=record_key(j)
             j['action']=reusable(lib,j,doc,required,metrics) if doc['parse_status']=='parsed' else 'blocked'
             if j['action']=='blocked': j['reason']='; '.join(doc['issues'])
             jobs.append(j)
@@ -186,6 +196,7 @@ def plan(project,run_id,requested,adapter_path=None,required='same_context',*,re
             j['correction']=True
             j.pop('validated_coverage',None)
     p=dict(skill_version=VERSION,parse_versions={j['backend']:j['parse_version'] for j in jobs if 'backend' in j},retrieval_version=RETRIEVE_VERSION,taxonomy_version=TAXONOMY_VERSION,required_review=required,topics=topics,inventory=rows,web_captures=captures,jobs=jobs,metrics=metrics)
+    if atoms: p['atom_version'] = ATOM_VERSION
     out.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.plan-',dir=out.parent) as tmp:
         staged=Path(tmp)
@@ -197,7 +208,14 @@ def load_plan(out):
     return validate_plan(load_record(out/'plan.json'))
 
 def validate_plan(p):
-    fields(p, ('skill_version','parse_versions','retrieval_version','taxonomy_version','required_review','topics','inventory','web_captures','jobs','metrics'), label='plan')
+    fields(p, ('skill_version','parse_versions','retrieval_version','taxonomy_version','required_review','topics','inventory','web_captures','jobs','metrics'), ('atom_version',), label='plan')
+    atoms = 'atom_version' in p
+    if atoms and (p['atom_version'] != ATOM_VERSION or p['topics']):
+        raise ValueError('invalid atom extraction plan')
+    if not atoms and not p['topics']:
+        raise ValueError('missing topic contract')
+    if any(('topic_hash' in job) == atoms for job in p['jobs']):
+        raise ValueError('job scope does not match extraction mode')
     if p.get('skill_version')!=VERSION or any(PARSE_VERSIONS.get(k)!=v for k,v in p.get('parse_versions',{}).items()) or p.get('retrieval_version')!=RETRIEVE_VERSION or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
     if p['required_review'] not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     if any(j.get('action') not in ('reuse','scan','blocked') for j in p['jobs']): raise ValueError('invalid job action')
@@ -207,7 +225,7 @@ def get_job(p,job_key):
     matches=[j for j in p['jobs'] if j.get('key')==job_key]
     if len(matches)!=1: raise ValueError('unknown/ambiguous job')
     j=matches[0]
-    if j['key']!=topic_key(j): raise ValueError('job identity mismatch')
+    if j['key']!=record_key(j): raise ValueError('job identity mismatch')
     return j
 
 def accepted_submission(out,lib,j,run_id):
@@ -215,7 +233,7 @@ def accepted_submission(out,lib,j,run_id):
     receipt=unseal(read_json(out/(j['key']+'.json')))
     fields(receipt,('run','key','record_checksum','coverage'),label='acceptance receipt')
     if receipt['run']!=run_id or receipt['key']!=j['key']: raise ValueError('acceptance receipt belongs to another run/job')
-    bundle,checksum=read_record(topic_path(lib,j['key']))
+    bundle,checksum=read_record(evidence_path(lib,j))
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
     return bundle,receipt['coverage']
 
@@ -225,7 +243,7 @@ def commit(project,run_id,job_key,bundle):
     j=get_job(p,job_key)
     if final.exists(): raise ValueError('run finalized')
     if j['action']!='scan': raise ValueError('job not pending')
-    if j['topic_hash'] not in current_topics(registered_topics(lib)): raise ValueError('topic no longer current; new plan required')
+    if 'topic_hash' in j and j['topic_hash'] not in current_topics(registered_topics(lib)): raise ValueError('topic no longer current; new plan required')
     # Only current document is read; other live files checked once at finish.
     if file_digest(source_path(root,j['source']))[0]!=j['source_hash']: raise ValueError('source changed; new plan required')
     receipt=out/(j['key']+'.json')
@@ -234,16 +252,23 @@ def commit(project,run_id,job_key,bundle):
         if accepted!=bundle: raise ValueError('job already accepted; use a new authorized correction run')
         return audit
     doc=read_parse(lib,j)
-    audit=validate(doc,j['topic_hash'],bundle,parsed_checksum=j['parse_checksum'])
+    audit=validate(doc,j.get('topic_hash'),bundle,parsed_checksum=j['parse_checksum'])
     if audit['status']=='blocked': raise ValueError(json.dumps(audit,ensure_ascii=False))
     if p['required_review']=='independent_context' and bundle['review_method']!='independent_context': raise ValueError('required independent review not met')
-    path=topic_path(lib,j['key'])
+    path=evidence_path(lib,j)
     if path.exists():
         old,checksum=read_record(path)
         if old!=bundle:
             if checksum!=j.get('record_checksum'): raise ValueError('evidence record changed since plan')
             if not j.get('correction') and (p['required_review']!='independent_context' or old.get('review_method')=='independent_context'): raise ValueError('existing valid result differs; use explicitly authorized correction')
             if old.get('review_method')=='independent_context' and bundle['review_method']!='independent_context': raise ValueError('correction cannot downgrade independent review')
+            if 'atom_version' in p:
+                previous = lib / 'atom-revisions' / (checksum.removeprefix('sha256:') + '.json')
+                if safe_path(previous).exists():
+                    if read_record(previous)[1] != checksum:
+                        raise ValueError('archived atom revision checksum mismatch')
+                else:
+                    save_record(previous, old)
             write_json(path,{'payload':bundle,'checksum':digest(canonical(bundle))},overwrite=True)
     else:
         if j.get('record_checksum'): raise ValueError('evidence record removed since plan')
@@ -263,7 +288,7 @@ def finish(project,run_id,*,allow_partial=False):
         if raw is not None: raw_assets[row['source']]=raw
     if ingest.capture_receipts(lib/'web',current)!=p['web_captures']: raise ValueError('web capture changed since plan; create new plan')
     if current!=p['inventory']: raise ValueError('live corpus changed since plan; create new plan')
-    active=current_topics(registered_topics(lib))
+    active = set() if 'atom_version' in p else current_topics(registered_topics(lib))
     live={r['source']:r['source_hash'] for r in current}
     docs={}
     profiles=[]
@@ -276,11 +301,11 @@ def finish(project,run_id,*,allow_partial=False):
             if 'parse_key' not in j: raise ValueError(j.get('reason','source unreadable'))
             if j['source'] not in docs: docs[j['source']]=read_parse(lib,j)
             doc=docs[j['source']]
-            if live.get(j['source'])!=j['source_hash'] or j['topic_hash'] not in active: raise ValueError('topic or source no longer current')
+            if live.get(j['source'])!=j['source_hash'] or ('topic_hash' in j and j['topic_hash'] not in active): raise ValueError('topic or source no longer current')
             if j['action']=='blocked': raise ValueError(j.get('reason','blocked job'))
             if doc['parse_status']!='parsed': raise ValueError(str(doc['issues']))
             if j['action']=='reuse':
-                bundle,checksum=read_record(topic_path(lib,j['key']))
+                bundle,checksum=read_record(evidence_path(lib,j))
                 if checksum!=j['record_checksum']: raise ValueError('evidence record changed since plan')
                 audit=j['validated_coverage']
             else:
@@ -289,6 +314,12 @@ def finish(project,run_id,*,allow_partial=False):
             if audit['status']=='blocked': raise ValueError(str(audit['issues']))
             if any(e['id'] in evidence and evidence[e['id']]!=e for e in bundle['evidence']): raise ValueError('conflicting evidence ID')
             profile.update(status=audit['status'],coverage=audit)
+            if 'atom_version' in p:
+                record_hash = digest(canonical(bundle))
+                profile['record_checksum'] = record_hash
+                previous = j.get('record_checksum')
+                if previous and previous != record_hash:
+                    profile['supersedes_record_checksum'] = previous
             evidence.update((e['id'],e) for e in bundle['evidence'])
         except Exception as exc:
             profile.update(status='blocked',reason=str(exc))
@@ -296,6 +327,7 @@ def finish(project,run_id,*,allow_partial=False):
     status='blocked' if issues else 'provisional' if any(x['status']=='provisional' for x in profiles) else 'passed'
     metrics=dict(p['metrics'],inventory_passes=2,files_hashed_at_finish=len(raw_assets),reused=sum(x['action']=='reuse' and x['status']!='blocked' for x in profiles),submitted=sum(x['action']=='scan' and x['status']!='blocked' for x in profiles))
     audit=dict(skill_version=VERSION,status=status,issues=issues,documents=len(current),chunks=sum(len(d['chunks']) for d in docs.values()),evidence_count=len(evidence),metrics=metrics,profiles=profiles,topics=p['topics'],source_truth='unverified')
+    if 'atom_version' in p: audit['atom_version'] = p['atom_version']
     if status=='blocked' and (not allow_partial or p['required_review']=='independent_context'):
         # Do not finalize an unfinished run or spend time rendering a partial report.
         return audit
@@ -323,11 +355,15 @@ def finish(project,run_id,*,allow_partial=False):
     except OSError as exc: audit['cleanup_warning']=str(exc)
     return audit
 
-def read_publication(project,run_id):
+def read_publication(project,run_id,*,allow_selection=True):
     final,_=run_paths(project,run_id,'retrieve')
     audit_bytes=read_bytes(final/'audit.json')
     audit=unseal(decode(audit_bytes))
     if audit.get('skill_version')!=VERSION: raise ValueError('unsupported Retrieve version')
+    if audit.get('selection_version'):
+        if not allow_selection: raise ValueError('expected a source catalog, found a research selection')
+        from selection import read_selection
+        return read_selection(project, run_id, final, audit, audit_bytes)
     files=audit['files']
     if not isinstance(files,dict) or not {'plan.json','evidence.jsonl','report.html'}<=files.keys(): raise ValueError('missing publication files')
     if any(n not in ('plan.json','evidence.jsonl','report.html') and not re.fullmatch(r'attachments/[a-f0-9]{20}(?:\.[a-z0-9]{1,12})?',n) for n in files): raise ValueError('invalid publication path')
@@ -338,7 +374,7 @@ def read_publication(project,run_id):
     if status not in ('passed','provisional','blocked') or report['report_status'] not in ('passed','blocked') or audit['source_truth']!='unverified': raise ValueError('invalid publication status')
     if status!=('blocked' if report['report_status']=='blocked' else report['retrieval_status']): raise ValueError('inconsistent upstream status')
     if plan['required_review']=='independent_context' and status!='passed': raise ValueError('strict publication is not passed')
-    if not plan['topics'] or plan['topics']!=audit['topics']: raise ValueError('audit/plan topic mismatch')
+    if plan.get('atom_version') != audit.get('atom_version') or plan['topics']!=audit['topics']: raise ValueError('audit/plan topic mismatch')
     evidence={}
     for line in captured['evidence.jsonl'].splitlines():
         e=decode(line); eid=e['id']
@@ -356,7 +392,9 @@ def main():
     sub=p.add_subparsers(dest='cmd',required=True)
     a=sub.add_parser('plan')
     a.add_argument('--run',required=True)
-    a.add_argument('--topic',action='append',required=True)
+    mode = a.add_mutually_exclusive_group()
+    mode.add_argument('--topic',action='append',help='legacy topic-scoped plan')
+    mode.add_argument('--atoms',action='store_true',help='extract all substantive claims (default)')
     a.add_argument('--adapter')
     a.add_argument('--require-independent',action='store_true')
     a.add_argument('--retry-parse',action='store_true')

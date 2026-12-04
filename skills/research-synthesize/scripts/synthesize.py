@@ -42,12 +42,16 @@ def strings(value, label, *, allow_empty=False):
 def upstream(project, run):
     """Check the current producer's sealed publication; do not repeat semantic validation."""
     plan,audit,evidence,audit_hash=read_publication(project,run)
+    if plan.get('atom_version') and not plan.get('selection'):
+        raise ValueError('prepare a research selection from this atom catalog first')
     files=audit['files']; status=audit['status']; report=audit['report']; topics=plan['topics']
     # Semantic input identity: exclude execution action, cache metrics and run ID.
     identity={'inventory':plan['inventory'],'topics':topics,'evidence_hash':files['evidence.jsonl'],
               'jobs':[{k:j[k] for k in ('source','topic_hash','parse_checksum') if k in j} for j in plan['jobs']],
               'profiles':[{k:v for k,v in p.items() if k!='action'} for p in audit['profiles']],
               'status':status,'report_status':report['report_status'],'issues':audit['issues'],'report_issues':report['issues']}
+    if plan.get('selection'):
+        identity['selection'] = plan['selection']
     snapshot={'retrieve_run':run,'retrieve_version':RETRIEVE_SKILL_VERSION,
               'plan_hash':files['plan.json'],'audit_hash':audit_hash,
               'evidence_hash':files['evidence.jsonl'],'evidence_count':len(evidence),'input_identity':digest(canonical(identity)),

@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
 import common
 import ingest
 import retrieve
+import selection
 import synthesize
 import validate
 sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
@@ -36,6 +37,7 @@ import analyze
 WORKER_VERSION = common.file_digest(Path(__file__))
 RETRIEVAL_SCHEMA = ((SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
                     .partition("## 提交 result.json\n")[2].partition("## 网页获取\n")[0].strip())
+ATOM_SCHEMA = (SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
@@ -298,6 +300,7 @@ def append_sources(folder, revision, uploads):
             Path(temporary).replace(stage)
 
         for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
+                      "catalog_run", "synthesis_selection",
                       "progress", "parse_issues", "retry", "error", "web_discovery",
                       "analysis_run", "analysis_request", "analysis_revision", "analysis_reply",
                       "analysis_web_query", "analysis_web_url", "analysis_web_results",
@@ -496,6 +499,19 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
         "Retain numeric qualifiers and source disagreements. Do not write review records. "
         "If validation_feedback is provided, use it to correct the failed batch against the source.\n" +
         RETRIEVAL_SCHEMA + "\n" + TAXONOMY)
+    if contract is None:
+        instructions = (
+            "Perform one fresh document-wide atomic extraction pass on every target block. "
+            "Read adjacent blocks for context and anchor their exact spans if needed. "
+            "Extract every substantive source claim, including background, facts, numbers, "
+            "attributed views, hypotheses, analytical explanations, definitions, and methods. "
+            "Read tables, headings, captions, notes and transcriptions. Preserve denominators, "
+            "table headings, scope, conditions, uncertainty, attribution, and negation. "
+            "Exclude only structural or non-substantive text, and explain each empty target. "
+            "Use the atom fields below. Return {reasons:{chunk_id:reason},evidence:[atom objects]}. "
+            "Use coverage and validation feedback to repair missing judgments. "
+            "Only use human feedback to correct fidelity or coverage of the source.\n"
+            + ATOM_SCHEMA + "\n" + TAXONOMY)
     by_chunk = {row["chunk_id"]: row for row in chunks}
     visible_ids = {row["chunk_id"] for row in context} | by_chunk.keys()
     reasons, raw_candidates = {}, []
@@ -506,7 +522,8 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
             on_missing(missing=len(missing), attempt=attempt)
         try:
             obj = generate(instructions, {
-                "topic": contract, "parse_checksum": checksum, "target": pending,
+                **({"topic": contract} if contract is not None else {}),
+                "parse_checksum": checksum, "target": pending,
                 "adjacent": context + [row for row in chunks if row["chunk_id"] in reasons],
                 "human_feedback": feedback, "validation_feedback": validation_feedback,
                 "coverage_feedback": {"missing_chunk_ids": missing} if attempt else None,
@@ -559,7 +576,7 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
             cell = validate.numeric_cell_bounds(chunk["text"], chunk["kind"], start, start + len(literal))
             if cell is not None:
                 item["qualifier"] = validate.source_numeric_qualifier(item, chunk["text"], *cell)
-        item["id"] = validate.evidence_id(contract["hash"], item)
+        item["id"] = validate.evidence_id(contract["hash"] if contract is not None else None, item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
         candidates[item["id"]] = item
@@ -582,6 +599,15 @@ def adjudicate_batch(group, first, second, topic, feedback, generate, validation
         "relevance value. Address validation_feedback if supplied. "
         "The reference below describes the final file assembled by the host. For this response, "
         "use the reviews object keyed by chunk_id described above.\n" + RETRIEVAL_SCHEMA)
+    if topic is None:
+        instructions = (
+            "Compare the two fresh document-wide passes. For each exact chunk_id return "
+            "{reviews:{chunk_id:{final_ids:[],resolution:string,numeric_dispositions:[],"
+            "relevance_candidates:[],unresolved:[],rejected_candidates:[]}}}. "
+            "Select supplied IDs only. Resolve duplicate paraphrases, retain distinct claims, "
+            "and record each discarded candidate and every unmapped number. "
+            "Leave relevance_candidates empty. For a substantive unresolved claim, record it "
+            "in unresolved. Apply validation_feedback against the source.\n" + ATOM_SCHEMA)
     reviews = {}
     pending = group
     candidates = first | second
@@ -596,7 +622,8 @@ def adjudicate_batch(group, first, second, topic, feedback, generate, validation
             response = generate(instructions, {
                 "first": [row for row in first.values() if row["chunk_id"] in ids],
                 "second": [row for row in second.values() if row["chunk_id"] in ids],
-                "topic": topic, "chunks": pending, "numeric_tokens": validate.number_candidates(pending, selected_candidates),
+                **({"topic": topic} if topic is not None else {}),
+                "chunks": pending, "numeric_tokens": validate.number_candidates(pending, selected_candidates),
                 "human_feedback": feedback, "validation_feedback": validation_feedback,
                 "coverage_feedback": {"missing_chunk_ids": sorted(ids)} if attempt else None,
             }).get("reviews")
@@ -676,11 +703,31 @@ def retrieval_worker_count():
     return min(MAX_RETRIEVAL_WORKERS, max(1, workers))
 
 
+def table_context(chunks):
+    tables = {}
+    for index, chunk in enumerate(chunks):
+        if chunk["kind"] == "table_row" and "/row " in chunk["location"]:
+            table = tables.setdefault(chunk["location"].rsplit("/row ", 1)[0], [])
+            table.append(index)
+    supplementary = {}
+    for indexes in tables.values():
+        first, end = indexes[0], indexes[-1] + 1
+        context = set(indexes[:2])
+        if first:
+            context.add(first - 1)
+        context.update(range(end, min(end + 2, len(chunks))))
+        supplementary.update((index, context) for index in indexes)
+    return supplementary
+
+
 def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, report_label, on_progress):
     chunks = document["chunks"]
     batch_size = RETRIEVAL_BATCH_SIZE
     offsets = range(0, len(chunks), batch_size)
-    bundle = dict(topic_hash=job["topic_hash"], parse_checksum=job["parse_checksum"],
+    identity = {"atom_version": validate.ATOM_VERSION} if topic is None else {"topic_hash": job["topic_hash"]}
+    anchor_chunks = {chunk["chunk_id"]: chunk for chunk in chunks}
+    table_blocks = table_context(chunks) if topic is None else {}
+    bundle = dict(**identity, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
                   review_provenance={"origin": "后台 AI 两轮逐块提取后对照裁决"},
                   evidence=[], reviews=[])
@@ -697,7 +744,10 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
     def process_batch(offset):
         end = offset + batch_size
         group = chunks[offset:end]
-        adjacent = chunks[max(0, offset - 1):offset] + chunks[end:end + 1]
+        nearby = set(range(max(0, offset - 1), offset)) | set(range(end, min(end + 1, len(chunks))))
+        for index in range(offset, min(end, len(chunks))):
+            nearby.update(table_blocks.get(index, ()))
+        adjacent = [chunks[index] for index in sorted(nearby) if not offset <= index < end]
         validation_feedback = None
 
         def progress(stage, **details):
@@ -720,8 +770,9 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
                 raise ValueError(f"第 {batch_number} 批：{exc}") from exc
             show_stage("validate_batch")
             try:
-                audit = validate.validate(dict(document, chunks=group), job["topic_hash"],
-                                          dict(bundle, **batch), parsed_checksum=job["parse_checksum"])
+                audit = validate.validate(dict(document, chunks=group), job.get("topic_hash"),
+                                          dict(bundle, **batch), parsed_checksum=job["parse_checksum"],
+                                          anchor_chunks=anchor_chunks)
             except ValueError as exc:
                 validation_issues = [str(exc)]
             else:
@@ -951,24 +1002,29 @@ def retrieve_job(folder, state, generate, *, search=None):
     run = state["retrieve_run"]
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
-        if retrieve.verify_run(folder, run)["status"] == "blocked":
+        plan, audit, _, _ = retrieve.read_publication(folder, run)
+        if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
+        if "atom_version" in plan:
+            state["catalog_run"] = run
         state["phase"] = "evidence_review"
         return
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
     save(folder / "state.json", state)
-    registry = folder / "library" / "topics.json"
-    registry.parent.mkdir(exist_ok=True)
-    save(registry, {"research": {"aliases": [], "contract": state["scope"]}})
+    atoms = state.get("extraction_mode") == "atoms"
+    if not atoms:
+        registry = folder / "library" / "topics.json"
+        registry.parent.mkdir(exist_ok=True)
+        save(registry, {"research": {"aliases": [], "contract": state["scope"]}})
     adapter = folder / "adapters.json"
     if not work.exists():
         sync_web_sources(folder, state)
         adapters = retrieval_adapters(folder, state)
-        if state.get("search_web") and search is not None:
+        if not atoms and state.get("search_web") and search is not None:
             discover_web_sources(folder, state, generate, search, adapters)
         save(adapter, adapters)
     plan = (retrieve.load_plan(work) if work.exists()
-            else retrieve.plan(folder, run, ["research"], adapter,
+            else retrieve.plan(folder, run, None if atoms else ["research"], adapter,
                                correct=state.get("correct", [])))
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
                              for job in plan["jobs"] if job["action"] == "blocked"]
@@ -989,7 +1045,9 @@ def retrieve_job(folder, state, generate, *, search=None):
             title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
             report_label = title.strip() if common.nonempty(title) else filenames.get(source, source)
             checkpoint = folder / "checkpoints" / run / job["key"]
-            bundle = extract_bundle(doc, job, plan["topics"][0], state["feedback"], checkpoint,
+            topic = None if "atom_version" in plan else plan["topics"][0]
+            feedback = [note for note in state["feedback"] if note["source"] == source] if atoms else state["feedback"]
+            bundle = extract_bundle(doc, job, topic, feedback, checkpoint,
                                     generate, report_label=report_label, on_progress=on_progress)
             on_progress("submit")
             retrieve.commit(folder, run, job["key"], bundle)
@@ -1002,6 +1060,8 @@ def retrieve_job(folder, state, generate, *, search=None):
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
     retrieve.verify_run(folder, run)
+    if atoms:
+        state["catalog_run"] = run
     state["phase"] = "evidence_review"
 
 
@@ -1017,11 +1077,15 @@ def evidence_view(folder, state):
         if job["action"] == "blocked":
             continue
         if final.exists():
-            # Published evidence is an immutable export; the live cache can later change.
-            result.append((job, retrieve.read_parse(lib, job), None))
+            # Historical quotes survive corrections that replace the live parse cache.
+            try:
+                doc = retrieve.read_parse(lib, job)
+            except (OSError, ValueError):
+                doc = {"chunks": []}
+            result.append((job, doc, None))
             continue
         if job["action"] == "reuse":
-            bundle = common.load_record(retrieve.topic_path(lib, job["key"]))
+            bundle = common.load_record(retrieve.evidence_path(lib, job))
         else:
             bundle, _ = retrieve.accepted_submission(work, lib, job, run)
         result.append((job, retrieve.read_parse(lib, job), bundle))
@@ -1072,7 +1136,70 @@ def reference_rows(candidate, evidence, books):
     return references
 
 
+def new_selection(folder, catalog_run, objective):
+    catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
+    audit_hash = common.file_digest(catalog_path / "audit.json")[0]
+    return dict(run=uuid4().hex, catalog_run=catalog_run, catalog_audit_hash=audit_hash,
+                objective=objective.strip())
+
+
+def prepare_selection(folder, request, generate):
+    run, catalog_run = request["run"], request["catalog_run"]
+    final, _ = common.run_paths(folder, run, "retrieve")
+    if final.exists():
+        plan, _, _, _ = retrieve.read_publication(folder, run)
+        frozen = plan.get("selection", {})
+        if any(frozen.get(field) != request[field] for field in
+               ("catalog_run", "catalog_audit_hash", "objective")):
+            raise ValueError("研究选证与冻结请求不一致")
+        return
+
+    _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
+    if audit_hash != request["catalog_audit_hash"]:
+        raise ValueError("资料快照已变化，请重新提交研究问题")
+    rows = list(atoms.values())
+    decisions = {}
+    checkpoint = folder / "checkpoints" / run / "selection"
+    for start in range(0, len(rows), 24):
+        batch = rows[start:start + 24]
+        ids = {row["id"]: row for row in batch}
+        path = checkpoint / f"{start}.json"
+        if path.exists():
+            previous = common.load_record(path)
+            if previous["request"] != request:
+                raise ValueError("研究选证断点与冻结请求不一致")
+            result = previous["decisions"]
+            selection.validate_decisions(result, ids)
+        else:
+            error = ""
+            for _ in range(3):
+                try:
+                    response = generate(
+                        "Select evidence for this research question from already accepted source claims. "
+                        "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
+                        "indirect, necessary_context, or exclude. Include counterevidence, conflicting "
+                        "sources, and context needed to interpret accepted claims. Respect the stated "
+                        "time, entities and scope. Check every exclusion for overlooked counterevidence. "
+                        "Do not edit or invent any claims. Explain every decision.",
+                        {"objective": request["objective"], "atoms": batch, "validation_feedback": error})
+                    common.fields(response, ("decisions",), label="research selection response")
+                    result = response["decisions"]
+                    selection.validate_decisions(result, ids)
+                    break
+                except ValueError as exc:
+                    error = str(exc)
+            else:
+                raise ValueError("选证校验失败：" + error)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            common.save_record(path, dict(request=request, decisions=result))
+        decisions.update(result)
+    selection.publish(folder, run, catalog_run, request["objective"], decisions,
+                      catalog_hash=request["catalog_audit_hash"])
+
+
 def synthesis_job(folder, state, generate):
+    if state.get("synthesis_selection"):
+        prepare_selection(folder, state["synthesis_selection"], generate)
     retrieval, run = state["retrieve_run"], state["synth_run"]
     _, _, final, _ = retrieve.roots(folder, retrieval)
     if not final.exists():
@@ -1151,6 +1278,8 @@ def analysis_dialogue_job(folder, state, generate):
     _, work = analyze.paths(folder, run)
     task = state["analysis_request"]
     if not work.exists():
+        if task.get("selection"):
+            prepare_selection(folder, task["selection"], generate)
         analyze.prepare(folder, task["retrieve_run"], task["synthesis_run"], run, task["task"])
     request, research, evidence = analyze.context(folder, run)
     if (request["task"] != task["task"] or request["input"]["retrieve"]["retrieve_run"] != task["retrieve_run"]
@@ -1291,6 +1420,7 @@ def analysis_web_job(folder, state, _generate):
                                  parse_status=document["parse_status"],confirmed=False,auto_confirmed=False,
                                  suggested_source_type="webpage")
     for key in ("scope","task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
+                "catalog_run","synthesis_selection",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
                 "analysis_web_url","analysis_web_results","analysis_return_phase","retry"):
         state.pop(key,None)

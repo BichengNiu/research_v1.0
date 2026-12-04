@@ -193,8 +193,11 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
                 shutil.copyfile(item,path)
             asset_links[k]=rel
         return asset_links[k]
-    subject='；'.join(dict.fromkeys(t['contract']['subject'] for t in retrieval_audit['topics']))
-    title='“'+subject+'”检索解析报告'
+    if retrieval_audit.get('atom_version'):
+        title = '原子信息提取与原文核验报告'
+    else:
+        subject='；'.join(dict.fromkeys(t['contract']['subject'] for t in retrieval_audit['topics']))
+        title='“'+subject+'”检索解析报告'
     H=['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+esc(title)+'</title><style>'+CSS+'</style><main>','<h1>'+esc(title)+'</h1>','<!--blocked-warning-->','<h2 id="knowledge">1. 全部信息点和标签</h2>']
     labels={eid:f'K{i:03}' for i,eid in enumerate(evidence,1)}
     counts=Counter(e['information_type'] for e in evidence.values())

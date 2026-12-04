@@ -168,7 +168,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn(lines[0], submitted)
             self.assertIn(lines[-1], submitted)
 
-    def test_parse_warning_and_web_toggle_appear_in_inline_retrieval_form(self):
+    def test_parse_warning_appears_in_inline_extraction_form(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as scratch, patch.dict(
@@ -183,8 +183,8 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = folder.name
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertTrue(any(button.label == "开始检索" for button in ui.button))
-            self.assertFalse(next(box for box in ui.checkbox if box.label == "AI 联网搜索").value)
+            self.assertTrue(any(button.label == "开始提取" for button in ui.button))
+            self.assertNotIn("研究主题", [field.label for field in ui.text_input])
             self.assertTrue(any("report.txt 解析未完成" in warning.value for warning in ui.warning))
 
     def test_web_search_fills_gaps_registers_sources_and_publishes_web_evidence(self):
@@ -598,7 +598,7 @@ class StreamlitWorkflow(unittest.TestCase):
             lines = [text.value for text in ui.text]
             self.assertIn("second.txt · 第 3 / 3 批 · 原文块 17–20 / 20 · 对照两轮结果", lines)
 
-    def test_subject_only_queues_retrieval_and_synthesis_is_configured_after_evidence_review(self):
+    def test_document_extraction_precedes_research_selection_and_synthesis(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as scratch, patch.dict(
@@ -628,7 +628,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 return next((panel for panel in ui.expander if panel.label == "待确认的资料信息"), None)
 
             self.assertFalse(ui.exception)
-            self.assertIn("#### 研究范围", [heading.value for heading in ui.markdown])
+            self.assertIn("#### 信息提取", [heading.value for heading in ui.markdown])
             files = ui.radio(key=f"bibliography-source-{folder.name}")
             self.assertTrue(files.proto.horizontal)
             self.assertEqual(files.options, ["report.txt · 资料信息待确认", "notes.txt · 资料信息待确认"])
@@ -642,10 +642,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("我已核对所填地域和期间与研究主题一致", [field.label for field in ui.checkbox])
             self.assertNotIn("综合目标与用途", [field.label for field in ui.text_area])
 
-            subject = "2026 年阿联酋石油经济，重点看产量和出口，排除与石油无关的旅游数据"
-            input_with_label("研究主题").set_value(subject)
-            self.assertFalse(button("开始检索").proto.disabled)
-            button("开始检索").click().run()
+            self.assertNotIn("研究主题", [field.label for field in ui.text_input])
+            self.assertFalse(button("开始提取").proto.disabled)
+            button("开始提取").click().run()
             notice = pending_notice()
             self.assertTrue(notice.proto.expanded)
             self.assertEqual([element.proto.body for element in notice.get("html")],
@@ -668,38 +667,23 @@ class StreamlitWorkflow(unittest.TestCase):
             next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
             self.assertTrue(app.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
             self.assertIsNone(pending_notice())
-            self.assertEqual(input_with_label("研究主题").value, subject)
-
-            input_with_label("研究主题").set_value(" ")
-            button("开始检索").click().run()
-            self.assertIn("请填写研究主题。", [error.value for error in ui.error])
-            submit.assert_not_called()
-
-            input_with_label("研究主题").set_value(subject)
-            button("开始检索").click().run()
+            button("开始提取").click().run()
             self.assertFalse(ui.exception)
             queued = app.read_project(folder)
             self.assertEqual(queued["phase"], "retrieve_queued")
             self.assertNotIn("task", queued)
-            scope = queued["scope"]
-            self.assertEqual(scope, app.retrieve.normalized_contract(scope))
-            self.assertEqual(scope["subject"], subject)
-            self.assertIn("无额外限制", scope["geography"])
-            self.assertIn("无额外限制", scope["period"])
-            self.assertIn("按主题指定的维度检索", scope["dimensions"][0])
-            self.assertIn("按主题指定的纳入范围检索", scope["include"][0])
-            self.assertIn("主题明确排除的内容", scope["exclude"][0])
+            self.assertNotIn("scope", queued)
+            self.assertEqual(queued["extraction_mode"], "atoms")
             submit.assert_called_with(folder, "test-key", queued["revision"])
             retrieval_submissions = submit.call_count
 
             def model(system, payload, *, api_key):
                 if "extraction pass" in system:
                     return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Annual report", quote_start=0,
-                                summary="Annual report", topics=["report"], geography="unknown",
+                                summary="Annual report", subjects=["report"], geography="unknown",
                                 reference_period="unknown", indicator="report", value=None, unit=None,
                                 basis=None, qualifier=None, original_institution=None, publication_date=None,
-                                report_label="Annual report", relevance="direct", relevance_reason="In scope",
-                                relation_anchors=[], information_type="事实事件", information_subtype="客观状态",
+                                report_label="Annual report", relation_anchors=[], information_type="事实事件", information_subtype="客观状态",
                                 classification_reason="Describes the report", attribute_tags=[])
                             for row in payload["target"] if row["text"] == "Annual report"],
                             "reasons": {row["chunk_id"]: "Reviewed" for row in payload["target"]}}
@@ -727,6 +711,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(methods.value, ["thematic"])
 
             button("开始综合").click().run()
+            self.assertIn("请填写研究问题与纳入范围。", [error.value for error in ui.error])
+            input_with_label("研究问题与纳入范围").set_value("比较报告中的行业数据")
+            button("开始综合").click().run()
             self.assertIn("请填写综合目标与用途。", [error.value for error in ui.error])
             self.assertEqual(app.read_project(folder), setup)
             next(field for field in ui.text_area if field.label == "综合目标与用途").set_value("解释行业差异")
@@ -736,8 +723,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             synthesis = app.read_project(folder)
             self.assertEqual(synthesis["phase"], "synthesis_queued")
-            self.assertEqual(synthesis["retrieve_run"], queued["retrieve_run"])
-            self.assertEqual(synthesis["scope"], scope)
+            self.assertNotEqual(synthesis["retrieve_run"], queued["retrieve_run"])
+            self.assertEqual(synthesis["synthesis_selection"]["catalog_run"], queued["retrieve_run"])
+            self.assertEqual(synthesis["synthesis_selection"]["objective"], "比较报告中的行业数据")
             task = app.synthesize.task_config(synthesis["task"])
             self.assertEqual((task["objective"], task["language"], task["methods"]),
                              ("解释行业差异", "en", ["comparative"]))
@@ -757,7 +745,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
             welcome = "".join(item.proto.body for item in ui.get("html"))
-            sections = ("<h3>资料搜索</h3>", "<h3>信息综合</h3>", "<h3>情报分析</h3>", "<h3>文稿写作</h3>",
+            sections = ("<h3>信息提取</h3>", "<h3>信息综合</h3>", "<h3>情报分析</h3>", "<h3>文稿写作</h3>",
                         "中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心", '<img class="welcome-art"')
             self.assertEqual(sorted(sections, key=welcome.index), list(sections))
             self.assertNotIn("主要功能", welcome)
@@ -770,7 +758,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key=folder.name).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs],
-                             ["资料搜索", "信息综合", "情报分析", "文稿写作", "文稿校对"])
+                             ["信息提取", "信息综合", "情报分析", "文稿写作", "文稿校对"])
             self.assertFalse(any("项目 AI 设置" in expander.label for expander in ui.expander))
 
     def test_workbench_prioritizes_pending_projects_and_shows_actionable_details(self):
@@ -818,7 +806,7 @@ class StreamlitWorkflow(unittest.TestCase):
             statuses = [card.select_one(".workbench-project-status").get_text(" ", strip=True) for card in cards]
             self.assertIn("信息核对 1 份资料信息待确认", statuses)
             self.assertFalse(any("张图片待核对" in status for status in statuses))
-            self.assertIn("正在检索并校验证据 已验收 1 / 3 份资料", statuses)
+            self.assertIn("正在提取并校验证据 已验收 1 / 3 份资料", statuses)
             expected = ((drafting, "审阅稿件"), (waiting.name, "去核对"),
                         (processing, "查看进度"), (published, "查看成果"))
             self.assertEqual([(button.key, button.label) for button in ui.main.button],
@@ -1547,7 +1535,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.run()
             self.assertNotIn("信息核对", [heading.value for heading in ui.subheader])
             headings = [heading.value for heading in ui.markdown if heading.value.startswith("#### ")]
-            self.assertEqual(headings, ["#### 项目资料", "#### 图表转录", "#### 资料信息", "#### 研究范围"])
+            self.assertEqual(headings, ["#### 项目资料", "#### 图表转录", "#### 资料信息", "#### 信息提取"])
             uploader = ui.file_uploader[0]
             self.assertEqual(uploader.label, "添加资料")
             self.assertIn("1 份资料", [caption.value for caption in ui.caption])

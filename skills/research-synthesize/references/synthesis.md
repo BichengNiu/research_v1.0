@@ -2,7 +2,7 @@
 
 ## 1. 上游接口与存储
 
-运行环境：与 Retrieve 相同，综合本身仅用标准库。唯一支持 Retrieve v0.9.1（retrieve-6 / taxonomy-1）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
+运行环境：与 Retrieve 相同，综合本身仅用标准库。支持同包 Retrieve 的研究选证 Run（selection-1）及已验收的历史主题 Run（retrieve-6 / taxonomy-1）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
 
 共享上游验收入口校验现行契约、计划与审计校验和、审计绑定的所有正式文件哈希、主题一致性、证据数量与唯一 ID。原文、分类、证据身份及业务验收由 Retrieve 保证。全量输入默认是全部主题的联合证据；缩小目标时仍为每条记录处置。脚本不重新执行上游的原文、数值、分类语义及覆盖验收。
 
