@@ -1,5 +1,7 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
 import hashlib
+import csv
+from collections import deque
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
@@ -261,14 +263,10 @@ def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai
         folder = Path(temporary) / workspace.name / destination.name
         create_at(folder, name, uploads, True, provider=provider, api_key=api_key,
                   credential_secret=credential_secret, ai_settings=ai_settings)
-        work_once(folder, api_key, expected_revision=0)
         state = read_project(folder)
-        if state is None:
-            raise ValueError("初始化状态丢失，请重试。")
-        if state["phase"] == "blocked":
-            raise ValueError(state["error"])
-        if state["phase"] != "bibliography_review" or len(state["books"]) != len(state["sources"]):
-            raise ValueError("初始化未完成，请重试。")
+        bibliography(folder, state, job_generator(state, api_key))
+        state["revision"] += 1
+        save(folder / "state.json", state)
         folder.rename(destination)
     return destination
 
@@ -340,7 +338,12 @@ def mutate(folder, revision, expected, **changes):
             for source, adapter in changes["adapters"].items():
                 if state["adapters"].get(source) != adapter:
                     validate_visual_confirmation(folder, state, source, adapter)
-        save(path, dict(state, **changes) | {"revision": revision + 1})
+        updated = dict(state, **changes) | {"revision": revision + 1}
+        if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
+            books, images = extraction_readiness(updated)
+            if books or images:
+                raise ValueError("请先确认全部资料信息及图片。")
+        save(path, updated)
 
 
 def validate_visual_confirmation(folder, state, source, adapter):
@@ -373,57 +376,61 @@ def parsed_upload(folder, source, adapter=None, *, persist=False):
     return prepared[1]
 
 
+def publication_sample(units):
+    """Keep bounded beginning, publication clues and ending, not a full unit list."""
+    clue = re.compile(r"\b(?:doi|isbn|issn|author|publisher|copyright|published by)\b|作者|出版社|版权所有|出版日期|发布机构|©", re.I)
+    first, middle, last = [], [], deque(maxlen=4)
+    for unit in units:
+        if not unit["text"].strip():
+            continue
+        unit = dict(unit, text=unit["text"][:4000])
+        if len(first) < 12:
+            first.append(unit)
+        else:
+            if len(last) == last.maxlen and len(middle) < 4 and clue.search(last[0]["text"]):
+                middle.append(last[0])
+            last.append(unit)
+    return first + middle + list(last)
+
+
 def initial_scan(folder, source):
-    """Read publication clues and image inventory, never create a Retrieve parse record."""
+    """Read bounded publication clues and image inventory, without formal parsing."""
     raw = (folder / source).read_bytes()
     suffix = Path(source).suffix.lower()
     pictures = []
-    issues = []
+    def unit(location, text):
+        return dict(location=location, text=text)
     if suffix == ".docx":
         import xml.etree.ElementTree as ET
         with ZipFile(BytesIO(raw)) as archive:
             parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist()
                      if name.startswith("word/") and name.endswith(".xml")}
             root = parts["word/document.xml"]
-            body = root.find(ingest.W + "body")
-            if body is None:
+            if root.find(ingest.W + "body") is None:
                 raise ValueError("Word 缺少正文")
-            units = []
-            for name, part in sorted(parts.items(), key=lambda item: (item[0] != "word/document.xml", item[0])):
-                if not re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
-                    continue
-                for index, paragraph in enumerate(part.iter(ingest.W + "p"), 1):
-                    text = "".join(node.text or "" for node in paragraph.iter()
-                                   if node.tag in (ingest.W + "t", ingest.M + "t"))
-                    if text.strip():
-                        units.append(dict(location=f"{name}/paragraph {index}", text=text))
+            def paragraphs():
+                for name, part in sorted(parts.items(), key=lambda item: (item[0] != "word/document.xml", item[0])):
+                    if not re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
+                        continue
+                    for index, paragraph in enumerate(part.iter(ingest.W + "p"), 1):
+                        yield unit(f"{name}/paragraph {index}", "".join(node.text or "" for node in paragraph.iter()
+                                   if node.tag in (ingest.W + "t", ingest.M + "t")))
+            units = publication_sample(paragraphs())
             pictures = list(ingest.image_occurrences(archive, parts))
-        issues = ["unresolved visual: " + meta["location"] for meta, _ in pictures]
     elif suffix == ".pdf":
         import fitz
-        units = []
         with fitz.open(stream=raw, filetype="pdf") as pdf:
             if pdf.needs_pass:
                 raise ValueError("PDF 已加密")
             indices = sorted(set(range(min(4, len(pdf)))) | set(range(max(0, len(pdf) - 2), len(pdf))))
-            for index in indices:
-                for block_index, text in enumerate(pdf[index].get_text().splitlines(), 1):
-                    if text.strip():
-                        units.append(dict(location=f"page {index + 1}/line {block_index}", text=text))
-    else:
-        units, issues = ingest.parse(raw, suffix)
-    # Scan the text for publication clues, not formal evidence blocks.
-    clue = re.compile(r"\b(?:doi|isbn|issn|author|publisher|copyright|published by)\b|作者|出版社|版权所有|出版日期|发布机构|©", re.I)
-    if len(units) > 20:
-        nearby = [unit for unit in units[12:-4] if clue.search(unit["text"])]
-        units = units[:12] + nearby[:4] + units[-4:]
-    blocks = [dict(chunk_id=f"metadata-{index}", location=unit["location"],
-                   text=unit["text"][:4000]) for index, unit in enumerate(units, 1)]
-    if suffix == ".html":
+            units = publication_sample(unit(f"page {index + 1}/line {line}", text)
+                for index in indices for line, text in enumerate(pdf[index].get_text().splitlines(), 1))
+    elif suffix == ".html":
         from bs4 import BeautifulSoup
-        head = BeautifulSoup(raw, "html.parser").head
+        soup = BeautifulSoup(raw, "html.parser")
+        head = soup.head
+        clues = []
         if head:
-            clues = []
             if head.title:
                 clues.append("title: " + head.title.get_text(" ", strip=True))
             for tag in head.find_all("meta"):
@@ -433,24 +440,51 @@ def initial_scan(folder, source):
             canonical = head.find("link", rel="canonical")
             if canonical and canonical.get("href"):
                 clues.append("canonical URL: " + canonical["href"])
-            metadata = [dict(chunk_id=f"html-head-{index}", location="HTML head", text=text[:4000])
-                        for index, text in enumerate(clues[:12])]
-            blocks = metadata + blocks[:20 - len(metadata)]
+        for tag in soup(["script", "style", "noscript", "head"]):
+            tag.decompose()
+        metadata = [unit("HTML head", text[:4000]) for text in clues[:12]]
+        units = metadata + publication_sample(unit(f"HTML text {i}", str(text))
+                    for i, text in enumerate(soup.stripped_strings, 1))[:20-len(metadata)]
+    elif suffix == ".xlsx":
+        from openpyxl import load_workbook
+        book = load_workbook(BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+        try:
+            props = [unit("XLSX properties", f"{name}: {getattr(book.properties, name)}")
+                     for name in ("title", "creator", "subject", "description")
+                     if getattr(book.properties, name)]
+            units = (props + [unit(f"{sheet.title}/row {index}", " | ".join(str(v) if v is not None else "" for v in row))
+                    for sheet in book.worksheets[:3]
+                    for index, row in enumerate(sheet.iter_rows(max_row=min(sheet.max_row or 12, 12), max_col=min(sheet.max_column or 20, 20), values_only=True), 1)
+                    if any(v is not None for v in row)])[:20]
+        finally:
+            book.close()
+    elif suffix in (".txt", ".csv"):
+        from io import TextIOWrapper
+        with TextIOWrapper(BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+            if suffix == ".csv":
+                reader = csv.reader(stream, strict=True)
+                units = publication_sample(unit(f"line {reader.line_num}", " | ".join(row)) for row in reader)
+            else:
+                units = publication_sample(unit(f"line {i}", line.rstrip("\r\n")) for i, line in enumerate(stream, 1))
+    else:
+        raise ValueError("不支持的资料格式")
+    blocks = [dict(chunk_id=f"metadata-{index}", location=row["location"], text=row["text"][:4000])
+              for index, row in enumerate(units, 1) if row["text"].strip()]
     if not blocks and not pictures:
         raise ValueError("资料没有可读取的出版信息线索或正文，请检查原件")
-    return blocks, pictures, issues
+    return blocks, pictures
 
 
-def initialization_progress(folder, state, source, stage, **counts):
-    state["initialization_progress"] = dict(source=source, stage=stage, **counts)
-    save(folder / "state.json", state)
+def pending_visuals(state, source):
+    completed = {row["location"]: row["media_hash"] for row in state["adapters"].get(source, {}).get("images", [])}
+    return [row for row in state["books"].get(source, {}).get("images", [])
+            if completed.get(row["location"]) != row["media_hash"]]
 
 
-def pending_chatgpt_image_sources(state):
-    if state["provider"] != "chatgpt" or not chatgpt.local_mode():
-        return []
-    return [item["source"] for item in state["sources"]
-            if item["source"].endswith(".docx") and item["source"] not in state.get("image_drafts", {})]
+def extraction_readiness(state):
+    books = [row for row in state["sources"] if not state["books"].get(row["source"], {}).get("confirmed")]
+    images = {row["source"]: pending_visuals(state, row["source"]) for row in state["sources"]}
+    return books, {source: rows for source, rows in images.items() if rows}
 
 
 def extract_bibliography(blocks, generate):
@@ -484,45 +518,43 @@ def extract_bibliography(blocks, generate):
     return fields, kind if kind in SOURCE_TYPES else None
 
 
-def transcribe_picture(raw, settings):
-    return collaboration.bounded(chatgpt.transcribe_image)(raw, **settings)
-
-
 def bibliography(folder, state, generate):
-    image_sources = set(pending_chatgpt_image_sources(state))
-    for item in state["sources"]:
+    pending = [item for item in state["sources"] if item["source"] not in state["books"]]
+    if not pending:
+        state["phase"] = "bibliography_review"
+        return
+    automatic = state["provider"] == "chatgpt" and chatgpt.local_mode()
+    scans = {}
+    images = {}
+    drafts = {row["media_hash"]: row["draft"] for book in state["books"].values()
+              for row in book.get("images", []) if row.get("draft")}
+    for item in pending:
         source = item["source"]
-        if source in state["books"]:
-            continue
-        initialization_progress(folder, state, source, "scan")
-        blocks, pictures, issues = initial_scan(folder, source)
-        automatic = source in image_sources
-        reviewed = {entry["location"]: entry["media_hash"]
-                    for entry in state["adapters"].get(source, {}).get("images", [])}
-        pending = [(meta, raw) for meta, raw in pictures
-                   if automatic and reviewed.get(meta["location"]) != meta["media_hash"]]
-        initialization_progress(folder, state, source, "recognize", current=0, total=len(pending))
-        entries = {}
-        with ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS) as pool:
-            metadata = pool.submit(extract_bibliography, blocks, generate)
-            images = {pool.submit(transcribe_picture, raw, state["ai_settings"]): meta
-                      for meta, raw in pending}
-            for future in as_completed(images):
-                meta = images[future]
-                entries[meta["location"]] = dict(media_hash=meta["media_hash"], text=future.result())
-                initialization_progress(folder, state, source, "recognize",
-                                        current=len(entries), total=len(pending))
-            fields, suggested_type = metadata.result()
+        blocks, pictures = initial_scan(folder, source)
+        scans[source] = (blocks, [meta for meta, _ in pictures])
         if automatic:
-            state.setdefault("image_drafts", {})[source] = entries
-        confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
-        state["books"][source] = dict(fields=fields, candidates=[], note="", issues=issues,
-                                      parse_status="unparsed", preview=blocks,
-                                      confirmed=confirmed, auto_confirmed=confirmed)
-        if suggested_type:
-            state["books"][source]["suggested_source_type"] = suggested_type
-        save(folder / "state.json", state)
-    state.pop("initialization_progress", None)
+            for meta, raw in pictures:
+                if meta["media_hash"] not in drafts:
+                    images.setdefault(meta["media_hash"], raw)
+    # One executor for all sources; one model request per distinct image.
+    with ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS) as pool:
+        metadata = {source: pool.submit(extract_bibliography, blocks, generate)
+                    for source, (blocks, _) in scans.items()}
+        if automatic:
+            transcribe = collaboration.bounded(chatgpt.transcribe_image)
+            pictures = {digest: pool.submit(transcribe, raw, **state["ai_settings"]) for digest, raw in images.items()}
+            for digest, future in pictures.items():
+                drafts[digest] = future.result()
+        prepared = {}
+        for source, future in metadata.items():
+            fields, source_type = future.result()
+            blocks, inventory = scans[source]
+            confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
+            prepared[source] = dict(fields=fields, candidates=[], note="", preview=blocks,
+                images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
+                        for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
+                source_type=source_type or "other")
+    state["books"].update(prepared)
     state["phase"] = "bibliography_review"
 
 
@@ -1402,9 +1434,8 @@ def analysis_web_job(folder, state, _generate):
         if common.nonempty(value):
             fields[k]=dict(value=value,status="原件提取",source="网页快照元数据")
     state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
-    state["books"][source]=dict(fields=fields,candidates=[],note="",issues=document["issues"],
-                                 parse_status=document["parse_status"],confirmed=False,auto_confirmed=False,
-                                 suggested_source_type="webpage")
+    state["books"][source]=dict(fields=fields,candidates=[],note="",preview=[],images=[],
+                                 confirmed=False,auto_confirmed=False,source_type="webpage")
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run","synthesis_selection",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
@@ -1420,6 +1451,18 @@ JOBS = {"bibliography_queued": bibliography,
         "analysis_execute_queued": analysis_execute_job, "analysis_search_queued": analysis_search_job,
         "analysis_web_queued": analysis_web_job}
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
+
+
+def job_generator(state, api_key):
+    provider, settings = state["provider"], state["ai_settings"]
+    if provider == "chatgpt" and chatgpt.local_mode():
+        chatgpt.check_login()
+        generate = partial(chatgpt.generate, **settings)
+    elif provider == "deepseek" and api_key:
+        generate = partial(host.model, api_key=api_key, **settings)
+    else:
+        raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
+    return collaboration.bounded(generate, identity=[provider, settings])
 
 
 def work_once(folder, api_key, expected_revision=None):
@@ -1438,18 +1481,7 @@ def work_once(folder, api_key, expected_revision=None):
                 return
             try:
                 activate_upload(folder, state)
-                if phase in AI_JOBS:
-                    settings = state["ai_settings"]
-                    if provider == "chatgpt" and chatgpt.local_mode():
-                        chatgpt.check_login()
-                        generate = partial(chatgpt.generate, **settings)
-                    elif provider == "deepseek":
-                        generate = partial(host.model, api_key=api_key, **settings)
-                    else:
-                        raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-                    generate = collaboration.bounded(generate, identity=[provider, settings])
-                else:
-                    generate = None
+                generate = job_generator(state, api_key) if phase in AI_JOBS else None
                 JOBS[phase](folder, state, generate)
             except Exception as exc:
                 state.update(phase="blocked", retry=phase, error=str(exc)[:4000])

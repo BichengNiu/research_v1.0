@@ -395,7 +395,7 @@ class BusinessProfile(unittest.TestCase):
             timed("visual_transcription", lambda: app.bibliography(folder, state, lambda *_: {"fields": {}}),
                   model_calls=2)
             self.assertEqual(call.call_count, 2)
-            self.assertCountEqual([row["text"] for row in state["image_drafts"][source].values()], texts)
+            self.assertCountEqual([row["draft"] for row in state["books"][source]["images"]], texts)
         adapter = {"source_hash": state["sources"][0]["hash"], "images": [
             dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
                  method="visual_transcription", review_note="Verified synthetic fixture", text=text)

@@ -526,7 +526,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(app.read_project(folder), state)
             submit.assert_not_called()
 
-            metadata_tab = next(tab for tab in ui.tabs if tab.label == "其他")
+            metadata_tab = ui
             next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
             self.assertTrue(app.read_project(folder)["books"]["sources/001.txt"]["confirmed"])
             self.assertEqual(ui.radio(key=f"bibliography-source-{folder.name}").options,
@@ -534,7 +534,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([element.proto.body for element in pending_notice().get("html")],
                              ["<strong>notes.txt</strong>"])
             ui.radio(key=f"bibliography-source-{folder.name}").set_value("sources/002.txt").run()
-            metadata_tab = next(tab for tab in ui.tabs if tab.label == "其他")
+            metadata_tab = ui
             next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
             self.assertTrue(app.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
             self.assertIsNone(pending_notice())
@@ -763,12 +763,13 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.warning)
 
             source_types = ("图书", "期刊", "报告", "图书章节", "网页", "其他")
-            self.assertEqual([tab.label for tab in ui.tabs if tab.label in source_types], list(source_types))
-            book = next(tab for tab in ui.tabs if tab.label == "图书")
-            self.assertIn("ISBN", [field.label for field in book.text_input])
-            self.assertNotIn("卷", [field.label for field in book.text_input])
-
-            journal = next(tab for tab in ui.tabs if tab.label == "期刊")
+            selector = next(widget for widget in ui.selectbox if widget.label == "资料类型")
+            self.assertEqual(selector.options, list(source_types))
+            selector.set_value("book").run()
+            self.assertIn("ISBN", [field.label for field in ui.text_input])
+            self.assertNotIn("卷", [field.label for field in ui.text_input])
+            next(widget for widget in ui.selectbox if widget.label == "资料类型").set_value("journal_article").run()
+            journal = ui
             for label, value in (("文章标题", "Example report"), ("刊名", "Example Journal"), ("卷", "12")):
                 next(field for field in journal.text_input if field.label == label).set_value(value)
             more = next(panel for panel in journal.expander if panel.label == "更多字段")

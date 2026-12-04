@@ -420,14 +420,7 @@ def live_status(folder, key):
     background_worker().submit(folder, key, state["revision"])
     st.info(PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued"}:
-        pending_images = set(app.pending_chatgpt_image_sources(state))
-        done, total = len(state["books"].keys() - pending_images), len(state["sources"])
-        if progress := state.get("initialization_progress"):
-            names = {row["source"]: row["label"] for row in state["sources"]}
-            stage = {"scan": "扫描出版线索及图片", "recognize": "识别出版信息及图片"}[progress["stage"]]
-            if progress["stage"] == "recognize" and progress["total"]:
-                stage += f" {progress['current']} / {progress['total']}"
-            st.caption(f"{names.get(progress['source'], progress['source'])} · {stage}")
+        done, total = len(state["books"]), len(state["sources"])
         if total:
             st.progress(done / total, text=f"已处理 {done} / {total} 份资料")
     elif state["phase"] == "retrieve_queued":
@@ -614,16 +607,17 @@ def edit_transcription(text, key):
     return "\n\n".join(part for part in edited if part)
 
 
-def visuals(folder, state, source, *, inline=False):
+def visuals(folder, state, source, *, inline=False, items=None):
     if not source.endswith(".docx"):
         return
-    items = app.ingest.images((folder / source).read_bytes())
+    if items is None:
+        items = app.ingest.images((folder / source).read_bytes())
     if not items:
         return
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
     with (st.container() if inline else st.expander("原图核对与转录")):
         key = f"{folder.name}-{source}-{state['revision']}"
-        drafts = state.get("image_drafts", {}).get(source, {})
+        drafts = {row["location"]: row for row in state["books"][source]["images"]}
         with st.form("visual-" + key, border=not inline):
             entries = []
             pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
@@ -637,10 +631,7 @@ def visuals(folder, state, source, *, inline=False):
                     else:
                         st.divider(gap="xxsmall")
                     draft = drafts.get(meta["location"], {})
-                    draft_text = draft.get("text", "") if draft.get("media_hash") == meta["media_hash"] else ""
-                    if (not earlier.get("text") and not draft_text
-                            and draft.get("media_hash") == meta["media_hash"] and draft.get("error")):
-                        st.warning(draft["error"])
+                    draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
                     text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
                     skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
                                           value=earlier.get("status") == "no_research_text" and not draft_text)
@@ -708,7 +699,7 @@ def bibliography_page(folder, state):
             st.markdown("#### 图表转录")
             pictures = app.ingest.images((folder / source).read_bytes()) if source.endswith(".docx") else []
             if pictures:
-                visuals(folder, state, source, inline=True)
+                visuals(folder, state, source, inline=True, items=pictures)
                 completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
                 if all(meta["location"] in completed for meta, _ in pictures):
                     st.caption("图片已全部核对")
@@ -731,123 +722,76 @@ def bibliography_page(folder, state):
                     transition(folder, state, state["phase"], books=state["books"] | {source: updated})
             note = book["note"]
             candidates = book["candidates"]
-            candidate_keys = {source_type: f"candidate-{key}-{source_type}" for source_type in SOURCE_FORMS}
+            source_type = st.selectbox("资料类型", list(SOURCE_FORMS),
+                                      index=list(SOURCE_FORMS).index(book["source_type"]),
+                                      format_func=lambda value: SOURCE_FORMS[value][0], key="source-type-" + key)
+            _, primary_fields, other_fields, labels = SOURCE_FORMS[source_type]
+            if note and note != "没有足够的 DOI 或标题用于匹配":
+                st.caption(note)
+            selected = None
+            if candidates:
+                selected = st.selectbox("联网候选", [None, *range(len(candidates))],
+                    format_func=lambda index: "保留当前书目" if index is None else
+                    (candidates[index]["fields"].get("title", "书目") + " · " + candidates[index]["source"]),
+                    key="candidate-" + key)
+            initial = {field: row.copy() for field, row in book["fields"].items()}
+            if selected is not None:
+                candidate = candidates[selected]
+                st.caption(f"查询时间 {candidate['checked']}")
+                st.link_button("查看候选来源", candidate["source"])
+                if candidate["conflicts"]:
+                    fields = "、".join(LABELS[field] for field in candidate["conflicts"])
+                    st.caption(f"请核对与原件不一致的字段：{fields}")
+                for field, value in candidate["fields"].items():
+                    if field not in initial or initial[field]["value"] != value:
+                        initial[field] = dict(value=value, status="人工选择联网候选",
+                                              source=candidate["source"], checked=candidate["checked"])
 
-            def sync_candidate(widget_key):
-                selection = st.session_state[widget_key]
-                for other_key in candidate_keys.values():
-                    if other_key != widget_key:
-                        st.session_state[other_key] = selection
-
-            confirmed_type = book.get("source_type")
-            suggested_type = book.get("suggested_source_type")
-            default_type = confirmed_type if confirmed_type in SOURCE_FORMS else (
-                suggested_type if suggested_type in SOURCE_FORMS else "other"
-            )
-            source_tabs = st.tabs([form[0] for form in SOURCE_FORMS.values()], default=SOURCE_FORMS[default_type][0],
-                                  key="source-type-" + key)
-            for source_type, tab in zip(SOURCE_FORMS, source_tabs, strict=True):
-                _, primary_fields, other_fields, labels = SOURCE_FORMS[source_type]
-                with tab:
-                    if note and note != "没有足够的 DOI 或标题用于匹配":
-                        st.caption(note)
-                    selected = None
-                    if candidates:
-                        candidate_key = candidate_keys[source_type]
-                        selected = st.selectbox("联网候选", [None, *range(len(candidates))],
-                                                format_func=lambda index: "保留当前书目" if index is None else
-                                                (candidates[index]["fields"].get("title", "书目") + " · " +
-                                                 candidates[index]["source"]), key=candidate_key,
-                                                on_change=sync_candidate, args=(candidate_key,))
-                    initial = {field: row.copy() for field, row in book["fields"].items()}
-                    if selected is not None:
-                        candidate = candidates[selected]
-                        st.caption(f"查询时间 {candidate['checked']}")
-                        st.link_button("查看候选来源", candidate["source"])
-                        if candidate["conflicts"]:
-                            fields = "、".join(LABELS[field] for field in candidate["conflicts"])
-                            st.caption(f"请核对与原件不一致的字段：{fields}")
-                        for field, value in candidate["fields"].items():
-                            if field not in initial or initial[field]["value"] != value:
-                                initial[field] = dict(value=value, status="人工选择联网候选",
-                                                      source=candidate["source"], checked=candidate["checked"])
-
-                with tab, st.form(f"book-{key}-{selected}-{source_type}", border=False):
-                    values = {}
-                    sections = [(st.container(), primary_fields)]
-                    if other_fields:
-                        sections.append((st.expander("更多字段"), other_fields))
-                    for section, fields in sections:
-                        with section:
-                            for field in fields:
-                                previous = initial.get(field, {})
-                                value = st.text_input(labels.get(field, LABELS[field]),
-                                                      value=previous.get("value", ""), max_chars=500).strip()
-                                if previous:
-                                    st.caption(f"{previous['status']} · {previous['source']}")
-                                    if previous.get("quote"):
-                                        st.text(previous["quote"])
-                                if value:
-                                    values[field] = (previous if value == previous.get("value") else
-                                                     dict(value=value, status="人工修订", source="研究者录入"))
-                    if st.form_submit_button("确认资料信息", type="primary", width="stretch"):
-                        shown_fields = {*primary_fields, *other_fields}
-                        updated = {field: row for field, row in book["fields"].items() if field not in shown_fields}
-                        confirmed = dict(book, fields=updated | values, source_type=source_type,
-                                         confirmed=True, auto_confirmed=False)
-                        transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
+            with st.form(f"book-{key}-{selected}-{source_type}", border=False):
+                values = {}
+                sections = [(st.container(), primary_fields)]
+                if other_fields:
+                    sections.append((st.expander("更多字段"), other_fields))
+                for section, fields in sections:
+                    with section:
+                        for field in fields:
+                            previous = initial.get(field, {})
+                            value = st.text_input(labels.get(field, LABELS[field]),
+                                                  value=previous.get("value", ""), max_chars=500).strip()
+                            if previous:
+                                st.caption(f"{previous['status']} · {previous['source']}")
+                                if previous.get("quote"):
+                                    st.text(previous["quote"])
+                            if value:
+                                values[field] = (previous if value == previous.get("value") else
+                                                 dict(value=value, status="人工修订", source="研究者录入"))
+                if st.form_submit_button("确认资料信息", type="primary", width="stretch"):
+                    shown_fields = {*primary_fields, *other_fields}
+                    updated = {field: row for field, row in book["fields"].items() if field not in shown_fields}
+                    confirmed = dict(book, fields=updated | values, source_type=source_type,
+                                     confirmed=True, auto_confirmed=False)
+                    transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
 
 
 def inline_parse_warnings(folder, state):
-    issues = state.get("parse_issues") or [
-        {"source": source, "reason": "；".join(book["issues"])}
-        for source, book in state["books"].items() if book.get("issues") and book.get("parse_status") != "parsed"
-    ]
-    if not issues:
-        return False
     labels = {row["source"]: row["label"] for row in state["sources"]}
-    adapters = state["adapters"]
-    shown = False
-    for issue in issues:
-        source = issue["source"]
-        reason = issue["reason"]
-        images = []
-        if source.endswith(".docx"):
-            completed = {entry["location"] for entry in adapters.get(source, {}).get("images", [])}
-            pictures = app.ingest.images((folder / source).read_bytes())
-            images = [meta for meta, _ in pictures if meta["location"] not in completed]
-            visual_issues = [value for value in state["books"][source]["issues"]
-                             if not value.startswith("unresolved visual: ")]
-            if state["phase"] != "blocked":
-                reason = "；".join(visual_issues)
-                if not images and not reason:
-                    continue
-            elif images:
-                reason = "；".join(visual_issues)
-        shown = True
-        label = labels.get(source, source)
-        if images:
-            drafts = state.get("image_drafts", {}).get(source, {})
-            ready = 0
-            for image in images:
-                draft = drafts.get(image["location"], {})
-                if draft.get("media_hash") == image["media_hash"] and draft.get("text"):
-                    ready += 1
-            count = len(images)
-            detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
-                      f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
-            location = "下方" if state["phase"] == "blocked" else "「项目资料」中选中该文件后，在「图表转录」里"
-            st.warning(f"{label} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
-            if state["phase"] == "blocked":
-                visuals(folder, state, source, inline=True)
-        if reason or not images:
-            st.warning(f"{label} 解析未完成。{reason}")
-    return shown
+    _, pending = app.extraction_readiness(state)
+    for source, images in pending.items():
+        ready = sum(bool(image.get("draft")) for image in images)
+        count = len(images)
+        detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
+                  f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
+        location = "下方" if state["phase"] == "blocked" else "「项目资料」中选中该文件后，在「图表转录」里"
+        st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
+        if state["phase"] == "blocked":
+            visuals(folder, state, source, inline=True)
+    for issue in state.get("parse_issues", []):
+        st.warning(f"{labels.get(issue['source'], issue['source'])} 解析未完成。{issue['reason']}")
+    return bool(pending or state.get("parse_issues"))
 
 
 def extraction_form(folder, state):
-    pending_books = [row for row in state["sources"]
-                     if not state["books"].get(row["source"], {}).get("confirmed")]
+    pending_books, pending_images = app.extraction_readiness(state)
     notice_key = f"pending-bibliography-{folder.name}"
     if not pending_books:
         st.session_state.pop(notice_key, None)
@@ -859,6 +803,8 @@ def extraction_form(folder, state):
         if st.button("开始提取", type="primary", disabled=initialization_failed):
             if pending_books:
                 st.session_state[notice_key] = True
+            elif pending_images:
+                st.warning("请先核对并保存全部图片。")
             elif (blocked and state.get("retry") == "retrieve_queued"
                   and state.get("retrieve_run")
                   and not state.get("parse_issues")):
@@ -882,7 +828,7 @@ def extraction_form(folder, state):
                        "暂无记录的字段可留空。")
             for row in pending_books:
                 book = state["books"].get(row["source"], {})
-                source_type = book.get("source_type") or book.get("suggested_source_type")
+                source_type = book.get("source_type")
                 form = SOURCE_FORMS.get(source_type)
                 type_label, primary_fields, _, labels = form or SOURCE_FORMS["other"]
                 fields = book.get("fields", {})
@@ -1417,20 +1363,15 @@ def workbench_status(state):
     books = state["books"]
     if phase == "bibliography_review":
         pending_books = len(state["sources"]) - sum(bool(book.get("confirmed")) for book in books.values())
-        pending_images = 0
-        for source, book in books.items():
-            completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
-            pending_images += sum(issue.removeprefix("unresolved visual: ") not in completed
-                                  for issue in book["issues"] if issue.startswith("unresolved visual: "))
+        pending_images = sum(len(app.pending_visuals(state, source)) for source in books)
         if pending_books:
             details.append(f"{pending_books} 份资料信息待确认")
+        if pending_images:
+            details.append(f"{pending_images} 张图片待核对")
         if not pending_books and not pending_images:
             details.append("待提取原子信息")
-    elif phase in {"bibliography_queued"}:
-        if len(books) == len(state["sources"]) and app.pending_chatgpt_image_sources(state):
-            stage = "正在识别资料图片"
-        else:
-            details.append(f"已处理 {len(books)} / {len(state['sources'])} 份资料")
+    elif phase == "bibliography_queued":
+        details.append(f"已处理 {len(books)} / {len(state['sources'])} 份资料")
     elif phase == "retrieve_queued" and (progress := state.get("progress")) and progress["total"]:
         details.append(f"已验收 {progress['done']} / {progress['total']} 份资料")
     elif phase == "blocked" and state.get("parse_issues"):

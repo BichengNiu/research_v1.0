@@ -47,13 +47,13 @@ class Initialization(unittest.TestCase):
                 state = app.read_project(folder)
                 source = state["sources"][0]["source"]
                 self.assertEqual(state["phase"], "bibliography_review")
-                self.assertEqual(state["books"][source]["parse_status"], "unparsed")
+                self.assertNotIn("parse_status", state["books"][source])
                 self.assertFalse((folder / "library" / "parsed").exists())
-                self.assertEqual(len(state["books"][source]["issues"]), 4)
+                self.assertEqual(len(state["books"][source]["images"]), 4)
                 self.assertEqual(sum(kind == "book" for kind, *_ in events), 1)
                 self.assertEqual(sum(kind == "image" for kind, *_ in events), expected_images)
                 if expected_images:
-                    self.assertEqual(len(state["image_drafts"][source]), 4)
+                    self.assertEqual(sum(bool(row.get("draft")) for row in state["books"][source]["images"]), 4)
                     book = next(event for event in events if event[0] == "book")
                     self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
                 print(f"INITIALIZATION {provider}: {len(events)} calls, {elapsed:.3f}s; no formal parse or lookup", flush=True)
