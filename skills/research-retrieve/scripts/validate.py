@@ -351,7 +351,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     reviews=bundle.get('reviews',[])
     receipts={}
     if 'protocol' in provenance:
-        if provenance['protocol'] not in ('agent-review','direct-review'): add('unknown review protocol')
+        if provenance['protocol'] != 'direct-review': add('unknown review protocol')
         for row in reviews:
             receipt=row.get('review_receipt')
             if not isinstance(receipt,str) or not re.fullmatch(r'[0-9a-f]{64}',receipt):

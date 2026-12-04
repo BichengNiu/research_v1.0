@@ -121,6 +121,20 @@ class Initialization(unittest.TestCase):
             self.assertEqual(len(state["books"]),4)
             self.assertFalse((folder/"library"/"parsed").exists())
 
+    def test_text_and_csv_metadata_scan_streams_and_keeps_late_publication_clues(self):
+        with TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            for suffix, separator in (("txt", ": "), ("csv", ",")):
+                source = "report." + suffix
+                body = ["Title" + separator + "Report"] + ["body" + str(i) for i in range(30)]
+                body += ["publisher" + separator + "Institution"] + ["more" + str(i) for i in range(20)]
+                (folder / source).write_text("\n".join(body), encoding="utf-8")
+                with patch.object(Path, "read_bytes", side_effect=AssertionError("whole file read")):
+                    blocks, images = app.initial_scan(folder, source)
+                self.assertLessEqual(len(blocks), 20)
+                self.assertTrue(any("Institution" in row["text"] for row in blocks))
+                self.assertEqual(images, [])
+
     def test_initialization_failure_does_not_wait_for_other_running_call(self):
         from threading import Event
         entered, release, finished = Event(), Event(), Event()

@@ -69,19 +69,17 @@ ATOM_FIELDS = (
 )
 EXTRACT_PROMPT = (
     "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
-    "Give a brief judgment for every target chunk, including headings; explain exclusions. "
-    "Extract every substantive claim including table values, competing estimates, explanations, "
-    "assumptions, recommendations and negations. Adjacent is context only. "
-    "Apply human_feedback to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
+    "Briefly justify each target block, including exclusions. Extract all substantive claims "
+    "(including table values, competing estimates, assumptions, explanations, recommendations, negations). "
+    "Adjacent blocks are context only. Apply human_feedback.\n" + ATOM_FIELDS + TAXONOMY)
 REVIEW_PROMPT = (
     "Review each source chunk against its first extraction. Check omissions, fidelity, "
     "classification, attribution, numeric accuracy, scope and uncertainty. Keep supported atoms; "
     "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
     "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
     "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
-    "Give a brief judgment for every chunk. For unmapped numeric tokens explain metadata "
-    "or context_only; extract substantive numbers. Record unresolved claims. "
-    "Use validation_feedback to repair only the affected chunks.\n" + ATOM_FIELDS + TAXONOMY)
+    "Justify each block. For unmapped numbers use metadata/context_only only when not a substantive claim; "
+    "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -411,13 +409,13 @@ def publication_sample(units):
 
 def initial_scan(folder, source):
     """Read bounded publication clues and image inventory, without formal parsing."""
-    raw = (folder / source).read_bytes()
-    suffix = Path(source).suffix.lower()
+    path = folder / source
+    suffix = path.suffix.lower()
     pictures = []
     def unit(location, text):
         return dict(location=location, text=text)
     if suffix == ".docx":
-        with ZipFile(BytesIO(raw)) as archive:
+        with ZipFile(path) as archive:
             parts = ingest.word_parts(archive)
             if "word/document.xml" not in parts:
                 raise ValueError("Word 缺少正文文件")
@@ -434,7 +432,7 @@ def initial_scan(folder, source):
             pictures = list(ingest.image_occurrences(archive, parts))
     elif suffix == ".pdf":
         import fitz
-        with fitz.open(stream=raw, filetype="pdf") as pdf:
+        with fitz.open(path) as pdf:
             if pdf.needs_pass:
                 raise ValueError("PDF 已加密")
             indices = sorted(set(range(min(4, len(pdf)))) | set(range(max(0, len(pdf) - 2), len(pdf))))
@@ -442,7 +440,8 @@ def initial_scan(folder, source):
                 for index in indices for line, text in enumerate(pdf[index].get_text().splitlines(), 1))
     elif suffix == ".html":
         from bs4 import BeautifulSoup
-        soup = BeautifulSoup(raw, "html.parser")
+        with path.open("rb") as stream:
+            soup = BeautifulSoup(stream, "html.parser")
         head = soup.head
         clues = []
         if head:
@@ -462,7 +461,7 @@ def initial_scan(folder, source):
                     for i, text in enumerate(soup.stripped_strings, 1))[:20-len(metadata)]
     elif suffix == ".xlsx":
         from openpyxl import load_workbook
-        book = load_workbook(BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+        book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
         try:
             props = [unit("XLSX properties", f"{name}: {getattr(book.properties, name)}")
                      for name in ("title", "creator", "subject", "description")
@@ -474,8 +473,7 @@ def initial_scan(folder, source):
         finally:
             book.close()
     elif suffix in (".txt", ".csv"):
-        from io import TextIOWrapper
-        with TextIOWrapper(BytesIO(raw), encoding="utf-8-sig", newline="") as stream:
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
             if suffix == ".csv":
                 reader = csv.reader(stream, strict=True)
                 units = publication_sample(unit(f"line {reader.line_num}", " | ".join(row)) for row in reader)
@@ -656,7 +654,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         obj = generate(instructions, {
             "target": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] not in ids]],
-            "human_feedback": feedback, "validation_feedback": errors,
+            "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
             "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
         })
         if not isinstance(obj, dict):
@@ -779,7 +777,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        and value is not None}
                       for row in candidates],
             "numeric_tokens": {index: token for cid in ids for index, token in tokens_by_chunk[cid].items()},
-            "human_feedback": feedback, "validation_feedback": errors,
+            "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
         })
         if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
             return {}
@@ -1359,8 +1357,10 @@ def synthesis_job(folder, state, generate):
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
         synthesize.prepare_snapshot(folder, run, task, snapshot)
-    elif common.load_record(work / "request.json")["input"] != snapshot:
-        raise ValueError("综合冻结输入已变化，请新建运行。")
+    else:
+        frozen = common.load_record(work / "request.json")
+        if frozen["input"] != snapshot or frozen["task"] != task:
+            raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     error, latest, validated = "", None, None
     instructions = (
         "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
@@ -1420,6 +1420,7 @@ def publish(folder, state, _generate):
     state["history"] = previous + [dict(retrieve_run=state["retrieve_run"],
                                        synth_run=state["synth_run"], task=state["task"],
                                        audit=result["audit"])]
+    clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
 
 

@@ -187,7 +187,7 @@ def accepted_submission(out,lib,j,run_id):
     if receipt['run']!=run_id or receipt['key']!=j['key']: raise ValueError('acceptance receipt belongs to another run/job')
     bundle,checksum=read_record(evidence_path(lib,j))
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
-    return bundle,receipt['coverage']
+    return bundle,receipt['coverage'],checksum
 
 def commit(project,run_id,job_key,bundle):
     root,lib,final,out=roots(project,run_id)
@@ -199,7 +199,7 @@ def commit(project,run_id,job_key,bundle):
     if file_digest(source_path(root,j['source']))[0]!=j['source_hash']: raise ValueError('source changed; new plan required')
     receipt=out/(j['key']+'.json')
     if safe_path(receipt).exists():
-        accepted,audit=accepted_submission(out,lib,j,run_id)
+        accepted,audit,_=accepted_submission(out,lib,j,run_id)
         if accepted!=bundle: raise ValueError('job already accepted; use a new authorized correction run')
         return audit
     doc=read_parse(lib,j)
@@ -207,6 +207,7 @@ def commit(project,run_id,job_key,bundle):
     if audit['status']=='blocked': raise ValueError(json.dumps(audit,ensure_ascii=False))
     if p['required_review']=='independent_context' and bundle['review_method']!='independent_context': raise ValueError('required independent review not met')
     path=evidence_path(lib,j)
+    record_checksum=digest(canonical(bundle))
     if path.exists():
         old,checksum=read_record(path)
         if old!=bundle:
@@ -219,11 +220,11 @@ def commit(project,run_id,job_key,bundle):
                     raise ValueError('archived atom revision checksum mismatch')
             else:
                 save_record(previous, old)
-            write_json(path,{'payload':bundle,'checksum':digest(canonical(bundle))},overwrite=True)
+            write_json(path,{'payload':bundle,'checksum':record_checksum},overwrite=True)
     else:
         if j.get('record_checksum'): raise ValueError('evidence record removed since plan')
-        save_record(path,bundle)
-    payload={'run':run_id,'key':j['key'],'record_checksum':digest(canonical(bundle)),'coverage':audit}
+        write_json(path,{'payload':bundle,'checksum':record_checksum})
+    payload={'run':run_id,'key':j['key'],'record_checksum':record_checksum,'coverage':audit}
     write_json(receipt,seal(payload))
     return audit
 
@@ -258,15 +259,14 @@ def finish(project,run_id,*,allow_partial=False):
                 if checksum!=j['record_checksum']: raise ValueError('evidence record changed since plan')
                 audit=j['validated_coverage']
             else:
-                bundle,audit=accepted_submission(out,lib,j,run_id)
+                bundle,audit,checksum=accepted_submission(out,lib,j,run_id)
             if p['required_review']=='independent_context' and bundle.get('review_method')!='independent_context': raise ValueError('independent review pending')
             if audit['status']=='blocked': raise ValueError(str(audit['issues']))
             if any(e['id'] in evidence and evidence[e['id']]!=e for e in bundle['evidence']): raise ValueError('conflicting evidence ID')
             profile.update(status=audit['status'],coverage=audit)
-            record_hash = digest(canonical(bundle))
-            profile['record_checksum'] = record_hash
+            profile['record_checksum'] = checksum
             previous = j.get('record_checksum')
-            if previous and previous != record_hash:
+            if previous and previous != checksum:
                 profile['supersedes_record_checksum'] = previous
             evidence.update((e['id'],e) for e in bundle['evidence'])
         except Exception as exc:

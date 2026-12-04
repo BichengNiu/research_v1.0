@@ -141,6 +141,27 @@ class FinalReview(unittest.TestCase):
         common.write_json(self.root/'library/atoms'/(j['key']+'.json'),dict(payload=b,checksum=common.digest(common.canonical(b))),overwrite=True)
         self.assertEqual(r.finish(self.root,'C')['status'],'blocked')
 
+    def test_obsolete_application_protocol_is_rejected_without_changing_publication(self):
+        self.baseline()
+        final = self.root / 'output/R-catalog'
+        frozen = common.file_digest(final / 'audit.json')[0]
+        j = common.load_record(final / 'plan.json')['jobs'][0]
+        path = r.evidence_path(self.root / 'library', j)
+        bundle = common.load_record(path)
+        bundle['review_provenance']['protocol'] = 'agent-review'
+        for row in bundle['reviews']:
+            row['review_receipt'] = '0' * 64
+        doc = r.read_parse(self.root / 'library', j)
+        self.assertIn('unknown review protocol', v.validate(doc, bundle,
+                            parsed_checksum=j['parse_checksum'])['issues'])
+        common.save_record(path, bundle, overwrite=True)
+        p = r.plan(self.root, 'fresh')
+        self.assertEqual(next(job for job in p['jobs'] if job['key'] == j['key'])['action'], 'scan')
+        self.assertFalse(path.exists())
+        self.assertTrue(list((self.root / 'library/quarantine').glob('*.json')))
+        self.assertEqual(common.file_digest(final / 'audit.json')[0], frozen)
+        self.assertEqual(r.verify_run(self.root, 'R-catalog')['status'], 'provisional')
+
     def test_P1_04_web_shared_status(self):
         for units,assets,expected in [([],[],'failed'),([{'kind':'heading','text':'Title'}],[],'partial'),([{'kind':'paragraph','text':'Body'}],[{'kind':'image'}],'partial'),([{'kind':'paragraph','text':'Body'}],[],'parsed')]:
             with self.subTest(units=units,assets=assets): self.assertEqual(self.host(units=units,assets=assets)[0]['status'],expected)
