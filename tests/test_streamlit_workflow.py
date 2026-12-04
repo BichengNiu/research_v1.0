@@ -14,19 +14,10 @@ from research_app import workflow as app
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
 
-CLOUD_AUTH = {"auth": {
-            "redirect_uri": "https://example.test/oauth2callback",
-            "cookie_secret": "test-cookie-secret", "client_id": "test-id",
-            "client_secret": "test-secret", "server_metadata_url": "https://example.test/oidc",
-        }}
-
-
 class StreamlitWorkflow(unittest.TestCase):
     def setUp(self):
         if CREDENTIAL_SECRET:
-            import streamlit
-
-            self.enterContext(patch.object(streamlit, "secrets", {"auth": {"cookie_secret": CREDENTIAL_SECRET}}))
+            self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
         def extract(_instructions, payload, *, api_key):
@@ -880,59 +871,78 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(app.read_project(folder)["phase"], "bibliography_review")
             self.assertIn("#### 资料信息", [heading.value for heading in ui.markdown])
 
-    def test_cloud_new_project_offers_only_deepseek(self):
+    def test_cloud_access_without_login_or_secrets(self):
         import streamlit
         from streamlit.testing.v1 import AppTest
 
-        class SignedIn(dict):
-            is_logged_in = True
-
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
-        ), patch.object(streamlit, "secrets", CLOUD_AUTH), patch.object(
-            streamlit, "user", SignedIn(sub="cloud-account")
-        ):
+        ), patch.object(streamlit, "secrets", {}), patch.object(streamlit, "user", {}):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             self.assertFalse(ui.exception)
-            self.assertFalse(ui.sidebar.text_input)
+            self.assertEqual([heading.value for heading in ui.title], ["工作台"])
+            self.assertFalse(any(button.label in {"登录", "退出登录"} for button in ui.button))
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.selectbox)
             self.assertTrue(any(field.label == "项目 DeepSeek API Key" for field in ui.text_input))
 
-    def test_cloud_welcome_offers_login_before_project_access(self):
-        import streamlit
+    def test_cloud_session_isolation_and_encrypted_credentials(self):
         from streamlit.testing.v1 import AppTest
 
-        with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}), patch.object(
-            streamlit, "user", Mock(is_logged_in=False)
-        ), patch.object(streamlit, "secrets", CLOUD_AUTH), patch.object(streamlit, "login") as login:
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
-            self.assertFalse(ui.exception)
-            self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
-            self.assertFalse(any(button.label == "新建项目" for button in ui.button))
-            next(button for button in ui.button if button.label == "登录").click().run()
-            login.assert_called_once()
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
+        ), patch.object(app.BackgroundWorker, "submit") as submit:
+            first = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            token = first.session_state["_workspace_token"]
+            owner = "anonymous:" + token
+            first.button(key="nav-new").click().run()
+            next(field for field in first.text_input if field.label == "项目名称").set_value("Private session")
+            first.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
+            next(field for field in first.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
+            next(button for button in first.button if button.label == "初始化项目").click().run()
+            self.assertFalse(first.exception)
+            folder = app.projects(owner)[0].parent
+            self.assertEqual(first.session_state["_workspace_token"], token)
+            self.assertEqual(app.read_project_key(folder, token), "test-key")
+            self.assertNotIn(b"test-key", (folder / ".deepseek-key").read_bytes())
+            submit.assert_any_call(folder, "test-key", revision=0)
 
-    def test_cloud_missing_auth_fails_closed_without_exception(self):
-        import streamlit
+            second = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            second_token = second.session_state["_workspace_token"]
+            self.assertNotEqual(token, second_token)
+            self.assertFalse(app.projects("anonymous:" + second_token))
+            self.assertIsNone(app.read_project_key(folder, second_token))
+            second.session_state["route"] = folder.name
+            second.run()
+            self.assertFalse(second.exception)
+            self.assertEqual([heading.value for heading in second.title], ["工作台"])
+            self.assertFalse(any(button.key == folder.name for button in second.button))
+            self.assertTrue(folder.exists())
+
+    def test_cloud_reset_preserves_workspace_identity(self):
         from streamlit.testing.v1 import AppTest
 
-        for secrets, user in (
-            ({}, {}),
-            ({"auth": {"cookie_secret": "only-secret"}}, {}),
-            (CLOUD_AUTH, {}),
-            ({}, Mock(is_logged_in=True)),
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
         ):
-            with self.subTest(secrets=bool(secrets), user=type(user).__name__), patch.dict(
-                os.environ, {"RESEARCH_LOCAL_DEV": "0"}
-            ), patch.object(streamlit, "secrets", secrets), patch.object(
-                streamlit, "user", user
-            ), patch.object(app, "projects") as projects:
-                ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
-                self.assertFalse(ui.exception)
-                self.assertIn("云端登录尚未配置", ui.error[0].value)
-                self.assertFalse(ui.button)
-                projects.assert_not_called()
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            token = ui.session_state["_workspace_token"]
+            owner = "anonymous:" + token
+            folder = app.create(owner, "待清空项目", [("original.txt", b"Original report")], False)
+            other = app.create(owner, "其他项目", [("other.txt", b"Other report")], False,
+                               api_key="other-key", credential_secret=token)
+            state = app.read(folder / "state.json")
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", state)
+            ui.session_state["route"] = folder.name
+            ui.run()
+            ui.main.button[-1].click().run()
+            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(folder.exists())
+            self.assertEqual(ui.session_state["_workspace_token"], token)
+            self.assertEqual(app.projects(owner), [other / "state.json"])
+            self.assertEqual(app.read_project_key(other, token), "other-key")
 
     def test_new_project_requires_an_ai_key_before_initialization(self):
         from streamlit.testing.v1 import AppTest

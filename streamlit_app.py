@@ -3,7 +3,9 @@ from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 import html
 import io
+import os
 import re
+from secrets import token_urlsafe
 import sys
 from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -15,7 +17,7 @@ from filelock import Timeout
 from research_app import chatgpt, host, transcription
 from research_app import workflow as app
 
-route = st.session_state.get("route", "welcome")
+route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
 in_project = bool(app.UUID.fullmatch(route.removeprefix("settings/")))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
@@ -132,8 +134,6 @@ WELCOME_STYLE = """
     border-bottom: 2px solid #3074b4;
 }
 .welcome-feature-grid p { margin: 0; line-height: 1.65; font-size: .94rem; }
-.st-key-welcome-actions { align-self: center; margin-top: .55rem; }
-.st-key-welcome-actions [data-testid="stHorizontalBlock"] { justify-content: center; }
 .welcome-art {
     display: block;
     width: min(100%, 32rem);
@@ -282,15 +282,20 @@ def valid_key(key):
     return bool(key) and all(33 <= ord(char) <= 126 for char in key)
 
 
+def anonymous_workspace():
+    if "_workspace_token" not in st.session_state:
+        st.session_state["_workspace_token"] = token_urlsafe(32)
+    return st.session_state["_workspace_token"]
+
+
 def credential_secret():
-    if chatgpt.local_mode() and sys.platform == "win32":
+    if not chatgpt.local_mode():
+        return anonymous_workspace()
+    if sys.platform == "win32":
         return None
-    try:
-        secret = st.secrets["auth"]["cookie_secret"]
-    except (FileNotFoundError, KeyError):
-        raise ValueError("服务器尚未配置项目密钥保护，请联系管理员。") from None
-    if not isinstance(secret, str) or not secret.strip():
-        raise ValueError("服务器尚未配置项目密钥保护，请联系管理员。")
+    secret = os.environ.get("RESEARCH_LOCAL_KEY", "").strip()
+    if not secret:
+        raise ValueError("非 Windows 本地开发须设置 RESEARCH_LOCAL_KEY 以保护项目密钥。")
     return secret
 
 
@@ -346,28 +351,7 @@ def chatgpt_connection(location):
 
 
 def owner_identity():
-    if chatgpt.local_mode():
-        return "local-dev"
-    try:
-        auth = st.secrets["auth"]
-        configured = all(
-            isinstance(auth.get(field), str) and auth[field].strip()
-            for field in ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url")
-        )
-    except (KeyError, FileNotFoundError, AttributeError, TypeError):
-        configured = False
-    if not configured or getattr(st.user, "is_logged_in", None) is None:
-        st.title("欢迎使用金轩写作系统", anchor=False)
-        st.error("云端登录尚未配置。请在 Streamlit 的 Secrets 中完整配置 [auth]，再重新加载。")
-        st.stop()
-    if not st.user.is_logged_in:
-        welcome_page(signed_out=True)
-        st.stop()
-    if not st.user.get("sub"):
-        st.error("登录服务未提供账号标识")
-        st.stop()
-    identity = f"{st.user.get('iss', 'configured-provider')}:{st.user['sub']}"
-    return identity
+    return "local-dev" if chatgpt.local_mode() else "anonymous:" + anonymous_workspace()
 
 
 def sidebar():
@@ -383,7 +367,7 @@ def sidebar():
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
                       width="stretch", on_click=lambda: st.session_state.update(route="new"))
         if not chatgpt.local_mode():
-            st.button("退出登录", type="tertiary", icon=":material/logout:", on_click=st.logout)
+            st.caption("免登录会话：项目仅在当前会话可访问。请及时下载成果，关闭或刷新页面可能无法恢复项目。")
 
 
 def transition(folder, state, phase, **changes):
@@ -1374,7 +1358,10 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
         legacy_keys = st.session_state.get("project_keys", {})
         legacy_keys.pop(project_id, None)
         if reset:
+            workspace_token = st.session_state.get("_workspace_token")
             st.session_state.clear()
+            if workspace_token:
+                st.session_state["_workspace_token"] = workspace_token
             if legacy_keys:
                 st.session_state["project_keys"] = legacy_keys
             st.session_state["route"] = "new"
@@ -1382,7 +1369,7 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
         st.rerun()
 
 
-def welcome_page(signed_out=False):
+def welcome_page():
     descriptions = (
         "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
         "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
@@ -1398,9 +1385,6 @@ def welcome_page(signed_out=False):
         st.html('<div class="welcome-rule" aria-hidden="true"><span></span></div>'
                 '<section class="welcome-features" aria-label="功能介绍">'
                 f'<div class="welcome-feature-grid">{cards}</div></section>')
-        if signed_out:
-            with st.container(key="welcome-actions", horizontal=True, horizontal_alignment="center"):
-                st.button("登录", type="primary", on_click=st.login)
         st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心</p>'
                 f'<img class="welcome-art" src="{artwork}" alt="" width="1440" height="480">')
 
