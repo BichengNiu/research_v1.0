@@ -31,6 +31,9 @@ def word_document():
 
 
 class AtomWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, p, d, **_: g(p, d)))
+
     def test_unit_unknown_is_limited_to_bare_atom_table_values(self):
         for text, literal, kind, allowed in (
             ("GDP | 4.3", "4.3", "table_row", True),

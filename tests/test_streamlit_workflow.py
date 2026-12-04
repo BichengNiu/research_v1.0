@@ -17,6 +17,8 @@ CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deploym
 
 class StreamlitWorkflow(unittest.TestCase):
     def setUp(self):
+        # These fixtures test stage contracts; collaboration itself is exercised by dedicated integration tests.
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, p, d, **_: g(p, d)))
         if CREDENTIAL_SECRET:
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 

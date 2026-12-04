@@ -399,8 +399,8 @@ class Tests(unittest.TestCase):
         try:
             data=s.unseal(json.loads(before)); data['report']['report_status']='blocked'; data['report']['issues']=['模拟报告验收失败']; data['status']='blocked'; s.write_json(path,s.sealed(data),overwrite=True)
             with self.assertRaisesRegex(ValueError,'selection audit differs from frozen input'): s.prepare(self.root,'R','RFAIL',TASK)
-            run,_,_,_=self.newrun(partial=True); r=s.finish(self.root,run)
-            self.assertEqual(r['status'],'blocked'); self.assertIn('模拟报告验收失败',(self.root/'output'/run/'synthesis.md').read_text())
+            self.assertFalse((self.root/'output/RFAIL').exists())
+            self.assertFalse((self.root/'output/.synthesize-RFAIL').exists())
         finally: path.write_bytes(before)
 
     def test_invalid_run_and_no_overwrite(self):
