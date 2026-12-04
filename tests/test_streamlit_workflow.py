@@ -425,7 +425,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
             self.assertIn("first", app.common.load_record(records / "0.json"))
-            self.assertNotIn("first", app.common.load_record(records / "20.json"))
+            second_record = app.common.load_record(records / "20.json")
+            self.assertIn("first", second_record)
+            self.assertEqual(second_record["accepted"], {})
+            self.assertEqual(calls.count(second_id), 1)
             self.assertFalse((records / "40.json").exists())
 
             resumed_calls = []
@@ -437,8 +440,8 @@ class StreamlitWorkflow(unittest.TestCase):
             bundle = extract_bundle(document, job, [], checkpoint, resumed,
                                         report_label="Report", on_progress=Mock())
             self.assertEqual(resumed_calls.count(first_id), 1)
-            self.assertNotIn(second_id, resumed_calls)
-            self.assertEqual(len(resumed_calls), 5)
+            self.assertEqual(resumed_calls.count(second_id), 1)
+            self.assertEqual(len(resumed_calls), 6)
             self.assertEqual([row["chunk_id"] for row in bundle["reviews"]],
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})

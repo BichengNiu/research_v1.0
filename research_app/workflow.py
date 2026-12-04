@@ -1422,6 +1422,247 @@ def prepare_selection(folder, request, generate):
     return verified
 
 
+def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
+    error, latest, validated = "", None, None
+    def check(revision):
+        nonlocal latest, validated
+        latest = revision
+        validated = None
+        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
+        candidate["review"]["method"] = "same_context"
+        candidate["review"]["origin"] = "后台语义审查"
+        candidate["review"].pop("first_context", None)
+        candidate["review"].pop("second_context", None)
+        candidate["references"] = reference_rows(candidate, evidence, books)
+        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
+        if section_title is not None and (document["tree"][0]["title"] != section_title
+                or any(node["level"] > 3 for node in document["tree"])):
+            raise ValueError("分节必须使用指定标题，最多两级节内标题")
+        synthesize.validate_candidate(candidate, document, evidence, task)
+        validated = (candidate, markdown)
+
+    for attempt in range(3):
+        review_audit = {}
+        try:
+            # A structural failure is repaired before paying for semantic reviews.
+            initial = None
+            if latest is not None and error:
+                repair_prompt = instructions + "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings."
+                repair_payload = dict(payload, previous_candidate=latest, validation_feedback=error)
+                repair_key = common.key([collaboration.execution_key(generate), repair_prompt, repair_payload])
+                repair_path = checkpoint / "repairs" / (repair_key + ".json")
+                if repair_path.is_file():
+                    initial = common.load_record(repair_path)
+                else:
+                    initial = generate(repair_prompt, repair_payload)
+                    common.save_record(repair_path, initial)
+            revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
+                stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
+                checkpoint=checkpoint / "collaboration", attempt=attempt,
+                audit=review_audit, initial=initial, validate_result=check)
+            if latest is not revision or validated is None:
+                check(revision)
+            candidate, markdown = validated
+            candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            error = collaboration.feedback(exc)
+            continue
+        return candidate, markdown
+    raise ValueError("候选稿未通过校验：" + error)
+
+
+SYNTHESIS_DIRECT_MAX_ATOMS = 64
+SYNTHESIS_DIRECT_MAX_BYTES = 120000
+SYNTHESIS_SECTION_MAX_ATOMS = 24
+SYNTHESIS_SECTION_MAX_BYTES = 60000
+
+
+def synthesis_outline(evidence, payload, generate, path):
+    """One global grouping pass on compact claims; every atom is assigned exactly once."""
+    ids = list(evidence)
+    sizes = [len(common.canonical(evidence[eid])) for eid in ids]
+    compact = [dict(index=i, bytes=sizes[i], **{k: row[k] for k in
+                ("summary", "source", "subjects", "indicator", "reference_period", "value",
+                 "unit", "qualifier", "information_type") if k in row})
+               for i, row in enumerate(evidence.values())]
+    def title(value):
+        return common.nonempty(value) and "\n" not in value and "\r" not in value
+    def validate_outline(outline):
+        common.fields(outline, ("title", "sections"), label="synthesis outline")
+        if not title(outline["title"]) or not isinstance(outline["sections"], list) or not outline["sections"]:
+            raise ValueError("无效综合逻辑结构")
+        seen, headings = set(), set()
+        for section in outline["sections"]:
+            common.fields(section, ("title", "items"), label="synthesis section")
+            items = section["items"]
+            if (not title(section["title"]) or section["title"] in headings
+                    or not isinstance(items, list) or not items
+                    or any(type(i) is not int or not 0 <= i < len(ids) for i in items)
+                    or len(set(items)) != len(items) or seen.intersection(items)
+                    or len(items) > SYNTHESIS_SECTION_MAX_ATOMS
+                    or (len(items) > 1 and sum(sizes[i] for i in items) > SYNTHESIS_SECTION_MAX_BYTES)):
+                raise ValueError("分节重复、超出预算或信息点索引无效")
+            headings.add(section["title"])
+            seen.update(items)
+        if seen != set(range(len(ids))):
+            raise ValueError("逻辑架构必须覆盖每条证据，不可遗漏")
+        return outline
+
+    if path.is_file():
+        return validate_outline(common.load_record(path))
+    error = ""
+    for _ in range(3):
+        try:
+            result = generate(
+                "Plan one coherent pyramid-structured synthesis. Return {title:string,sections:[{title:string,items:[zero-based integer indices]}]}. "
+                "Every atom must occur exactly once; put related, duplicate and conflicting claims together. "
+                "Use substantive unnumbered conclusion titles, no evidence IDs in titles. Respect each section's item and byte budget. "
+                "Do not select out evidence here; partition it for reviewed section writing.",
+                {"task": payload["task"], "scope": payload["scope"], "atoms": compact,
+                 "max_items": SYNTHESIS_SECTION_MAX_ATOMS, "max_bytes": SYNTHESIS_SECTION_MAX_BYTES,
+                 "validation_feedback": error})
+            outline = validate_outline(result)
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            error = str(exc)
+            continue
+        common.save_record(path, outline)
+        return outline
+    raise ValueError("综合逻辑架构校验失败：" + error)
+
+
+def assemble_sections(outline, sections, task):
+    """Remap only local IDs and heading numbering; never alter evidence IDs or content."""
+    zh = task["language"].lower().startswith("zh")
+    merged = dict(abstract="", units=[], dispositions={}, paragraphs=[], references=[], notes=[],
+                  limitations=[], review=dict(method="same_context", origin="分节证据及逻辑审查",
+                    coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
+                    fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[]))
+    lines = ["# " + outline["title"]]
+    mapping, summaries = {}, []
+    count = 0
+    for index, (candidate, markdown) in enumerate(sections):
+        document = synthesize.parse_document(markdown, zh=zh)
+        if set(merged["dispositions"]).intersection(candidate["dispositions"]):
+            raise ValueError("分节证据重复")
+        merged["dispositions"].update(candidate["dispositions"])
+        merged["limitations"].extend(candidate["limitations"])
+        units = {row["id"]: f"S{len(merged['units'])+i:03}" for i, row in enumerate(candidate["units"], 1)}
+        paragraphs = {row["id"]: f"P{len(merged['paragraphs'])+i:03}" for i, row in enumerate(candidate["paragraphs"], 1)}
+        notes = {row["id"]: f"N{len(merged['notes'])+i:03}" for i, row in enumerate(candidate["notes"], 1)}
+        merged["units"].extend(dict(row, id=units[row["id"]]) for row in candidate["units"])
+        merged["paragraphs"].extend(dict(id=paragraphs[row["id"]], unit_ids=[units[x] for x in row["unit_ids"]])
+                                    for row in candidate["paragraphs"])
+        merged["notes"].extend(dict(row, id=notes[row["id"]]) for row in candidate["notes"])
+        mapping.update({new: dict(section=index, paragraph=local) for local, new in paragraphs.items()})
+        summaries.append(dict(title=outline["sections"][index]["title"], abstract=candidate["abstract"],
+                              claims=candidate["units"], review=candidate["review"]["origin"]))
+        if not document["blocks"]:
+            continue
+        count += 1
+        sub = subsub = 0
+        for kind, value in document["order"]:
+            if kind == "heading":
+                level, heading = value["level"], value["title"]
+                if level == 1:
+                    if zh:
+                        heading = synthesize.chinese_number(count) + "、" + heading
+                elif level == 2:
+                    sub += 1
+                    subsub = 0
+                    if zh:
+                        heading = "（" + synthesize.chinese_number(sub) + "）" + heading.split("、", 1)[1]
+                elif level == 3:
+                    subsub += 1
+                    if zh:
+                        heading = str(subsub) + ". " + heading.split("）", 1)[1]
+                else:
+                    raise ValueError("分节标题层次超限")
+                lines.append("#" * (level+1) + " " + heading)
+            else:
+                body = "\n".join(synthesize.block_lines(document["blocks"][value]))
+                body = synthesize.NOTE.sub(lambda m: "[!" + notes[m[1]] + "]", body)
+                lines.append("<!-- " + paragraphs[value] + " -->\n" + body)
+    merged["limitations"] = list(dict.fromkeys(merged["limitations"]))
+    return merged, "\n\n".join(lines) + "\n", mapping, summaries
+
+
+def large_synthesis(task, evidence, books, instructions, payload, generate, root, *, previous_large=None):
+    """Large inputs use a reviewed global outline, independent bounded sections and a global audit."""
+    ids = list(evidence)
+    outline_path = root / "outline.json"
+    previous_mapping, affected = {}, None
+    if "previous_candidate" in payload:
+        if previous_large is None or not (previous_large / "mapping.json").is_file():
+            raise ValueError("大稿缺少原分节断点，不能安全执行局部修订")
+        previous_mapping = common.load_record(previous_large / "mapping.json")
+        feedback = payload["feedback"][-1]
+        if feedback["paragraph"] not in previous_mapping:
+            raise ValueError("待修订段落不存在于原分节映射")
+        affected = previous_mapping[feedback["paragraph"]]["section"]
+        if not outline_path.exists():
+            common.save_record(outline_path, common.load_record(previous_large / "outline.json"))
+    outline = synthesis_outline(evidence, payload, generate, outline_path)
+    sections = []
+    for index, section in enumerate(outline["sections"]):
+        subset = {ids[i]: evidence[ids[i]] for i in section["items"]}
+        section_path = root / f"section-{index}.json"
+        section_payload = {key: payload[key] for key in ("task", "scope")}
+        section_payload.update(evidence=subset, feedback=[], section=section["title"],
+                               outline=[row["title"] for row in outline["sections"]])
+        section_instructions = instructions + (
+            "\nWrite only the assigned section. Use its exact title as the # title and at most two "
+            "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
+        if affected == index:
+            previous = common.load_record(previous_large / f"section-{index}.json")
+            section_payload["previous_candidate"] = previous
+            section_payload["feedback"] = [dict(payload["feedback"][-1],
+                paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
+        if section_path.is_file():
+            result = common.load_record(section_path)
+        elif affected is not None and affected != index:
+            result = common.load_record(previous_large / f"section-{index}.json")
+            common.save_record(section_path, result)
+        else:
+            candidate, markdown = reviewed_synthesis(task, subset, books, section_instructions,
+                section_payload, generate, root / f"review-{index}", section_title=section["title"])
+            result = dict(candidate=candidate, markdown=markdown)
+            common.save_record(section_path, result)
+        synthesize.validate_candidate(result["candidate"], synthesize.parse_document(result["markdown"],
+            zh=task["language"].lower().startswith("zh")), subset, task)
+        sections.append((result["candidate"], result["markdown"]))
+    candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
+    included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
+    global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
+        omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
+                 for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
+    def check_global(result):
+        common.fields(result, ("abstract", "issues"), label="global synthesis")
+        if not isinstance(result["issues"], list) or result["issues"]:
+            raise ValueError("全局综合仍有未解决的实质问题：" + str(result["issues"])[:3000])
+        synthesize.validate_abstract(result["abstract"], included)
+    audit = {}
+    result = collaboration.run(generate,
+        "Synthesize global abstract and audit the reviewed sections for cross-section repetition, "
+        "contradictions, material omissions, logical coherence, and scope. Return {abstract:string,issues:[string]}. "
+        "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
+        "No invented facts, no new claims. Report real unresolved material issues with section and evidence IDs; "
+        "empty issues only if coherent. If nothing was included, use an empty abstract.",
+        global_payload, stage="synthesis", checkpoint=root / "global-review",
+        expected={"abstract": "str", "issues": "list"}, audit=audit, validate_result=check_global)
+    candidate["abstract"] = result["abstract"]
+    candidate["review"]["origin"] += "；全局审查凭据 " + audit["receipt_hash"]
+    candidate["references"] = reference_rows(candidate, evidence, books)
+    synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
+        zh=task["language"].lower().startswith("zh")), evidence, task)
+    if not (root / "mapping.json").exists():
+        common.save_record(root / "mapping.json", mapping)
+    return candidate, markdown
+
+
 def synthesis_job(folder, state, generate):
     retrieval, run = state["retrieve_run"], state["synth_run"]
     if request := state.get("synthesis_selection"):
@@ -1449,7 +1690,6 @@ def synthesis_job(folder, state, generate):
         frozen = common.load_record(work / "request.json")
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
-    error, latest, validated = "", None, None
     instructions = (
         "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
         "Candidate must match the Skill schema. Leave references empty; host supplies "
@@ -1469,53 +1709,26 @@ def synthesis_job(folder, state, generate):
                          "Preserve unaffected paragraphs, units, citations and evidence dispositions; "
                          "update dependent logic and abstract only where needed.")
 
-    def check(revision):
-        nonlocal latest, validated
-        latest = revision
-        validated = None
-        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
-        candidate["review"]["method"] = "same_context"
-        candidate["review"]["origin"] = "后台语义审查"
-        candidate["review"].pop("first_context", None)
-        candidate["review"].pop("second_context", None)
-        candidate["references"] = reference_rows(candidate, evidence, state["frozen_books"])
-        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-        synthesize.validate_candidate(candidate, document, evidence, task)
-        validated = (candidate, markdown)
-
-    for attempt in range(3):
-        review_audit = {}
+    checkpoint = folder / "checkpoints" / run
+    large = (len(evidence) > SYNTHESIS_DIRECT_MAX_ATOMS
+             or len(common.canonical(evidence)) > SYNTHESIS_DIRECT_MAX_BYTES)
+    previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
+                      if state["feedback"] and state["feedback"][-1].get("source_run") else None)
+    if (checkpoint / "large" / "outline.json").is_file() or (previous_large and previous_large.is_dir()):
+        large = True
+    if not large:
         try:
-            # A structural failure is repaired before paying for semantic reviews.
-            initial = None
-            if latest is not None and error:
-                repair_prompt = instructions + "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings."
-                repair_payload = dict(payload, previous_candidate=latest, validation_feedback=error)
-                repair_key = common.key([collaboration.execution_key(generate), repair_prompt, repair_payload])
-                repair_path = folder / "checkpoints" / run / "repairs" / (repair_key + ".json")
-                if repair_path.is_file():
-                    initial = common.load_record(repair_path)
-                else:
-                    initial = generate(repair_prompt, repair_payload)
-                    common.save_record(repair_path, initial)
-            revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
-                stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
-                checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt,
-                audit=review_audit, initial=initial, validate_result=check)
-            if latest is not revision or validated is None:
-                check(revision)
-            candidate, markdown = validated
-            candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
-        except host.ModelTransportError:
-            raise
-        except (ValueError, KeyError, TypeError) as exc:
-            error = collaboration.feedback(exc)
-            continue
-        save(work / "candidate.json", candidate)
-        common.atomic(work / "candidate.md", markdown.encode())
-        state["phase"] = "draft_review"
-        return
-    raise ValueError("候选稿未通过校验：" + error)
+            candidate, markdown = reviewed_synthesis(task, evidence, state["frozen_books"],
+                instructions, payload, generate, checkpoint)
+        except host.OutputTruncated:
+            large = True
+    if large:
+        candidate, markdown = large_synthesis(task, evidence, state["frozen_books"],
+            instructions, payload, generate, checkpoint / "large", previous_large=previous_large)
+    save(work / "candidate.json", candidate)
+    common.atomic(work / "candidate.md", markdown.encode())
+    state["phase"] = "draft_review"
+
 
 
 def publish(folder, state, _generate):

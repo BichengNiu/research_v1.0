@@ -403,6 +403,44 @@ class CollaborationWorkflow(unittest.TestCase):
                     app.publication_view(folder, "r", cache)
                 self.assertGreater(read.call_count, initial_reads)
 
+    def test_partitioned_synthesis_and_targeted_revision(self):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_DIRECT_MAX_ATOMS", 2), \
+                patch.object(app, "SYNTHESIS_SECTION_MAX_ATOMS", 2):
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            calls = Counter()
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("Plan one coherent"):
+                    calls["outline"] += 1
+                    return dict(title="石油经济材料", sections=[dict(title="第一组判断", items=[0, 1]),
+                                                               dict(title="第二组判断", items=[2, 3])])
+                if prompt.startswith("Synthesize global abstract"):
+                    calls["abstract"] += 1
+                    return {"abstract": payload["sections"][0]["abstract"], "issues": []}
+                section = payload["section"]
+                calls[section] += 1
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return {"candidate": candidate, "markdown": markdown.replace("# 测试材料", "# " + section)}
+            app.synthesis_job(folder, state, model)
+            work = folder / "output/.synthesize-s"
+            first = app.read(work / "candidate.json")
+            self.assertEqual(set(first["dispositions"]), set(evidence))
+            self.assertEqual(len(first["units"]), len({row["id"] for row in first["units"]}))
+            self.assertIn("## 二、第二组判断", (work / "candidate.md").read_text(encoding="utf-8"))
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "abstract": 1})
+            state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
+                note="修订第一组", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "abstract": 2})
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
         self.assertEqual(list(app.selection_batches(rows, max_bytes=10000)),
