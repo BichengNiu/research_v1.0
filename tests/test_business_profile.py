@@ -4,7 +4,6 @@ The gold answers are manually specified; simulated reviewers deliberately identi
 injected errors. These tests measure engineering correctness and repair paths,
 not the accuracy of a real model.
 """
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
@@ -96,13 +95,14 @@ def peer(prompt, data, *, issue=None, revised=None):
 
 class BusinessProfile(unittest.TestCase):
     def setUp(self):
+        self.raw_word = atom_fixture.word_document()
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.enterContext(patch.dict(os.environ, {"RESEARCH_DATA_DIR": self.tmp.name,
                                                   "RESEARCH_RETRIEVAL_WORKERS": "4"}))
         # Fail closed if a stage accidentally invokes an external model or public lookup.
         for module, name in ((app.host, "model"), (app.host, "lookup"),
-                             (app.chatgpt, "generate"), (app.chatgpt, "transcribe_image")):
+                             (app.chatgpt, "generate"), (app.chatgpt, "transcribe_image"), (app.host, "public_html")):
             self.enterContext(patch.object(module, name, side_effect=AssertionError("External AI/lookup forbidden")))
 
     def create(self, uploads):
@@ -153,7 +153,7 @@ class BusinessProfile(unittest.TestCase):
 
     def catalog(self, omit=False):
         fixture = atom_fixture.AtomWorkflow()
-        folder = self.create([("report.docx", atom_fixture.word_document())])
+        folder = self.create([("report.docx", self.raw_word)])
         state = app.read_project(folder)
         state.update(retrieve_run="catalog", feedback=[], correct=[])
         omitted = "The UAE reported higher oil output."
@@ -343,3 +343,128 @@ class BusinessProfile(unittest.TestCase):
                identical_results=True, speedup=round(median(serial)/median(parallel), 3))
         self.assertEqual(b["peak"], 2)
         self.assertEqual(d["peak"], 4)
+
+    def test_06_numeric_validation_matrix(self):
+        text = "GDP growth 4.3%"
+        cases = [
+            ("4.3", "%", "4.3%", True),
+            ("4.2", "%", "4.3%", False),
+            ("-4.3", "%", "4.3%", False),
+            ("4.3", "美元", "4.3%", False),
+            ("4.3", "unknown", "4.3%", False),
+            ("3", "%", "3%", False),
+            ("4.3", "%", "4.3", False),
+        ]
+        start = perf_counter()
+        correct = false_accept = false_reject = 0
+        for _ in range(100):
+            for value, unit, literal, allowed in cases:
+                problems = []
+                atom = dict(value=value, unit=unit, value_literal=literal,
+                            value_start=text.index(literal), qualifier=None, relation_anchors=[])
+                app.validate.check_numeric(atom, text, 0, len(text), problems.append, "paragraph")
+                valid = not problems
+                correct += valid == allowed
+                false_accept += valid and not allowed
+                false_reject += allowed and not valid
+        elapsed = perf_counter() - start
+        metric("numeric_validation", elapsed, cases=len(cases), repetitions=100,
+               correct=correct, false_accept=false_accept, false_reject=false_reject, model_calls=0)
+        self.assertEqual(correct, len(cases) * 100)
+        self.assertEqual((false_accept, false_reject), (0, 0))
+
+    def test_07_formats_visual_and_ui(self):
+        from io import BytesIO
+        from openpyxl import Workbook
+        from test_streamlit_workflow import StreamlitWorkflow
+        html = b'<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>'
+        def parse_html():
+            doc = app.ingest.parse_document(html, "sources/a.html")
+            app.validate.validate_parse(doc)
+            self.assertEqual(doc["parse_status"], "parsed")
+            self.assertEqual(doc["chunks"][1]["text"], '"1,200",3')
+        timed("parse_html", parse_html, model_calls=0)
+        workbook = Workbook()
+        workbook.active.title = "Production"
+        workbook.active.append(["Output", 1200])
+        workbook.create_sheet("Forecast").append(["Forecast", "=1+2"])
+        raw = BytesIO()
+        workbook.save(raw)
+        def parse_xlsx():
+            doc = app.ingest.parse_document(raw.getvalue(), "sources/a.xlsx")
+            app.validate.validate_parse(doc)
+            self.assertEqual(doc["parse_status"], "partial")
+            self.assertEqual(doc["chunks"][0]["location"], "Production!A1:B1")
+            self.assertIn("Forecast!B1", doc["issues"][0])
+        timed("parse_xlsx_formula_gate", parse_xlsx, model_calls=0)
+        raw_doc = StreamlitWorkflow.image_document()
+        folder = self.create([("image.docx", raw_doc)])
+        state = app.read_project(folder)
+        source = state["sources"][0]["source"]
+        document = timed("visual_parse_unconfirmed", lambda: app.parsed_upload(folder, source, persist=True),
+                         model_calls=0)
+        self.assertNotEqual(document["parse_status"], "parsed")
+        self.assertEqual(len(document["visuals"]), 2)
+        texts = ["Industry | GDP growth\nRetail | 6%", "Unit: percent"]
+        def transcribe(_raw, **_settings):
+            sleep(DELAY)
+            return texts[transcribe.calls.pop(0)]
+        transcribe.calls = [0, 1]
+        with patch.object(app.chatgpt, "transcribe_image", side_effect=transcribe) as call:
+            timed("visual_transcription", lambda: app.prepare_image_drafts(folder, state, source, document),
+                  model_calls=2)
+            self.assertEqual(call.call_count, 2)
+            self.assertCountEqual([row["text"] for row in state["image_drafts"][source].values()], texts)
+        adapter = {"source_hash": state["sources"][0]["hash"], "images": [
+            dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
+                 method="visual_transcription", review_note="Verified synthetic fixture", text=text)
+            for (meta, _), text in zip(app.ingest.images(raw_doc), texts, strict=True)
+        ]}
+        checked = timed("visual_confirmed_parse", lambda: app.parsed_upload(folder, source, adapter, persist=True),
+                        model_calls=0)
+        self.assertEqual(checked["parse_status"], "parsed")
+        self.assertTrue(all(row["resolved"] for row in checked["visuals"]))
+        # Exercise the existing focused UI test (including its setup) in isolation.
+        # This measures the full test wall time, not a browser rendering benchmark.
+        case = StreamlitWorkflow("test_workbench_and_module_tabs_render")
+        result = unittest.TestResult()
+        timed("ui_module_navigation_test", lambda: case.run(result), model_calls=0)
+        self.assertTrue(result.wasSuccessful(), (result.errors, result.failures))
+
+    def test_08_public_search_capture_and_privacy(self):
+        folder = synthesis_fixture.project(Path(self.tmp.name) / "web")
+        state = dict(online=True, provider="chatgpt", analysis_web_query="UAE public statistics",
+                     analysis_return_phase="analysis_review", phase="analysis_search_queued", private="SECRET")
+        search = {"results": [dict(title="Source", url="https://example.com/report", reason="Fixture")]}
+        def fake_search(_prompt, payload, **options):
+            self.assertEqual(payload, {"public_query": "UAE public statistics"})
+            self.assertTrue(options["public_search"])
+            sleep(DELAY)
+            return search
+        with patch.object(app.chatgpt, "local_mode", return_value=True), patch.object(
+                app.chatgpt, "generate", side_effect=fake_search) as call:
+            timed("public_search_mock", lambda: app.analysis_search_job(folder, state, None), model_calls=1)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(state["analysis_web_results"], search["results"])
+        url = "https://example.com/report"
+        raw = b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
+        state = dict(online=True, sources=[dict(source="sources/a.txt", label="a",
+                     hash=app.common.file_digest(folder / "sources/a.txt")[0])], books={},
+                     analysis_web_url=url, analysis_run="a", phase="analysis_web_queued",
+                     history=[], feedback=[])
+        with patch.object(app.host, "public_html", return_value=(raw, url, {"status": 200})) as fetch:
+            timed("public_capture_mock", lambda: app.analysis_web_job(folder, state, None), model_calls=0)
+            self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(state["phase"], "bibliography_review")
+        source = state["sources"][-1]["source"]
+        self.assertEqual(app.parsed_upload(folder, source)["web"]["url"], url)
+        self.assertFalse(state["books"][source]["confirmed"])
+        state.update(analysis_web_url="https://example.com/preview", analysis_run="b")
+        before = list(state["sources"])
+        def incomplete():
+            with patch.object(app.host, "public_html", return_value=(
+                    b"<html><h1>Preview</h1></html>", state["analysis_web_url"], {})):
+                with self.assertRaises(ValueError):
+                    app.analysis_web_job(folder, state, None)
+            self.assertEqual(state["sources"], before)
+        timed("incomplete_web_block", incomplete, model_calls=0)
