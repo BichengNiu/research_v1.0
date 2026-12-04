@@ -46,4 +46,4 @@ server_metadata_url = "https://your-idp.example/.well-known/openid-configuration
 
 ## 情报分析（开发候选）
 
-在已交付检索或综合成果的项目内打开情报分析页，确认冻结证据范围，填写问题，提交研究意见直至确认契约，再执行研判。结果提供 HTML、Markdown 和 JSON。应用模型传输当前不提供通用网络搜索，缺口补充使用授权材料的新检索，或在具备搜索工具的 Skill 宿主使用 Retrieve 的网页导入契约。应用审查为 same_context，保留 provisional 状态。
+在已交付检索或综合成果的项目内打开情报分析页，确认冻结证据范围，填写问题，提交研究意见直至确认契约，再执行研判。结果提供 HTML、Markdown 和 JSON。私有证据模型调用不启用搜索。本地 Codex 的独立公开搜索入口只接收用户确认的公开搜索词；DeepSeek 可输入公开 HTTPS URL。正式网页获取固定公开 IP、无重定向、只接受完整 HTML；不完整时不改变资料范围。成功后交既有书目确认和 Retrieve 新检索路径。应用审查为 same_context，保留 provisional 状态。

@@ -185,6 +185,8 @@ PHASES = {
     "analysis_review": "待确认研究问题",
     "analysis_execute_queued": "正在分析及反向审查",
     "analysis_published": "情报分析已交付",
+    "analysis_search_queued": "正在搜索公开资料",
+    "analysis_web_queued": "正在获取并验收网页",
     "blocked": "运行受阻",
 }
 WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "analysis_review", "blocked"}
@@ -204,6 +206,8 @@ WORKBENCH_ACTIONS = {
     "analysis_review": "继续研究对话",
     "analysis_execute_queued": "查看进度",
     "analysis_published": "查看研判",
+    "analysis_search_queued": "查看进度",
+    "analysis_web_queued": "查看进度",
     "blocked": "处理问题",
 }
 WORKBENCH_STYLE = """
@@ -1098,6 +1102,33 @@ def project_job_status(folder, state):
 
 
 
+def analysis_web_controls(folder, state):
+    with st.expander("补充公开资料"):
+        if project_provider(state) == "chatgpt" and chatgpt.local_mode():
+            with st.form("public-search-"+folder.name):
+                query=st.text_input("公开搜索词（不得含私有材料或敏感信息）")
+                approved=st.checkbox("确认仅将以上公开搜索词发送给联网搜索")
+                if st.form_submit_button("搜索公开资料"):
+                    if approved and query.strip():
+                        transition(folder,state,"analysis_search_queued",analysis_web_query=query.strip(),analysis_return_phase=state["phase"])
+                    else:
+                        st.warning("请填写并确认公开搜索词。")
+        else:
+            st.caption("当前模型宿主没有通用搜索能力；可直接提供公开网页地址。")
+        rows=state.get("analysis_web_results",[])
+        for row in rows:
+            st.text(row["title"]+" | "+row["reason"])
+            st.text(row["url"])
+        with st.form("public-capture-"+folder.name):
+            url=st.text_input("公开网页 HTTPS 地址")
+            approved=st.checkbox("确认有权获取网页，并在导入后重新检索整个授权资料范围")
+            if st.form_submit_button("导入公开网页"):
+                if approved and url.strip():
+                    transition(folder,state,"analysis_web_queued",analysis_web_url=url.strip(),analysis_return_phase=state["phase"])
+                else:
+                    st.warning("请填写地址并确认。")
+
+
 def analysis_page(folder, state):
     phase = state["phase"]
     run = state.get("analysis_run")
@@ -1106,10 +1137,14 @@ def analysis_page(folder, state):
         if phase == "blocked":
             if st.button("继续情报分析", key="analysis-retry"):
                 transition(folder, state, state["retry"], error=None)
+            if state.get("retry") in {"analysis_search_queued","analysis_web_queued"} and st.button("返回补充前的研究状态"):
+                transition(folder,state,state["analysis_return_phase"],error=None)
             return
         if phase in app.JOBS:
             return
-    st.caption("分析使用已验收冻结证据；当前应用不自动搜索互联网。资料缺口可按建议补充后重新检索。")
+    st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页必须正式导入并重新检索。")
+    if phase in {"analysis_review","published","analysis_published","evidence_review","synthesis_setup"} and state["online"]:
+        analysis_web_controls(folder,state)
     if phase == "analysis_review":
         try:
             request, research, evidence = app.analyze.context(folder, run)

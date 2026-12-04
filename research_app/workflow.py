@@ -238,7 +238,8 @@ def append_sources(folder, revision, uploads):
 
         for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
                       "progress", "parse_issues", "retry", "error", "analysis_run", "analysis_request",
-                      "analysis_revision", "analysis_reply"):
+                      "analysis_revision", "analysis_reply", "analysis_web_query", "analysis_web_url",
+                      "analysis_web_results", "analysis_return_phase"):
             state.pop(field, None)
         state.update(sources=state["sources"] + added, pending_upload=batch, feedback=[],
                      phase="bibliography_queued", revision=revision + 1)
@@ -747,7 +748,7 @@ def analysis_dialogue_job(folder, state, generate):
     response = generate(analysis_prompt("contract", "dialogue") +
                         "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
                         "Respect prior user decisions; no fabricated browsing or user confirmation. "
-                        "The application cannot search the web; identify supplementation needs explicitly.",
+                        "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action.",
                         analysis_payload(folder, request, research, evidence))
     common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
     research.update(response, revision=expected+1)
@@ -798,13 +799,89 @@ def analysis_execute_job(folder, state, generate):
     state["phase"] = "analysis_published"
 
 
+
+def analysis_search_job(folder, state, _generate):
+    if not state["online"] or state.get("provider") != "chatgpt" or not chatgpt.local_mode():
+        raise ValueError("当前宿主不支持通用联网搜索；可输入已知公开网页地址")
+    query = state["analysis_web_query"]
+    if not isinstance(query,str) or not query.strip() or len(query)>1000:
+        raise ValueError("公开检索词不能为空或超过 1000 字符")
+    result = chatgpt.generate(
+        "Search the public web for the approved query. Prefer primary sources. "
+        "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
+        "Links are discovery leads, not accepted evidence.",
+        {"public_query":query}, public_search=True)
+    common.fields(result, ("results",), label="public search")
+    rows = common.sequence(result["results"], "public search results")
+    if len(rows)>8:
+        raise ValueError("网络候选超过限制")
+    urls=set()
+    for row in rows:
+        common.fields(row, ("title","url","reason"), label="search result")
+        if not all(common.nonempty(row[k]) for k in ("title","url","reason")):
+            raise ValueError("网络候选字段缺失")
+        url=ingest.url_key(row["url"])
+        if not url.startswith("https://") or url in urls:
+            raise ValueError("无效或重复的公开网页地址")
+        urls.add(url)
+        row["url"]=url
+    state["analysis_web_results"]=rows
+    state["phase"]=state["analysis_return_phase"]
+
+
+def analysis_web_job(folder, state, _generate):
+    if not state["online"]:
+        raise ValueError("项目未授权网络访问")
+    url=ingest.url_key(state["analysis_web_url"])
+    if not url.startswith("https://"):
+        raise ValueError("仅接受明确确认的公开 HTTPS 网页")
+    sources, store = folder/"sources", folder/"library/web"
+    registry=store/"registry.json"
+    existing=common.read_json(registry).get(url) if registry.exists() else None
+    existing_source = "sources/"+existing["path"] if existing else None
+    if existing_source and any(row["source"]==existing_source for row in state["sources"]):
+        raise ValueError("该网页已在项目中；直接使用现有快照或重新检索")
+    if len(state["sources"])>=20:
+        raise ValueError("资料数量超过限制")
+    # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
+    raw, final_url, http = host.public_html(url)
+    preview=ingest.parse_html(raw,final_url)
+    units,issues,_=ingest.snapshot_units(preview)
+    if ingest.parse_status(units,issues)!="parsed":
+        raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。"+ "；".join(issues))
+    existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
+    if existing_size+len(common.canonical(preview))+1>60*1024*1024:
+        raise ValueError("资料总大小超过限制")
+    receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
+    if receipt["status"]!="parsed":
+        raise ValueError("网页正式导入失败")
+    source="sources/"+receipt["path"]
+    document=parsed_upload(folder,source)
+    metadata=document["web"]
+    fields={}
+    for k,value in (("title",metadata.get("title")),("publisher",metadata.get("publisher")),
+                    ("date",metadata.get("publication_date")),("url",metadata.get("url"))):
+        if common.nonempty(value):
+            fields[k]=dict(value=value,status="原件提取",source="网页快照元数据")
+    state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
+    state["books"][source]=dict(fields=fields,candidates=[],note="",issues=document["issues"],
+                                 parse_status=document["parse_status"],confirmed=False,auto_confirmed=False,
+                                 suggested_source_type="webpage")
+    for key in ("scope","task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
+                "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
+                "analysis_web_url","analysis_web_results","analysis_return_phase","retry"):
+        state.pop(key,None)
+    state.update(phase="bibliography_review",feedback=[])
+
+
 # Treat queued imports written by older versions as AI bibliography jobs.
 JOBS = {"local_import_queued": bibliography, "bibliography_queued": bibliography,
         "retrieve_queued": retrieve_job,
         "synthesis_queued": synthesis_job, "publish_queued": publish,
         "analysis_explore_queued": analysis_dialogue_job, "analysis_focus_queued": analysis_dialogue_job,
-        "analysis_execute_queued": analysis_execute_job}
-AI_JOBS = JOBS.keys() - {"publish_queued"}
+        "analysis_execute_queued": analysis_execute_job, "analysis_search_queued": analysis_search_job,
+        "analysis_web_queued": analysis_web_job}
+AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
 def work_once(folder, api_key, expected_revision=None):

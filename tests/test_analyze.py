@@ -237,5 +237,49 @@ class AnalyzeContracts(unittest.TestCase):
         self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
 
 
+
+    def test_public_search_only_approved_query_and_no_private_payload(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        state=dict(online=True,provider='chatgpt',analysis_web_query='UAE public statistics',
+                   analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
+        result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
+        with patch.object(app.chatgpt,'local_mode',return_value=True), patch.object(app.chatgpt,'generate',return_value=result) as generate:
+            app.analysis_search_job(self.root,state,None)
+        self.assertEqual(generate.call_args.args[1],{'public_query':'UAE public statistics'})
+        self.assertTrue(generate.call_args.kwargs['public_search'])
+        self.assertEqual(state['phase'],'analysis_review')
+        state['provider']='deepseek'
+        with self.assertRaises(ValueError): app.analysis_search_job(self.root,state,None)
+
+    def test_explicit_web_capture_uses_retrieve_importer(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text.</p></article></body></html>'
+        url='https://example.com/report'
+        state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
+                   books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
+        with patch.object(app.host,'public_html',return_value=(raw,url,{'status':200})):
+            app.analysis_web_job(self.root,state,None)
+        self.assertEqual(state['phase'],'bibliography_review')
+        self.assertNotIn('analysis_run',state)
+        source=state['sources'][-1]['source']
+        self.assertTrue((self.root/source).is_file())
+        self.assertTrue((self.root/'library/web/registry.json').is_file())
+        self.assertEqual(app.parsed_upload(self.root,source)['web']['url'],url)
+        self.assertFalse(state['books'][source]['confirmed'])
+
+    def test_incomplete_web_preflight_does_not_change_corpus(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        url='https://example.com/preview'
+        state=dict(online=True,sources=[],books={},analysis_web_url=url,analysis_run='a')
+        with patch.object(app.host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
+            with self.assertRaises(ValueError): app.analysis_web_job(self.root,state,None)
+        self.assertEqual(state['sources'],[])
+        self.assertFalse((self.root/'sources/web').exists())
+        self.assertEqual(state['analysis_run'],'a')
+
+
 if __name__ == '__main__':
     unittest.main()

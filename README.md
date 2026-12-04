@@ -22,7 +22,7 @@ Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结�
 
 ## 情报分析
 
-详见 [Analyze Skill](skills/research-analyze/SKILL.md) 与 [数据契约](skills/research-analyze/references/contract.md)。支持基于冻结证据发现方向、研究对话确认、结构化方法研判及正式成果验收。应用内联网搜索暂不可用；使用具备搜索工具的 Skill 宿主补充网页并交 Retrieve，或补充授权原件后重新检索。来源事实仍未独立核查。
+详见 [Analyze Skill](skills/research-analyze/SKILL.md) 与 [数据契约](skills/research-analyze/references/contract.md)。支持基于冻结证据发现方向、研究对话确认、结构化方法研判及正式成果验收。应用支持显式授权的公开 HTTPS 网页获取、Retrieve 正式导入及重新检索；本地 Codex 宿主提供隔离的公开搜索入口，须实际观察搜索工具事件。DeepSeek 无通用搜索能力，可输入已知公开 URL 或上传授权原件。来源事实仍未独立核查。
 
 ## 验证
 
