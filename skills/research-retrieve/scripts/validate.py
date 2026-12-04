@@ -186,21 +186,24 @@ def visual_segments(text):
 def number_candidates(chunks,evidence,*,spans=None):
     """Enumerate unit-bearing numbers and exact bare cell spans."""
     by=defaultdict(list)
-    for e in evidence: by[e['chunk_id']].append(e)
+    for e in evidence:
+        if e.get('value') is not None and type(e.get('value_start')) is int and nonempty(e.get('value_literal')):
+            start=e['value_start']
+            by[e['chunk_id']].append((start,start+len(e['value_literal']),e['id']))
     rows=[]
     for c in chunks:
         cid=c['chunk_id']
         for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
-            mapped=[e['id'] for e in by[cid] if e.get('value') is not None and type(e.get('value_start')) is int and nonempty(e.get('value_literal')) and e['value_start']<=a and b<=e['value_start']+len(e['value_literal'])]
+            mapped=[eid for start,end,eid in by[cid] if start<=a and b<=end]
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
 
-def numeric_cell_bounds(text,kind,start,end):
-    return next(((offset,offset+len(value)) for offset,value in numeric_cells(text,kind)
+def numeric_cell_bounds(text,kind,start,end,*,cells=None):
+    return next(((offset,offset+len(value)) for offset,value in (numeric_cells(text,kind) if cells is None else cells)
                  if offset<=start and end<=offset+len(value)),None)
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False):
+def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False,cells=None):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -208,7 +211,7 @@ def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False):
     if not isinstance(value,str) or not isinstance(unit,str):
         bad('numeric value/unit must be strings')
         return
-    cell=numeric_cell_bounds(text,kind,start,start+len(literal))
+    cell=numeric_cell_bounds(text,kind,start,start+len(literal),cells=cells)
     if cell is None:
         bad('numeric literal crosses cell boundary'); return
     lo,hi=cell
@@ -325,6 +328,60 @@ def review_record_hash(row,evidence):
                 sorted(evidence,key=lambda e:e['id'])])
 
 
+def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
+    """Check one atom without imposing review coverage or corpus-wide uniqueness."""
+    problems=[]
+    bad=problems.append
+    eid=e.get('id')
+    allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'}
+    if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
+    if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
+    if ch is None: bad('unknown chunk')
+    else:
+        if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')
+        try:
+            a,b=locate(ch['text'],e.get('quote'),e.get('quote_start'))
+            if eid!=evidence_id(e): bad('invalid evidence ID')
+            if e.get('value') is not None:
+                v=e.get('value_literal')
+                st=e.get('value_start')
+                if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
+                check_numeric(e,ch['text'],a,b,bad,ch['kind'],
+                              allow_unknown_unit= ch['kind'] in
+                              ('table_row','csv_row','tsv_row','visual_transcription','visual_text'),cells=cells)
+            elif e.get('value_literal') is not None or e.get('value_start') is not None:
+                # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
+                v=e.get('value_literal')
+                st=e.get('value_start')
+                if not nonempty(v) or v!=e.get('qualifier') or e.get('unit') is not None or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('invalid qualitative value anchor')
+                elif re.search(r'\d',v) or v in FRACTIONS: bad('numeric token cannot be a qualitative value anchor')
+        except Exception as ex: bad(str(ex))
+    anchors=e.get('relation_anchors',[])
+    if not isinstance(anchors,list): bad('missing relation anchors')
+    else:
+        for anchor in anchors:
+            try: locate(anchor_chunks[anchor['chunk_id']]['text'],anchor['quote'],quote_start=anchor.get('quote_start'))
+            except Exception: bad('invalid relation anchor')
+    for k in ('summary','geography','indicator','report_label'):
+        if not nonempty(e.get(k)): bad('missing '+k)
+    for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
+        if k not in e: bad('missing field '+k)
+    for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
+        if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
+    if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
+    if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
+    if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
+    labels = e.get('subjects')
+    if not isinstance(labels,list) or not labels or not all(nonempty(t) for t in labels) or len(set(labels))!=len(labels): bad('missing subject labels')
+    if 'web' in doc:
+        expected={k:doc['web'].get(k) for k in ('url','title','publisher','publication_date','capture_kind')}
+        if e.get('web_source')!=expected: bad('web provenance mismatch')
+    elif 'web_source' in e: bad('unexpected web provenance')
+    ce=check_classification(e)
+    problems.extend(ce)
+    return problems
+
+
 def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_numbers=None):
     errs=[]
     add=errs.append
@@ -363,60 +420,16 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     byid={}
     bychunk=defaultdict(set)
     located=0
+    cells_by_chunk={}
     for e in es:
-        problems=[]
-        bad=problems.append
         eid=e.get('id')
         cid=e.get('chunk_id')
         ch=chunks.get(cid)
-        if not nonempty(eid) or eid in byid: bad('missing or duplicate ID')
+        if ch is not None and e.get('value') is not None and cid not in cells_by_chunk:
+            cells_by_chunk[cid]=numeric_cells(ch['text'],ch['kind'])
+        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid))
+        if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
-        allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'}
-        if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
-        if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
-        if ch is None: bad('unknown chunk')
-        else:
-            if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')
-            try:
-                a,b=locate(ch['text'],e.get('quote'),e.get('quote_start'))
-                if eid!=evidence_id(e): bad('invalid evidence ID')
-                if e.get('value') is not None:
-                    v=e.get('value_literal')
-                    st=e.get('value_start')
-                    if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                    check_numeric(e,ch['text'],a,b,bad,ch['kind'],
-                                  allow_unknown_unit= ch['kind'] in
-                                  ('table_row','csv_row','tsv_row','visual_transcription','visual_text'))
-                elif e.get('value_literal') is not None or e.get('value_start') is not None:
-                    # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
-                    v=e.get('value_literal')
-                    st=e.get('value_start')
-                    if not nonempty(v) or v!=e.get('qualifier') or e.get('unit') is not None or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('invalid qualitative value anchor')
-                    elif re.search(r'\d',v) or v in FRACTIONS: bad('numeric token cannot be a qualitative value anchor')
-            except Exception as ex: bad(str(ex))
-        anchors=e.get('relation_anchors',[])
-        if not isinstance(anchors,list): bad('missing relation anchors')
-        else:
-            for anchor in anchors:
-                try: locate(anchor_chunks[anchor['chunk_id']]['text'],anchor['quote'],quote_start=anchor.get('quote_start'))
-                except Exception: bad('invalid relation anchor')
-        for k in ('summary','geography','indicator','report_label'):
-            if not nonempty(e.get(k)): bad('missing '+k)
-        for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
-            if k not in e: bad('missing field '+k)
-        for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
-            if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
-        if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
-        if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
-        if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
-        labels = e.get('subjects')
-        if not isinstance(labels,list) or not labels or not all(nonempty(t) for t in labels) or len(set(labels))!=len(labels): bad('missing subject labels')
-        if 'web' in doc:
-            expected={k:doc['web'].get(k) for k in ('url','title','publisher','publication_date','capture_kind')}
-            if e.get('web_source')!=expected: bad('web provenance mismatch')
-        elif 'web_source' in e: bad('unexpected web provenance')
-        ce=check_classification(e)
-        problems.extend(ce)
         if problems: errs.extend(f'{eid}: {x}' for x in problems)
         else: located+=1
         bychunk[cid].add(eid)

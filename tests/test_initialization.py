@@ -214,6 +214,38 @@ class Initialization(unittest.TestCase):
                 app.bibliography(folder, state, model)
             self.assertEqual(len(state["books"]), 2)
 
+    def test_cancellation_is_rechecked_after_waiting_for_global_slot(self):
+        from threading import Event, Thread
+        from unittest.mock import Mock
+        stopped, waiting = Event(), Event()
+        transport = Mock()
+        failures = []
+        def check():
+            waiting.set()
+            if stopped.is_set():
+                raise RuntimeError("stopped")
+        generate = app.collaboration.bounded(app.collaboration.bounded(transport), before_call=check)
+        def call():
+            try:
+                generate("test", {})
+            except RuntimeError as exc:
+                failures.append(str(exc))
+        slots = app.collaboration._SLOTS
+        for _ in range(app.collaboration.MAX_MODEL_CALLS):
+            self.assertTrue(slots.acquire(timeout=2))
+        worker = Thread(target=call)
+        try:
+            worker.start()
+            self.assertTrue(waiting.wait(2))
+            stopped.set()
+        finally:
+            for _ in range(app.collaboration.MAX_MODEL_CALLS):
+                slots.release()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        transport.assert_not_called()
+        self.assertEqual(failures, ["stopped"])
+
     def test_unknown_publication_type_needs_confirmation(self):
         fields = {"title": {"value": "Report"}, "author": {"value": "Author"}}
         self.assertFalse(app.metadata_confirmed(fields, None))

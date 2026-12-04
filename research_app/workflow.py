@@ -83,7 +83,8 @@ REVIEW_PROMPT = (
     "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
     "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
     "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
-    "Justify each block. For unmapped numbers use metadata/context_only only when not a substantive claim; "
+    "Justify each block. Address deterministic candidate_issues when supplied. "
+    "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
@@ -731,6 +732,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
 
 def attach_candidates(raw_candidates, document, by_chunk, context, report_label):
     candidates = {}
+    cells_by_chunk = {}
     visible = {row["chunk_id"]: row for row in context} | by_chunk
     for raw in raw_candidates:
         item = dict(raw)
@@ -769,7 +771,11 @@ def attach_candidates(raw_candidates, document, by_chunk, context, report_label)
         if (item.get("value") is not None and common.nonempty(literal) and type(start) is int
                 and item["quote_start"] <= start <= item["quote_start"] + len(item["quote"]) - len(literal)
                 and chunk["text"][start:start + len(literal)] == literal):
-            cell = validate.numeric_cell_bounds(chunk["text"], chunk["kind"], start, start + len(literal))
+            cid = chunk["chunk_id"]
+            if cid not in cells_by_chunk:
+                cells_by_chunk[cid] = validate.numeric_cells(chunk["text"], chunk["kind"])
+            cell = validate.numeric_cell_bounds(chunk["text"], chunk["kind"], start, start + len(literal),
+                                                cells=cells_by_chunk[cid])
             if cell is not None:
                 item["qualifier"] = validate.source_numeric_qualifier(item, chunk["text"], *cell)
         item["id"] = validate.evidence_id(item)
@@ -800,6 +806,23 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
+    # Flag machine-detectable problems before the reviewer responds, without
+    # making another model call or treating the first pass as accepted.
+    candidate_issues = {}
+    cells_by_chunk = {}
+    for eid, item in first.items():
+        cid = item["chunk_id"]
+        if cid in (accepted or {}):
+            continue
+        chunk = by_chunk[cid]
+        if item.get("value") is not None and cid not in cells_by_chunk:
+            cells_by_chunk[cid] = validate.numeric_cells(chunk["text"], chunk["kind"])
+        try:
+            issues = validate.atom_issues(document, item, chunk, anchor_chunks, cells=cells_by_chunk.get(cid))
+        except (KeyError, TypeError, ValueError) as exc:
+            issues = [str(exc)]
+        if issues:
+            candidate_issues[eid] = issues
 
     def stage(attempt, pending):
         show_stage("second_missing" if attempt else "second_pass",
@@ -816,6 +839,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        and value is not None}
                       for row in candidates],
             "numeric_tokens": {index: token for cid in ids for index, token in tokens_by_chunk[cid].items()},
+            **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
+                                     if row["id"] in candidate_issues}}
+               if any(row["id"] in candidate_issues for row in candidates) else {}),
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
         })
         if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
@@ -905,7 +931,10 @@ def table_context(chunks):
             visuals[common.visual_location(chunk["location"])].append(index)
     for indexes in visuals.values():
         if len(indexes) > 1:
-            supplementary.update((index, {indexes[0]}) for index in indexes)
+            for position, index in enumerate(indexes):
+                # Retain the shared header and immediately adjacent segments of
+                # the same image; never duplicate the entire transcription.
+                supplementary[index] = {indexes[0], *indexes[max(0, position-1):position+2]}
     for indexes in tables.values():
         first, end = indexes[0], indexes[-1] + 1
         context = set(indexes[:2])
@@ -1207,14 +1236,13 @@ def retrieve_job(folder, state, generate):
     if state["parse_issues"]:
         raise ValueError("以下资料尚未完整解析，请处理后新建检索运行")
     filenames = {row["source"]: row["label"] for row in state["sources"]}
-    books = state.get("frozen_books", state["books"])
     requests = []
     for job in plan["jobs"]:
         source = job["source"]
         if job["action"] == "scan" and not (work / (job["key"] + ".json")).is_file():
             doc = retrieve.read_parse(lib, job)
-            title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
-            report_label = title.strip() if common.nonempty(title) else filenames[source]
+            # Extraction identity is independent of editable bibliographic metadata.
+            report_label = filenames[source]
             feedback = [note for note in state["feedback"] if note["source"] == source]
             previous = common.load_record(retrieve.evidence_path(lib, job)) if job.get("correction") else None
             requests.append((doc, job, feedback, folder / "checkpoints" / run / job["key"], report_label, previous))
@@ -1238,7 +1266,7 @@ def retrieve_job(folder, state, generate):
 
     def submit(job, bundle):
         nonlocal last_progress, dirty
-        retrieve.commit(folder, run, job["key"], bundle)
+        retrieve.commit(folder, run, job["key"], bundle, _plan=plan)
         state["progress"]["done"] += 1
         state["progress"]["documents"][job["source"]] = {"stage": "done"}
         save(folder / "state.json", state)

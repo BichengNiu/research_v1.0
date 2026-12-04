@@ -276,7 +276,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 _, audit, evidence, _ = app.retrieve.read_publication(folder, "retrieve")
                 self.assertEqual(audit["evidence_count"], 1)
                 self.assertEqual([row["summary"] for row in evidence.values()], ["Sales recovered"])
-                self.assertEqual([row["report_label"] for row in evidence.values()], ["Annual report"])
+                self.assertEqual([row["report_label"] for row in evidence.values()], ["annual.txt"])
                 self.assertTrue(all("context_for" not in row for row in evidence.values()))
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
@@ -333,7 +333,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                  {"sources/001.txt", new_source})
                 _, _, evidence, _ = app.retrieve.read_publication(folder, "retrieve-updated")
                 self.assertEqual({row["source"]: row["report_label"] for row in evidence.values()},
-                                 {"sources/001.txt": "Annual report", new_source: "supplement.txt"})
+                                 {"sources/001.txt": "annual.txt", new_source: "supplement.txt"})
 
     def test_numeric_qualifier_comes_from_anchored_original_text(self):
         text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"
@@ -445,6 +445,26 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([row["chunk_id"] for row in bundle["reviews"]],
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})
+
+    def test_first_pass_validation_is_supplied_before_review(self):
+        document = app.ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")
+        chunk, = document["chunks"]
+        job = {"parse_checksum": "test-parse"}
+        def generate(_instructions, payload):
+            if "target" in payload:
+                atom = dict(chunk_id=chunk["chunk_id"], quote=chunk["text"], summary="Sales reached 4%",
+                            subjects=["sales"], indicator="sales", information_type="invalid", information_subtype="水平数据",
+                            classification_reason="numeric claim", value="4", unit="%", value_literal="4%", reference_period="unknown")
+                return {"reasons": {chunk["chunk_id"]: "Data"}, "evidence": [atom]}
+            candidate, = payload["first"]
+            self.assertIn("missing/invalid primary class", payload["candidate_issues"][candidate["id"]])
+            replacement = dict(candidate, information_type="事实数据")
+            replacement.pop("id")
+            return {"reviews": {chunk["chunk_id"]: {"reason": "Corrected classification", "reject": {candidate["id"]: "Invalid class"},
+                                "add": [replacement], "numbers": {}}}}
+        with TemporaryDirectory() as scratch:
+            bundle = extract_bundle(document, job, [], Path(scratch), generate, report_label="Report", on_progress=Mock())
+        self.assertEqual(bundle["evidence"][0]["information_type"], "事实数据")
 
     def test_local_batch_failure_does_not_discard_other_batches(self):
         document = app.ingest.parse_document(b"\n".join([b"Publication credits"] * 45), "sources/001.txt")

@@ -189,9 +189,11 @@ def accepted_submission(out,lib,j,run_id):
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
     return bundle,receipt['coverage'],checksum
 
-def commit(project,run_id,job_key,bundle):
+def commit(project,run_id,job_key,bundle,*,_plan=None):
     root,lib,final,out=roots(project,run_id)
-    p=load_plan(out)
+    # CLI submissions load the sealed plan. The single-writer application may
+    # reuse the plan it just constructed or verified; finish still checks disk.
+    p=load_plan(out) if _plan is None else _plan
     j=get_job(p,job_key)
     if final.exists(): raise ValueError('run finalized')
     if j['action']!='scan': raise ValueError('job not pending')

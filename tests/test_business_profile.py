@@ -420,6 +420,9 @@ class BusinessProfile(unittest.TestCase):
         contexts = {chunk["chunk_id"]: group + adjacent for _,_,group,adjacent in app.batch_context(doc["chunks"])
                     for chunk in group}
         self.assertTrue(all(parts[0]["chunk_id"] in {row["chunk_id"] for row in contexts[part["chunk_id"]]} for part in parts[1:]))
+        for index, part in enumerate(parts):
+            visible = {row["chunk_id"] for row in contexts[part["chunk_id"]]}
+            self.assertTrue({row["chunk_id"] for row in parts[max(0, index-1):index+2]} <= visible)
         # Render the actual original image for a claim located in a later segment.
         from report import render
         evidence=[]

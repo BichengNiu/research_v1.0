@@ -5,7 +5,7 @@
 ## 模型提取字段
 
 - `chunk_id, quote, quote_start, summary`。使用准确的连续原文和零基字符位置。摘要可独立理解，保留限定及归属。
-- `subjects` 为非空、去重的主体和概念名称数组。可选 `attribution` 为原文明确的主张归属。地理 `geography`、指标或主张维度 `indicator` 为非空字符串，原文未说明时写 `unknown`。机构 `original_institution`、发布日期 `publication_date`、期间 `reference_period`、口径 `basis` 缺失时填 null，数值主张的未知期间写 `unknown`。有来源标题可填 `report_label`。
+- `subjects` 为非空、去重的主体和概念名称数组。可选 `attribution` 为原文明确的主张归属。地理 `geography`、指标或主张维度 `indicator` 为非空字符串，原文未说明时写 `unknown`。机构 `original_institution`、发布日期 `publication_date`、期间 `reference_period`、口径 `basis` 缺失时填 null，数值主张的未知期间写 `unknown`。`report_label` 为提取时的稳定来源标签；应用使用上传文件名，书目标题从冻结书目记录读取。
 - `value, unit, qualifier` 必填，无对应内容时为 null。有数值时 `value` 和 `unit` 为字符串，`value_literal` 必须是引文内原样取值，`value_start` 为块内零基字符位置。保留正负号、区间、限定和原单位。表头、分母及必要脚注由原文锚点支持。仅在表格单元格是裸数值且原文无单位时，`unit` 可写 `unknown`。
 - `relation_anchors` 是补充的 `{chunk_id,quote,quote_start}` 数组，可引用可见的相邻块。无需补充时为空数组。不把原文未陈述的因果关系补入。
 - `information_type, information_subtype, classification_reason, attribute_tags` 按六类规范。宿主填写 `id, source, source_hash, location, taxonomy_version, status` 及网页来源；`status` 为 `unverified`。
