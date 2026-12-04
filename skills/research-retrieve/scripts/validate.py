@@ -13,7 +13,6 @@ TAXONOMY = {
     '情景假设': ('待检验假设','条件假设','情景设定','方法假设'),
     '分析解释': ('关系分析','原因解释','机制解释','理论命题','逻辑推演','概念与方法说明'),
 }
-REL={'direct','indirect','necessary_context'}
 # One numeric grammar for both audit and validation. Grouped thousands are indivisible.
 NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
@@ -26,13 +25,13 @@ FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四�
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
-EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'relevance', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'context_for', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'relevance_reason', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'topics', 'reference_period'}
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period'}
 
 ATOM_VERSION = 'atom-1'
 
 
-def evidence_id(topic, e):
-    scope = topic if topic is not None else [ATOM_VERSION, e['source'], e['source_hash']]
+def evidence_id(e):
+    scope = [ATOM_VERSION, e['source'], e['source_hash']]
     return 'E'+key([scope,e['chunk_id'],e['quote'],e.get('quote_start'),e.get('value_start'),e['summary']])[:24]
 
 def locate(text, quote, quote_start):
@@ -56,8 +55,8 @@ def check_classification(e):
     if not isinstance(tags,list) or not all(nonempty(t) for t in tags) or len(set(tags))!=len(tags): errs.append('invalid attribute tags')
     return errs
 
-def bundle_fields(bundle, *, atoms=False):
-    fields(bundle, ('atom_version' if atoms else 'topic_hash','parse_checksum','retrieval_version','review_method',
+def bundle_fields(bundle):
+    fields(bundle, ('atom_version','parse_checksum','retrieval_version','review_method',
                     'review_provenance','evidence','reviews'), label='bundle')
     fields(bundle['review_provenance'], ('origin',), ('scope','first_context','second_context'), 'review provenance')
     for e in sequence(bundle['evidence'],'evidence'):
@@ -71,8 +70,8 @@ def bundle_fields(bundle, *, atoms=False):
             fields(r[name], ('decision','candidates','reason'), label=name)
         for n in sequence(r['numeric_dispositions'],'numeric dispositions'):
             fields(n, ('start','end','token','decision','reason'), label='numeric disposition')
-        for c in sequence(r['relevance_candidates'],'relevance candidates'):
-            fields(c, ('quote','summary','decision','reason'), label='relevance candidate')
+        if r['relevance_candidates'] != []:
+            raise ValueError('atom reviews require an empty relevance_candidates field')
         for c in sequence(r.get('rejected_candidates',[]),'rejected candidates'):
             fields(c, ('id','summary','quote','quote_start','decision','reason'), ('replacement_ids',), 'rejected candidate')
             if 'replacement_ids' in c and c['decision']!='replace': raise ValueError('unexpected replacement IDs')
@@ -172,7 +171,7 @@ def numeric_cell_bounds(text,kind,start,end):
                  if offset<=start and end<=offset+len(value)),None)
 
 
-def check_numeric(e,text,a,b,bad,kind=None):
+def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -240,7 +239,9 @@ def check_numeric(e,text,a,b,bad,kind=None):
         english={'家':r'\b(?:firms|businesses|companies|enterprises)\b','份':r'\bapplications\b','次':r'\b(?:resubmissions|times)\b','个百分点':r'\bpercentage points?\b','%':r'\bpercent\b','美元':r'\bUSD\b','天':r'\bdays?\b'}
         for u,pattern in english.items():
             if re.search(pattern,context,re.I): permitted.add(u)
-    if unit not in permitted: bad('unit not supported by literal/quoted unit context')
+    unknown_unit = (allow_unknown_unit and unit == 'unknown' and not permitted
+                    and not literal_unit and text[lo:hi].strip() == literal)
+    if unit not in permitted and not unknown_unit: bad('unit not supported by literal/quoted unit context')
     attached=PAT.match(text[lo:hi],number_start-lo)
     if attached and lo+attached.end()>start+len(literal):
         bad('partial numeric token or missing attached unit')
@@ -289,7 +290,7 @@ def check_qualifier(e,text,bad,lo,hi):
         bad('numeric qualifier missing, inconsistent or unsupported by source')
 
 
-def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
+def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
     errs=[]
     add=errs.append
     # Only retrieve's checked record loader supplies parsed_checksum. Direct callers validate the parse.
@@ -297,13 +298,11 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
         try: validate_parse(doc)
         except Exception as e: add(str(e))
         parsed_checksum=digest(canonical(doc))
-    atoms = topic_hash is None
-    bundle_fields(bundle, atoms=atoms)
+    bundle_fields(bundle)
     chunks={c['chunk_id']:c for c in doc.get('chunks',[])}
     anchor_chunks = chunks if anchor_chunks is None else anchor_chunks
     if doc.get('parse_status')!='parsed': add('incomplete source: '+str(doc.get('issues')))
-    identity_field, identity = ('atom_version', ATOM_VERSION) if atoms else ('topic_hash', topic_hash)
-    if bundle.get(identity_field)!=identity or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
+    if bundle.get('atom_version')!=ATOM_VERSION or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
     method=bundle.get('review_method')
     if method not in ('same_context','independent_context'): add('missing/invalid review method')
     provenance=bundle.get('review_provenance',{})
@@ -326,21 +325,22 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
         ch=chunks.get(cid)
         if not nonempty(eid) or eid in byid: bad('missing or duplicate ID')
         else: byid[eid]=e
-        allowed = ((EVIDENCE_FIELDS - {'relevance', 'relevance_reason', 'context_for', 'topics'})
-                   | {'subjects', 'attribution'} if atoms else EVIDENCE_FIELDS)
+        allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'}
         if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
-        if atoms and 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
+        if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
         if ch is None: bad('unknown chunk')
         else:
             if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')
             try:
                 a,b=locate(ch['text'],e.get('quote'),e.get('quote_start'))
-                if eid!=evidence_id(topic_hash,e): bad('invalid evidence ID')
+                if eid!=evidence_id(e): bad('invalid evidence ID')
                 if e.get('value') is not None:
                     v=e.get('value_literal')
                     st=e.get('value_start')
                     if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                    check_numeric(e,ch['text'],a,b,bad,ch['kind'])
+                    check_numeric(e,ch['text'],a,b,bad,ch['kind'],
+                                  allow_unknown_unit= ch['kind'] in
+                                  ('table_row','csv_row','tsv_row','visual_transcription','visual_text'))
                 elif e.get('value_literal') is not None or e.get('value_start') is not None:
                     # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                     v=e.get('value_literal')
@@ -348,9 +348,8 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
                     if not nonempty(v) or v!=e.get('qualifier') or e.get('unit') is not None or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('invalid qualitative value anchor')
                     elif re.search(r'\d',v) or v in FRACTIONS: bad('numeric token cannot be a qualitative value anchor')
             except Exception as ex: bad(str(ex))
-        if not atoms and (e.get('relevance') not in REL or not nonempty(e.get('relevance_reason'))): bad('invalid relevance or missing justification')
         anchors=e.get('relation_anchors',[])
-        if not isinstance(anchors,list) or (e.get('relevance') in ('indirect','necessary_context') and not anchors): bad('missing relation anchors')
+        if not isinstance(anchors,list): bad('missing relation anchors')
         else:
             for anchor in anchors:
                 try: locate(anchor_chunks[anchor['chunk_id']]['text'],anchor['quote'],quote_start=anchor.get('quote_start'))
@@ -362,10 +361,9 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
         for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
             if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
         if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
-        if e.get('relevance')!='necessary_context' and 'context_for' in e: bad('unexpected context links')
         if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
         if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
-        labels = e.get('subjects' if atoms else 'topics')
+        labels = e.get('subjects')
         if not isinstance(labels,list) or not labels or not all(nonempty(t) for t in labels) or len(set(labels))!=len(labels): bad('missing subject labels')
         if 'web' in doc:
             expected={k:doc['web'].get(k) for k in ('url','title','publisher','publication_date','capture_kind')}
@@ -376,10 +374,6 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
         if problems: errs.extend(f'{eid}: {x}' for x in problems)
         else: located+=1
         bychunk[cid].add(eid)
-    for e in es:
-        if e.get('relevance')=='necessary_context':
-            links=e.get('context_for')
-            if not isinstance(links,list) or not links or not all(nonempty(k) for k in links) or len(set(links))!=len(links) or any(k not in byid or byid[k].get('relevance') not in ('direct','indirect') for k in links): add('context without retained non-context claim: '+str(e.get('id')))
     seen=set()
     first_done=set()
     second_done=set()
@@ -423,12 +417,9 @@ def validate(doc,topic_hash,bundle,*,parsed_checksum=None,anchor_chunks=None):
         if tracked!=rejected: add('untraceable rejected candidates '+cid)
         if not set(final)<=sets[0]|sets[1]: add('final evidence missing from both passes '+cid)
         if r.get('unresolved'): add('unresolved semantic candidates '+cid)
-        if atoms and r.get('relevance_candidates'): add('topic relevance is absent from atom review '+cid)
-        for c in r.get('relevance_candidates',[]):
-            if c.get('decision')!='exclude' or not nonempty(c.get('reason')) or not nonempty(c.get('summary')) or not nonempty(c.get('quote')) or c['quote'] not in ch['text']: add('invalid or unresolved relevance candidate '+cid)
         for n in r.get('numeric_dispositions',[]):
             ident=(cid,n.get('start'),n.get('end'),n.get('token'))
-            if type(n.get('start')) is not int or type(n.get('end')) is not int or ident in disposed or n.get('decision') not in (('metadata','context_only') if atoms else ('out_of_scope','metadata','context_only')) or not nonempty(n.get('reason')): add('invalid/unresolved numeric disposition '+str(ident))
+            if type(n.get('start')) is not int or type(n.get('end')) is not int or ident in disposed or n.get('decision') not in ('metadata','context_only') or not nonempty(n.get('reason')): add('invalid/unresolved numeric disposition '+str(ident))
             disposed[ident]=n
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')

@@ -2,7 +2,7 @@
 
 ## 1. 上游接口与存储
 
-运行环境：与 Retrieve 相同，综合本身仅用标准库。支持同包 Retrieve 的研究选证 Run（selection-1）及已验收的历史主题 Run（retrieve-6 / taxonomy-1）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
+运行环境：与 Retrieve 相同，综合本身仅用标准库。支持同包 Retrieve 的研究选证 Run（selection-1）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
 
 共享上游验收入口校验现行契约、计划与审计校验和、审计绑定的所有正式文件哈希、主题一致性、证据数量与唯一 ID。原文、分类、证据身份及业务验收由 Retrieve 保证。全量输入默认是全部主题的联合证据；缩小目标时仍为每条记录处置。脚本不重新执行上游的原文、数值、分类语义及覆盖验收。
 
@@ -15,7 +15,7 @@ PROJECT/output/
   RUN/{synthesis.md,synthesis.html,synthesis.json}                         # 正式交付
 ```
 
-`prepare` 验收并冻结计划、审计和证据文件的实际字节哈希及主题范围、任务、部分交付授权，通过临时目录整体发布请求；`finish` 重新读取并校验。`prepare --require-independent` 要求上游 passed，并冻结该要求；`finish` 仅在自身也为 passed 时发布，部分交付不能放宽独立复查要求。两阶段共享 RUN 命名空间，不覆盖已交付成果或占用中的工作目录；失败保留工作目录供修正，成功整体发布三个文件后仅清除上述三个生成的工作文件；清理失败在命令结果中明确报告，不撤销已完成交付。项目单写入者，不支持并发写同一 Run。校验和仅防意外损坏或接收后变更，不能证明接收前未被篡改。`reuse --project PROJECT --retrieve-run RETRIEVE_RUN --run EXISTING_SYNTHESIS_RUN --task TASK.json` 是只读核验；支持同 prepare 的质量参数。仅接受现行版本、完全一致的任务、实质输入及满足质量要求；不同检索 Run 在 `input_identity`（主题合同、原件、解析身份、证据哈希、各任务实际覆盖与质量，不含运行统计与网页抓取时间）一致且原始冻结链路仍有效时复用，保持原综合 Run 和原检索 Run，不创建成果。先校验原始冻结链路与精确文件集合及全部成果哈希，再判断任务/输入适用性。核对正式 JSON 的顶层 `checksum`（其余全部字段的规范化哈希）、证据处置覆盖及实际 Markdown/HTML 哈希与总体状态；校验和不防持有写权限的人恶意重算。原成果完整且请求上游满足质量要求后，任务或输入不同返回 `not_applicable/task_changed` 或 `not_applicable/input_changed`；若任务和输入相同、仅综合自身质量需要升级，返回 `not_applicable/quality_upgrade`，具备实际独立复查能力时新建综合 Run；请求上游本身不达标则返回 `blocked/quality_not_met`，先解决 Retrieve。其他校验失败返回 `blocked/validation_failed`，禁止自动绕过。上游 web_captures 随冻结快照保留；等价新快照复用返回 requested_web_captures，不重写原综合。快照模式不重新清点当前原件或刷新网页；最新资料要求由 Retrieve 处理。
+准备阶段验收并冻结选证与任务。`finish` 重新验证冻结输入并整体发布。`reuse` 先验证原成果哈希和输入链，再判断任务与选证是否一致。
 
 ## 2. 任务与综合方法
 

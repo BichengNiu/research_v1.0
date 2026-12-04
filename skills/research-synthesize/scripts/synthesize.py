@@ -42,12 +42,12 @@ def strings(value, label, *, allow_empty=False):
 def upstream(project, run):
     """Check the current producer's sealed publication; do not repeat semantic validation."""
     plan,audit,evidence,audit_hash=read_publication(project,run)
-    if plan.get('atom_version') and not plan.get('selection'):
+    if not plan.get('selection'):
         raise ValueError('prepare a research selection from this atom catalog first')
     files=audit['files']; status=audit['status']; report=audit['report']; topics=plan['topics']
     # Semantic input identity: exclude execution action, cache metrics and run ID.
     identity={'inventory':plan['inventory'],'topics':topics,'evidence_hash':files['evidence.jsonl'],
-              'jobs':[{k:j[k] for k in ('source','topic_hash','parse_checksum') if k in j} for j in plan['jobs']],
+              'jobs':[{k:j[k] for k in ('source','parse_checksum') if k in j} for j in plan['jobs']],
               'profiles':[{k:v for k,v in p.items() if k!='action'} for p in audit['profiles']],
               'status':status,'report_status':report['report_status'],'issues':audit['issues'],'report_issues':report['issues']}
     if plan.get('selection'):
@@ -67,19 +67,18 @@ def task_config(task):
     return task
 
 
-def check_quality(status, allow_partial, require_independent):
-    require(status != 'blocked' or allow_partial, 'upstream blocked; resolve Retrieve or explicitly authorize --allow-partial')
-    require(not require_independent or status == 'passed', 'required independent review not met')
+def require_current_quality(record):
+    require(record['allow_partial'] is False and record['require_independent'] is False,
+            'unsupported quality mode for a research selection')
 
 
-def prepare(project, retrieve_run, run, task, allow_partial=False, require_independent=False):
+def prepare(project, retrieve_run, run, task):
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
     task = task_config(task)
     snapshot, _ = upstream(project, retrieve_run)
-    check_quality(snapshot['retrieval_status'], allow_partial, require_independent)
     request = {'schema_version': SCHEMA, 'skill_version': VERSION, 'run': run,
-               'input': snapshot, 'task': task, 'allow_partial': allow_partial, 'require_independent': require_independent}
+               'input': snapshot, 'task': task, 'allow_partial': False, 'require_independent': False}
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -660,17 +659,15 @@ def finish(project, run):
     request = load_record(work / 'request.json')
     require(request.get('schema_version') == SCHEMA and request.get('skill_version') == VERSION and request.get('run') == run, 'unsupported/mismatched prepared run')
     task = task_config(request['task'])
-    require(type(request['require_independent']) is bool and type(request['allow_partial']) is bool, 'invalid quality requirements')
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
-    check_quality(snapshot['retrieval_status'], request['allow_partial'], request['require_independent'])
+    require_current_quality(request)
     candidate = decode(read_bytes(work / 'candidate.json'))
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
     stats = validate_candidate(candidate, document, evidence, task)
     synthesis_status = 'passed' if candidate['review']['method'] == 'independent_context' else 'provisional'
     status = min((snapshot['retrieval_status'], synthesis_status), key=('blocked', 'provisional', 'passed').index)
-    require(not request['require_independent'] or status == 'passed', 'required independent review not met')
     md, page, publication = render_publication(candidate, document, evidence, task, snapshot)
     output = md.encode('utf-8')
     page = page.encode('utf-8')
@@ -701,7 +698,7 @@ def finish(project, run):
     return {'status': status, 'output': str(final), **result['audit'], 'cleanup_warnings': cleanup_errors}
 
 
-def reuse(project, retrieve_run, run, task, allow_partial=False, require_independent=False):
+def reuse(project, retrieve_run, run, task):
     """Check one existing publication against the requested snapshot; never write or relabel it."""
     folder, _ = run_paths(project, run, 'synthesize')
     result = unseal(decode(read_bytes(folder / 'synthesis.json')))
@@ -715,23 +712,17 @@ def reuse(project, retrieve_run, run, task, allow_partial=False, require_indepen
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
-    require(type(result['require_independent']) is bool and type(result['allow_partial']) is bool, 'invalid published quality requirements')
     review = result['review']['method']
     stage = 'passed' if review == 'independent_context' else 'provisional'
     status = min((origin_snapshot['retrieval_status'], stage), key=('blocked','provisional','passed').index)
     require(audit.get('status') == status and audit.get('synthesis_status') == stage and audit.get('structural_status') == 'passed' and audit.get('source_truth') == 'unverified', 'invalid published audit')
-    check_quality(status, result['allow_partial'], result['require_independent'])
+    require_current_quality(result)
     for name, field in (('synthesis.md','markdown_hash'), ('synthesis.html','html_hash')):
         require(digest(read_bytes(folder / name)) == audit[field], 'published output hash mismatch: ' + name)
     task=task_config(task)
     snapshot=origin_snapshot if original==retrieve_run else upstream(project,retrieve_run)[0]
-    upstream_status=snapshot['retrieval_status']
-    if (upstream_status=='blocked' and not allow_partial) or (require_independent and upstream_status!='passed'):
-        return {'status':'blocked','reason':'quality_not_met','error':'required independent review not met by requested upstream' if require_independent else 'requested upstream blocked','run':run}
     if task != result['task']: return {'status':'not_applicable','reason':'task_changed','run':run}
     if snapshot['input_identity']!=result['input']['input_identity']: return {'status':'not_applicable','reason':'input_changed','run':run}
-    if require_independent and status!='passed':
-        return {'status':'not_applicable','reason':'quality_upgrade','run':run}
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
 
 
@@ -745,14 +736,12 @@ def main():
         if name != 'finish':
             p.add_argument('--retrieve-run', required=True)
             p.add_argument('--task', required=True)
-            p.add_argument('--allow-partial', action='store_true')
-            p.add_argument('--require-independent', action='store_true')
     args = parser.parse_args()
     def operation():
         if args.command == 'finish':
             return finish(args.project,args.run)
         operation = prepare if args.command == 'prepare' else reuse
-        return operation(args.project,args.retrieve_run,args.run,decode(read_bytes(Path(args.task))),args.allow_partial,args.require_independent)
+        return operation(args.project,args.retrieve_run,args.run,decode(read_bytes(Path(args.task))))
     return cli_result(operation)
 
 

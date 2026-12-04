@@ -67,11 +67,9 @@ def contract_config(contract):
     return contract
 
 
-def check_quality(status, allow_partial, independent):
-    require(status in QUALITY and type(allow_partial) is bool and type(independent) is bool, 'invalid quality')
-    require(not (allow_partial and independent), 'strict and partial are incompatible')
-    require(status != 'blocked' or allow_partial, 'upstream blocked')
-    require(not independent or status == 'passed', 'independent quality required')
+def require_current_quality(record):
+    require(record['allow_partial'] is False and record['require_independent'] is False,
+            'unsupported quality mode for a research selection')
 
 
 def upstream(project, retrieve_run, synthesis_run=None):
@@ -81,7 +79,7 @@ def upstream(project, retrieve_run, synthesis_run=None):
         folder, _ = common.run_paths(project, synthesis_run, 'synthesize')
         data = common.unseal(common.read_json(folder / 'synthesis.json'))
         require(data['input']['retrieve_run'] == retrieve_run, 'synthesis does not use requested retrieval')
-        checked = synthesize.reuse(project, retrieve_run, synthesis_run, data['task'], data['allow_partial'], data['require_independent'])
+        checked = synthesize.reuse(project, retrieve_run, synthesis_run, data['task'])
         require(checked['status'] in QUALITY and 'output' in checked, 'synthesis validation failed')
         result['synthesis'] = {'run': synthesis_run, 'hash': common.file_digest(folder / 'synthesis.json')[0],
                                'status': checked['status']}
@@ -93,13 +91,12 @@ def paths(project, run):
     return common.run_paths(project, run, 'analyze')
 
 
-def prepare(project, retrieve_run, synthesis_run, run, task, allow_partial=False, require_independent=False):
+def prepare(project, retrieve_run, synthesis_run, run, task):
     final, work = paths(project, run)
     common.ensure_available(project, run)
     snapshot, _ = upstream(project, retrieve_run, synthesis_run)
-    check_quality(snapshot['status'], allow_partial, require_independent)
     request = dict(schema_version=SCHEMA, skill_version=VERSION, run=run, input=snapshot,
-                   task=task_config(task), allow_partial=allow_partial, require_independent=require_independent)
+                   task=task_config(task), allow_partial=False, require_independent=False)
     work.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         stage = Path(tmp) / 'work'
@@ -119,7 +116,7 @@ def request_input(project, run, request):
     s = request['input']['synthesis']
     current, evidence = upstream(project, request['input']['retrieve']['retrieve_run'], s['run'] if s else None)
     require(current == request['input'], 'frozen upstream changed')
-    check_quality(current['status'], request['allow_partial'], request['require_independent'])
+    require_current_quality(request)
     return evidence
 
 
@@ -336,7 +333,7 @@ def build(request, research, candidate, evidence):
     validate_candidate(candidate, evidence)
     stage = 'passed' if candidate['review']['method']=='independent_context' else 'provisional'
     status = min((stage, request['input']['status']), key=QUALITY.index)
-    check_quality(status, request['allow_partial'], request['require_independent'])
+    require_current_quality(request)
     md, page = render(request, research, candidate, evidence, status)
     audit = dict(status=status, analysis_status=stage, structural_status='passed', source_truth='unverified',
                  semantic_review='host_reported', evidence_count=len(evidence), referenced_count=len(used_evidence(candidate)),
@@ -382,21 +379,17 @@ def verify(project, run):
     return {'status': body['audit']['status'], 'output':str(final)}
 
 
-def reuse(project, retrieve_run, synthesis_run, run, task, contract, allow_partial=False, require_independent=False):
+def reuse(project, retrieve_run, synthesis_run, run, task, contract):
     checked = verify(project, run)
     final, _ = paths(project, run)
     body = common.unseal(common.read_json(final/'analysis.json'))
     snapshot, _ = upstream(project, retrieve_run, synthesis_run)
-    check_quality(snapshot['status'], allow_partial, require_independent)
     if task_config(task) != body['request']['task'] or contract_config(contract) != body['research']['proposal']:
         return {'status':'not_applicable','reason':'task_changed'}
     old = body['request']['input']
     if (snapshot['retrieve']['input_identity'] != old['retrieve']['input_identity']
             or snapshot['synthesis'] != old['synthesis'] or snapshot['status'] != old['status']):
         return {'status':'not_applicable','reason':'input_changed'}
-    if require_independent and checked['status'] != 'passed':
-        return {'status':'not_applicable','reason':'quality_upgrade'}
-    check_quality(checked['status'], allow_partial, require_independent)
     return checked
 
 
@@ -411,9 +404,6 @@ def main():
             p.add_argument('--retrieve-run', required=True)
             p.add_argument('--synthesis-run')
             p.add_argument('--task', required=True)
-            quality = p.add_mutually_exclusive_group()
-            quality.add_argument('--allow-partial', action='store_true')
-            quality.add_argument('--require-independent', action='store_true')
         if name == 'reuse':
             p.add_argument('--contract', required=True)
         if name == 'focus':
@@ -431,8 +421,8 @@ def main():
             return globals()[a.command](a.project,a.run)
         args = (a.project,a.retrieve_run,a.synthesis_run,a.run,common.read_json(a.task))
         if a.command == 'reuse':
-            return reuse(*args,common.read_json(a.contract),a.allow_partial,a.require_independent)
-        return prepare(*args,a.allow_partial,a.require_independent)
+            return reuse(*args,common.read_json(a.contract))
+        return prepare(*args)
     return common.cli_result(operation)
 
 

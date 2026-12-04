@@ -1,6 +1,6 @@
 # 数据契约 v0.9.1
 
-解析、引用定位、数值校验、复查与发布规则由本文件定义。默认无主题模式的存储、字段及研究选证见 [原子信息契约](atoms.md)。本文件中的主题合同、主题相关性和 `library/evidence/` 针对显式 `--topic` 兼容流程。
+
 
 ## 唯一工作路径与存储
 
@@ -8,9 +8,9 @@
 PROJECT/
   sources/                # 原始本地文件与规范化网页快照（只读）
   library/
-    topics.json           # 主题合同，宿主登记语义等价别名
     parsed/<parse-key>.json   # 每个源版本与解析后端的当前记录
-    evidence/<job-key>.json   # 文档×主题证据及统一复查记录
+    atoms/<job-key>.json
+    atom-revisions/<checksum>.json
     web/                  # 仅网页导入时：registry, raw, events；未完成事务为 pending.json
     quarantine/           # 仅隔离未通过校验的记录
   output/<run-id>/
@@ -25,15 +25,9 @@ JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为
 
 仅接受当前定义的解析、检索、分类、校验和发布契约。缓存只有匹配当前键且通过完整校验才可复用。源文件或主题变更须新建计划；源文件删除时不出现在新报告。
 
-## 主题合同
+## 续跑与纠错
 
-`topics.json` 示例（键为稳定名称，可有确认等价的 aliases）：
-
-```json
-{"oil-2026":{"aliases":["2026年阿联酋油气经济表现"],"contract":{"subject":"2026年阿联酋石油经济表现","geography":"阿联酋及直接GCC对照","period":"2026及必要历史和2027展望","dimensions":["产量","出口","价格","收入","政策"],"include":["直接描述及原文明确联系"],"exclude":["一般无关宏观背景"],"relation_policy":"source_explicit","context_policy":"necessary_only","dependency":"document_local"}}}
-```
-
-合同字段必须完整；数组排序、去重后计算 hash。自由文本相似度不等于覆盖范围相同。计划查找明确登记的主题或别名，未知或歧义时报错；跨文档依赖须拆分为局部问题或明确阻塞。提高到独立复查要求时不能用 same_context 缓存满足。常规 provisional 可复用，但保留状态。计划冻结每个已完整验收的缓存记录校验和、验收结果以及规则版本；交付时重新核对记录校验和和原件清单，完全相同才复用该结论，变更则阻塞并要求新计划。新提交记录在 submit 完整验收后，以带 checksum 的 `{run,key,record_checksum,coverage}` 凭据冻结于 `output/.retrieve-RUN/<KEY>.json`。计划 action 是冻结的初始决策，不改写为完成状态；续跑时先查看凭据，核对 run/key 和缓存记录校验和；有有效凭据直接跳过语义提取。需要确认提交时用相同缓存 payload 重试 submit（返回原验收结果，不再次完整验收）；凭据损坏或不匹配停止查明原因。无凭据且先前写入中断时，可用同一实际提交结果重试；不同内容不能覆盖已验收凭据。finish 使用同一验收入口核对，不重复完整验收。运行统计 metrics 与实质覆盖 profiles.coverage 分离。显式纠错使用新 RUN 的 `plan --correct KEY`，仅指定已验收键进入 scan，重新提取并复查；submit 检查原记录身份并禁止独立复查降级。旧正式 Run 不变。源文件或主题不再匹配时阻塞。
+提高到独立复查要求时不能用 same_context 缓存满足。常规 provisional 可复用，但保留状态。计划冻结每个已完整验收的缓存记录校验和、验收结果以及规则版本；交付时重新核对记录校验和和原件清单，完全相同才复用该结论，变更则阻塞并要求新计划。新提交记录在 submit 完整验收后，以带 checksum 的 `{run,key,record_checksum,coverage}` 凭据冻结于 `output/.retrieve-RUN/<KEY>.json`。计划 action 是冻结的初始决策，不改写为完成状态；续跑时先查看凭据，核对 run/key 和缓存记录校验和；有有效凭据直接跳过语义提取。需要确认提交时用相同缓存 payload 重试 submit（返回原验收结果，不再次完整验收）；凭据损坏或不匹配停止查明原因。无凭据且先前写入中断时，可用同一实际提交结果重试；不同内容不能覆盖已验收凭据。finish 使用同一验收入口核对，不重复完整验收。运行统计 metrics 与实质覆盖 profiles.coverage 分离。显式纠错使用新 RUN 的 `plan --correct KEY`，仅指定已验收键进入 scan，重新提取并复查；submit 检查原记录身份并禁止独立复查降级。旧正式 Run 不变。源文件或主题不再匹配时阻塞。
 
 ## 文档记录与图表
 
@@ -53,21 +47,21 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 
 ## 提交 result.json
 
-每份文档×主题一个 JSON。以下为示意字段，真实值必须从计划与原文读取。证据 ID 为 `validate.evidence_id(topic_hash,e)`，由主题哈希、块 ID、引文、引文位置、取值位置、摘要计算；不依赖分类。`quote_start` 为 Python 字符串零基字符位置。`value_start` 同理，`value_literal` 必须是引文内的原文取值；定性表格单元可保留 literal 和位置，但 value/unit=null、qualifier=literal。数字不自动换算单位。千分位、正负号及常见区间共享数值词法；数值锚点不得截断数字、区间或附着单位。表格/视觉转录/CSV/TSV 的数值词法、符号和局部限定词只能在当前单元格内匹配；复合单位可由已定位的真实表头或关联引文支持，不得跨列拼接数值。程序枚举表格、视觉转录、CSV/TSV 的独立裸数值单元格与受支持的带单位数值；不保证识别任意自然语言数量表达。限定词须与该数值的局部原文一致，不能借用邻近其他数值的限定词。阿拉伯数字及受支持精确分数不能以定性锚点绕过校验；不支持的数量表达由宿主如实记录和核验。数值必须为合法数字、范围或受支持的分数，正负号、单位、限定词及字符偏移必须与引文匹配；未支持的量化表达不得伪造为确定数值。未知 `reference_period` 明示 unknown。`context_for` 指向该文档中实际保留的非背景证据 ID。跨块证据可用 relation_anchors；每个锚点保留真实连续引文及位置。网页证据额外 `web_source` 精确复制解析元数据中的 url/title/publisher/publication_date/capture_kind。
+每份文档一个 JSON。以下为示意字段，真实值必须从计划与原文读取。证据 ID 为 `validate.evidence_id(e)`，由原子版本、源路径和源哈希、块 ID、引文、引文位置、取值位置、摘要计算；不依赖分类。`quote_start` 为 Python 字符串零基字符位置。`value_start` 同理，`value_literal` 必须是引文内的原文取值；定性表格单元可保留 literal 和位置，但 value/unit=null、qualifier=literal。数字不自动换算单位。千分位、正负号及常见区间共享数值词法；数值锚点不得截断数字、区间或附着单位。表格/视觉转录/CSV/TSV 的数值词法、符号和局部限定词只能在当前单元格内匹配；复合单位可由已定位的真实表头或关联引文支持，不得跨列拼接数值。程序枚举表格、视觉转录、CSV/TSV 的独立裸数值单元格与受支持的带单位数值；不保证识别任意自然语言数量表达。限定词须与该数值的局部原文一致，不能借用邻近其他数值的限定词。阿拉伯数字及受支持精确分数不能以定性锚点绕过校验；不支持的数量表达由宿主如实记录和核验。数值必须为合法数字、范围或受支持的分数，正负号、单位、限定词及字符偏移必须与引文匹配；未支持的量化表达不得伪造为确定数值。未知 `reference_period` 明示 unknown。 指向该文档中实际保留的非背景证据 ID。跨块证据可用 relation_anchors；每个锚点保留真实连续引文及位置。网页证据额外 `web_source` 精确复制解析元数据中的 url/title/publisher/publication_date/capture_kind。
 
 ```json
 {
-  "topic_hash":"sha256:...",
+  "atom_version":"atom-1",
   "parse_checksum":"sha256:...",
   "retrieval_version":"retrieve-6",
   "review_method":"same_context",
   "review_provenance":{"origin":"本次实际复查方法"},
   "evidence":[{
     "id":"E...","source":"sources/report.txt","source_hash":"sha256:...","chunk_id":"CH...","location":"line 1",
-    "quote":"石油GDP增长7%。","quote_start":0,"summary":"石油GDP增长7%","topics":["油气GDP"],
+    "quote":"石油GDP增长7%。","quote_start":0,"summary":"石油GDP增长7%","subjects":["油气GDP"],
     "geography":"UAE","reference_period":"2026","indicator":"石油GDP增速","value":"7","unit":"%","value_literal":"7%","value_start":7,
     "basis":null,"qualifier":null,"original_institution":null,"publication_date":null,"report_label":"报告",
-    "relevance":"direct","relevance_reason":"直接描述石油经济产出","relation_anchors":[],"status":"unverified",
+    "relation_anchors":[],"status":"unverified",
     "information_type":"事实数据","information_subtype":"变化数据","taxonomy_version":"taxonomy-1","classification_reason":"资料作为实际增长率报告","attribute_tags":[]
   }],
   "reviews":[{
@@ -82,7 +76,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 
 `first_pass/second_pass` 分别记录真实候选与理由。未保留候选必须在同一块的 `rejected_candidates` 中逐项登记 `id,summary,quote,quote_start,decision,reason`，ID 对应两轮候选的并集减去最终集合；`decision` 为 exclude 或 replace，replace 另有非空 `replacement_ids` 指向本块最终证据。最终证据必须至少出现在一轮候选中。裁决仍写入 `resolution`；不是从最终记录反推两个相同账本。每块必有一条 reviews；即使排除或无证据也需实际判断。`decision=include` 必须有候选，`exclude` 候选为空。任一轮集合与最终集合不同或两轮不同必须有裁决。未完成块不得伪造；未裁决事项写入 unresolved，阻止提交。
 
-`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的每个候选记录 `start,end,token,decision,reason`；decision 为 out_of_scope、metadata、context_only。相关则补证据并重新枚举。`relevance_candidates` 保存被排除的争议候选：`quote,summary,decision:"exclude",reason`；未解决的候选放 unresolved。允许为空，不需要另建账本。
+`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的每个候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。`relevance_candidates` 固定为空数组。
 
 正式对象执行字段白名单校验：bundle、证据、复查、两轮判断、排除候选、数值处置、关联锚点、解析记录及图表记录均禁止未定义字段。`review_provenance.scope` 可选，用于实际复查范围说明；其余字段按本节定义。`resolution`、`rejected_candidates` 可在无分歧时省略。所有复查方式必须提供非空 `review_provenance.origin` 说明本次实际复查方法及来源；`independent_context` 另须提供不同的 `review_provenance.first_context` 与 `second_context`。标识去除首尾空白后必须不同。这些标识由宿主提供，脚本无法证明独立性；未确实运行不得填写。仅接受 same_context 与 independent_context 两种真实复查方式。仅接受 taxonomy-1。分类字段缺失、错误或不符合当前规范均为校验失败；无效缓存统一隔离并重新提取。一级和二级均必须符合 taxonomy.md；分类无法解决则阻塞。
 

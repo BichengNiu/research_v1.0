@@ -17,7 +17,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'skills/research-retrieve/scripts'))
 from retrieve import plan, commit, finish as retrieve_finish
 from common import read_record, RETRIEVE_VERSION
-from validate import evidence_id
+from validate import ATOM_VERSION, evidence_id
+from selection import catalog, publish
 spec = importlib.util.spec_from_file_location('synthesize', ROOT/'skills/research-synthesize/scripts/synthesize.py')
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
@@ -32,8 +33,6 @@ def render(c,md,es,task,snap):
     return s.render_publication(c,s.parse_document(md,zh=task['language'].lower().startswith('zh')),es,task,snap)
 
 
-def contract(subject):
-    return {'subject':subject,'geography':'示例经济体','period':'2026','dimensions':['产出','增长动力'],'include':['直接相关'],'exclude':['无关背景'],'relation_policy':'source_explicit','context_policy':'necessary_only','dependency':'document_local'}
 
 
 @contextmanager
@@ -58,15 +57,15 @@ def project(root, empty=False):
     root.mkdir()
     (root/'sources').mkdir()
     (root/'library').mkdir()
-    (root/'library/topics.json').write_text(json.dumps({'oil':{'aliases':[],'contract':contract('石油经济')},'oil2':{'aliases':[],'contract':contract('石油GDP及动力')}},ensure_ascii=False),encoding='utf-8')
     (root/'sources/a.txt').write_text('天气晴朗。\n' if empty else '机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n',encoding='utf-8')
     if not empty:
         (root/'sources/b.txt').write_text('机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。\n',encoding='utf-8')
     return root
 
 
-def retrieval(root, run, topics, *, partial=False, empty=False):
-    p=plan(str(root),run,topics)
+def retrieval(root, run, objective='Fixture research question', *, partial=False):
+    catalog_run = run + '-catalog'
+    p=plan(str(root),catalog_run)
     for i,j in enumerate(p['jobs']):
         if partial and i>0:
             continue
@@ -76,15 +75,20 @@ def retrieval(root, run, topics, *, partial=False, empty=False):
         es,rs=[],[]
         for ch in doc['chunks']:
             text=ch['text']; pred='预计' in text; cs=[]
-            if not empty:
+            if text:
                 value='6.5' if '6.5' in text else '7.2' if '7.2' in text else None
-                e=dict(source=doc['source'],source_hash=doc['source_hash'],chunk_id=ch['chunk_id'],location=ch['location'],quote=text,quote_start=0,summary=text,topics=['石油经济'],geography='示例经济体',reference_period='2026' if pred else 'unknown',indicator='石油GDP增速' if pred else '增长动力',value=value,unit='%' if pred else None,value_literal=value+'%' if pred else None,value_start=text.index(value+'%') if pred else None,basis=None,qualifier=None,original_institution='机构A' if '机构A' in text else '机构B',publication_date=None,report_label=doc['source'],relevance='direct',relevance_reason='测试资料中直接相关',relation_anchors=[],status='unverified',information_type='预测/估计数据' if pred else '分析解释',information_subtype='预测数据' if pred else '原因解释',taxonomy_version='taxonomy-1',classification_reason='未来量化预测' if pred else '来源解释增长动力',attribute_tags=[])
-                e['id']=evidence_id(j['topic_hash'],e); es.append(e); cs=[e['id']]
+                e=dict(source=doc['source'],source_hash=doc['source_hash'],chunk_id=ch['chunk_id'],location=ch['location'],quote=text,quote_start=0,summary=text,subjects=['石油经济'],geography='示例经济体',reference_period='2026' if pred else 'unknown',indicator='石油GDP增速' if pred else '增长动力',value=value,unit='%' if pred else None,value_literal=value+'%' if pred else None,value_start=text.index(value+'%') if pred else None,basis=None,qualifier=None,original_institution='机构A' if '机构A' in text else '机构B',publication_date=None,report_label=doc['source'],relation_anchors=[],status='unverified',information_type='预测/估计数据' if pred else '分析解释',information_subtype='预测数据' if pred else '原因解释',taxonomy_version='taxonomy-1',classification_reason='未来量化预测' if pred else '来源解释增长动力',attribute_tags=[])
+                e['id']=evidence_id(e); es.append(e); cs=[e['id']]
             decision='include' if cs else 'exclude'
             rs.append(dict(chunk_id=ch['chunk_id'],first_pass=dict(decision=decision,candidates=cs,reason='合成夹具既定判断'),second_pass=dict(decision=decision,candidates=cs,reason='合成夹具模拟判断'),final_ids=cs,numeric_dispositions=[],relevance_candidates=[],unresolved=[]))
-        bundle=dict(topic_hash=j['topic_hash'],parse_checksum=checksum,retrieval_version=RETRIEVE_VERSION,review_method='same_context',review_provenance={'origin':'确定性合成测试模拟记录，非实际语义复查'},evidence=es,reviews=rs)
-        commit(str(root),run,j['key'],bundle)
-    return retrieve_finish(str(root),run,allow_partial=partial)
+        bundle=dict(atom_version=ATOM_VERSION,parse_checksum=checksum,retrieval_version=RETRIEVE_VERSION,review_method='same_context',review_provenance={'origin':'确定性合成测试模拟记录，非实际语义复查'},evidence=es,reviews=rs)
+        commit(root,catalog_run,j['key'],bundle)
+    audit = retrieve_finish(root,catalog_run,allow_partial=partial)
+    if not partial:
+        _, _, atoms, checksum = catalog(root,catalog_run)
+        publish(root,run,catalog_run,objective,
+                {eid: dict(role='direct', reason='Fixture decision') for eid in atoms}, catalog_hash=checksum)
+    return audit
 
 
 def candidate(es):
@@ -113,10 +117,7 @@ class Tests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp=tempfile.TemporaryDirectory(); base=Path(cls.tmp.name)
         cls.root=project(base/'normal')
-        cls.a= retrieval(cls.root,'R',['oil'])
-        cls.multi=retrieval(cls.root,'M',['oil','oil2'])
-        cls.partial=project(base/'partial'); cls.pa=retrieval(cls.partial,'R',['oil'],partial=True)
-        cls.empty=project(base/'empty',empty=True); cls.ea=retrieval(cls.empty,'R',['oil'],empty=True)
+        cls.a= retrieval(cls.root,'R')
         cls.snap,cls.es=s.upstream(cls.root,'R'); cls.c,cls.md=candidate(cls.es)
         cls.counter=0
 
@@ -126,7 +127,7 @@ class Tests(unittest.TestCase):
     def newrun(self, root=None, retrieve='R', task=None, partial=False):
         root=root or self.root
         Tests.counter+=1; run=f'S{Tests.counter:03}'
-        s.prepare(root,retrieve,run,task or TASK,partial)
+        s.prepare(root,retrieve,run,task or TASK)
         _,work=s.run_paths(root,run,'synthesize')
         _,es=s.upstream(root,retrieve)
         c,md=candidate(es)
@@ -152,7 +153,7 @@ class Tests(unittest.TestCase):
         try:
             rows=before.splitlines(); e=s.decode(rows[0]); e['information_subtype']='INVALID'
             rows[0]=s.canonical(e); f.write_bytes(b'\n'.join(rows)+b'\n')
-            with self.assertRaisesRegex(ValueError,'published file hash mismatch'): s.upstream(self.root,'R')
+            with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): s.upstream(self.root,'R')
         finally: f.write_bytes(before)
 
     def test_reuse_missing_disposition_rejected(self):
@@ -169,20 +170,11 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'distinct context'): s.validate_review(review)
         review['second_context']='B'; s.validate_review(review)
 
-    def test_scan_and_cache_equivalent_inputs(self):
-        run='equivalent-retrieve'; p=plan(self.root,run,['oil'])
-        self.assertTrue(all(j['action']=='reuse' for j in p['jobs']))
-        retrieve_finish(self.root,run)
-        snap,_=s.upstream(self.root,run)
-        self.assertNotEqual(snap['plan_hash'],self.snap['plan_hash'])
-        self.assertEqual(snap['input_identity'],self.snap['input_identity'])
-        sr,_,_,_=self.newrun(); s.finish(self.root,sr)
-        self.assertEqual(s.reuse(self.root,run,sr,TASK)['retrieve_run'],'R')
 
     def test_failed_publication_write_can_resume(self):
         from unittest.mock import patch
         import retrieve as r
-        run='io-failure'; plan(self.root,run,['oil'])
+        run='io-failure'; plan(self.root,run)
         real=r.atomic
         def fail(path,data):
             if path.name=='report.html': raise OSError('simulated disk failure')
@@ -199,7 +191,7 @@ class Tests(unittest.TestCase):
         f=self.root/'output/R/report.html'; before=f.read_bytes()
         try:
             f.write_bytes(before+b'\n')
-            with self.assertRaisesRegex(ValueError,'published file hash mismatch'): verify_run(self.root,'R')
+            with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): verify_run(self.root,'R')
         finally: f.write_bytes(before)
 
     def test_web_import_rejects_symlink_root_and_subdirectory(self):
@@ -240,11 +232,11 @@ class Tests(unittest.TestCase):
     def test_removed_review_mode_rejected(self):
         from common import read_record
         from validate import validate
-        p=plan(self.root,'review-mode',['oil']); j=p['jobs'][0]
+        p=plan(self.root,'review-mode'); j=p['jobs'][0]
         doc,checksum=read_record(self.root/'library/parsed'/(j['parse_key']+'.json'))
-        bundle,_=read_record(self.root/'library/evidence'/(j['key']+'.json'))
+        bundle,_=read_record(self.root/'library/atoms'/(j['key']+'.json'))
         bundle['review_method']='replay'
-        self.assertEqual(validate(doc,j['topic_hash'],bundle,parsed_checksum=checksum)['status'],'blocked')
+        self.assertEqual(__import__('validate').validate(doc,bundle,parsed_checksum=checksum)['status'],'blocked')
 
     def test_numeric_token_boundaries_and_fullwidth(self):
         from validate import check_numeric
@@ -289,7 +281,7 @@ class Tests(unittest.TestCase):
     def test_retrieve_failed_report_does_not_publish(self):
         from unittest.mock import patch
         run='render-failure'
-        plan(str(self.root),run,['oil'])
+        plan(str(self.root),run)
         def blocked_render(*args,output_dir,**kwargs):
             folder=output_dir/'attachments';folder.mkdir()
             (folder/'test.txt').write_text('staged',encoding='utf-8')
@@ -309,22 +301,8 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unresolved semantic review'):
             s.reuse(self.root,'R',run,TASK)
 
-    def test_actual_multi_topic(self):
-        run,_,_,_=self.newrun(retrieve='M'); result=s.finish(self.root,run)
-        self.assertEqual(result['evidence_count'],8); self.assertEqual(result['disposition_coverage'],1)
 
-    def test_actual_blocked_default_and_authorized_partial(self):
-        self.assertEqual(self.pa['status'],'blocked')
-        with self.assertRaisesRegex(ValueError,'upstream blocked'): s.prepare(self.partial,'R','DENIED',TASK)
-        self.assertFalse((self.partial/'output/.synthesize-DENIED').exists())
-        run,_,_,_=self.newrun(root=self.partial,partial=True); result=s.finish(self.partial,run)
-        self.assertEqual(result['status'],'blocked'); self.assertEqual(result['structural_status'],'passed')
-        self.assertIn('仅为部分材料',(self.partial/'output'/run/'synthesis.md').read_text())
 
-    def test_actual_empty(self):
-        run,_,_,_=self.newrun(root=self.empty); result=s.finish(self.empty,run)
-        self.assertIsNone(result['disposition_coverage']); self.assertIsNone(result['important_inclusion_rate'])
-        self.assertIn('未纳入有效证据',(self.empty/'output'/run/'synthesis.md').read_text())
 
     def test_missing_disposition(self):
         def m(c,md): c['dispositions'].pop(next(iter(c['dispositions']))); return c,md
@@ -398,18 +376,18 @@ class Tests(unittest.TestCase):
             data=s.unseal(json.loads(before)); data['skill_version']='invalid-version'; s.write_json(path,s.sealed(data),overwrite=True)
             with self.assertRaisesRegex(ValueError,'unsupported Retrieve version'): s.upstream(self.root,'R')
             data=s.unseal(json.loads(before)); data['evidence_count']=9; s.write_json(path,s.sealed(data),overwrite=True)
-            with self.assertRaisesRegex(ValueError,'evidence count mismatch'): s.upstream(self.root,'R')
+            with self.assertRaisesRegex(ValueError,'selection audit differs from frozen input'): s.upstream(self.root,'R')
         finally: path.write_bytes(before)
 
     def test_duplicate_evidence_id(self):
         path=self.root/'output/R/evidence.jsonl'; before=path.read_bytes()
         try:
             path.write_bytes(before+before.splitlines()[0]+b'\n')
-            with self.assertRaisesRegex(ValueError,'published file hash mismatch'): s.upstream(self.root,'R')
+            with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): s.upstream(self.root,'R')
         finally: path.write_bytes(before)
 
     def test_plan_checksum(self):
-        path=self.root/'output/R/plan.json'; before=path.read_bytes()
+        path=self.root/'output/R-catalog/plan.json'; before=path.read_bytes()
         try:
             data=json.loads(before); data['payload']['skill_version']='invalid-version'; s.write_json(path,data,overwrite=True)
             with self.assertRaisesRegex(ValueError,'(?:checksum|file hash) mismatch'): s.upstream(self.root,'R')
@@ -420,7 +398,7 @@ class Tests(unittest.TestCase):
         path=self.root/'output/R/audit.json'; before=path.read_bytes()
         try:
             data=s.unseal(json.loads(before)); data['report']['report_status']='blocked'; data['report']['issues']=['模拟报告验收失败']; data['status']='blocked'; s.write_json(path,s.sealed(data),overwrite=True)
-            with self.assertRaisesRegex(ValueError,'upstream blocked'): s.prepare(self.root,'R','RFAIL',TASK)
+            with self.assertRaisesRegex(ValueError,'selection audit differs from frozen input'): s.prepare(self.root,'R','RFAIL',TASK)
             run,_,_,_=self.newrun(partial=True); r=s.finish(self.root,run)
             self.assertEqual(r['status'],'blocked'); self.assertIn('模拟报告验收失败',(self.root/'output'/run/'synthesis.md').read_text())
         finally: path.write_bytes(before)
@@ -607,13 +585,6 @@ class Tests(unittest.TestCase):
         self.assertLess(m.index('## 逻辑架构图'),m.index('<!-- P001 -->'))
         self.assertEqual(m.count('**摘要**'),1)
 
-    def test_abstract_empty_body(self):
-        _,es=s.upstream(self.empty,'R'); c,md=candidate(es)
-        validate(c,md,es,TASK)
-        _,h,p=render(c,md,es,TASK,s.upstream(self.empty,'R')[0])
-        self.assertIn('无法形成实质性综合摘要',h);self.assertEqual(len(p['logic_tree']),1)
-        c['abstract']='虚构数据。'
-        with self.assertRaisesRegex(ValueError,'empty body requires empty abstract'): validate(c,md,es,TASK)
 
     def test_tree_exact_parentage_and_order(self):
         md=self.md.replace('<!-- P001 -->','## 一、A\n### （一）B\n#### 1. C\n<!-- P001 -->').replace('<!-- P002 -->','## 二、D\n### （一）E\n<!-- P002 -->')
@@ -703,21 +674,6 @@ class Tests(unittest.TestCase):
         self.assertTrue(all('unit_ids' not in d for d in data['dispositions'].values()))
         self.assertEqual(data['schema_version'],s.SCHEMA)
 
-    def test_status_independent_of_retrieval(self):
-        path=self.root/'output/R/audit.json';before=path.read_bytes()
-        try:
-            a=s.unseal(json.loads(before));a['status']='passed';a['report']['retrieval_status']='passed'
-            for p in a['profiles']:p['status']='passed'
-            s.write_json(path,s.sealed(a),overwrite=True)
-            run,work,c,md=self.newrun();result=s.finish(self.root,run)
-            self.assertEqual(result['status'],'provisional');self.assertEqual(result['synthesis_status'],'provisional')
-            self.assertIn('综合复查在同一上下文',(self.root/'output'/run/'synthesis.md').read_text())
-            # Synthetic status-logic test; no claim of actual independent semantic review.
-            run,work,c,md=self.newrun();c['review'].update(method='independent_context',first_context='fixture-A',second_context='fixture-B');c['review']['origin']='模拟隔离状态测试（非真实独立审查）';self.write(work,c,md)
-            result=s.finish(self.root,run);self.assertEqual(result['status'],'passed');self.assertEqual(result['semantic_review'],'host_reported')
-        finally:path.write_bytes(before)
-        run,work,c,md=self.newrun();c['review'].update(method='independent_context',first_context='fixture-A',second_context='fixture-B');c['review']['origin']='模拟隔离状态测试';self.write(work,c,md)
-        result=s.finish(self.root,run);self.assertEqual(result['status'],'provisional');self.assertEqual(result['synthesis_status'],'passed')
 
     def test_prepare_failure_does_not_leave_workdir(self):
         from unittest.mock import patch

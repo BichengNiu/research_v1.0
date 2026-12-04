@@ -18,7 +18,6 @@ MODELS = (MODEL, "deepseek-v4-pro")
 REASONING_EFFORTS = ("none", "low", "high", "max")
 DEFAULT_REASONING_EFFORT = "none"
 API_URL = "https://api.deepseek.com/chat/completions"
-SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 
 
 def model(instructions, payload, *, api_key, model_name=MODEL,
@@ -132,34 +131,8 @@ def public_html_response(url):
 def public_html(url):
     raw, receipt = public_html_response(url)
     if raw is None:
-        raise ValueError("????? HTTPS HTML ??")
+        raise ValueError("该地址未返回可读取的公开 HTTPS HTML 页面。")
     return raw, url, receipt
-
-
-def capture_public_html(url):
-    for _ in range(4):
-        raw, details = public_html_response(url)
-        if raw is not None:
-            return raw, url, details
-        url = details["location"]
-    raise ValueError("网页重定向次数过多。")
-
-
-def search_web(queries, *, api_key):
-    urls = []
-    failed = False
-    for query in queries:
-        try:
-            response = requests.post(SEARCH_URL, headers={"Authorization": "Bearer " + api_key},
-                                     json={"query": query, "count": 5}, timeout=(10, 25), allow_redirects=False)
-            response.raise_for_status()
-            results = response.json()["results"]
-            urls.extend(row["url"] for row in results if isinstance(row.get("url"), str))
-        except (requests.RequestException, KeyError, ValueError, TypeError, AttributeError):
-            failed = True
-    if failed and not urls:
-        raise ValueError("DeepSeek 网页搜索暂不可用，请检查账户余额和网络。")
-    return urls
 
 
 def official_page(url):

@@ -19,7 +19,7 @@ class FinalReview(unittest.TestCase):
         self.root = project(Path(self.tmp.name) / 'project')
 
     def baseline(self):
-        retrieval(self.root, 'R', ['oil'])
+        retrieval(self.root, 'R')
         return s.upstream(self.root, 'R')
 
     def publish(self, run='S', upstream='R', strict=False):
@@ -27,16 +27,16 @@ class FinalReview(unittest.TestCase):
         c, md = candidate(es)
         if strict:
             c['review'].update(method='independent_context', origin='simulated state test only', first_context='A', second_context='B')
-        s.prepare(self.root, upstream, run, TASK, require_independent=strict)
+        s.prepare(self.root, upstream, run, TASK)
         _, work = common.run_paths(self.root, run, 'synthesize')
         common.write_json(work / 'candidate.json', c)
         (work / 'candidate.md').write_text(md)
         return s.finish(self.root, run)
 
     def strict_upstream(self):
-        p = r.plan(self.root, 'RI', ['oil'], required='independent_context')
+        p = r.plan(self.root, 'RI', required='independent_context')
         for j in p['jobs']:
-            b = common.load_record(self.root / 'library/evidence' / (j['key'] + '.json'))
+            b = common.load_record(self.root / 'library/atoms' / (j['key'] + '.json'))
             b.update(review_method='independent_context', review_provenance={'origin':'simulated state test only','first_context':'A','second_context':'B'})
             r.commit(self.root, 'RI', j['key'], b)
         self.assertEqual(r.finish(self.root, 'RI')['status'], 'passed')
@@ -71,24 +71,7 @@ class FinalReview(unittest.TestCase):
             with self.subTest(value=value),self.assertRaises(ValueError): validate(dict(c,abstract=value),md,es,TASK)
         validate(c,md,es,TASK)
 
-    def test_P0_03_quality_upgrade_end_to_end(self):
-        self.baseline(); self.strict_upstream()
-        self.assertEqual(self.publish(upstream='RI')['status'],'provisional')
-        old=common.file_digest(self.root/'output/S/synthesis.json')[0]
-        result=s.reuse(self.root,'RI','S',TASK,require_independent=True)
-        self.assertEqual((result['status'],result['reason']),('not_applicable','quality_upgrade'))
-        self.assertEqual(self.publish('S2','RI',strict=True)['status'],'passed')
-        self.assertEqual(common.file_digest(self.root/'output/S/synthesis.json')[0],old)
-        self.assertEqual(s.reuse(self.root,'RI','S2',TASK,require_independent=True)['status'],'passed')
 
-    def test_P0_03_upstream_quality_or_corruption_blocks(self):
-        self.baseline(); self.publish()
-        result=s.reuse(self.root,'R','S',TASK,require_independent=True)
-        self.assertEqual((result['status'],result['reason']),('blocked','quality_not_met'))
-        self.strict_upstream()
-        self.assertEqual(s.reuse(self.root,'RI','S',TASK,require_independent=True)['reason'],'input_changed')
-        f=self.root/'output/S/synthesis.md'; f.write_bytes(f.read_bytes()+b'bad')
-        with self.assertRaisesRegex(ValueError,'hash mismatch'): s.reuse(self.root,'RI','S',TASK,require_independent=True)
 
     def test_P0_04_invalid_web_metadata_all_fields(self):
         for field in ('title','publisher','publication_date','language','canonical_hint'):
@@ -96,7 +79,7 @@ class FinalReview(unittest.TestCase):
                 with self.subTest(field=field,value=value):
                     result,doc=self.host(**{field:value})
                     self.assertEqual(result['status'],'failed'); self.assertFalse(doc['chunks'])
-        p=r.plan(self.root,'R',['oil'])
+        p=r.plan(self.root,'R')
         self.assertTrue(any(j['source'].endswith('.web.json') and j['action']=='blocked' for j in p['jobs']))
 
     def test_P0_05_csv_tsv_lexical_cell_boundaries(self):
@@ -130,8 +113,8 @@ class FinalReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'duplicate bibliography work'): validate(c,md,es,TASK)
 
     def test_P1_03_resume_receipts_skip_validation(self):
-        self.baseline(); jobs=r.plan(self.root,'RI',['oil'],required='independent_context')['jobs']
-        j=jobs[0]; b=common.load_record(self.root/'library/evidence'/(j['key']+'.json'))
+        self.baseline(); jobs=r.plan(self.root,'RI',required='independent_context')['jobs']
+        j=jobs[0]; b=common.load_record(self.root/'library/atoms'/(j['key']+'.json'))
         b.update(review_method='independent_context',review_provenance={'origin':'simulated state test only','first_context':'A','second_context':'B'})
         audit=r.commit(self.root,'RI',j['key'],b)
         with patch.object(r,'validate',side_effect=AssertionError('must not repeat validation')):
@@ -141,21 +124,21 @@ class FinalReview(unittest.TestCase):
         self.assertEqual((receipt['run'],receipt['key']),('RI',j['key']))
         self.assertEqual(r.load_plan(out)['jobs'][0]['action'],'scan')
         self.assertEqual(r.finish(self.root,'RI')['status'],'blocked')
-        j=jobs[1]; b=common.load_record(self.root/'library/evidence'/(j['key']+'.json'))
+        j=jobs[1]; b=common.load_record(self.root/'library/atoms'/(j['key']+'.json'))
         b.update(review_method='independent_context',review_provenance={'origin':'simulated state test only','first_context':'A','second_context':'B'})
         r.commit(self.root,'RI',j['key'],b)
         self.assertEqual(r.finish(self.root,'RI')['status'],'passed')
 
     def test_second_review_receipt_wrong_run_or_mutated_record(self):
-        self.baseline(); j=r.plan(self.root,'C',['oil'],correct=[common.load_record(self.root/'output/R/plan.json')['jobs'][0]['key']])['jobs'][0]
-        b=common.load_record(self.root/'library/evidence'/(j['key']+'.json')); r.commit(self.root,'C',j['key'],b)
+        self.baseline(); j=r.plan(self.root,'C',correct=[common.load_record(self.root/'output/R-catalog/plan.json')['jobs'][0]['key']])['jobs'][0]
+        b=common.load_record(self.root/'library/atoms'/(j['key']+'.json')); r.commit(self.root,'C',j['key'],b)
         path=self.root/'output/.retrieve-C'/(j['key']+'.json'); receipt=common.unseal(common.read_json(path)); receipt['run']='other'
         common.write_json(path,common.seal(receipt),overwrite=True)
         with self.assertRaisesRegex(ValueError,'another run/job'): r.commit(self.root,'C',j['key'],b)
         self.assertEqual(r.finish(self.root,'C')['status'],'blocked')
         receipt['run']='C';common.write_json(path,common.seal(receipt),overwrite=True)
         b['review_provenance']['origin']='changed'
-        common.write_json(self.root/'library/evidence'/(j['key']+'.json'),dict(payload=b,checksum=common.digest(common.canonical(b))),overwrite=True)
+        common.write_json(self.root/'library/atoms'/(j['key']+'.json'),dict(payload=b,checksum=common.digest(common.canonical(b))),overwrite=True)
         self.assertEqual(r.finish(self.root,'C')['status'],'blocked')
 
     def test_P1_04_web_shared_status(self):
@@ -189,10 +172,12 @@ class FinalReview(unittest.TestCase):
     def test_P2_06_single_read_publication_bytes(self):
         self.baseline(); counts={}; original=Path.read_bytes
         def count(path):
-            counts[path.name]=counts.get(path.name,0)+1
+            counts[path]=counts.get(path,0)+1
             return original(path)
         with patch.object(Path,'read_bytes',count): s.upstream(self.root,'R')
-        self.assertEqual({n:counts.get(n) for n in ('plan.json','evidence.jsonl','audit.json')},{n:1 for n in ('plan.json','evidence.jsonl','audit.json')})
+        for run in ('R', 'R-catalog'):
+            for name in ('plan.json','evidence.jsonl','audit.json'):
+                self.assertEqual(counts.get(self.root/'output'/run/name), 1)
 
     def test_second_review_nonregular_input_fails_before_open(self):
         self.baseline()

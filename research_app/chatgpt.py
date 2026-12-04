@@ -141,23 +141,10 @@ def generate(instructions, payload, *, image=None, model_name=MODEL,
         if not isinstance(parsed, dict):
             raise ValueError()
     except (ValueError, KeyError, AttributeError, TypeError):
-        raise InvalidModelOutput("ChatGPT ??????? JSON ???????") from None
+        raise InvalidModelOutput("ChatGPT 未返回有效的 JSON 对象。") from None
     if public_search and not searched:
-        raise ValueError("????????????????????????")
+        raise ValueError("未检测到公开搜索工具调用。")
     return parsed
-
-
-def search_web(queries, **settings):
-    result = generate(
-        "Search the approved public query. Prefer primary and authoritative public sources. "
-        'Return {"urls": ["https://..."]} with article page URLs actually returned by web search. '
-        "Include at most ten URLs, ranked by usefulness. Do not include search-result pages.",
-        {"public_query": "\n".join(queries)}, public_search=True, **settings)
-    urls = result.get("urls")
-    if not isinstance(urls, list):
-        raise ValueError("ChatGPT 网页搜索未返回来源列表。")
-    return urls
-
 
 
 def transcribe_image(image, *, model_name=MODEL, reasoning_effort=DEFAULT_REASONING_EFFORT):

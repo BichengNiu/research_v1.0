@@ -32,7 +32,7 @@ class AnalyzeContracts(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = project(Path(tmp.name)/'project')
-        retrieval(self.root, 'r', ['oil'])
+        retrieval(self.root, 'r')
         self.snapshot, self.evidence = a.upstream(self.root,'r')
         self.work = self.root/'output/.analyze-a'
 
@@ -155,8 +155,8 @@ class AnalyzeContracts(unittest.TestCase):
         self.assertIn('href="#J001"',page)
         self.assertIn('id="J001"',page)
         self.assertIn('<table>',page)
-        retrieval(self.root,'r2',['oil'])
-        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['status'],'provisional')
+        retrieval(self.root,'r2')
+        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['reason'],'input_changed')
 
     def test_contradictory_roles_and_unresolved_review(self):
         c=valid_candidate(self.evidence)
@@ -168,7 +168,6 @@ class AnalyzeContracts(unittest.TestCase):
         with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
 
     def test_strict_gate_and_no_run_collision(self):
-        with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A,require_independent=True)
         self.prepare()
         with self.assertRaises(ValueError): common.ensure_available(self.root,'a')
         with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A)
@@ -186,20 +185,14 @@ class AnalyzeContracts(unittest.TestCase):
         with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
 
     def test_partial_scope_remains_blocked(self):
-        retrieval(self.root,'partial',['oil2'],partial=True)
-        with self.assertRaises(ValueError): a.prepare(self.root,'partial',None,'a',TASK_A)
-        a.prepare(self.root,'partial',None,'a',TASK_A,allow_partial=True)
-        _, state, evidence=a.context(self.root,'a')
-        state.update(revision=1,proposal=CONTRACT)
-        a.write_research(self.root,'a',state,0)
-        a.confirm(self.root,'a',1)
-        common.write_json(self.work/'candidate.json',valid_candidate(evidence))
-        self.assertEqual(a.finish(self.root,'a')['status'],'blocked')
+        retrieval(self.root,'partial',partial=True)
+        with self.assertRaises(ValueError):
+            a.prepare(self.root,'partial-catalog',None,'a',TASK_A)
 
     def test_new_retrieval_does_not_overwrite_analysis(self):
         self.focus()
         a.finish(self.root,'a')
-        retrieval(self.root,'r2',['oil2'])
+        retrieval(self.root,'r2','Different fixture research question')
         self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['reason'],'input_changed')
         self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
 
@@ -213,7 +206,7 @@ class AnalyzeContracts(unittest.TestCase):
         s.finish(self.root,'s')
         a.prepare(self.root,'r','s','a',TASK_A)
         self.assertEqual(a.context(self.root,'a')[0]['input']['synthesis']['run'],'s')
-        retrieval(self.root,'r2',['oil2'])
+        retrieval(self.root,'r2','Different fixture research question')
         with self.assertRaises(ValueError): a.prepare(self.root,'r2','s','other',TASK_A)
 
     def test_application_model_dialogue_and_analysis_jobs(self):

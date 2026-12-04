@@ -1,6 +1,5 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
 import hashlib
-from http.client import HTTPException
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -35,9 +34,6 @@ sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 import analyze
 
 WORKER_VERSION = common.file_digest(Path(__file__))
-RETRIEVAL_SCHEMA = ((SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
-                    .partition("## 提交 result.json\n")[2].partition("## 网页获取\n")[0].strip())
-ATOM_SCHEMA = (SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
@@ -45,6 +41,29 @@ FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
 RETRIEVAL_BATCH_SIZE = 8
+ATOM_BATCH_CHARS = 650
+ATOM_FIELDS = (
+    'Each evidence item has chunk_id, quote (exact, preferably unique in the block), '
+    'summary (one independent claim, in the source language), subjects (nonempty array), '
+    'indicator, information_type, information_subtype, classification_reason, and optional '
+    'attribute_tags, geography, attribution, original_institution, publication_date, '
+    'reference_period, basis and qualifier. Give quote_start only to disambiguate a repeated '
+    'quote. For a quantitative claim give string value, unit, reference_period (unknown '
+    'if absent) and exact value_literal including its attached unit, plus value_start '
+    'if the literal repeats inside the quote. Keep the written numeric sign and describe '
+    'words indicating a decline in the summary. Use % as the unit when a percent has '
+    'a named denominator, and record that denominator in basis. Keep words such as '
+    '“翻倍” as qualitative claims when no source numeral is present. Refer to a table header or nearby source '
+    'using relation_anchors [{chunk_id,quote,quote_start}] when it supplies a unit, '
+    'period or attribution. Quote the exact unit in a separate relation anchor if it '
+    'appears only in a header. For a repeated anchor use a longer unique span, or use '
+    'its exact offset if the unit must stand alone. Do not write a computed difference as a source value. '
+    'For a bare table cell use unit unknown only if the source does not state a unit. '
+    'For changes between distinct endpoints, anchor each stated number separately. '
+    'A label that only names an institution is context for attribution. Preserve unclear '
+    'wording literally with attribution and uncertainty when the rest of the claim is recoverable. '
+    'Omit absent fields, and do not invent facts or context.\n'
+)
 MAX_RETRIEVAL_WORKERS = 3
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -131,14 +150,10 @@ def save(path, value):
     common.write_json(path, value, overwrite=True)
 
 
-def save_project_key(folder, key, secret, *, only_if_missing=False):
+def save_project_key(folder, key, secret):
     with project_lock(folder, "credential", timeout=5):
         if not folder.is_dir():
             raise ValueError("项目不存在或已删除。")
-        if only_if_missing:
-            existing = read_project_key(folder, secret)
-            if existing:
-                return existing
         common.atomic(folder / ".deepseek-key", credentials.protect(folder, key, secret))
         return key
 
@@ -273,7 +288,7 @@ def can_add_sources(state):
         state["phase"] not in JOBS
         and not state.get("pending_upload")
         and not (state["phase"] == "blocked" and state.get("retry") in
-                 {"bibliography_queued", "local_import_queued"})
+                 {"bibliography_queued"})
     )
 
 
@@ -478,43 +493,20 @@ def bibliography(folder, state, generate):
     state["phase"] = "bibliography_review"
 
 
-def candidate_pass(document, chunks, context, contract, checksum, feedback, generate, *,
-                   report_label, validation_feedback=None, on_missing=None):
+def candidate_pass(document, chunks, context, checksum, feedback, generate, *,
+                   report_label, on_missing=None):
     instructions = (
-        "Perform one fresh semantic extraction pass. Read every target chunk with nearby "
-        "context. Return {reasons:{chunk_id:reason}, evidence:[full schema evidence objects]}, "
-        "with each reason at most one sentence. "
-        "Apply the entire topic contract, including geography, periods, research dimensions, "
-        "comparisons, and inclusion or exclusion criteria stated in the subject. Where the "
-        "contract defers to the subject and the subject leaves a criterion open, add no restriction. "
-        "Use the exact chunk_id for every target, including excluded targets. Do not give reasons "
-        "for adjacent chunks. If coverage_feedback is supplied, judge every target named there. "
-        "Use only exact quotes and offsets. "
-        "Omit id, source identity, location, taxonomy_version, status and web_source (host fills them). "
-        "If no report_label is evident, the host will use the uploaded document label. "
-        "Use only direct, indirect, or necessary_context for relevance. Give each evidence item "
-        "its own nonempty relevance_reason explaining how its quote helps answer the topic. "
-        "For indirect or necessary_context evidence, give exact relation anchors in the target "
-        "chunks. Include context_for only for necessary_context evidence. "
-        "Retain numeric qualifiers and source disagreements. Do not write review records. "
-        "If validation_feedback is provided, use it to correct the failed batch against the source.\n" +
-        RETRIEVAL_SCHEMA + "\n" + TAXONOMY)
-    if contract is None:
-        instructions = (
-            "Perform one fresh document-wide atomic extraction pass on every target block. "
-            "Read adjacent blocks for context and anchor their exact spans if needed. "
-            "Extract every substantive source claim, including background, facts, numbers, "
-            "attributed views, hypotheses, analytical explanations, definitions, and methods. "
-            "Read tables, headings, captions, notes and transcriptions. Preserve denominators, "
-            "table headings, scope, conditions, uncertainty, attribution, and negation. "
-            "Exclude only structural or non-substantive text, and explain each empty target. "
-            "Use the atom fields below. Return {reasons:{chunk_id:reason},evidence:[atom objects]}. "
-            "Use coverage and validation feedback to repair missing judgments. "
-            "Only use human feedback to correct fidelity or coverage of the source.\n"
-            + ATOM_SCHEMA + "\n" + TAXONOMY)
+        "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
+        "Give a reason for every target chunk, including structural headings. Output all "
+        "substantive claims in target, including individual table values, competing estimates, "
+        "explanations, assumptions, recommendations and negations. Never defer claims to a "
+        "later pass. Read adjacent for context, but do not extract evidence from adjacent. "
+        "Keep source attribution, scope, time, basis and qualifications. Apply human_feedback "
+        "only to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
     by_chunk = {row["chunk_id"]: row for row in chunks}
     visible_ids = {row["chunk_id"] for row in context} | by_chunk.keys()
-    reasons, raw_candidates = {}, []
+    reasons = {}
+    candidates, errors = {}, {}
     pending = chunks
     for attempt in range(3):
         missing = [row["chunk_id"] for row in pending]
@@ -522,10 +514,9 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
             on_missing(missing=len(missing), attempt=attempt)
         try:
             obj = generate(instructions, {
-                **({"topic": contract} if contract is not None else {}),
                 "parse_checksum": checksum, "target": pending,
                 "adjacent": context + [row for row in chunks if row["chunk_id"] in reasons],
-                "human_feedback": feedback, "validation_feedback": validation_feedback,
+                "human_feedback": feedback, "validation_feedback": errors,
                 "coverage_feedback": {"missing_chunk_ids": missing} if attempt else None,
             })
         except chatgpt.InvalidModelOutput:
@@ -537,17 +528,46 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
                or row["chunk_id"] not in visible_ids for row in returned_evidence):
             continue
         completed = {cid: returned_reasons[cid] for cid in missing if common.nonempty(returned_reasons.get(cid))}
+        for cid in list(completed):
+            try:
+                prepared = attach_candidates(
+                    [row for row in returned_evidence if row["chunk_id"] == cid],
+                    document, by_chunk, context, report_label)
+            except (KeyError, TypeError, ValueError) as exc:
+                errors[cid] = str(exc)
+                del completed[cid]
+            else:
+                candidates.update(prepared)
+                errors.pop(cid, None)
         reasons.update(completed)
-        raw_candidates.extend(row for row in returned_evidence if row["chunk_id"] in completed)
         pending = [row for row in pending if row["chunk_id"] not in completed]
         if not pending:
             break
     else:
         locations = "、".join(row["location"] for row in pending)
-        raise ValueError(f"自动补查后仍有 {len(pending)} 个原文块缺少提取判断（{locations}）。")
+        raise ValueError(f"自动补查后仍有 {len(pending)} 个原文块缺少提取判断（{locations}）。{errors or ''}")
+    return candidates, reasons
+
+
+def attach_candidates(raw_candidates, document, by_chunk, context, report_label):
     candidates = {}
-    for item in raw_candidates:
+    visible = {row["chunk_id"]: row for row in context} | by_chunk
+    for raw in raw_candidates:
+        item = dict(raw)
         chunk = by_chunk[item["chunk_id"]]
+        for field in ("original_institution", "publication_date", "reference_period",
+                      "value", "unit", "basis", "qualifier"):
+            item.setdefault(field, None)
+        item.setdefault("geography", "unknown")
+        item.setdefault("attribute_tags", [])
+        item.setdefault("relation_anchors", [])
+        if item.get("attribution") is None:
+            item.pop("attribution", None)
+        item["relation_anchors"] = [
+            dict(anchor, quote_start=exact_offset(visible[anchor["chunk_id"]]["text"], anchor["quote"],
+                                                  anchor.get("quote_start")))
+            for anchor in item["relation_anchors"]
+        ]
         item.update(source=document["source"], source_hash=document["source_hash"],
                     location=chunk["location"], taxonomy_version=common.TAXONOMY_VERSION,
                     status="unverified")
@@ -556,19 +576,15 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
                                   ("url", "title", "publisher", "publication_date", "capture_kind")}
         if not common.nonempty(item.get("report_label")):
             item["report_label"] = report_label
-        try:
-            validate.locate(chunk["text"], item.get("quote"), item.get("quote_start"))
-        except ValueError:
-            quote = item.get("quote")
-            if not isinstance(quote, str) or not quote.strip():
-                raise
-            start = chunk["text"].find(quote)
-            if start < 0 or chunk["text"].find(quote, start + 1) != -1:
-                raise
-            item["quote_start"] = start
+        item["quote_start"] = exact_offset(chunk["text"], item.get("quote"), item.get("quote_start"))
         literal = item.get("value_literal")
         if isinstance(literal, str) and literal and item["quote"].count(literal) == 1:
             item["value_start"] = item["quote_start"] + item["quote"].index(literal)
+        if isinstance(literal, str):
+            percentage = re.fullmatch(rf"({validate.NUM})\s*([%％])", literal)
+            if percentage and item["value"] in (literal, percentage[1]) and item["unit"] in (
+                    "%", "％", "百分比", "占比", "比重", "比例"):
+                item["value"], item["unit"] = percentage.groups()
         start = item.get("value_start")
         if (item.get("value") is not None and common.nonempty(literal) and type(start) is int
                 and item["quote_start"] <= start <= item["quote_start"] + len(item["quote"]) - len(literal)
@@ -576,123 +592,122 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
             cell = validate.numeric_cell_bounds(chunk["text"], chunk["kind"], start, start + len(literal))
             if cell is not None:
                 item["qualifier"] = validate.source_numeric_qualifier(item, chunk["text"], *cell)
-        item["id"] = validate.evidence_id(contract["hash"] if contract is not None else None, item)
+        item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
         candidates[item["id"]] = item
-    return candidates, reasons
+    return candidates
 
 
-def subset_by_chunk(candidates, chunk_id):
-    return [item for item in candidates.values() if item["chunk_id"] == chunk_id]
+def exact_offset(text, quote, offset):
+    try:
+        return validate.locate(text, quote, offset)[0]
+    except ValueError:
+        if common.nonempty(quote):
+            start = text.find(quote)
+            if start >= 0 and text.find(quote, start + 1) == -1:
+                return start
+        raise
 
 
-def adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback, show_stage):
+def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
+                 *, report_label, show_stage):
     instructions = (
-        "Compare the two actual passes. Return {reviews:{chunk_id:{final_ids:[],"
-        "resolution:string,numeric_dispositions:[],relevance_candidates:[],unresolved:[],"
-        "rejected_candidates:[]}}}. Use the exact chunk_id and provide one review for every "
-        "supplied chunk, including chunks with zero candidates. Select only supplied IDs. "
-        "If no valid resolution is possible report unresolved. Include reasons and original "
-        "fields for rejected candidates. Audit all numeric tokens left without evidence after "
-        "final selection. Each selected item needs a nonempty relevance_reason and an allowed "
-        "relevance value. Address validation_feedback if supplied. "
-        "The reference below describes the final file assembled by the host. For this response, "
-        "use the reviews object keyed by chunk_id described above.\n" + RETRIEVAL_SCHEMA)
-    if topic is None:
-        instructions = (
-            "Compare the two fresh document-wide passes. For each exact chunk_id return "
-            "{reviews:{chunk_id:{final_ids:[],resolution:string,numeric_dispositions:[],"
-            "relevance_candidates:[],unresolved:[],rejected_candidates:[]}}}. "
-            "Select supplied IDs only. Resolve duplicate paraphrases, retain distinct claims, "
-            "and record each discarded candidate and every unmapped number. "
-            "Leave relevance_candidates empty. For a substantive unresolved claim, record it "
-            "in unresolved. Apply validation_feedback against the source.\n" + ATOM_SCHEMA)
-    reviews = {}
+        "Review each source chunk against its first extraction. Check omissions, attribution, "
+        "scope, numeric signs, units, periods, table columns, uncertainty and negative findings. "
+        "Keep supported distinct atoms, reject unsupported or duplicate atoms, and write only "
+        "new or corrected atoms. Use the source language. Return "
+        "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
+        "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. Use one review per chunk. "
+        "Use empty objects or arrays when nothing needs changing. For numbers that will still "
+        "be unmapped after these changes, use their numeric_index and mark metadata or "
+        "context_only with a reason. Extract substantive numbers as atoms. Report claims you "
+        "cannot resolve in unresolved. When feedback "
+        "contains errors, correct the responsible chunk.\n" + ATOM_FIELDS + TAXONOMY)
+    numbers = validate.number_candidates(group, list(first.values()))
+    numbered = {str(i): row for i, row in enumerate(numbers, 1)}
+    by_chunk = {chunk["chunk_id"]: chunk for chunk in group}
+    anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
     pending = group
-    candidates = first | second
+    batches = {}
+    errors = {}
     for attempt in range(3):
-        ids = {row["chunk_id"] for row in pending}
-        if attempt:
-            show_stage("adjudication_missing", missing=len(ids), attempt=attempt)
-        else:
-            show_stage("adjudication")
-        selected_candidates = [row for row in candidates.values() if row["chunk_id"] in ids]
+        show_stage("second_missing" if attempt else "second_pass",
+                   **({"missing": len(pending), "attempt": attempt} if attempt else {}))
+        ids = {chunk["chunk_id"] for chunk in pending}
+        candidates = {eid: row for eid, row in first.items() if row["chunk_id"] in ids}
         try:
             response = generate(instructions, {
-                "first": [row for row in first.values() if row["chunk_id"] in ids],
-                "second": [row for row in second.values() if row["chunk_id"] in ids],
-                **({"topic": topic} if topic is not None else {}),
-                "chunks": pending, "numeric_tokens": validate.number_candidates(pending, selected_candidates),
-                "human_feedback": feedback, "validation_feedback": validation_feedback,
-                "coverage_feedback": {"missing_chunk_ids": sorted(ids)} if attempt else None,
+                "chunks": pending, "adjacent": adjacent + [row for row in group if row["chunk_id"] not in ids],
+                "first": list(candidates.values()),
+                "numeric_tokens": {index: row for index, row in numbered.items() if row["chunk_id"] in ids},
+                "human_feedback": feedback, "validation_feedback": errors,
             }).get("reviews")
         except chatgpt.InvalidModelOutput:
             continue
-        if isinstance(response, list):
-            # The final-file example also shows reviews as an array of rows.
-            by_chunk = {row["chunk_id"]: row for row in response
-                        if isinstance(row, dict) and isinstance(row.get("chunk_id"), str)}
-            if len(by_chunk) != len(response):
-                continue
-            response = by_chunk
         if not isinstance(response, dict):
             continue
-        for cid in ids:
-            row = response.get(cid)
-            if not isinstance(row, dict) or not all(isinstance(row.get(field), list) for field in
-                    ("final_ids", "numeric_dispositions", "relevance_candidates", "unresolved")):
-                continue
-            if all(isinstance(eid, str) and eid in candidates and candidates[eid]["chunk_id"] == cid
-                   for eid in row["final_ids"]):
-                reviews[cid] = row
-        pending = [row for row in pending if row["chunk_id"] not in reviews]
+        for chunk in pending:
+            cid = chunk["chunk_id"]
+            current = {eid: item for eid, item in candidates.items() if item["chunk_id"] == cid}
+            try:
+                review = response[cid]
+                reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
+                if (not common.nonempty(reason) or not isinstance(reject, dict)
+                        or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
+                        or not isinstance(additions, list) or not isinstance(dispositions, dict)):
+                    raise ValueError("invalid review decisions")
+                retained = {eid: item for eid, item in current.items() if eid not in reject}
+                if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
+                    raise ValueError("new evidence must belong to the reviewed chunk")
+                added = attach_candidates([dict(item, chunk_id=cid) for item in additions],
+                                          document, {cid: chunk},
+                                          adjacent + [row for row in group if row["chunk_id"] != cid],
+                                          report_label)
+                if retained.keys() & added.keys():
+                    raise ValueError("mark the existing candidate in reject when correcting its fields")
+                final = retained | added
+                unmapped = {(token["start"], token["end"]) for token in
+                            validate.number_candidates([chunk], list(final.values())) if not token["evidence_ids"]}
+                numeric = []
+                for index, decision in dispositions.items():
+                    token = numbered[index]
+                    if token["chunk_id"] != cid:
+                        raise ValueError("number belongs to a different chunk")
+                    if (token["start"], token["end"]) in unmapped:
+                        numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
+                corrections = [f"{eid}: {why}" for eid, why in reject.items() if eid in added]
+                row = dict(chunk_id=cid,
+                           first_pass=dict(decision="include" if current else "exclude",
+                                           candidates=list(current), reason=first_reasons[cid]),
+                           second_pass=dict(decision="include" if final else "exclude",
+                                            candidates=list(final), reason=reason),
+                           final_ids=list(final), resolution="\n".join([reason, *corrections]),
+                           numeric_dispositions=numeric,
+                           relevance_candidates=[], unresolved=review.get("unresolved", []),
+                           rejected_candidates=[{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
+                                                | dict(decision="exclude", reason=why) for eid, why in reject.items()
+                                                if eid not in added])
+                result = dict(evidence=list(final.values()), reviews=[row])
+                audit = validate.validate(dict(document, chunks=[chunk]), dict(bundle, **result),
+                                          parsed_checksum=bundle["parse_checksum"],
+                                          anchor_chunks=anchor_chunks)
+                if audit["status"] == "blocked":
+                    # Send exact missing/extra tokens so repair need not recompute offsets.
+                    omitted = [token for token in validate.number_candidates([chunk], result["evidence"])
+                               if not token["evidence_ids"]]
+                    raise ValueError(json.dumps({"issues": audit["issues"], "unmapped": omitted,
+                                                 "previous": review}, ensure_ascii=False))
+            except (KeyError, TypeError, ValueError) as exc:
+                errors[cid] = str(exc)
+            else:
+                batches[cid] = result
+                errors.pop(cid, None)
+        pending = [row for row in pending if row["chunk_id"] not in batches]
         if not pending:
-            return reviews
-    locations = "、".join(row["location"] for row in pending)
-    raise ValueError(f"自动补查后仍有 {len(pending)} 个原文块缺少有效的对照复核记录（{locations}）。")
-
-
-def extract_batch(document, group, adjacent, topic, checksum, feedback, generate, *,
-                  report_label, validation_feedback, show_stage, pass_checkpoint=None, save_pass=save):
-    passes = []
-    for name in ("first", "second"):
-        path = pass_checkpoint / f"{name}.json" if pass_checkpoint is not None else None
-        if path is not None and path.is_file():
-            show_stage(f"{name}_reused")
-            passes.append(read(path))
-            continue
-        show_stage(f"{name}_pass")
-        candidates, reasons = candidate_pass(document, group, adjacent, topic, checksum, feedback,
-                                             generate, report_label=report_label,
-                                             validation_feedback=validation_feedback,
-                                             on_missing=partial(show_stage, f"{name}_missing"))
-        completed = {"candidates": candidates, "reasons": reasons}
-        if path is not None:
-            save_pass(path, completed)
-        passes.append(completed)
-    first, second = (entry["candidates"] for entry in passes)
-    first_reasons, second_reasons = (entry["reasons"] for entry in passes)
-    for item in [*first.values(), *second.values()]:
-        if item.get("relevance") in ("direct", "indirect") and item.get("context_for") in (None, []):
-            item.pop("context_for", None)
-    candidates = first | second
-    reviews = adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback, show_stage)
-    batch = {"evidence": [], "reviews": []}
-    for chunk in group:
-        cid = chunk["chunk_id"]
-        row = reviews[cid]
-        selected = row["final_ids"]
-        a_ids = [item["id"] for item in subset_by_chunk(first, cid)]
-        b_ids = [item["id"] for item in subset_by_chunk(second, cid)]
-        row.update(chunk_id=cid,
-                   first_pass=dict(decision="include" if a_ids else "exclude",
-                                   candidates=a_ids, reason=first_reasons[cid]),
-                   second_pass=dict(decision="include" if b_ids else "exclude",
-                                    candidates=b_ids, reason=second_reasons[cid]))
-        batch["evidence"].extend(candidates[eid] for eid in selected)
-        batch["reviews"].append(row)
-    return batch
+            return {"evidence": [e for row in group for e in batches[row["chunk_id"]]["evidence"]],
+                    "reviews": [batches[row["chunk_id"]]["reviews"][0] for row in group]}
+    raise ValueError(f"原子信息复核仍有 {len(pending)} 个待解决原文块：{json.dumps(errors, ensure_ascii=False)[:3000]}")
 
 
 def retrieval_worker_count():
@@ -720,16 +735,39 @@ def table_context(chunks):
     return supplementary
 
 
-def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, report_label, on_progress):
+def atom_batch_starts(chunks):
+    start = size = 0
+    for index, chunk in enumerate(chunks):
+        length = len(chunk["text"])
+        visual = chunk["kind"] == "visual_transcription"
+        if index > start and (visual or size + length > ATOM_BATCH_CHARS or index - start == RETRIEVAL_BATCH_SIZE):
+            yield start
+            start, size = index, 0
+        size += length
+        if visual:
+            yield start
+            start, size = index + 1, 0
+    if start < len(chunks):
+        yield start
+
+
+def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
     chunks = document["chunks"]
-    batch_size = RETRIEVAL_BATCH_SIZE
-    offsets = range(0, len(chunks), batch_size)
-    identity = {"atom_version": validate.ATOM_VERSION} if topic is None else {"topic_hash": job["topic_hash"]}
-    anchor_chunks = {chunk["chunk_id"]: chunk for chunk in chunks}
-    table_blocks = table_context(chunks) if topic is None else {}
-    bundle = dict(**identity, parse_checksum=job["parse_checksum"],
+    offsets = list(atom_batch_starts(chunks))
+    ends = dict(zip(offsets, offsets[1:] + [len(chunks)]))
+    batch_numbers = {offset: index for index, offset in enumerate(offsets, 1)}
+    table_blocks = table_context(chunks)
+    headings = {}
+    checkpoint = checkpoint / "atom-audit-v1"
+    heading = None
+    for index, chunk in enumerate(chunks):
+        if chunk["kind"] == "heading":
+            heading = index
+        if heading is not None and chunk["kind"] != "visual_transcription":
+            headings[index] = heading
+    bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
-                  review_provenance={"origin": "后台 AI 两轮逐块提取后对照裁决"},
+                  review_provenance={"origin": "后台 AI 逐块提取后按原文查漏、纠错并裁决"},
                   evidence=[], reviews=[])
     paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
     results = {offset: read(path) for offset, path in paths.items() if path.is_file()}
@@ -742,13 +780,14 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
                     active_batches=[active[offset] for offset in sorted(active)])
 
     def process_batch(offset):
-        end = offset + batch_size
+        end = ends[offset]
         group = chunks[offset:end]
         nearby = set(range(max(0, offset - 1), offset)) | set(range(end, min(end + 1, len(chunks))))
         for index in range(offset, min(end, len(chunks))):
             nearby.update(table_blocks.get(index, ()))
+            if index in headings:
+                nearby.add(headings[index])
         adjacent = [chunks[index] for index in sorted(nearby) if not offset <= index < end]
-        validation_feedback = None
 
         def progress(stage, **details):
             events.put(("stage", offset, dict(stage=stage, **details)))
@@ -757,38 +796,31 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
             # Later steps can normalize candidate fields while the writer saves the original pass.
             events.put(("checkpoint", path, deepcopy(value)))
 
-        batch_number = offset // batch_size + 1
-        for retry in range(3):
-            show_stage = partial(progress, retry=retry)
-            try:
-                batch = extract_batch(document, group, adjacent, topic, job["parse_checksum"], feedback,
-                                      generate, report_label=report_label,
-                                      validation_feedback=validation_feedback, show_stage=show_stage,
-                                      pass_checkpoint=checkpoint / f"{offset}-passes" if not retry else None,
-                                      save_pass=save_pass)
-            except ValueError as exc:
-                raise ValueError(f"第 {batch_number} 批：{exc}") from exc
-            show_stage("validate_batch")
-            try:
-                audit = validate.validate(dict(document, chunks=group), job.get("topic_hash"),
-                                          dict(bundle, **batch), parsed_checksum=job["parse_checksum"],
-                                          anchor_chunks=anchor_chunks)
-            except ValueError as exc:
-                validation_issues = [str(exc)]
+        batch_number = batch_numbers[offset]
+        show_stage = partial(progress, retry=0)
+        path = checkpoint / f"{offset}-passes" / "first.json"
+        try:
+            if path.is_file():
+                show_stage("first_reused")
+                extracted = read(path)
             else:
-                if audit["status"] != "blocked":
-                    return batch
-                validation_issues = audit["issues"]
-            validation_feedback = {"issues": validation_issues, "previous_batch": batch}
-        issues = json.dumps(validation_issues, ensure_ascii=False)[:3500]
-        raise ValueError(f"第 {batch_number} 批证据复核后仍未通过校验：{issues}")
+                show_stage("first_pass")
+                candidates, reasons = candidate_pass(
+                    document, group, adjacent, job["parse_checksum"], feedback, generate,
+                    report_label=report_label, on_missing=partial(show_stage, "first_missing"))
+                extracted = dict(candidates=candidates, reasons=reasons)
+                save_pass(path, extracted)
+            return review_atoms(document, group, adjacent, extracted["candidates"], extracted["reasons"],
+                                bundle, feedback, generate, report_label=report_label, show_stage=show_stage)
+        except ValueError as exc:
+            raise ValueError(f"第 {batch_number} 批：{exc}") from exc
 
     def start_next(pool):
         offset = next(pending, None)
         if offset is None:
             return
-        active[offset] = dict(stage="pending", batch=offset // batch_size + 1, batches=len(offsets),
-                              block_start=offset + 1, block_end=min(offset + batch_size, len(chunks)),
+        active[offset] = dict(stage="pending", batch=batch_numbers[offset], batches=len(offsets),
+                              block_start=offset + 1, block_end=ends[offset],
                               blocks=len(chunks))
         future = pool.submit(process_batch, offset)
         future.add_done_callback(lambda finished: events.put(("finished", offset, finished)))
@@ -881,150 +913,29 @@ def retrieval_adapters(folder, state):
     return adapters
 
 
-def sync_web_sources(folder, state):
-    store = folder / "library" / "web"
-    if not store.exists():
-        return
-    ingest.recover_web(folder / "sources", store)
-    registry = store / "registry.json"
-    if not registry.is_file():
-        return
-    known = {row["source"] for row in state["sources"]}
-    for entry in read(registry).values():
-        source = "sources/" + entry["path"]
-        if source in known or entry["status"] != "parsed":
-            continue
-        document = parsed_upload(folder, source)
-        web = document["web"]
-        captured = "网页正文摘录" if web["capture_kind"] == "article_excerpt" else "网页原文"
-        fields = {field: {"value": web[key], "status": captured, "source": web["url"]}
-                  for field, key in (("title", "title"), ("publisher", "publisher"),
-                                     ("date", "publication_date"), ("url", "url")) if web.get(key)}
-        book = dict(fields=fields, candidates=[], note="", issues=[], parse_status="parsed",
-                    confirmed=True, auto_confirmed=True, source_type="webpage")
-        frozen = state.setdefault("frozen_books", state["books"].copy())
-        state["sources"].append(dict(source=source, hash=document["source_hash"], label=web["title"], url=web["url"]))
-        state["books"][source] = book
-        frozen[source] = book
-        known.add(source)
-    save(folder / "state.json", state)
-
-
-def discover_web_sources(folder, state, generate, search, adapters):
-    if state.get("web_discovery") is not None:
-        return
-    progress = {"added": 0, "warnings": []}
-    remaining = min(3, MAX_PROJECT_SOURCES - len(state["sources"]))
-    if remaining <= 0:
-        progress["warnings"].append("项目资料已达到 20 份，无法添加网页。")
-    else:
-        materials = []
-        remaining_bytes = MAX_PROJECT_BYTES
-        for source in state["sources"]:
-            path = source["source"]
-            remaining_bytes -= common.source_path(folder / "sources", path).stat().st_size
-            document = parsed_upload(folder, path, adapters.get(path))
-            if document["parse_status"] != "parsed":
-                return  # The normal plan will surface these problems before any web search.
-            chunks = document["chunks"]
-            step = max(1, len(chunks) // 5)
-            materials.append({"title": source["label"], "url": source.get("url"),
-                              "excerpts": [row["text"][:900] for row in chunks[::step][:5]]})
-        if remaining_bytes <= 0:
-            state["web_discovery"] = {"added": 0, "warnings": ["项目资料已达到 60 MiB，无法添加网页。"]}
-            save(folder / "state.json", state)
-            return
-        state["progress"] = {"done": 0, "total": 0, "stage": "web"}
-        save(folder / "state.json", state)
-        try:
-            gaps = generate(
-                "Identify information missing for the research topic, using the excerpts and available source list. "
-                "Excerpts are samples, so distinguish an unconfirmed gap from verified absence. "
-                "Return a JSON object with a queries array of at most three public web search strings. "
-                "Each query must be at most 128 characters. Seek authoritative primary sources. "
-                "Avoid including confidential information, exact excerpts or internal filenames in queries. "
-                "Return an empty array if no useful supplementation is needed.",
-                {"topic": state["scope"], "parsed_materials": materials}).get("queries")
-            if not isinstance(gaps, list):
-                raise ValueError("AI 未返回有效的联网搜索词。")
-            queries = list(dict.fromkeys(query.strip() for query in gaps if common.nonempty(query) and len(query.strip()) <= 128))[:3]
-            urls = search(queries) if queries else []
-        except (OSError, ValueError) as exc:
-            progress["warnings"].append(f"联网搜索未完成，已继续使用项目资料。{exc}")
-            urls = []
-        seen = {row["url"] for row in state["sources"] if row.get("url")}
-        attempted = 0
-        for url in urls:
-            if attempted >= 8 or progress["added"] >= remaining:
-                break
-            if not isinstance(url, str):
-                continue
-            try:
-                url = ingest.url_key(url)
-            except ValueError:
-                continue
-            if url in seen or not url.startswith("https://"):
-                continue
-            seen.add(url)
-            attempted += 1
-            try:
-                raw, destination, http = host.capture_public_html(url)
-                destination = ingest.url_key(destination)
-                if destination != url and destination in seen:
-                    continue
-                snapshot = ingest.parse_html(raw, destination, allow_excerpt=True)
-                units, issues, _ = ingest.snapshot_units(snapshot)
-                capture_size = len(common.canonical(snapshot)) + 1
-                if ingest.parse_status(units, issues) != "parsed" or capture_size > remaining_bytes:
-                    continue
-            except (OSError, ValueError, HTTPException):
-                continue
-            receipt = ingest.import_web(url, folder / "sources", folder / "library" / "web",
-                                        fetcher=lambda _: (raw, destination, http), allow_excerpt=True)
-            if receipt["status"] != "parsed":
-                raise ValueError("网页快照无法通过资料解析校验。")
-            seen.add(destination)
-            sync_web_sources(folder, state)
-            progress["added"] += 1
-            remaining_bytes -= capture_size
-        if urls and not progress["added"]:
-            progress["warnings"].append("搜索结果中没有可核对且尚未入库的网页正文，已继续使用项目资料。")
-    state["web_discovery"] = progress
-    save(folder / "state.json", state)
-
-
 def retrieval_stage(folder, state, source, stage, **details):
     state["progress"]["documents"][source] = {"stage": stage, **details}
     save(folder / "state.json", state)
 
 
-def retrieve_job(folder, state, generate, *, search=None):
+def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
-        plan, audit, _, _ = retrieve.read_publication(folder, run)
+        plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
         if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
-        if "atom_version" in plan:
-            state["catalog_run"] = run
+        state["catalog_run"] = run
         state["phase"] = "evidence_review"
         return
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
     save(folder / "state.json", state)
-    atoms = state.get("extraction_mode") == "atoms"
-    if not atoms:
-        registry = folder / "library" / "topics.json"
-        registry.parent.mkdir(exist_ok=True)
-        save(registry, {"research": {"aliases": [], "contract": state["scope"]}})
     adapter = folder / "adapters.json"
     if not work.exists():
-        sync_web_sources(folder, state)
         adapters = retrieval_adapters(folder, state)
-        if not atoms and state.get("search_web") and search is not None:
-            discover_web_sources(folder, state, generate, search, adapters)
         save(adapter, adapters)
     plan = (retrieve.load_plan(work) if work.exists()
-            else retrieve.plan(folder, run, None if atoms else ["research"], adapter,
+            else retrieve.plan(folder, run, adapter_path=adapter,
                                correct=state.get("correct", [])))
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
                              for job in plan["jobs"] if job["action"] == "blocked"]
@@ -1045,9 +956,8 @@ def retrieve_job(folder, state, generate, *, search=None):
             title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
             report_label = title.strip() if common.nonempty(title) else filenames.get(source, source)
             checkpoint = folder / "checkpoints" / run / job["key"]
-            topic = None if "atom_version" in plan else plan["topics"][0]
-            feedback = [note for note in state["feedback"] if note["source"] == source] if atoms else state["feedback"]
-            bundle = extract_bundle(doc, job, topic, feedback, checkpoint,
+            feedback = [note for note in state["feedback"] if note["source"] == source]
+            bundle = extract_bundle(doc, job, feedback, checkpoint,
                                     generate, report_label=report_label, on_progress=on_progress)
             on_progress("submit")
             retrieve.commit(folder, run, job["key"], bundle)
@@ -1060,36 +970,8 @@ def retrieve_job(folder, state, generate, *, search=None):
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
     retrieve.verify_run(folder, run)
-    if atoms:
-        state["catalog_run"] = run
+    state["catalog_run"] = run
     state["phase"] = "evidence_review"
-
-
-def evidence_view(folder, state):
-    run = state["retrieve_run"]
-    _, lib, final, work = retrieve.roots(folder, run)
-    if final.exists():
-        plan, _, _, _ = retrieve.read_publication(folder, run)
-    else:
-        plan = retrieve.load_plan(work)
-    result = []
-    for job in plan["jobs"]:
-        if job["action"] == "blocked":
-            continue
-        if final.exists():
-            # Historical quotes survive corrections that replace the live parse cache.
-            try:
-                doc = retrieve.read_parse(lib, job)
-            except (OSError, ValueError):
-                doc = {"chunks": []}
-            result.append((job, doc, None))
-            continue
-        if job["action"] == "reuse":
-            bundle = common.load_record(retrieve.evidence_path(lib, job))
-        else:
-            bundle, _ = retrieve.accepted_submission(work, lib, job, run)
-        result.append((job, retrieve.read_parse(lib, job), bundle))
-    return result
 
 
 def reference_rows(candidate, evidence, books):
@@ -1198,12 +1080,11 @@ def prepare_selection(folder, request, generate):
 
 
 def synthesis_job(folder, state, generate):
-    if state.get("synthesis_selection"):
-        prepare_selection(folder, state["synthesis_selection"], generate)
     retrieval, run = state["retrieve_run"], state["synth_run"]
-    _, _, final, _ = retrieve.roots(folder, retrieval)
-    if not final.exists():
-        retrieve.finish(folder, retrieval)
+    if request := state.get("synthesis_selection"):
+        if request["run"] != retrieval:
+            raise ValueError("selection does not match the synthesis request")
+        prepare_selection(folder, request, generate)
     snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
     _, work = common.run_paths(folder, run, "synthesize")
@@ -1388,6 +1269,7 @@ def analysis_web_job(folder, state, _generate):
     if not url.startswith("https://"):
         raise ValueError("仅接受明确确认的公开 HTTPS 网页")
     sources, store = folder/"sources", folder/"library/web"
+    ingest.recover_web(sources, store)
     registry=store/"registry.json"
     existing=common.read_json(registry).get(url) if registry.exists() else None
     existing_source = "sources/"+existing["path"] if existing else None
@@ -1395,16 +1277,19 @@ def analysis_web_job(folder, state, _generate):
         raise ValueError("该网页已在项目中；直接使用现有快照或重新检索")
     if len(state["sources"])>=20:
         raise ValueError("资料数量超过限制")
-    # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
-    raw, final_url, http = host.public_html(url)
-    preview=ingest.parse_html(raw,final_url)
-    units,issues,_=ingest.snapshot_units(preview)
-    if ingest.parse_status(units,issues)!="parsed":
-        raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。"+ "；".join(issues))
-    existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
-    if existing_size+len(common.canonical(preview))+1>60*1024*1024:
-        raise ValueError("资料总大小超过限制")
-    receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
+    if existing and existing["status"] == "parsed":
+        receipt = ingest.import_web(url, sources, store, fetcher=host.public_html)
+    else:
+        # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
+        raw, final_url, http = host.public_html(url)
+        preview=ingest.parse_html(raw,final_url)
+        units,issues,_=ingest.snapshot_units(preview)
+        if ingest.parse_status(units,issues)!="parsed":
+            raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。"+ "；".join(issues))
+        existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
+        if existing_size+len(common.canonical(preview))+1>60*1024*1024:
+            raise ValueError("资料总大小超过限制")
+        receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
     if receipt["status"]!="parsed":
         raise ValueError("网页正式导入失败")
     source="sources/"+receipt["path"]
@@ -1427,8 +1312,7 @@ def analysis_web_job(folder, state, _generate):
     state.update(phase="bibliography_review",feedback=[])
 
 
-# Treat queued imports written by older versions as AI bibliography jobs.
-JOBS = {"local_import_queued": bibliography, "bibliography_queued": bibliography,
+JOBS = {"bibliography_queued": bibliography,
         "retrieve_queued": retrieve_job,
         "synthesis_queued": synthesis_job, "publish_queued": publish,
         "analysis_explore_queued": analysis_dialogue_job, "analysis_focus_queued": analysis_dialogue_job,
@@ -1460,16 +1344,10 @@ def work_once(folder, api_key, expected_revision=None):
                     elif provider == "deepseek":
                         generate = partial(host.model, api_key=api_key, **settings)
                     else:
-                        raise ValueError("???????? DeepSeek API?")
+                        raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
                 else:
                     generate = None
-                if phase == "retrieve_queued" and state.get("search_web"):
-                    search = (partial(chatgpt.search_web, **settings) if provider == "chatgpt"
-                              else partial(host.search_web, api_key=api_key))
-                    retrieve_job(folder, state, generate, search=search)
-                else:
-                    JOBS[phase](folder, state, generate)
-                state.pop("error", None)
+                JOBS[phase](folder, state, generate)
             except Exception as exc:
                 state.update(phase="blocked", retry=phase, error=str(exc)[:4000])
             state["revision"] += 1

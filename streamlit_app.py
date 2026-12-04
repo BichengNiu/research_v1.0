@@ -170,12 +170,10 @@ SOURCE_FORMS = {
     "other": ("其他", GENERAL_SOURCE_FIELDS, tuple(field for field in host.FIELDS if field not in GENERAL_SOURCE_FIELDS), {}),
 }
 PHASES = {
-    "local_import_queued": "AI 正在提取资料信息",
     "bibliography_queued": "AI 正在提取资料信息",
     "bibliography_review": "信息核对",
     "retrieve_queued": "正在提取并校验证据",
     "evidence_review": "原子信息已就绪",
-    "synthesis_setup": "待设置综合任务",
     "synthesis_queued": "正在生成并校验综合稿",
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
@@ -189,14 +187,12 @@ PHASES = {
     "analysis_web_queued": "正在获取并验收网页",
     "blocked": "运行受阻",
 }
-WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "analysis_review", "blocked"}
+WAITING = {"bibliography_review", "draft_review", "analysis_review", "blocked"}
 WORKBENCH_ACTIONS = {
-    "local_import_queued": "查看进度",
     "bibliography_queued": "查看进度",
     "bibliography_review": "去核对",
     "retrieve_queued": "查看进度",
     "evidence_review": "查看原子信息",
-    "synthesis_setup": "设置综合任务",
     "synthesis_queued": "查看进度",
     "draft_review": "审阅稿件",
     "publish_queued": "查看进度",
@@ -262,7 +258,7 @@ WORKBENCH_STYLE = """
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
-FEATURE_TABS = ("信息提取", "信息综合", "情报分析", "文稿写作")
+FEATURE_TABS = ("信息提取", "信息综合", "情报分析")
 
 
 @st.cache_resource
@@ -302,16 +298,7 @@ def credential_secret():
 def credential(provider, folder):
     if provider == "deepseek":
         try:
-            secret = credential_secret()
-            key = app.read_project_key(folder, secret)
-            if key:
-                return key
-            legacy_keys = st.session_state.get("project_keys", {})
-            key = legacy_keys.get(folder.name)
-            if key:
-                key = app.save_project_key(folder, key, secret, only_if_missing=True)
-                del legacy_keys[folder.name]
-            return key
+            return app.read_project_key(folder, credential_secret())
         except (ValueError, OSError, Timeout):
             return None
 
@@ -446,7 +433,7 @@ def live_status(folder, key):
         st.rerun()
     background_worker().submit(folder, key, state["revision"])
     st.info(PHASES[state["phase"]])
-    if state["phase"] in {"bibliography_queued", "local_import_queued"}:
+    if state["phase"] in {"bibliography_queued"}:
         pending_images = set(app.pending_chatgpt_image_sources(state))
         done, total = len(state["books"].keys() - pending_images), len(state["sources"])
         if progress := state.get("initialization_progress"):
@@ -886,7 +873,7 @@ def extraction_form(folder, state):
     if not pending_books:
         st.session_state.pop(notice_key, None)
     blocked = state["phase"] == "blocked"
-    initialization_failed = blocked and state.get("retry") in {"bibliography_queued", "local_import_queued"}
+    initialization_failed = blocked and state.get("retry") in {"bibliography_queued"}
     with st.container(border=True, key="information-extraction"):
         st.markdown("#### 信息提取")
         st.caption("逐份提取授权原件中的事实、数据、观点和分析，供多个研究问题复用。")
@@ -900,7 +887,7 @@ def extraction_form(folder, state):
             else:
                 transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, extraction_mode="atoms",
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                           parse_issues=[], error=None, search_web=False, web_discovery=None,
+                           parse_issues=[], error=None,
                            synthesis_selection=None)
         issues_shown = inline_parse_warnings(folder, state)
         if initialization_failed:
@@ -910,11 +897,6 @@ def extraction_form(folder, state):
         elif blocked and not issues_shown:
             st.warning(f"提取暂停。{state.get('error') or '请继续提取。'}")
             retrieval_progress(state)
-            if (state.get("retry") == "retrieve_queued" and state.get("retrieve_run")
-                    and state.get("extraction_mode") != "atoms" and not state.get("parse_issues")
-                    and st.button("继续历史主题检索")):
-                transition(folder, state, "retrieve_queued", error=None)
-
     if pending_books and notice_key in st.session_state:
         with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
             st.caption("在「项目资料」逐份选中下列文件，对照原件核对已有信息，再点击「确认资料信息」。"
@@ -953,84 +935,17 @@ def show_quote(row, chunks, label=None):
             markup + html.escape(text[end:]) + '</p>')
 
 
-def review_evidence(folder, state):
-    records = app.evidence_view(folder, state)
-    evidence = [(job, row) for job, _, bundle in records for row in bundle["evidence"]]
-    chunks = {chunk["chunk_id"]: chunk for _, doc, _ in records for chunk in doc["chunks"]}
-    reviews = {row["chunk_id"]: row for _, _, bundle in records for row in bundle["reviews"]}
-    labels = {row["source"]: row["label"] for row in state["sources"]}
-    st.subheader("复核证据")
-    st.caption(f"已验收 {len(records)} 份资料，{len(evidence)} 条证据 · 同上下文复查 · 来源未独立核查")
-    left, right = st.columns([2, 3])
-    selected = None
-    with left:
-        query = st.text_input("搜索证据")
-        source = st.selectbox("来源", [None, *labels], format_func=lambda value: labels.get(value, "全部"))
-        category = st.selectbox("分类", ["全部", *sorted({row["information_type"] for _, row in evidence})])
-        disputed = st.checkbox("仅显示两轮有分歧的证据")
-        rows = [(job, row) for job, row in evidence
-                if (not source or row["source"] == source)
-                and (category == "全部" or row["information_type"] == category)
-                and query.casefold() in (row["summary"] + row["quote"]).casefold()
-                and (not disputed or reviews[row["chunk_id"]]["first_pass"]["candidates"] !=
-                     reviews[row["chunk_id"]]["second_pass"]["candidates"])]
-        if rows:
-            selected = st.selectbox("证据", rows, format_func=lambda pair: pair[1]["summary"])
-        else:
-            st.info("没有符合当前条件的证据。")
-    with right:
-        if selected:
-            job, row = selected
-            show_quote(row, chunks, labels[row["source"]])
-            record = reviews[row["chunk_id"]]
-            for phase, label in (("first_pass", "首轮"), ("second_pass", "第二轮")):
-                st.text(f"{label}：{record[phase]['reason']}")
-            if record.get("resolution"):
-                st.text(record["resolution"])
-            if row.get("value_literal"):
-                st.text(f"数值锚点：{row['value_literal']}")
-            if record.get("numeric_dispositions"):
-                with st.expander("数值处置"):
-                    st.json(record["numeric_dispositions"])
-            with st.form("return-evidence-" + row["id"]):
-                feedback = st.text_area("修订意见")
-                if st.form_submit_button("退回此证据"):
-                    if not feedback.strip():
-                        st.warning("请填写修订意见。")
-                    else:
-                        note = {"evidence": row["id"], "source": row["source"], "note": feedback.strip()}
-                        transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                                   correct=[job["key"]], feedback=state["feedback"] + [note],
-                                   progress=None, parse_issues=[])
-    with st.expander("逐块复查与数值处置"):
-        if reviews:
-            chunk_id = st.selectbox("检查原文块", list(reviews), format_func=lambda cid: chunks[cid]["location"])
-            st.text(chunks[chunk_id]["text"])
-            review = reviews[chunk_id]
-            st.text(f"首轮：{review['first_pass']['reason']}")
-            st.text(f"第二轮：{review['second_pass']['reason']}")
-            if review.get("resolution"):
-                st.text(review["resolution"])
-            if review.get("numeric_dispositions"):
-                st.json(review["numeric_dispositions"])
-
-
 def retrieval_results(folder, state):
-    run = state.get("catalog_run") or state["retrieve_run"]
+    run = state["catalog_run"]
     result_dir = folder / "output" / run
     if not result_dir.is_dir():
-        review_evidence(folder, state)
+        st.error("原子资料库发布文件缺失。")
         return
 
     plan, audit, evidence, _ = app.retrieve.read_publication(folder, run)
     labels = {row["source"]: row["label"] for row in state["sources"]}
     jobs = {job["source"]: job for job in plan["jobs"]}
     st.subheader("原子信息清单")
-    if discovery := state.get("web_discovery"):
-        if discovery["added"]:
-            st.caption(f"本次联网补充了 {discovery['added']} 份网页资料。")
-        for warning in discovery["warnings"]:
-            st.warning(warning)
     quality = "同上下文复查" if audit["status"] == "provisional" else "已通过复查"
     st.caption(f"{len(evidence)} 条原子信息 · {audit['documents']} 份资料 · {quality} · 来源未独立核查")
     search, source_filter, class_filter = st.columns([2, 1, 1])
@@ -1060,7 +975,7 @@ def retrieval_results(folder, state):
         row = evidence[selected]
         show_quote(row, {}, labels[row["source"]])
         if state["phase"] not in app.JOBS and state["phase"] in {
-            "evidence_review", "synthesis_setup", "published", "analysis_published"
+            "evidence_review", "published", "analysis_published"
         }:
             with st.expander("提出证据修订"):
                 with st.form("revise-retrieved-evidence-" + selected):
@@ -1069,32 +984,29 @@ def retrieval_results(folder, state):
                         if feedback:
                             note = {"evidence": selected, "source": row["source"], "note": feedback}
                             transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                                       extraction_mode="atoms" if plan.get("atom_version") else None,
+                                       extraction_mode="atoms",
                                        correct=[jobs[row["source"]]["key"]], feedback=[note],
                                        progress=None, parse_issues=[], synthesis_selection=None)
                         else:
                             st.warning("请填写修订意见。")
     else:
         st.info("没有符合筛选条件的原子信息。" if evidence else "这次运行没有提取到原子信息。")
-    if not plan.get("atom_version") and state["phase"] in {"evidence_review", "published", "analysis_published"}:
-        if st.button("从原件建立全量信息库"):
-            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, extraction_mode="atoms",
-                       frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                       parse_issues=[], error=None, search_web=False, web_discovery=None,
-                       synthesis_selection=None)
     with st.container(horizontal=True, gap="small"):
         for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
                                       ("audit.json", "下载检索审计", "application/json")):
-            st.download_button(label, (result_dir / filename).read_bytes(), filename, mime=mime)
+            st.download_button(label, (result_dir / filename).read_bytes, filename, mime=mime)
         if (result_dir / "attachments").is_dir():
-            archive = io.BytesIO()
-            with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
-                for relative in audit["files"]:
-                    zip_file.write(result_dir / relative, relative)
-                zip_file.write(result_dir / "audit.json", "audit.json")
-            st.download_button("下载检索报告及附件", archive.getvalue(), "retrieval.zip", mime="application/zip")
+            def report_archive():
+                archive = io.BytesIO()
+                with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
+                    for relative in audit["files"]:
+                        zip_file.write(result_dir / relative, relative)
+                    zip_file.write(result_dir / "audit.json", "audit.json")
+                return archive.getvalue()
+
+            st.download_button("下载检索报告及附件", report_archive, "retrieval.zip", mime="application/zip")
         else:
-            st.download_button("下载检索报告", (result_dir / "report.html").read_bytes(),
+            st.download_button("下载检索报告", (result_dir / "report.html").read_bytes,
                                "report.html", mime="text/html")
 
 
@@ -1104,13 +1016,9 @@ def synthesis_setup_form(folder, state):
     catalog = state.get("catalog_run")
     with st.container(border=True):
         st.markdown("#### 综合设置")
-        if catalog:
-            st.caption("逐项审查当前冻结资料库，为本次研究建立证据清单。")
-        else:
-            subject = state["scope"]["subject"]
-            st.caption(f"沿用已确认的研究主题「{subject}」和检索证据。")
+        st.caption("????????????????????????")
         with st.form("synthesis-setup-" + folder.name, border=False):
-            question = st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip() if catalog else subject
+            question = st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip()
             objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
             language_column, method_column = st.columns(2)
             with language_column:
@@ -1129,10 +1037,10 @@ def synthesis_setup_form(folder, state):
                 else:
                     task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
-                    selection = app.new_selection(folder, catalog, question) if catalog else None
+                    selection = app.new_selection(folder, catalog, question)
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                synthesis_selection=selection,
-                               retrieve_run=selection["run"] if selection else state["retrieve_run"],
+                               retrieve_run=selection["run"],
                                feedback=[])
 
 
@@ -1156,7 +1064,7 @@ def draft_view(folder, state, published=False):
             counts = audit["selection"]
             st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
             report = folder / "output" / retrieval / "report.html"
-            st.download_button("下载选证报告", report.read_bytes(), "selection.html", mime="text/html",
+            st.download_button("下载选证报告", report.read_bytes, "selection.html", mime="text/html",
                                key="selection-report-" + run)
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
@@ -1183,9 +1091,8 @@ def draft_view(folder, state, published=False):
                 eid = st.selectbox("引用与原文", ids, format_func=lambda eid: by_id[eid]["summary"],
                                    key="ref-" + run)
                 labels = {row["source"]: row["label"] for row in state["sources"]}
-                chunks = {chunk["chunk_id"]: chunk for _, doc, _ in app.evidence_view(folder, state)
-                          for chunk in doc["chunks"]}
-                show_quote(by_id[eid], chunks, labels.get(by_id[eid]["source"]))
+                show_quote(by_id[eid], {}, labels.get(by_id[eid]["source"]))
+
     if not published:
         with st.form("return-draft-" + run):
             note = st.text_area("修订意见")
@@ -1200,25 +1107,15 @@ def draft_view(folder, state, published=False):
         return
     with st.expander("验收详情与下载", expanded=True):
         st.json(view["audit"])
-        st.download_button("下载综合 HTML", (final / "synthesis.html").read_bytes(),
+        st.download_button("下载综合 HTML", (final / "synthesis.html").read_bytes,
                            "synthesis.html", mime="text/html")
-        st.download_button("下载综合 Markdown", (final / "synthesis.md").read_bytes(), "synthesis.md")
-        st.download_button("下载综合 JSON", (final / "synthesis.json").read_bytes(), "synthesis.json")
-        evidence_dir = folder / "output" / retrieval
-        if not (evidence_dir / "attachments").exists():
-            st.download_button("下载证据报告", (evidence_dir / "report.html").read_bytes(),
-                               "report.html", mime="text/html")
-        archive = io.BytesIO()
-        with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
-            for path in evidence_dir.rglob("*"):
-                if path.is_file():
-                    zip_file.write(path, path.relative_to(evidence_dir))
-        st.download_button("下载证据报告、附件与审计", archive.getvalue(), "retrieval.zip")
+        st.download_button("下载综合 Markdown", (final / "synthesis.md").read_bytes, "synthesis.md")
+        st.download_button("下载综合 JSON", (final / "synthesis.json").read_bytes, "synthesis.json")
     objective = st.text_area("沿用已冻结证据发起综合", value=state["task"]["objective"],
                              key="reuse-objective-" + run)
     if st.button("发起新综合", disabled=state["phase"] not in {"published","analysis_published"} or not objective.strip()):
-        transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
-                   task=state["task"] | {"objective": objective.strip()}, feedback=[])
+        transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, retrieve_run=retrieval,
+                   synthesis_selection=None, task=state["task"] | {"objective": objective.strip()}, feedback=[])
 
 
 @st.dialog("连接 DeepSeek")
@@ -1302,7 +1199,7 @@ def analysis_page(folder, state):
         if phase in app.JOBS:
             return
     st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页正式导入后提取新增资料。")
-    if phase in {"analysis_review","published","analysis_published","evidence_review","synthesis_setup"} and state["online"]:
+    if phase in {"analysis_review","published","analysis_published","evidence_review"} and state["online"]:
         analysis_web_controls(folder,state)
     if phase == "analysis_review":
         try:
@@ -1373,11 +1270,11 @@ def analysis_page(folder, state):
                 st.json(body["candidate"])
             for name, mime in (("analysis.html","text/html"),("analysis.md","text/markdown"),("analysis.json","application/json")):
                 st.download_button("下载 "+name, (final/name).read_bytes(), name, mime=mime)
-    if phase not in {"published","analysis_published","evidence_review","synthesis_setup"}:
+    if phase not in {"published","analysis_published","evidence_review"}:
         st.info("请先完成检索或综合。")
         return
-    choices = [dict(row) for row in state["history"]]
-    current = state.get("catalog_run") or state.get("retrieve_run")
+    choices = list(current_history(folder, state["history"]))
+    current = state.get("catalog_run")
     if current and (folder/"output"/current/"audit.json").exists():
         if not any(row["retrieve_run"] == current for row in choices):
             choices.append(dict(retrieve_run=current,synth_run=None))
@@ -1408,10 +1305,24 @@ def analysis_page(folder, state):
                            analysis_revision=0, analysis_reply=None)
 
 
+def current_history(folder, history):
+    for row in history:
+        final, _ = app.common.run_paths(folder, row["retrieve_run"], "retrieve")
+        audit = final / "audit.json"
+        if audit.is_file() and app.read(audit).get("selection_version") == app.selection.VERSION_SELECTION:
+            yield row
+
+
 def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
     st.title(state["name"])
+    if (state.get("retrieve_run") and not state.get("catalog_run")
+            and state.get("extraction_mode") != "atoms" and phase not in {"bibliography_review", "blocked"}):
+        st.info("\u8bf7\u4ece\u539f\u4ef6\u5efa\u7acb\u539f\u5b50\u8d44\u6599\u5e93\u3002")
+        bibliography_page(folder, state)
+        extraction_form(folder, state)
+        return
     if phase == "bibliography_review" and (pending := app.pending_chatgpt_image_sources(state)):
         if pending != state.get("image_backfill_sources"):
             transition(folder, state, "bibliography_queued", image_backfill_sources=pending)
@@ -1424,19 +1335,15 @@ def project_page(owner, folder):
     </style>""")
     search_tab, synthesis_tab = FEATURE_TABS[:2]
     active = search_tab
-    if (phase in {"synthesis_setup", "synthesis_queued", "draft_review", "publish_queued", "published"}
+    if (phase in {"synthesis_queued", "draft_review", "publish_queued", "published"}
             or (phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"})):
         active = synthesis_tab
     if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
         active = FEATURE_TABS[2]
-    tabs = st.tabs([*FEATURE_TABS, "文稿校对"], default=active,
+    tabs = st.tabs(FEATURE_TABS, default=active,
                    key=f"tabs-{folder.name}-{phase}")
     with tabs[2]:
         analysis_page(folder, state)
-    for index, message in ((3, "正式文稿编写与导出"),
-                           (4, "文稿文字校验与事实核查")):
-        with tabs[index]:
-            st.info(f"{message}尚未开放。")
     with tabs[0]:
         if active == search_tab:
             project_job_status(folder, state)
@@ -1445,20 +1352,21 @@ def project_page(owner, folder):
         if phase == "bibliography_review":
             bibliography_page(folder, state)
             extraction_form(folder, state)
-        elif phase in {"evidence_review", "synthesis_setup"}:
+        elif phase in {"evidence_review"}:
             retrieval_results(folder, state)
         elif phase == "blocked" and active == search_tab:
             extraction_form(folder, state)
-        elif (material_run := state.get("catalog_run") or state.get("retrieve_run")) and (
+        elif (material_run := state.get("catalog_run")) and (
             folder / "output" / material_run
         ).is_dir():
             retrieval_results(folder, state)
         elif phase not in app.JOBS:
             st.caption("可在「信息综合」中通过引用查回原文。")
+    history_rows = list(current_history(folder, state["history"]))
     with tabs[1]:
         if active == synthesis_tab:
             project_job_status(folder, state)
-        if phase in {"evidence_review", "synthesis_setup"} or (
+        if phase in {"evidence_review"} or (
             state.get("catalog_run") and phase in {"published", "analysis_published"}
         ):
             synthesis_setup_form(folder, state)
@@ -1472,9 +1380,9 @@ def project_page(owner, folder):
                            retrieve_run=state["catalog_run"])
         elif not state["history"] and active != synthesis_tab:
             st.info("检索结果就绪后可开始综合。")
-        if state["history"]:
-            history = st.selectbox("已交付运行", state["history"],
-                                   index=len(state["history"]) - 1,
+        if history_rows:
+            history = st.selectbox("已交付运行", history_rows,
+                                   index=len(history_rows) - 1,
                                    format_func=lambda row: row["synth_run"])
             historical_view = dict(state, **history)
             if phase != "draft_review":
@@ -1505,15 +1413,11 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
         except ValueError as exc:
             st.error(str(exc))
             return
-        legacy_keys = st.session_state.get("project_keys", {})
-        legacy_keys.pop(project_id, None)
         if reset:
             workspace_token = st.session_state.get("_workspace_token")
             st.session_state.clear()
             if workspace_token:
                 st.session_state["_workspace_token"] = workspace_token
-            if legacy_keys:
-                st.session_state["project_keys"] = legacy_keys
             st.session_state["route"] = "new"
     if confirm or cancel:
         st.rerun()
@@ -1524,7 +1428,6 @@ def welcome_page():
         "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
         "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
         "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
-        "辅助生成最终文稿，并自动完成事实和文字校验。",
     )
     cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"
                     for title, description in zip(FEATURE_TABS, descriptions, strict=True))
@@ -1556,7 +1459,7 @@ def workbench_status(state):
             details.append(f"{pending_books} 份资料信息待确认")
         if not pending_books and not pending_images:
             details.append("待提取原子信息")
-    elif phase in {"bibliography_queued", "local_import_queued"}:
+    elif phase in {"bibliography_queued"}:
         if len(books) == len(state["sources"]) and app.pending_chatgpt_image_sources(state):
             stage = "正在识别资料图片"
         else:

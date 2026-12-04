@@ -3,7 +3,7 @@
 ## Project Structure
 
 - `skills/research-master/SKILL.md` coordinates the research workflow. `skills/research-retrieve/` contains ingestion, retrieval, validation, and reporting code. `skills/research-synthesize/` contains synthesis and reuse code. `skills/research-analyze/` contains structured analysis, dialogue and publication. Keep the four active skill directories adjacent and consult each skill’s `references/` for its contracts.
-- `project/` contains the original Word source under `sources/`, the topic contract at `library/topics.json`, and the synthesis task at `task.json`.
+- `project/` contains the original Word source under `sources/` and the synthesis task at `task.json`.
 - `tests/` contains Python tests, simulated inputs in `fixtures/`, and recorded regression artifacts in `results/`. See `docs/acceptance.md` for release acceptance checks.
 
 ## Development and Verification
@@ -12,7 +12,7 @@ Run commands from the repository root. The Python CLIs run directly from source.
 
 - `python -m pip install -r skills/research-retrieve/requirements.txt` installs the PDF and HTML parsing dependencies.
 - `python -m unittest discover -s tests -v` runs the full automated suite.
-- `python skills/research-retrieve/scripts/retrieve.py --project tests/results/word-regression verify --run retrieve-current` checks the bundled retrieval sample in read-only mode.
+- `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
 
 ## Coding Style and Contracts

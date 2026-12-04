@@ -12,14 +12,14 @@ AI 作语义判断，脚本作确定性验收。先读 [原子信息契约](refe
 
 ## 1. 定义任务
 
-确认授权目录（子集用独立项目）、源版本及复查要求。资料提取阶段无需研究主题。历史主题流程仍可显式使用 `--topic` 及原契约。
+确认授权目录（子集用独立项目）、源版本及复查要求。资料提取阶段无需研究主题。
 
 ## 2. 计划
 
 用户指定网页先按契约 `python scripts/ingest.py web URL --project PROJECT`，要求最新时加 `--refresh`。
 
 ```bash
-python scripts/retrieve.py --project PROJECT plan --run RUN --atoms
+python scripts/retrieve.py --project PROJECT plan --run RUN
 ```
 
 独立复查必需时先确认宿主能力并加 `--require-independent`。读取 `output/.retrieve-RUN/plan.json` 的 payload：reuse 不再检索；blocked 查明原因；scan 仅执行缺少有效验收凭据的任务。续跑时按契约检查该工作目录 `<KEY>.json` 凭据及对应证据记录，已验收的不重复语义提取。DOCX 图表用 `python scripts/ingest.py visuals FILE DIR` 导出核对，按契约提交适配器、新 RUN `plan --adapter ADAPTER.json`。PDF 限制及重试规则见契约。

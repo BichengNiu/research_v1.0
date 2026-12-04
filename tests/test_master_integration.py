@@ -22,7 +22,7 @@ S = ROOT / 'skills/research-synthesize/scripts/synthesize.py'
 NEW_R = 'retrieve-current'
 NEW_S = 'synthesis-current'
 QA = ROOT / 'tests/fixtures'
-TOPIC = 'uae-oil-2026'
+CATALOG = 'word-catalog'
 
 
 def read(path):
@@ -51,11 +51,16 @@ class MasterContracts(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(project / source, target)
         # Never consume production output: initialize the test copy from explicit simulated annotations.
-        p=rplan(cls.fixture,NEW_R,[TOPIC],visuals);
+        p=rplan(cls.fixture,CATALOG,adapter_path=visuals);
         assert p['metrics']['parsed']==1 and p['metrics']['parse_reused']==0
         j=p['jobs'][0]
-        bundle=read(QA/'word-annotations.json'); bundle['parse_checksum']=j['parse_checksum']; bundle['topic_hash']=j['topic_hash']
-        rcommit(cls.fixture,NEW_R,j['key'],bundle); rfinish(cls.fixture,NEW_R)
+        bundle=read(QA/'word-annotations.json'); bundle['parse_checksum']=j['parse_checksum']
+        rcommit(cls.fixture,CATALOG,j['key'],bundle); rfinish(cls.fixture,CATALOG)
+        from selection import catalog, publish
+        _, _, _, checksum = catalog(cls.fixture,CATALOG)
+        publish(cls.fixture,NEW_R,CATALOG,'Word regression selection',read(QA/'word-decisions.json'),
+                catalog_hash=checksum)
+        cls.catalog_audit = read(cls.fixture/'output'/CATALOG/'audit.json')
         spec=importlib.util.spec_from_file_location('synthesize_fixture',S)
         synth=importlib.util.module_from_spec(spec); spec.loader.exec_module(synth)
         synth.prepare(cls.fixture,NEW_R,NEW_S,read(QA/'task.json'))
@@ -81,8 +86,8 @@ class MasterContracts(unittest.TestCase):
     def retrieve(self, cmd, *args, code=0):
         return self.invoke(R, ['--project', self.project, cmd, *args], code)
 
-    def plan(self, run='test-r', topic=TOPIC, *args):
-        return self.retrieve('plan', '--run', run, '--topic', topic, *args)
+    def plan(self, run='test-r', *args):
+        return self.retrieve('plan', '--run', run, *args)
 
     def prepare(self, run='test-s', upstream=NEW_R, *args, code=0):
         return self.invoke(S, ['prepare', '--project', self.project, '--retrieve-run', upstream,
@@ -100,8 +105,8 @@ class MasterContracts(unittest.TestCase):
         a = read(self.out / NEW_R / 'audit.json')
         s = read(self.out / NEW_S / 'synthesis.json')
         self.assertEqual((a['status'], s['audit']['status']), ('provisional', 'provisional'))
-        self.assertEqual(a['metrics']['submitted'], 1)
-        self.assertEqual((a['chunks'], a['evidence_count'], s['audit']['disposition_count']), (77, 136, 136))
+        self.assertEqual(self.catalog_audit['metrics']['submitted'], 1)
+        self.assertEqual((self.catalog_audit['chunks'], a['evidence_count'], s['audit']['disposition_count']), (77, 136, 136))
         self.assertEqual(s['input']['retrieve_run'], NEW_R)
         for file, field in [('plan.json','plan_hash'), ('audit.json','audit_hash'), ('evidence.jsonl','evidence_hash')]:
             self.assertEqual(digest(self.out / NEW_R / file), s['input'][field])
@@ -116,10 +121,10 @@ class MasterContracts(unittest.TestCase):
         a = self.retrieve('finish', '--run', 'test-r')
         self.assertEqual(a['status'], 'provisional')
         self.assertEqual(a['metrics']['files_hashed_at_finish'], 1)
-        self.assertEqual(digest(self.out / 'test-r/evidence.jsonl'), digest(self.out / NEW_R / 'evidence.jsonl'))
+        self.assertEqual(digest(self.out / 'test-r/evidence.jsonl'), digest(self.out / CATALOG / 'evidence.jsonl'))
 
     def test_03_strict_cannot_reuse_same_context(self):
-        p = self.plan('strict-r', TOPIC, '--require-independent')
+        p = self.plan('strict-r', '--require-independent')
         self.assertEqual(p['required_review'], 'independent_context')
         self.assertEqual([j['action'] for j in p['jobs']], ['scan'])
         # Negative probe: deliberately try finalizing without new independent review.
@@ -147,16 +152,9 @@ class MasterContracts(unittest.TestCase):
         self.assertIn('live corpus changed since plan', err['error'])
         self.assertFalse((self.out / 'test-r/audit.json').exists())
 
-    def test_06_changed_topic_not_reused(self):
-        f = self.project / 'library/topics.json'
-        topics = read(f)
-        contract = dict(topics[TOPIC]['contract'])
-        contract['subject'] = '测试新主题：石油与可再生能源比较'
-        topics['new-topic'] = {'aliases': [], 'contract': contract}
-        write(f, topics)
-        p = self.plan('new-r', 'new-topic')
-        self.assertEqual([j['action'] for j in p['jobs']], ['scan'])
-        self.assertNotEqual(p['topics'][0]['hash'], read(self.out / NEW_R / 'plan.json')['payload']['topics'][0]['hash'])
+    def test_06_retired_topic_switch_is_rejected(self):
+        self.assertIn('--topic', self.retrieve('plan','--run','old','--topic','old',code=2))
+        self.assertFalse((self.out/'.retrieve-old').exists())
 
     def test_07_synthesis_only_with_changed_objective(self):
         task = read(self.task)
@@ -225,7 +223,6 @@ class MasterContracts(unittest.TestCase):
         (subset / 'sources').mkdir(parents=True)
         (subset / 'library').mkdir()
         shutil.copy2(original / 'sources/分析框架.docx', subset / 'sources/分析框架.docx')
-        shutil.copy2(original / 'library/topics.json', subset / 'library/topics.json')
         self.project = subset
         p = self.plan()
         self.assertEqual([i['source'] for i in p['inventory']], ['sources/分析框架.docx'])
@@ -241,7 +238,7 @@ class MasterContracts(unittest.TestCase):
         self.assertEqual({f.name for f in (self.out/'.retrieve-test-r').iterdir()}, {'plan.json'})
         doc = read(self.project/'library/parsed'/(job['parse_key']+'.json'))['payload']
         # Synthetic unrelated text fixture; not an independent semantic review.
-        bundle = dict(topic_hash=job['topic_hash'], parse_checksum=job['parse_checksum'],
+        bundle = dict(atom_version='atom-1', parse_checksum=job['parse_checksum'],
                       retrieval_version=p['retrieval_version'], review_method='same_context',
                       review_provenance={'origin':'合成测试夹具；非独立复查'}, evidence=[], reviews=[])
         for ch in doc['chunks']:
@@ -262,11 +259,10 @@ class MasterContracts(unittest.TestCase):
         self.assertEqual(a['status'],'blocked')
         self.assertTrue((self.out/'test-r/audit.json').exists())
         self.assertIn('already finalized', self.retrieve('finish','--run','test-r',code=2)['error'])
-        self.assertIn('upstream blocked', self.prepare('partial-s','test-r',code=2)['error'])
-        self.assertEqual(self.prepare('partial-s','test-r','--allow-partial')['status'],'prepared')
+        self.assertIn('selection', self.prepare('partial-s','test-r',code=2)['error'])
 
     def mutate_taxonomy(self, version):
-        path=next((self.project/'library/evidence').glob('*.json'))
+        path=next((self.project/'library/atoms').glob('*.json'))
         obj=read(path)
         obj['payload']['evidence'][0]['taxonomy_version']=version
         obj['checksum']='sha256:'+hashlib.sha256(json.dumps(obj['payload'],sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()).hexdigest()
@@ -289,51 +285,16 @@ class MasterContracts(unittest.TestCase):
         self.assertFalse(path.exists())
         self.assertEqual(next((self.project/'library/quarantine').glob('*.json')).read_bytes(),before)
 
-    def test_18_identical_current_snapshot_reuses_original_run(self):
-        self.plan()
-        self.retrieve('finish','--run','test-r')
-        before={f:digest(self.out/NEW_S/f) for f in ('synthesis.json','synthesis.md','synthesis.html')}
-        result=self.reuse(NEW_S,'test-r')
-        self.assertEqual((result['run'],result['retrieve_run']),(NEW_S,NEW_R))
-        self.assertEqual(before,{f:digest(self.out/NEW_S/f) for f in before})
-        self.assertFalse(list(self.out.glob('.synthesize-*')))
-        self.assertEqual({f.name for f in (self.out/'test-r').iterdir()},{'plan.json','audit.json','evidence.jsonl','report.html'})
 
     def test_19_reuse_rejects_changed_task_and_quality(self):
-        self.assertIn('independent review',self.reuse(NEW_S,NEW_R,'--require-independent',code=2)['error'])
         task=read(self.task);task['objective']+='（新目标）';write(self.task,task)
         self.assertEqual(self.reuse(code=2)['reason'],'task_changed')
 
-    def test_20_reuse_rejects_changed_snapshot_and_original(self):
-        self.plan();self.retrieve('finish','--run','test-r')
-        f=self.out/'test-r/audit.json';before=f.read_bytes();f.write_bytes(before+b'\n')
-        self.assertEqual(self.reuse(NEW_S,'test-r')['run'],NEW_S)
-        f.write_bytes(before)
-        f=self.out/NEW_R/'audit.json';f.write_bytes(f.read_bytes()+b'\n')
-        self.assertIn('original upstream changed',self.reuse(NEW_S,'test-r',code=2)['error'])
 
-    def test_21_strict_prepare_rejects_provisional(self):
-        err=self.prepare('strict-s',NEW_R,'--require-independent','--allow-partial',code=2)
-        self.assertIn('independent review',err['error'])
-        self.assertFalse((self.out/'.synthesize-strict-s').exists())
 
-    def test_22_strict_finish_rejects_same_context_and_can_resume(self):
-        # Simulated independent provenance to test state transitions, not actual independent review.
-        p=self.plan('strict-r',TOPIC,'--require-independent')
-        j=p['jobs'][0]; bundle=read(self.project/'library/evidence'/(j['key']+'.json'))['payload']
-        bundle['review_method']='independent_context'; bundle['review_provenance']={'origin':'合成状态测试，非独立审查','first_context':'fixture-A','second_context':'fixture-B'}
-        result=self.task.parent/'bundle.json';write(result,bundle)
-        self.retrieve('submit','--run','strict-r','--key',j['key'],'--result',result)
-        self.assertEqual(self.retrieve('finish','--run','strict-r')['status'],'passed')
-        self.prepare('strict-s','strict-r','--require-independent')
-        self.candidate('strict-s')
-        self.assertIn('independent review',self.finish('strict-s',code=2)['error'])
-        self.assertFalse((self.out/'strict-s').exists())
-        f=self.out/'.synthesize-strict-s/candidate.json';c=read(f);c['review'].update(method='independent_context',first_context='fixture-A',second_context='fixture-B');c['review']['origin']='合成状态测试，非实际独立审查';write(f,c)
-        self.assertEqual(self.finish('strict-s')['status'],'passed')
 
     def test_23_fixture_contains_only_expected_runs(self):
-        self.assertEqual({f.name for f in self.out.iterdir()}, {NEW_R,NEW_S})
+        self.assertEqual({f.name for f in self.out.iterdir()}, {CATALOG,NEW_R,NEW_S})
         self.assertTrue((self.out/NEW_S/'synthesis.html').is_file())
 
 

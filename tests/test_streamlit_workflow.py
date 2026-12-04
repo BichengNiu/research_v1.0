@@ -81,21 +81,6 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(app.chatgpt.codex_process()[0], str(executable))
                 search_path.assert_not_called()
 
-    def test_legacy_local_import_waits_for_an_ai_key(self):
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.host, "model", return_value={"fields": {}}) as model:
-                folder = app.create("local-dev", "Legacy project", [("report.txt", b"Report text")], False)
-                path = folder / "state.json"
-                app.mutate(folder, 0, "bibliography_queued", phase="local_import_queued")
-                queued = app.read(path)
-                app.work_once(folder, None)
-                self.assertEqual(app.read(path), queued)
-                model.assert_not_called()
-                app.work_once(folder, "test-key")
-                state = app.read(path)
-                self.assertEqual(state["phase"], "bibliography_review", state)
-                self.assertEqual(state["books"]["sources/001.txt"]["parse_status"], "parsed")
-                model.assert_called_once()
 
     def test_deepseek_transport_uses_supplied_key_and_retries_empty_json(self):
         blank = Mock(status_code=200)
@@ -187,78 +172,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("研究主题", [field.label for field in ui.text_input])
             self.assertTrue(any("report.txt 解析未完成" in warning.value for warning in ui.warning))
 
-    def test_web_search_fills_gaps_registers_sources_and_publishes_web_evidence(self):
-        url = "https://example.org/research"
-        quote = "The public research publication provides complementary evidence about the region's export strategy and outcomes."
-        html = (f'<html><head><title>Public research</title></head><body><main>'
-                f'<img src="chart.png"><p>{quote}</p></main></body></html>').encode()
-        self.assertEqual(app.ingest.parse_html(html, url)["status"], "partial")
 
-        def generate(instructions, payload):
-            if "Identify information missing" in instructions:
-                self.assertIn("Local report", payload["parsed_materials"][0]["excerpts"])
-                return {"queries": ["region export strategy primary source"]}
-            if "extraction pass" in instructions:
-                return {"evidence": [dict(chunk_id=row["chunk_id"], quote=row["text"], quote_start=0,
-                         summary=row["text"], topics=["exports"], geography="region", reference_period="unknown",
-                         indicator="strategy", value=None, unit=None, basis=None, qualifier=None,
-                         original_institution=None, publication_date=None, relevance="direct",
-                         relevance_reason="The source discusses export strategy", relation_anchors=[],
-                         information_type="分析解释", information_subtype="原因解释",
-                         classification_reason="Strategy explanation", attribute_tags=[])
-                         for row in payload["target"]],
-                        "reasons": {row["chunk_id"]: "Relevant" for row in payload["target"]}}
-            return {"reviews": {row["chunk_id"]: {"final_ids": [item["id"] for item in payload["first"]
-                     if item["chunk_id"] == row["chunk_id"]], "numeric_dispositions": [],
-                     "relevance_candidates": [], "unresolved": []}
-                     for row in payload["chunks"]}}
-
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Exports", [("report.txt", b"Local report")], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            state.update(retrieve_run="web-run", search_web=True, frozen_books=state["books"].copy(), scope={
-                "subject": "Export strategy", "geography": "region", "period": "open",
-                "dimensions": ["strategy"], "include": ["exports"], "exclude": ["unrelated sectors"],
-                "relation_policy": "source_explicit", "context_policy": "necessary_only",
-                "dependency": "document_local"})
-            search = Mock(return_value=[url])
-            with patch.object(app.host, "capture_public_html", return_value=(html, url, {"status": 200})):
-                app.retrieve_job(folder, state, generate, search=search)
-            search.assert_called_once_with(["region export strategy primary source"])
-            self.assertEqual(state["phase"], "evidence_review")
-            self.assertEqual(state["web_discovery"]["added"], 1)
-            web_row = state["sources"][-1]
-            self.assertEqual(web_row["url"], url)
-            self.assertIn(web_row["source"], state["frozen_books"])
-            _, audit, evidence, _ = app.retrieve.read_publication(folder, "web-run")
-            web_evidence, = [row for row in evidence.values() if row.get("web_source")]
-            self.assertEqual(web_evidence["quote"], quote)
-            self.assertEqual(web_evidence["web_source"]["url"], url)
-            self.assertEqual(web_evidence["web_source"]["capture_kind"], "article_excerpt")
-            self.assertEqual(audit["evidence_count"], 2)
-            report = (folder / "output" / "web-run" / "report.html").read_text(encoding="utf-8")
-            self.assertIn(f'href="{url}"', report)
-            self.assertIn("网页正文摘录", report)
-            references = app.reference_rows({"units": [{"evidence_ids": [web_evidence["id"]]}]},
-                                            evidence, state["frozen_books"])
-            self.assertEqual(references[0]["url"], url)
-            self.assertIn("网页正文摘录", references[0]["provenance"])
-            state.update(retrieve_run="later", search_web=False)
-            no_model = Mock(side_effect=AssertionError("Existing evidence should be reused"))
-            app.retrieve_job(folder, state, no_model)
-            no_model.assert_not_called()
-            self.assertEqual(app.retrieve.read_publication(folder, "later")[1]["evidence_count"], 2)
-
-    def test_deepseek_search_uses_existing_key_and_public_query(self):
-        reply = Mock()
-        reply.json.return_value = {"results": [{"url": "https://example.org/report"}]}
-        with patch.object(app.host.requests, "post", return_value=reply) as post:
-            self.assertEqual(app.host.search_web(["public export data"], api_key="project-key"),
-                             ["https://example.org/report"])
-        self.assertEqual(post.call_args.args, ("https://api.deepseek.com/v1/tools/search",))
-        self.assertEqual(post.call_args.kwargs["json"], {"query": "public export data", "count": 5})
-        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer project-key")
 
     def test_local_formats_keep_locations_and_formula_issues(self):
         html = b"<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>"
@@ -280,9 +194,6 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn("Forecast!B1", document["issues"][0])
 
     def test_two_review_gates_and_publication(self):
-        topic_subject = "UAE sales in 2026, including annual growth and excluding ads"
-        repaired_passes = []
-
         def fake_model(system, data, *, api_key):
             self.assertEqual(api_key, "test-key")
             if "bibliographic" in system:
@@ -290,34 +201,21 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"fields": {"title": {"value": "Annual report", "quote": "Annual report",
                                              "chunk_id": block["chunk_id"]}}}
             if "extraction pass" in system:
-                self.assertEqual(data["topic"]["contract"]["subject"], topic_subject)
                 rows = data["target"]
-                retry = data["validation_feedback"]
-                is_supplement = any(row["text"] == "Supplementary report" for row in rows)
-                if retry:
-                    self.assertTrue(any("invalid relevance" in issue for issue in retry["issues"]))
-                    self.assertEqual(retry["previous_batch"]["evidence"][0]["relevance"], "high")
-                    repaired_passes.append(retry)
                 return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Sales recovered.",
-                           quote_start=200, summary="Sales recovered", topics=["sales"],
+                           quote_start=200, summary="Sales recovered", subjects=["sales"],
                            geography="UAE", reference_period="unknown", indicator="sales",
-                           value=None, unit=None, basis=None, qualifier=None,
-                           original_institution=None, publication_date=None,
-                           relevance="direct" if is_supplement or retry else "high",
-                           relevance_reason="Sales is in scope", relation_anchors=[], context_for=None,
                            information_type="事实数据", information_subtype="变化数据",
-                           classification_reason="Reported change", attribute_tags=[])
+                           classification_reason="Reported change")
                            for row in rows if "Sales recovered." in row["text"]],
-                        "reasons": {row["chunk_id"]: "Reviewed scope" for row in rows}}
-            if "Compare the two" in system:
-                for evidence in data["first"] + data["second"]:
-                    expected = "Annual report" if evidence["source"] == "sources/001.txt" else "supplement.txt"
-                    self.assertEqual(evidence["report_label"], expected)
-                return {"reviews": {row["chunk_id"]: {
-                    "final_ids": [e["id"] for e in data["first"] if e["chunk_id"] == row["chunk_id"]],
-                    "numeric_dispositions": [],
-                                                       "relevance_candidates": [], "unresolved": []}
-                                     for row in data["chunks"]}}
+                        "reasons": {row["chunk_id"]: "Reviewed" for row in rows}}
+            if "Review each source chunk" in system:
+                return {"reviews": {row["chunk_id"]: {"reason": "Checked", "reject": {},
+                                                      "add": [], "numbers": {}}
+                                    for row in data["chunks"]}}
+            if "Select evidence" in system:
+                return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
+                                      for row in data["atoms"]}}
             eid = next(iter(data["evidence"]))
             statement = f"Sales recovered[{eid}]."
             return {"markdown": f"# Sales outlook\n\n## Sales recovered\n\n<!-- P001 -->\n{statement}\n",
@@ -341,30 +239,26 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
                                  "Annual report")
-                scope = {"subject": topic_subject, "geography": "UAE", "period": "2026",
-                         "dimensions": ["sales"], "include": ["sales data"], "exclude": ["ads"],
-                         "relation_policy": "source_explicit", "context_policy": "necessary_only",
-                         "dependency": "document_local"}
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve", scope=scope,
+                           retrieve_run="retrieve", extraction_mode="atoms",
                            frozen_books=state["books"], feedback=[])
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
                 self.assertEqual(state["phase"], "evidence_review", state)
                 _, audit, evidence, _ = app.retrieve.read_publication(folder, "retrieve")
                 self.assertEqual(audit["evidence_count"], 1)
-                self.assertEqual(len(repaired_passes), 2)
                 self.assertEqual([row["summary"] for row in evidence.values()], ["Sales recovered"])
                 self.assertEqual([row["report_label"] for row in evidence.values()], ["Annual report"])
                 self.assertTrue(all("context_for" not in row for row in evidence.values()))
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     app.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
-                app.mutate(folder, state["revision"], state["phase"], phase="synthesis_setup")
-                app.mutate(folder, state["revision"] + 1, "synthesis_setup", phase="synthesis_queued",
-                           synth_run="synth", task=task)
+                selection = app.new_selection(folder, state["catalog_run"], task["objective"])
+                app.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
+                           synth_run="synth", task=task, retrieve_run=selection["run"],
+                           synthesis_selection=selection)
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)
@@ -400,16 +294,16 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(reset["history"], state["history"])
                 self.assertEqual(app.read(folder / "output/synth/synthesis.json"), publication)
                 history = dict(reset, **reset["history"][0])
-                self.assertEqual(len(app.evidence_view(folder, history)), 1)
+                self.assertEqual(len(app.retrieve.read_publication(folder, history["retrieve_run"])[0]["jobs"]), 1)
 
                 confirmed_books = {source: dict(book, confirmed=True) for source, book in reset["books"].items()}
                 app.mutate(folder, reset["revision"], reset["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve-updated", scope=scope,
+                           retrieve_run="retrieve-updated", extraction_mode="atoms",
                            books=confirmed_books, frozen_books=confirmed_books)
                 app.work_once(folder, "test-key")
                 updated = app.read(state_path)
                 self.assertEqual(updated["phase"], "evidence_review", updated)
-                self.assertEqual({job["source"] for job, _, _ in app.evidence_view(folder, updated)},
+                self.assertEqual({job["source"] for job in app.retrieve.read_publication(folder, updated["catalog_run"])[0]["jobs"]},
                                  {"sources/001.txt", new_source})
                 _, _, evidence, _ = app.retrieve.read_publication(folder, "retrieve-updated")
                 self.assertEqual({row["source"]: row["report_label"] for row in evidence.values()},
@@ -429,7 +323,7 @@ class StreamlitWorkflow(unittest.TestCase):
             dict(chunk_id=chunks[3]["chunk_id"], quote=chunks[3]["text"], quote_start=0,
                  summary="Lower bound on turnover", value="30", value_literal="30%"),
         ], "reasons": {row["chunk_id"]: "Reviewed" for row in chunks}})
-        evidence, _ = app.candidate_pass(document, chunks, [], {"hash": "test"}, "test", [], model,
+        evidence, _ = app.candidate_pass(document, chunks, [], "test", [], model,
                                          report_label="Sales")
         self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
 
@@ -442,7 +336,7 @@ class StreamlitWorkflow(unittest.TestCase):
             {"evidence": [], "reasons": {second["chunk_id"]: "Publication credits are outside the topic"}},
         ])
         on_missing = Mock()
-        evidence, reasons = app.candidate_pass(document, document["chunks"], [], {"hash": "test"}, "test", [], model,
+        evidence, reasons = app.candidate_pass(document, document["chunks"], [], "test", [], model,
                                                report_label="Report", on_missing=on_missing)
         self.assertEqual([row["quote"] for row in evidence.values()], [first["text"]])
         self.assertEqual(list(reasons), [first["chunk_id"], second["chunk_id"]])
@@ -451,51 +345,13 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(retry["coverage_feedback"], {"missing_chunk_ids": [second["chunk_id"]]})
         on_missing.assert_called_once_with(missing=1, attempt=1)
 
-    def test_interrupted_second_pass_resumes_with_saved_first_pass(self):
-        document = app.ingest.parse_document(b"Publication credits", "sources/001.txt")
-        chunk, = document["chunks"]
-        cid = chunk["chunk_id"]
-        first = {"evidence": [], "reasons": {cid: "First pass found publication credits"}}
-        second = {"evidence": [], "reasons": {cid: "Second pass found publication credits"}}
-        decision = {"reviews": {cid: {"final_ids": [], "numeric_dispositions": [],
-                                      "relevance_candidates": [], "unresolved": []}}}
-        stages = Mock()
-        with TemporaryDirectory() as scratch:
-            settings = {"report_label": "Report", "validation_feedback": None, "show_stage": stages,
-                        "pass_checkpoint": Path(scratch) / "first-batch"}
-            interrupted = Mock(side_effect=[first, ValueError("Connection interrupted")])
-            with self.assertRaisesRegex(ValueError, "Connection interrupted"):
-                app.extract_batch(document, [chunk], [], {"hash": "test"}, "test", [], interrupted, **settings)
-            resumed = Mock(side_effect=[second, decision])
-            stages.reset_mock()
-            result = app.extract_batch(document, [chunk], [], {"hash": "test"}, "test", [], resumed, **settings)
-        self.assertEqual(resumed.call_count, 2)
-        self.assertEqual([call.args[0] for call in stages.call_args_list],
-                         ["first_reused", "second_pass", "adjudication"])
-        review, = result["reviews"]
-        self.assertEqual(review["first_pass"]["reason"], first["reasons"][cid])
-        self.assertEqual(review["second_pass"]["reason"], second["reasons"][cid])
 
-    def test_adjudication_rechecks_only_omitted_review_rows(self):
-        document = app.ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
-        first, second = document["chunks"]
-        empty_review = {"final_ids": [], "numeric_dispositions": [], "relevance_candidates": [], "unresolved": []}
-        model = Mock(side_effect=[app.chatgpt.InvalidModelOutput("Malformed JSON"),
-                                  {"reviews": [dict(empty_review, chunk_id=first["chunk_id"],
-                                                    resolution="First reviewed")]},
-                                  {"reviews": {second["chunk_id"]: dict(empty_review, resolution="Second reviewed")}}])
-        progress = Mock()
-        result = app.adjudicate_batch(document["chunks"], {}, {}, {"hash": "test"}, [], model, None, progress)
-        self.assertEqual([result[row["chunk_id"]]["resolution"] for row in (first, second)],
-                         ["First reviewed", "Second reviewed"])
-        self.assertEqual(model.call_args.args[1]["chunks"], [second])
-        progress.assert_called_with("adjudication_missing", missing=1, attempt=2)
 
     def test_parallel_retrieval_keeps_completed_batches_and_resumes_in_source_order(self):
         raw = b"\n".join([b"Publication credits"] * 25)
         document = app.ingest.parse_document(raw, "sources/001.txt")
         chunks = document["chunks"]
-        job = {"topic_hash": "topic", "parse_checksum": "test-parse"}
+        job = {"parse_checksum": "test-parse"}
         first_id, second_id = chunks[0]["chunk_id"], chunks[8]["chunk_id"]
         second_started = Event()
         first_failed = Event()
@@ -507,8 +363,7 @@ class StreamlitWorkflow(unittest.TestCase):
             if "target" in payload:
                 return {"evidence": [], "reasons": {row["chunk_id"]: "Out of scope"
                                                     for row in payload["target"]}}
-            return {"reviews": {row["chunk_id"]: {"final_ids": [], "numeric_dispositions": [],
-                                                  "relevance_candidates": [], "unresolved": []}
+            return {"reviews": {row["chunk_id"]: {"reason": "Checked", "reject": {}, "add": [], "numbers": {}}
                                 for row in payload["chunks"]}}
 
         def interrupted(instructions, payload):
@@ -538,13 +393,14 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(app, "save", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
+            records = checkpoint / "atom-audit-v1"
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
-                app.extract_bundle(document, job, {"hash": "topic"}, [], checkpoint, interrupted,
+                app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
-            self.assertTrue((checkpoint / "0-passes" / "first.json").is_file())
-            self.assertFalse((checkpoint / "0.json").exists())
-            self.assertTrue((checkpoint / "8.json").is_file())
-            self.assertFalse((checkpoint / "16-passes").exists())
+            self.assertTrue((records / "0-passes" / "first.json").is_file())
+            self.assertFalse((records / "0.json").exists())
+            self.assertTrue((records / "8.json").is_file())
+            self.assertFalse((records / "16-passes").exists())
 
             resumed_calls = []
 
@@ -552,11 +408,11 @@ class StreamlitWorkflow(unittest.TestCase):
                 resumed_calls.append((payload.get("target") or payload["chunks"])[0]["chunk_id"])
                 return respond(instructions, payload)
 
-            bundle = app.extract_bundle(document, job, {"hash": "topic"}, [], checkpoint, resumed,
+            bundle = app.extract_bundle(document, job, [], checkpoint, resumed,
                                         report_label="Report", on_progress=Mock())
-            self.assertEqual(resumed_calls.count(first_id), 2)
+            self.assertEqual(resumed_calls.count(first_id), 1)
             self.assertNotIn(second_id, resumed_calls)
-            self.assertEqual(len(resumed_calls), 8)
+            self.assertEqual(len(resumed_calls), 5)
             self.assertEqual([row["chunk_id"] for row in bundle["reviews"]],
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})
@@ -687,10 +543,9 @@ class StreamlitWorkflow(unittest.TestCase):
                                 classification_reason="Describes the report", attribute_tags=[])
                             for row in payload["target"] if row["text"] == "Annual report"],
                             "reasons": {row["chunk_id"]: "Reviewed" for row in payload["target"]}}
-                return {"reviews": {row["chunk_id"]: {
-                                    "final_ids": [item["id"] for item in payload["first"] if item["chunk_id"] == row["chunk_id"]],
-                                    "numeric_dispositions": [],
-                                    "relevance_candidates": [], "unresolved": []} for row in payload["chunks"]}}
+                return {"reviews": {row["chunk_id"]: {"reason": "Checked against the source",
+                                                       "reject": {}, "add": [], "numbers": {}}
+                                    for row in payload["chunks"]}}
 
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])
@@ -745,7 +600,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
             welcome = "".join(item.proto.body for item in ui.get("html"))
-            sections = ("<h3>信息提取</h3>", "<h3>信息综合</h3>", "<h3>情报分析</h3>", "<h3>文稿写作</h3>",
+            sections = ("<h3>信息提取</h3>", "<h3>信息综合</h3>", "<h3>情报分析</h3>",
                         "中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心", '<img class="welcome-art"')
             self.assertEqual(sorted(sections, key=welcome.index), list(sections))
             self.assertNotIn("主要功能", welcome)
@@ -758,7 +613,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key=folder.name).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs],
-                             ["信息提取", "信息综合", "情报分析", "文稿写作", "文稿校对"])
+                             ["信息提取", "信息综合", "情报分析"])
             self.assertFalse(any("项目 AI 设置" in expander.label for expander in ui.expander))
 
     def test_workbench_prioritizes_pending_projects_and_shows_actionable_details(self):
@@ -1417,21 +1272,6 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIsNone(app.read_project_key(first, "changed-deployment-secret"))
             self.assertIsNone(app.read_project_key(second, secret))
 
-    def test_existing_session_key_is_migrated_without_reconnecting(self):
-        from streamlit.testing.v1 import AppTest
-
-        with TemporaryDirectory() as scratch, patch.dict(
-            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit") as submit:
-            folder = app.create("local-dev", "Existing project", [("report.txt", b"Report")], False)
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
-            ui.session_state["route"] = folder.name
-            ui.session_state["project_keys"] = {folder.name: "existing-session-key"}
-            ui.run()
-            self.assertFalse(ui.exception)
-            self.assertEqual(app.read_project_key(folder, CREDENTIAL_SECRET), "existing-session-key")
-            self.assertEqual(ui.session_state["project_keys"], {})
-            submit.assert_any_call(folder, "existing-session-key", 0)
 
     def test_new_project_accepts_directory_upload(self):
         from streamlit.testing.v1 import AppTest
@@ -1495,7 +1335,6 @@ class StreamlitWorkflow(unittest.TestCase):
             (folder / "published.md").write_text("Prior results", encoding="utf-8")
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = folder.name
-            ui.session_state["project_keys"] = {folder.name: "legacy-key", other.name: "other-key"}
             ui.run()
             self.assertEqual(ui.main.button[-1].label, "返回项目设置")
             ui.main.button[-1].click().run()
@@ -1510,7 +1349,6 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(folder.exists())
             self.assertEqual(app.projects("local-dev"), [other / "state.json"])
             self.assertEqual(ui.session_state["route"], "new")
-            self.assertEqual(ui.session_state["project_keys"], {other.name: "other-key"})
             self.assertEqual(ui.header[0].value, "新建项目")
             self.assertEqual(ui.selectbox(key="new-ai-provider").value, "deepseek")
             self.assertEqual({field.label: field.value for field in ui.text_input},

@@ -31,12 +31,25 @@ def word_document():
 
 
 class AtomWorkflow(unittest.TestCase):
+    def test_unit_unknown_is_limited_to_bare_atom_table_values(self):
+        for text, literal, kind, allowed in (
+            ("GDP | 4.3", "4.3", "table_row", True),
+            ("GDP | 4.3%", "4.3%", "table_row", False),
+            ("GDP 4.3", "4.3", "paragraph", False),
+        ):
+            with self.subTest(text=text, kind=kind):
+                issues = []
+                app.validate.check_numeric(
+                    {"value": "4.3", "unit": "unknown", "value_literal": literal,
+                     "value_start": text.index(literal), "qualifier": None},
+                    text, 0, len(text), issues.append, kind, allow_unknown_unit=(kind == "table_row"))
+                self.assertEqual(not issues, allowed, issues)
+
     def extraction(self, instructions, payload):
         self.assertNotIn("topic", payload)
         if "extraction pass" not in instructions:
             return {"reviews": {chunk["chunk_id"]: dict(
-                final_ids=[row["id"] for row in payload["first"] if row["chunk_id"] == chunk["chunk_id"]],
-                numeric_dispositions=[], relevance_candidates=[], unresolved=[])
+                reason="Compared the candidate with the source", reject={}, add=[], numbers={})
                 for chunk in payload["chunks"]}}
 
         atoms = []
@@ -74,6 +87,38 @@ class AtomWorkflow(unittest.TestCase):
         self.assertEqual(state["phase"], "evidence_review")
         return app.retrieve.read_publication(folder, run)
 
+    def test_atom_review_adds_missed_evidence_and_repairs_only_invalid_chunk(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            repair_targets = []
+
+            def generation(instructions, payload):
+                if "extraction pass" in instructions:
+                    result = self.extraction(instructions, payload)
+                    result["evidence"] = [row for row in result["evidence"] if row["value"] is None]
+                    return result
+                result = self.extraction(instructions, payload)
+                if not payload["validation_feedback"]:
+                    return result
+                repair_targets.extend(row["text"] for row in payload["chunks"])
+                original = self.extraction("extraction pass",
+                                           {"target": payload["chunks"], "adjacent": payload["adjacent"]})
+                item = original["evidence"][0]
+                cid = item.pop("chunk_id")
+                item.update(value="4%", unit="百分比")
+                result["reviews"][cid]["add"] = [item]
+                # Host recomputes coverage after the added atom anchors this number.
+                number_index = next(iter(payload["numeric_tokens"]))
+                result["reviews"][cid]["numbers"][number_index] = dict(decision="context_only", reason="Duplicate.")
+                return result
+
+            _, audit, atoms, _ = self.run_catalog(folder, app.read_project(folder), "catalog", generation)
+            self.assertEqual(repair_targets, ["Oil output | 4%"])
+            self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
+            self.assertEqual([(atom["value"], atom["unit"]) for atom in atoms.values() if atom["value"]],
+                             [("4", "%")])
+            self.assertEqual(audit["status"], "provisional")
+
     def test_two_questions_share_ids_incremental_ingest_and_selection_resumes(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = app.create("alice", "Research", [("report.docx", word_document())], False)
@@ -81,7 +126,7 @@ class AtomWorkflow(unittest.TestCase):
             extraction = Mock(side_effect=self.extraction)
             plan, audit, atoms, _ = self.run_catalog(folder, state, "catalog", extraction)
             self.assertEqual(plan["topics"], [])
-            self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 3, 4))
+            self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 2, 4))
             self.assertFalse((folder / "library" / "topics.json").exists())
             self.assertTrue(all("relevance" not in atom for atom in atoms.values()))
             datum = next(atom for atom in atoms.values() if atom["value"])
@@ -120,14 +165,14 @@ class AtomWorkflow(unittest.TestCase):
             self.assertEqual(snapshot["retrieval_status"], "provisional")
             app.analyze.prepare(folder, second["run"], None, "analysis",
                                 dict(objective="Tourism", language="en", scope_confirmation="Confirmed"))
-            self.assertEqual(extraction.call_count, 3)
+            self.assertEqual(extraction.call_count, 2)
 
             state["sources"].append(dict(source="sources/new.txt", label="New document"))
             (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
             next_plan, _, next_atoms, _ = self.run_catalog(folder, state, "catalog-later", extraction)
             self.assertEqual({job["source"]: job["action"] for job in next_plan["jobs"]},
                              {"sources/001.docx": "reuse", "sources/new.txt": "scan"})
-            self.assertEqual(extraction.call_count, 6)
+            self.assertEqual(extraction.call_count, 4)
             self.assertTrue(atoms.keys() < next_atoms.keys())
             self.assertEqual(app.synthesize.upstream(folder, second["run"])[1], second_atoms)
 
