@@ -22,7 +22,7 @@ ROUTES = {
     "tests/run_related.py": ("test_related_runner",),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
     "research_app/collaboration.py": COLLAB,
-    "research_app/workflow.py": COLLAB + ATOM + UI,
+    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_initialization", "test_business_profile"),
     "streamlit_app.py": UI,
     "research_app/transcription.py": UI,
     "research_app/chatgpt.py": UI + COLLAB,

@@ -353,7 +353,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual([row["quote"] for row in evidence.values()], [first["text"]])
         self.assertEqual(list(reasons), [first["chunk_id"], second["chunk_id"]])
         retry = model.call_args.args[1]
-        self.assertEqual(retry["target"], [second])
+        self.assertEqual(retry["target"], [app.model_block(second)])
         self.assertEqual(retry["coverage_feedback"], {"missing_chunk_ids": [second["chunk_id"]]})
         on_missing.assert_called_once_with(missing=1, attempt=1)
 

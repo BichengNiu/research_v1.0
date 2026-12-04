@@ -412,6 +412,87 @@ class BusinessProfile(unittest.TestCase):
         timed("ui_module_navigation_test", lambda: case.run(result), model_calls=0)
         self.assertTrue(result.wasSuccessful(), (result.errors, result.failures))
 
+    def test_09_real_word_batch_replay(self):
+        qa = app.ROOT / "tests" / "fixtures"
+        adapters = qa / "word-visuals.json"
+        original = app.common.read_json(qa / "word-annotations.json")
+        gold = {row["id"]: row for row in original["evidence"]}
+        reviews = {row["chunk_id"]: row for row in original["reviews"]}
+        source, = app.common.read_json(adapters)
+        raw = (app.ROOT / "project" / source).read_bytes()
+        omitted = next(row["id"] for row in gold.values() if row["value"] is None)
+
+        def trial(limits):
+            with TemporaryDirectory() as scratch:
+                folder = Path(scratch)
+                path = folder / source
+                path.parent.mkdir(parents=True)
+                path.write_bytes(raw)
+                plan = app.retrieve.plan(folder, "word", adapter_path=adapters)
+                job, = plan["jobs"]
+                document = app.retrieve.read_parse(folder / "library", job)
+                self.assertEqual(len(document["chunks"]), 77)
+
+                def respond(prompt, payload):
+                    first = "extraction pass" in prompt
+                    target = payload["target" if first else "chunks"]
+                    ids = {row["chunk_id"] for row in target}
+                    visible = ids | {row["chunk_id"] for row in payload["adjacent"]}
+                    # Replay only anchors visible to the model; the historical fixture
+                    # contains two distant cross-image relations outside batch context.
+                    def raw_atom(row):
+                        return dict(row, relation_anchors=[anchor for anchor in row["relation_anchors"]
+                                                           if anchor["chunk_id"] in visible])
+                    if first:
+                        return dict(reasons={cid: "Fixture first pass" for cid in ids},
+                                    evidence=[raw_atom(row) for eid, row in gold.items()
+                                              if row["chunk_id"] in ids and eid != omitted])
+                    result = {cid: dict(reason="Fixture review", reject={}, add=[], numbers={}, unresolved=[])
+                              for cid in ids}
+                    if gold[omitted]["chunk_id"] in ids:
+                        result[gold[omitted]["chunk_id"]]["add"].append(raw_atom(gold[omitted]))
+                    for index, token in payload["numeric_tokens"].items():
+                        if token["evidence_ids"]:
+                            continue
+                        cid = token["chunk_id"]
+                        for row in reviews[cid]["numeric_dispositions"]:
+                            if (token["start"], token["end"]) == (row["start"], row["end"]):
+                                result[cid]["numbers"][index] = {key: row[key] for key in ("decision", "reason")}
+                    return {"reviews": result}
+
+                model = SimulatedModel(respond, delay=.1)
+                with patch.multiple(app, RETRIEVAL_BATCH_SIZE=limits[0], ATOM_BATCH_CHARS=limits[1],
+                                    ATOM_BATCH_NUMBERS=limits[2]):
+                    batches = len(list(app.atom_batch_starts(document["chunks"])))
+                    start = perf_counter()
+                    bundle = app.extract_bundle(document, job, [], folder / "checkpoints",
+                        app.collaboration.bounded(model), report_label="Word fixture",
+                        on_progress=lambda *args, **kwargs: None)
+                    app.retrieve.commit(folder, "word", job["key"], bundle)
+                    app.retrieve.finish(folder, "word")
+                    elapsed = perf_counter() - start
+                _, audit, atoms, _ = app.retrieve.read_publication(folder, "word")
+                self.assertEqual(audit["status"], "provisional")
+                self.assertEqual(set(atoms), set(gold))
+                self.assertEqual(len(bundle["reviews"]), 77)
+                for eid, row in atoms.items():
+                    for field in ("quote", "summary", "value", "unit", "information_type", "information_subtype"):
+                        self.assertEqual(row[field], gold[eid][field], (eid, field))
+                self.assertEqual(model.calls, batches * 2)
+                metric("word_replay", elapsed, batches=batches, chunks=77, evidence=len(atoms),
+                       **model.metrics(), **scores(set(gold), set(atoms)))
+                return batches, model.calls, model.bytes, elapsed
+
+        baseline = trial((8, 650, 10**9))
+        optimized = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS))
+        self.assertEqual(baseline[0], 24)
+        self.assertLess(optimized[0], baseline[0])
+        self.assertLess(optimized[2], baseline[2])
+        metric("word_replay_comparison", optimized[3], baseline_batches=baseline[0],
+               optimized_batches=optimized[0], baseline_calls=baseline[1], optimized_calls=optimized[1],
+               baseline_bytes=baseline[2], optimized_bytes=optimized[2],
+               baseline_ms=round(baseline[3]*1000, 2), speedup=round(baseline[3]/optimized[3], 3))
+
     def test_08_public_search_capture_and_privacy(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "web")
         state = dict(online=True, provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"), analysis_web_query="UAE public statistics",

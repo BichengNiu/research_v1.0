@@ -43,7 +43,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if "Select evidence" in prompt:
                 return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
                                       for row in data["atoms"]}}
-            self.assertIn("extraction pass", prompt)
+            self.assertTrue("extraction pass" in prompt or "Review each source chunk" in prompt)
             return fixture.extraction(prompt, data)
 
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):

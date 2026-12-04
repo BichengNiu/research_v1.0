@@ -704,7 +704,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label"}}
                       for row in candidates.values()],
             "numeric_tokens": {index: row for index, row in numbered.items()
-                               if row["chunk_id"] in ids and not row["evidence_ids"]},
+                               if row["chunk_id"] in ids},
             "human_feedback": feedback, "validation_feedback": errors,
         }
         identity = common.key([instructions, payload, attempt])
@@ -729,8 +729,6 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             else:
                 common.save_record(receipt_path, receipt)
         review_hash = common.key(receipt)
-        if not isinstance(response, dict):
-            continue
         show_stage("validate_batch")
         for chunk in pending:
             cid = chunk["chunk_id"]
