@@ -402,11 +402,9 @@ def retrieval_progress(state):
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
     names = {row["source"]: row["label"] for row in state["sources"]}
     labels = {"pending": "等待检索", "blocked": "资料解析待处理", "load": "读取已解析原文",
-              "reuse_batch": "恢复已校验批次", "first_pass": "首轮提取相关信息",
-              "first_reused": "恢复本批已完成的首轮结果", "second_reused": "恢复本批已完成的第二轮结果",
-              "first_missing": "首轮补查遗漏的原文块", "second_pass": "第二轮逐块复查",
-              "second_missing": "第二轮补查遗漏的原文块", "adjudication": "对照两轮结果",
-              "adjudication_missing": "补查遗漏的对照复核记录",
+              "first_pass": "首轮全量信息提取", "first_reused": "恢复本批已完成的首轮结果",
+              "first_missing": "首轮补查遗漏的原文块", "second_pass": "原文复查及直接修正",
+              "second_missing": "第二轮补查遗漏的原文块",
               "validate_batch": "校验引文、数值及出处", "submit": "验收本份资料证据",
               "reused": "已复用通过校验的证据", "done": "本次证据校验完成"}
     for source, document in counts.get("documents", {}).items():

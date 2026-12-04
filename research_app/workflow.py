@@ -42,8 +42,9 @@ ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-RETRIEVAL_BATCH_SIZE = 8
-ATOM_BATCH_CHARS = 650
+RETRIEVAL_BATCH_SIZE = 20
+ATOM_BATCH_CHARS = 2500
+ATOM_BATCH_NUMBERS = 24
 ATOM_FIELDS = (
     'Each evidence item has chunk_id, quote (exact, preferably unique in the block), '
     'summary (one independent claim, in the source language), subjects (nonempty array), '
@@ -540,6 +541,10 @@ def lookup_book(book):
                 confirmed=confirmed, auto_confirmed=confirmed)
 
 
+def model_block(row):
+    return {key: row[key] for key in ("chunk_id", "location", "kind", "text")}
+
+
 def candidate_pass(document, chunks, context, checksum, feedback, generate, *,
                    report_label, on_missing=None):
     instructions = (
@@ -561,8 +566,8 @@ def candidate_pass(document, chunks, context, checksum, feedback, generate, *,
             on_missing(missing=len(missing), attempt=attempt)
         try:
             obj = generate(instructions, {
-                "parse_checksum": checksum, "target": pending,
-                "adjacent": context + [row for row in chunks if row["chunk_id"] in reasons],
+                "parse_checksum": checksum, "target": [model_block(row) for row in pending],
+                "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] in reasons]],
                 "human_feedback": feedback, "validation_feedback": errors,
                 "coverage_feedback": {"missing_chunk_ids": missing} if attempt else None,
             })
@@ -692,32 +697,41 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                    **({"missing": len(pending), "attempt": attempt} if attempt else {}))
         ids = {chunk["chunk_id"] for chunk in pending}
         candidates = {eid: row for eid, row in first.items() if row["chunk_id"] in ids}
-        initial = {"reviews": {cid: dict(reason="首轮候选无预设修改", reject={}, add=[], numbers={}, unresolved=[])
-                               for cid in sorted(ids)}}
-        required_issues = [dict(severity="major", target=token["chunk_id"],
-                                problem="Numeric token requires source-backed disposition", evidence=token["token"],
-                                suggestion=f"Resolve numeric_index {index}: extract the claim or classify justified metadata/context")
-                           for index, token in numbered.items() if token["chunk_id"] in ids and not token["evidence_ids"]]
-        required_issues.extend(dict(severity="major", target=cid, problem="Deterministic validation failed",
-                                    evidence=detail, suggestion="Repair the reported chunk and satisfy the original schema")
-                               for cid, detail in errors.items() if cid in ids)
-        review_audit = {}
+        payload = {
+            "chunks": [model_block(row) for row in pending],
+            "adjacent": [model_block(row) for row in adjacent + [row for row in group if row["chunk_id"] not in ids]],
+            "first": [{key: value for key, value in row.items() if key not in
+                       {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label"}}
+                      for row in candidates.values()],
+            "numeric_tokens": {index: row for index, row in numbered.items()
+                               if row["chunk_id"] in ids and not row["evidence_ids"]},
+            "human_feedback": feedback, "validation_feedback": errors,
+        }
+        identity = common.key([instructions, payload, attempt])
+        receipt_dir = checkpoint / identity if checkpoint is not None else None
+        response_path = receipt_dir / "review.json" if receipt_dir is not None else None
         try:
-            response = collaboration.run(generate, instructions, {
-                "chunks": pending, "adjacent": adjacent + [row for row in group if row["chunk_id"] not in ids],
-                "first": list(candidates.values()),
-                "numeric_tokens": {index: row for index, row in numbered.items() if row["chunk_id"] in ids},
-                "human_feedback": feedback, "validation_feedback": errors,
-            }, stage="atom-review", expected={"reviews": "dict"}, checkpoint=checkpoint, attempt=attempt,
-                initial=initial, required_issues=required_issues, audit=review_audit)["reviews"]
-        except collaboration.ReviewBlocked as exc:
-            errors["collaboration"] = {"message": str(exc), "issues": exc.issues}
-            continue
+            result = (common.load_record(response_path) if response_path is not None and response_path.is_file()
+                      else generate(instructions, payload))
         except chatgpt.InvalidModelOutput:
             continue
+        if not isinstance(result, dict) or not isinstance(result.get("reviews"), dict):
+            continue
+        if response_path is not None and not response_path.is_file():
+            common.save_record(response_path, result)
+        response = result["reviews"]
+        receipt = dict(identity=identity, stage="atom-review", result_hash=common.key(result))
+        if receipt_dir is not None:
+            receipt_path = receipt_dir / "receipt.json"
+            if receipt_path.is_file():
+                if common.load_record(receipt_path) != receipt:
+                    raise ValueError("复查凭据与实际结果不一致")
+            else:
+                common.save_record(receipt_path, receipt)
+        review_hash = common.key(receipt)
         if not isinstance(response, dict):
             continue
-        errors.pop("collaboration", None)
+        show_stage("validate_batch")
         for chunk in pending:
             cid = chunk["chunk_id"]
             current = {eid: item for eid, item in candidates.items() if item["chunk_id"] == cid}
@@ -754,7 +768,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                            second_pass=dict(decision="include" if final else "exclude",
                                             candidates=list(final), reason=reason),
                            final_ids=list(final), resolution="\n".join([reason, *corrections]),
-                           numeric_dispositions=numeric, review_receipt=review_audit["receipt_hash"],
+                           numeric_dispositions=numeric, review_receipt=review_hash,
                            unresolved=review.get("unresolved", []),
                            rejected_candidates=[{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
                                                 | dict(decision="exclude", reason=why) for eid, why in reject.items()
@@ -807,17 +821,20 @@ def table_context(chunks):
 
 
 def atom_batch_starts(chunks):
-    start = size = 0
+    start = size = numbers = 0
     for index, chunk in enumerate(chunks):
         length = len(chunk["text"])
         visual = chunk["kind"] == "visual_transcription"
-        if index > start and (visual or size + length > ATOM_BATCH_CHARS or index - start == RETRIEVAL_BATCH_SIZE):
+        numeric = len(validate.numeric_spans(chunk))
+        if index > start and (visual or size + length > ATOM_BATCH_CHARS
+                              or numbers + numeric > ATOM_BATCH_NUMBERS or index - start == RETRIEVAL_BATCH_SIZE):
             yield start
-            start, size = index, 0
+            start, size, numbers = index, 0, 0
         size += length
+        numbers += numeric
         if visual:
             yield start
-            start, size = index + 1, 0
+            start, size, numbers = index + 1, 0, 0
     if start < len(chunks):
         yield start
 
@@ -829,7 +846,8 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
     batch_numbers = {offset: index for index, offset in enumerate(offsets, 1)}
     table_blocks = table_context(chunks)
     headings = {}
-    checkpoint = checkpoint / ("atom-audit-" + collaboration.execution_key(generate))
+    checkpoint = checkpoint / ("atom-audit-" + common.key([collaboration.execution_key(generate),
+        "direct-review", RETRIEVAL_BATCH_SIZE, ATOM_BATCH_CHARS, ATOM_BATCH_NUMBERS]))
     heading = None
     for index, chunk in enumerate(chunks):
         if chunk["kind"] == "heading":
@@ -838,7 +856,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
             headings[index] = heading
     bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
-                  review_provenance={"origin": "后台逐块提取、双子 Agent 原文审查及按需裁决",
+                  review_provenance={"origin": "后台逐块提取、直接原文复查及局部修复",
                                      "protocol": "agent-review"},
                   evidence=[], reviews=[])
     paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
@@ -884,7 +902,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
                 save_pass(path, extracted)
             return review_atoms(document, group, adjacent, extracted["candidates"], extracted["reasons"],
                                 bundle, feedback, generate, report_label=report_label, show_stage=show_stage,
-                                checkpoint=checkpoint / f"{offset}-collaboration")
+                                checkpoint=checkpoint / f"{offset}-review")
         except ValueError as exc:
             raise ValueError(f"第 {batch_number} 批：{exc}") from exc
 

@@ -16,7 +16,7 @@ BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin
 MODEL = "gpt-6-luna"
 MODELS = (MODEL, "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_REASONING_EFFORT = "max"
+DEFAULT_REASONING_EFFORT = "medium"
 _login_lock = Lock()
 _login_process = None
 
@@ -80,7 +80,7 @@ def start_browser_login():
 
 def generate(instructions, payload, *, image=None, model_name=MODEL,
              reasoning_effort=DEFAULT_REASONING_EFFORT, public_search=False):
-    executable, env = check_login()
+    executable, env = codex_process()
     if public_search and (image is not None or set(payload) != {"public_query"} or not isinstance(payload["public_query"], str)):
         raise ValueError("公开检索只允许经用户确认的公开搜索词")
     tool_rule = "Use live web search only." if public_search else "Do not use tools."

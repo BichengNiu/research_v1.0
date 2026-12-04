@@ -360,11 +360,11 @@ class StreamlitWorkflow(unittest.TestCase):
 
 
     def test_parallel_retrieval_keeps_completed_batches_and_resumes_in_source_order(self):
-        raw = b"\n".join([b"Publication credits"] * 25)
+        raw = b"\n".join([b"Publication credits"] * 65)
         document = app.ingest.parse_document(raw, "sources/001.txt")
         chunks = document["chunks"]
         job = {"parse_checksum": "test-parse"}
-        first_id, second_id = chunks[0]["chunk_id"], chunks[8]["chunk_id"]
+        first_id, second_id = chunks[0]["chunk_id"], chunks[20]["chunk_id"]
         second_started = Event()
         first_failed = Event()
         calls = []
@@ -399,20 +399,22 @@ class StreamlitWorkflow(unittest.TestCase):
         original_save = app.common.save_record
 
         def save(path, value):
-            writes.append(get_ident())
+            if path.name == "first.json" or path.parent == records:
+                writes.append(get_ident())
             original_save(path, value)
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(app.common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
-            records = checkpoint / ("atom-audit-" + app.collaboration.execution_key(interrupted))
+            records = checkpoint / ("atom-audit-" + app.common.key([app.collaboration.execution_key(interrupted),
+                "direct-review", app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS]))
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
             self.assertTrue((records / "0-passes" / "first.json").is_file())
             self.assertFalse((records / "0.json").exists())
-            self.assertTrue((records / "8.json").is_file())
-            self.assertFalse((records / "16-passes").exists())
+            self.assertTrue((records / "20.json").is_file())
+            self.assertFalse((records / "40-passes").exists())
 
             resumed_calls = []
 
@@ -456,7 +458,7 @@ class StreamlitWorkflow(unittest.TestCase):
             old_batch = state["progress"]["documents"]["sources/002.txt"]
             state["progress"]["documents"]["sources/002.txt"] = {
                 "stage": "batches", "completed_batches": 1, "batches": 3,
-                "active_batches": [old_batch, dict(old_batch, stage="adjudication", batch=3,
+                "active_batches": [old_batch, dict(old_batch, stage="validate_batch", batch=3,
                                                   block_start=17, block_end=20, missing=0)],
             }
             app.save(folder / "state.json", state)
@@ -464,7 +466,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertTrue(any(item.proto.text == "已校验 1 / 3 批" for item in ui.get("progress")))
             lines = [text.value for text in ui.text]
-            self.assertIn("second.txt · 第 3 / 3 批 · 原文块 17–20 / 20 · 对照两轮结果", lines)
+            self.assertIn("second.txt · 第 3 / 3 批 · 原文块 17–20 / 20 · 校验引文、数值及出处", lines)
 
     def test_document_extraction_precedes_research_selection_and_synthesis(self):
         from streamlit.testing.v1 import AppTest
@@ -754,7 +756,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = folder.name
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn("正文已解析", [caption.value for caption in ui.caption])
+            self.assertIn("出版信息线索预览；正式全文解析在信息提取阶段执行。", [caption.value for caption in ui.caption])
             self.assertFalse(any("DOI" in caption.value for caption in ui.caption))
             self.assertNotIn("联网候选", [select.label for select in ui.selectbox])
             self.assertFalse(ui.warning)
@@ -808,7 +810,9 @@ class StreamlitWorkflow(unittest.TestCase):
                     <Relationship Id="second" Type="test/image" Target="media/second.png"/>
                 </Relationships>""")
             archive.writestr("word/media/first.png", raw_image.getvalue())
-            archive.writestr("word/media/second.png", raw_image.getvalue())
+            other = io.BytesIO()
+            Image.new("RGB", (2, 2), "black").save(other, format="PNG")
+            archive.writestr("word/media/second.png", other.getvalue())
 
         return raw_document.getvalue()
 
@@ -870,13 +874,13 @@ class StreamlitWorkflow(unittest.TestCase):
                 output = [dict(events[0], item=message), events[1]]
             return Mock(returncode=0, stdout="\n".join(map(json.dumps, output)))
 
-        with patch.object(app.chatgpt, "check_login", return_value=("codex", {})), patch.object(
+        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
             app.chatgpt.subprocess, "run", side_effect=run
         ):
             self.assertEqual(app.chatgpt.transcribe_image(raw), expected)
             self.assertEqual(app.chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
                                                          reasoning_effort="high"), expected)
-        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="max"'),
+        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="medium"'),
                                     ("gpt-6.1-terra", 'model_reasoning_effort="high"')])
 
     def test_chatgpt_image_drafts_are_prefilled_and_editable_before_saving(self):
@@ -1142,7 +1146,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 ui.selectbox(key="new-ai-provider").select(provider).run()
                 if provider == "chatgpt":
                     self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6-luna")
-                    self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "max")
+                    self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "medium")
                     ui.button(key="chatgpt-login-new").click().run()
                     login.assert_called_once()
                 else:

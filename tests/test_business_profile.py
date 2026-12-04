@@ -158,29 +158,15 @@ class BusinessProfile(unittest.TestCase):
         state.update(retrieve_run="catalog", feedback=[], correct=[])
         omitted = "The UAE reported higher oil output."
         def respond(prompt, data):
-            if prompt.startswith("COLLABORATION independent"):
-                if omit and "source fidelity" in prompt:
-                    chunk = next(row for row in data["input"]["chunks"] if row["text"] == omitted)
-                    return {"issues": [dict(severity="major", target=chunk["chunk_id"],
-                                            problem="Claim omitted", evidence=omitted, suggestion="Restore the claim")]}
-                return {"issues": []}
-            if prompt.startswith("COLLABORATION main"):
-                def repair(data):
-                    original = data["input"]
-                    item = next(row for row in fixture.extraction("extraction pass",
-                        {"target": original["chunks"], "adjacent": original["adjacent"]})["evidence"]
-                                if row["quote"] == omitted)
-                    cid = item.pop("chunk_id")
-                    draft = data["draft"]
-                    draft["reviews"][cid]["add"] = [item]
-                    return draft
-                return peer(prompt, data, revised=repair)
-            if prompt.startswith("COLLABORATION"):
-                return peer(prompt, data)
-            self.assertIn("extraction pass", prompt)
             result = fixture.extraction(prompt, data)
-            if omit:
-                result["evidence"] = [row for row in result["evidence"] if row["quote"] != omitted]
+            if "extraction pass" in prompt:
+                if omit:
+                    result["evidence"] = [row for row in result["evidence"] if row["quote"] != omitted]
+            elif omit:
+                item = next(row for row in fixture.extraction("extraction pass",
+                    {"target": data["chunks"], "adjacent": data["adjacent"]})["evidence"] if row["quote"] == omitted)
+                cid = item.pop("chunk_id")
+                result["reviews"][cid]["add"] = [item]
             return result
         transport = SimulatedModel(respond)
         start = perf_counter()
@@ -198,7 +184,7 @@ class BusinessProfile(unittest.TestCase):
         metric("atom_repair" if omit else "atom_clean", elapsed, **transport.metrics(),
                initial=scores(expected, before), final=scores(expected, actual), numeric_exact=1,
                relation_anchors=2)
-        self.assertEqual(transport.calls, 7 if omit else 3)
+        self.assertEqual(transport.calls, 2)
         return folder, state, atoms
 
     def test_02_atom_extraction_repair_and_reuse(self):
@@ -321,7 +307,7 @@ class BusinessProfile(unittest.TestCase):
             elapsed = perf_counter() - start
             self.assertEqual(audit["status"], "provisional")
             self.assertEqual({row["quote"] for row in atoms.values()}, gold)
-            self.assertEqual(transport.calls, 12)
+            self.assertEqual(transport.calls, 8)
             return elapsed, transport.metrics(), atoms
         serial, parallel = [], []
         for _ in range(3):
@@ -333,7 +319,7 @@ class BusinessProfile(unittest.TestCase):
         metric("same_corpus_serial_median", median(serial), **b, repeats=3, evidence_count=4)
         metric("same_corpus_parallel_median", median(parallel), **d, repeats=3, evidence_count=4,
                identical_results=True, speedup=round(median(serial)/median(parallel), 3))
-        self.assertEqual(b["peak"], 2)
+        self.assertEqual(b["peak"], 1)
         self.assertEqual(d["peak"], 4)
 
     def test_06_numeric_validation_matrix(self):
