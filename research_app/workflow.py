@@ -15,7 +15,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 import shutil
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
@@ -996,7 +996,16 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     """One project-level dispatcher, bounded workers, one checkpoint writer."""
     works = [prepare_atom_work(*request[:4], generate, *request[4:]) for request in requests]
     events = SimpleQueue()
+    stopped = Event()
     waiting = deque()
+
+    class DispatchStopped(RuntimeError):
+        pass
+
+    def call(*args, **kwargs):
+        if stopped.is_set():
+            raise DispatchStopped("提取已暂停")
+        return generate(*args, **kwargs)
     for index in range(max((len(work["tasks"]) for work in works), default=0)):
         for work in works:
             if index < len(work["tasks"]):
@@ -1035,18 +1044,24 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 first = record["first"]
             else:
                 stage("first_pass")
-                candidates, reasons = candidate_pass(work["document"], group, adjacent, work["feedback"], generate,
+                candidates, reasons = candidate_pass(work["document"], group, adjacent, work["feedback"], call,
                     report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
                     accepted=record.get("first_partial"),
                     save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
                 first = dict(candidates=candidates, reasons=reasons)
                 checkpoint(dict(first=first, accepted=record["accepted"]))
             return {"accepted": review_atoms(work["document"], group, adjacent, first["candidates"],
-                first["reasons"], work["bundle"], work["feedback"], generate,
+                first["reasons"], work["bundle"], work["feedback"], call,
                 report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
                 save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
+        except DispatchStopped:
+            raise
         except ValueError as exc:
+            stopped.set()
             raise ValueError(f"第 {task['number']} 批：{exc}") from exc
+        except Exception:
+            stopped.set()
+            raise
 
     def persist(work, task, record):
         common.save_record(task["path"], record, overwrite=task["path"].exists())
@@ -1059,7 +1074,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     with ThreadPoolExecutor(max_workers=workers) as pool:
         def start_next():
             nonlocal active
-            if not waiting:
+            if not waiting or stopped.is_set():
                 return
             work, task = waiting.popleft()
             work["active"][task["offset"]] = dict(stage="pending", batch=task["number"],
@@ -1096,7 +1111,10 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 try:
                     persist(work, task, value.result())
                     finish(work)
+                except DispatchStopped:
+                    pass
                 except Exception as exc:
+                    stopped.set()
                     if failure is None:
                         failure = exc
                 if failure is None:
@@ -1253,10 +1271,15 @@ def publication_view(folder, run, cache):
     identity = (str(folder.resolve()), run)
     if cache.get("identity") == identity and cache["signature"] == signature(cache["runs"]):
         return cache["publication"]
-    result = retrieve.read_publication(folder, run)
-    catalog_run = result[0].get("selection", {}).get("catalog_run")
+    path, _ = common.run_paths(folder, run, "retrieve")
+    preview = common.load_record(path / "plan.json")
+    catalog_run = preview.get("catalog_run") if preview.get("selection_version") else None
     runs = (run, catalog_run) if catalog_run else (run,)
-    cache.update(identity=identity, runs=runs, signature=signature(runs), publication=result)
+    before = signature(runs)
+    result = retrieve.read_publication(folder, run)
+    if result[0].get("selection", {}).get("catalog_run") != catalog_run or signature(runs) != before:
+        raise ValueError("资料快照在读取期间变化，请重新打开。")
+    cache.update(identity=identity, runs=runs, signature=before, publication=result)
     return result
 
 

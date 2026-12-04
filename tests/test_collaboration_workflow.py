@@ -393,12 +393,15 @@ class CollaborationWorkflow(unittest.TestCase):
             with patch.object(app.retrieve, "read_publication", wraps=app.retrieve.read_publication) as read:
                 first = app.publication_view(folder, "r", cache)
                 self.assertIs(app.publication_view(folder, "r", cache), first)
-                self.assertEqual(read.call_count, 1)
+                initial_reads = read.call_count
+                self.assertEqual(initial_reads, 2)  # selection and its frozen catalog
+                self.assertIs(app.publication_view(folder, "r", cache), first)
+                self.assertEqual(read.call_count, initial_reads)
                 path = folder / "output/r-catalog/report.html"
                 path.write_bytes(path.read_bytes() + b"changed")
                 with self.assertRaises(ValueError):
                     app.publication_view(folder, "r", cache)
-                self.assertEqual(read.call_count, 2)
+                self.assertGreater(read.call_count, initial_reads)
 
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]

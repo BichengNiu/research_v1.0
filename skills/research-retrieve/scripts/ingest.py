@@ -115,6 +115,7 @@ A='{http://schemas.openxmlformats.org/drawingml/2006/main}'
 
 def image_occurrences(z, xml):
     names=set(z.namelist())
+    media = {}
     for part,root in sorted(xml.items()):
         rel=posixpath.join(posixpath.dirname(part),'_rels',posixpath.basename(part)+'.rels')
         if rel not in names:
@@ -124,8 +125,11 @@ def image_occurrences(z, xml):
             target=targets.get(node.get(R+'embed'))
             if target not in names:
                 continue
-            data=z.read(target)
-            yield dict(location=f'{part}/image {i}/{target}',media=target,media_hash=digest(data)),data
+            if target not in media:
+                data = z.read(target)
+                media[target] = (data, digest(data))
+            data, checksum = media[target]
+            yield dict(location=f'{part}/image {i}/{target}',media=target,media_hash=checksum),data
 
 def images(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
