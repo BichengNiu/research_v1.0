@@ -10,3 +10,5 @@
 - 历史测试的模型 fixture 只表达旧的 producer/validator 合同，测试内显式跳过协作；新增 test_collaboration 和 test_collaboration_workflow 专门执行真实协作调度及接入验证。模拟测试不代表真实语义准确率或在线延迟。
 
 验证命令：`python -m unittest discover -s tests -v`。重点用例覆盖模拟材料的书目、原子目录、选证修正、缓存复用、综合、分析及审查失败阻断。
+
+重大遗漏无法通过候选 ID 裁决修复时，向下一轮提取传递结构化审查问题、原文依据、建议和双方复核记录；不是仅传递问题 ID。专项测试额外验证审查中断后复用已完成的对方审查、分歧完整传入主 Agent 及结构化反馈触发重提取。

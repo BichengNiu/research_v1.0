@@ -111,3 +111,34 @@ class CollaborationWorkflow(unittest.TestCase):
             state = app.read_project(folder)
             self.assertEqual(state["phase"], "blocked")
             self.assertFalse(state["books"])
+
+    def test_extraction_retries_with_structured_review_feedback(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        observed = []
+        issue = {"severity": "major", "target": "source block", "problem": "Oil output claim missing",
+                 "evidence": "The UAE reported higher oil output.", "suggestion": "Check this original claim"}
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                if "source fidelity" in prompt and not data["input"]["validation_feedback"]:
+                    return {"issues": [issue]}
+                return {"issues": []}
+            if prompt.startswith("COLLABORATION cross"):
+                return {"opinions": {"A1": {"status": "support", "reason": "Source supports the issue"}}}
+            if prompt.startswith("COLLABORATION main"):
+                return {"result": data["draft"], "decisions": {
+                    "A1": {"status": "accept", "reason": "Needs checking"}}}
+            if prompt.startswith("COLLABORATION targeted"):
+                return {"checks": {"A1": {"status": "unresolved", "reason": "Re-extract original block"}}}
+            if "extraction pass" in prompt and data["validation_feedback"]:
+                observed.append(data["validation_feedback"]["review_issues"]["A1"])
+            return fixture.extraction(prompt, data)
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            state = app.read_project(folder)
+            state.update(retrieve_run="catalog", extraction_mode="atoms", feedback=[], correct=[])
+            app.retrieve_job(folder, state, model)
+            self.assertEqual(len(app.retrieve.read_publication(folder, "catalog")[2]), 4)
+            self.assertEqual(len(observed), 2)
+            self.assertEqual(observed[0]["problem"], issue["problem"])
+            self.assertEqual(observed[0]["evidence"], issue["evidence"])
+            self.assertEqual(observed[0]["verification"]["A"]["status"], "unresolved")

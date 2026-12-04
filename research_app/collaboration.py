@@ -19,7 +19,9 @@ MATERIAL = {"critical", "major"}
 
 
 class ReviewBlocked(ValueError):
-    pass
+    def __init__(self, message, *, issues=None):
+        super().__init__(message)
+        self.issues = issues or {}
 
 
 def bounded(generate):
@@ -159,7 +161,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None):
                     or row["status"] not in {"accept", "partial", "reject"} or not _nonempty(row["reason"])):
                 raise ReviewBlocked("主 Agent 裁决格式无效")
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
-                raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key)
+                raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key,
+                                    issues={key: issues[key]})
         return response
 
     verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task and its exact output schema. "
@@ -180,5 +183,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None):
         unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
                       if row["status"] == "unresolved"]
         if unresolved:
-            raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved))
+            failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
+                      for key, issue in material.items()
+                      if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
+            raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
     return verdict["result"]

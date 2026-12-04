@@ -47,8 +47,12 @@ class CollaborationTests(unittest.TestCase):
             c.run(self.model(reject=True), "produce", {}, stage="test")
 
     def test_unresolved_issue_blocks(self):
-        with self.assertRaises(c.ReviewBlocked):
+        with self.assertRaises(c.ReviewBlocked) as error:
             c.run(self.model(unresolved=True), "produce", {}, stage="test")
+        issue = error.exception.issues["A1"]
+        self.assertEqual(issue["evidence"], "2027")
+        self.assertEqual(issue["suggestion"], "Correct year")
+        self.assertEqual(issue["verification"]["A"]["status"], "unresolved")
 
     def test_invalid_review_blocks(self):
         with self.assertRaises(c.ReviewBlocked):
@@ -77,3 +81,47 @@ class CollaborationTests(unittest.TestCase):
             path.write_text('{"payload":{},"checksum":"bad"}')
             with self.assertRaises(c.ReviewBlocked):
                 c.run(self.model(), "produce", {}, **kwargs)
+
+    def test_interrupted_review_resumes_completed_peer_only(self):
+        calls = []
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                role = "A" if "source fidelity" in prompt else "B"
+                calls.append(role)
+                if role == "B" and calls.count("B") == 1:
+                    raise ValueError("Connection interrupted")
+                return {"issues": []}
+            calls.append("draft")
+            return {"year": 2027}
+        with TemporaryDirectory() as temp:
+            options = dict(stage="test", checkpoint=Path(temp))
+            with self.assertRaisesRegex(ValueError, "Connection interrupted"):
+                c.run(model, "produce", {}, **options)
+            self.assertEqual(c.run(model, "produce", {}, **options), {"year": 2027})
+            self.assertEqual(calls.count("draft"), 1)
+            self.assertEqual(calls.count("A"), 1)
+            self.assertEqual(calls.count("B"), 2)
+
+    def test_disagreement_reaches_main_with_both_opinions(self):
+        seen = []
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": [ISSUE] if "source fidelity" in prompt else
+                        [dict(ISSUE, severity="minor", target="P1", problem="Stylistic preference")]}
+            if prompt.startswith("COLLABORATION cross"):
+                seen.extend(payload["issues"])
+                return {"opinions": {key: {"status": "oppose" if key == "A1" else "support",
+                                           "reason": "Independent evaluation"}
+                                     for key in payload["issues"]}}
+            if prompt.startswith("COLLABORATION main"):
+                self.assertEqual(payload["debate"]["B"]["A1"]["status"], "oppose")
+                self.assertEqual(payload["debate"]["A"]["B1"]["status"], "support")
+                return {"result": {"year": 2027}, "decisions": {
+                    "A1": {"status": "accept", "reason": "The original source gives 2027"},
+                    "B1": {"status": "reject", "reason": "User requested current wording"}}}
+            if prompt.startswith("COLLABORATION targeted"):
+                self.assertEqual(set(payload["issues"]), {"A1"})
+                return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}}
+            return {"year": 2026}
+        self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})
+        self.assertCountEqual(seen, ["A1", "B1"])

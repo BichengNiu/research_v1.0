@@ -772,7 +772,8 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
                                       review_checkpoint=checkpoint / f"{offset}-collaboration")
             except collaboration.ReviewBlocked as exc:
                 validation_issues = [str(exc)]
-                validation_feedback = {"issues": validation_issues, "collaboration_attempt": retry + 1}
+                validation_feedback = {"issues": validation_issues, "review_issues": exc.issues,
+                                       "collaboration_attempt": retry + 1}
                 continue
             except ValueError as exc:
                 raise ValueError(f"第 {batch_number} 批：{exc}") from exc
