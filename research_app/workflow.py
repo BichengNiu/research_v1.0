@@ -28,11 +28,13 @@ import retrieve
 import synthesize
 import validate
 
+WORKER_VERSION = common.file_digest(Path(__file__))
 SCHEMA = (SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 UUID = re.compile(r"[a-f0-9]{32}")
+SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
 
 
 def data_root():
@@ -75,7 +77,7 @@ def projects(owner):
     return [path for _, path in sorted(entries, reverse=True)]
 
 
-def delete_project(owner, project_id):
+def delete_project(owner, project_id, *, require_idle=False):
     if not UUID.fullmatch(project_id):
         raise ValueError("项目不存在。")
     workspace = owner_folder(owner)
@@ -86,7 +88,10 @@ def delete_project(owner, project_id):
     if not workspace.is_dir():
         raise ValueError("项目不存在。")
     with project_lock(folder), project_lock(folder, "credential"):
-        if (folder / "state.json").is_file():
+        state_path = folder / "state.json"
+        if state_path.is_file():
+            if require_idle and read(state_path)["phase"] in JOBS:
+                raise ValueError("项目正在处理，任务结束后才能返回项目设置。")
             removed.parent.mkdir(exist_ok=True)
             folder.rename(removed)
         elif not removed.is_dir():
@@ -197,15 +202,25 @@ def activate_upload(folder, state):
     del state["pending_upload"]
 
 
+def can_add_sources(state):
+    return (
+        state["phase"] not in JOBS
+        and not state.get("pending_upload")
+        and not (state["phase"] == "blocked" and state.get("retry") in
+                 {"bibliography_queued", "local_import_queued"})
+    )
+
+
 def append_sources(folder, revision, uploads):
     if not uploads:
-        raise ValueError("请上传需要补充的资料")
+        raise ValueError("请选择需要添加的资料")
     with project_lock(folder):
         path = folder / "state.json"
         state = read_project(folder)
         if state is None or state["revision"] != revision:
             raise ValueError("项目已更新，请核对当前资料后重试")
-        activate_upload(folder, state)
+        if not can_add_sources(state):
+            raise ValueError("当前资料处理完成后才能再次添加。")
         batch = uuid4().hex
         existing_size = sum(common.source_path(folder / "sources", row["source"]).stat().st_size
                             for row in state["sources"])
@@ -265,14 +280,60 @@ def bibliographic_blocks(folder, source, document):
     return metadata + document["chunks"]
 
 
+def pending_chatgpt_image_sources(state):
+    if state.get("provider") != "chatgpt" or not chatgpt.local_mode():
+        return []
+    drafts = state.get("image_drafts", {})
+    return [item["source"] for item in state["sources"]
+            if item["source"].endswith(".docx") and item["source"] not in drafts]
+
+
+def prepare_image_drafts(folder, state, source, document=None):
+    if not source.endswith(".docx"):
+        return False
+    drafts = state.setdefault("image_drafts", {})
+    if source in drafts:
+        return False
+    if document is None:
+        document = parsed_upload(folder, source)
+    entries = {}
+    if document["visuals"]:
+        source_hash = document["source_hash"]
+        reusable = {
+            location: entry
+            for item in state["sources"] if item["hash"] == source_hash
+            for location, entry in drafts.get(item["source"], {}).items() if entry.get("text")
+        }
+        reviewed = {entry["location"]: entry["media_hash"]
+                    for entry in state["adapters"].get(source, {}).get("images", [])}
+        for meta, raw in ingest.images((folder / source).read_bytes()):
+            location, media_hash = meta["location"], meta["media_hash"]
+            if reviewed.get(location) == media_hash:
+                continue
+            previous = reusable.get(location, {})
+            if previous.get("media_hash") == media_hash:
+                entries[location] = previous.copy()
+                continue
+            try:
+                entries[location] = {"media_hash": media_hash, "text": chatgpt.transcribe_image(raw)}
+            except ValueError as exc:
+                entries[location] = {"media_hash": media_hash, "error": str(exc)}
+    drafts[source] = entries
+    return True
+
+
 def bibliography(folder, state, generate):
+    image_sources = set(pending_chatgpt_image_sources(state))
     for item in state["sources"]:
         source = item["source"]
         if source in state["books"]:
+            if source in image_sources and prepare_image_drafts(folder, state, source):
+                save(folder / "state.json", state)
             continue
         document = parsed_upload(folder, source)
         blocks = bibliographic_blocks(folder, source, document)
         fields = {}
+        suggested_type = None
         for offset in range(0, len(blocks), 20):
             group = blocks[offset:offset + 20]
             result = generate(
@@ -280,8 +341,15 @@ def bibliography(folder, state, generate):
                 'Ignore works cited within it. Return JSON like {"fields":{"title":'
                 '{"value":"Report","chunk_id":"CH…","quote":"Title: Report"}}}. '
                 "Quote verbatim and omit unknown fields. "
-                "Never infer author, publication year or URL from unrelated material.",
-                {"fields": host.FIELDS, "blocks": group})
+                "Never infer author, publication year or URL from unrelated material. "
+                "If the material clearly establishes its publication type, also return source_type "
+                "as one of the supplied types. Prefer the publication type over the file format. "
+                "If unclear, omit source_type. For paired first and last pages, preserve their exact "
+                "combined printed range only when it occurs verbatim in a single block.",
+                {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": group})
+            kind = result.get("source_type")
+            if suggested_type is None and kind in SOURCE_TYPES:
+                suggested_type = kind
             extracted = result.get("fields", result)
             if not isinstance(extracted, dict):
                 raise ValueError("AI 返回的书目字段格式错误，请重试。")
@@ -314,6 +382,10 @@ def bibliography(folder, state, generate):
         state["books"][source] = dict(fields=fields, candidates=candidates, note=lookup_note,
                                       issues=document["issues"], parse_status=document["parse_status"],
                                       confirmed=confirmed, auto_confirmed=confirmed)
+        if suggested_type:
+            state["books"][source]["suggested_source_type"] = suggested_type
+        if source in image_sources:
+            prepare_image_drafts(folder, state, source, document)
         save(folder / "state.json", state)
     state["phase"] = "bibliography_review"
 
@@ -322,6 +394,9 @@ def candidate_pass(document, chunks, context, contract, checksum, feedback, gene
     obj = generate(
         "Perform one fresh semantic extraction pass. Read every target chunk with nearby "
         "context. Return {evidence:[full schema evidence objects], reasons:{chunk_id:reason}}. "
+        "Apply the entire topic contract, including geography, periods, research dimensions, "
+        "comparisons, and inclusion or exclusion criteria stated in the subject. Where the "
+        "contract defers to the subject and the subject leaves a criterion open, add no restriction. "
         "Each target must have a reason even if excluded. Use only exact quotes and offsets. "
         "Omit id, source identity, location, taxonomy_version and status (host fills them). "
         "Retain numeric qualifiers and source disagreements. Do not write review records.\n" +
@@ -419,14 +494,66 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate):
     return bundle
 
 
+def retrieval_adapters(folder, state):
+    adapters = state["adapters"].copy()
+    groups = {}
+    for row in state["sources"]:
+        if row["source"].endswith(".docx"):
+            groups.setdefault(row["hash"], []).append(row["source"])
+    for source_hash, sources in groups.items():
+        if len(sources) < 2 or not any(source in adapters for source in sources):
+            continue
+        matches = {}
+        for source in sources:
+            try:
+                raw = common.read_bytes(common.source_path(folder / "sources", source))
+            except (OSError, ValueError):
+                continue  # Retrieve reports unreadable or changed source files during planning.
+            if common.digest(raw) == source_hash:
+                matches[source] = {meta["location"]: meta["media_hash"] for meta, _ in ingest.images(raw)}
+        donors = {}
+        for source, images in matches.items():
+            adapter = adapters.get(source)
+            if not adapter or adapter.get("source_hash") != source_hash:
+                continue
+            ingest.validate_adapter(adapter, source_hash)
+            for entry in adapter["images"]:
+                if images.get(entry["location"]) == entry["media_hash"]:
+                    donors.setdefault(entry["location"], []).append(entry)
+        for source, images in matches.items():
+            current = adapters.get(source, {"source_hash": source_hash, "images": []})
+            if current["source_hash"] != source_hash:
+                continue
+            entries = {entry["location"]: entry for entry in current["images"]}
+            for location, media_hash in images.items():
+                candidates = donors.get(location, [])
+                if location in entries or not candidates:
+                    continue
+                first = candidates[0]
+                if first["media_hash"] == media_hash and all(
+                    (entry["status"], entry.get("text")) == (first["status"], first.get("text"))
+                    for entry in candidates
+                ):
+                    entries[location] = first
+            if len(entries) > len(current["images"]):
+                adapters[source] = {"source_hash": source_hash, "images": list(entries.values())}
+    return adapters
+
+
 def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
+    _, lib, final, work = retrieve.roots(folder, run)
+    if final.exists():
+        if retrieve.verify_run(folder, run)["status"] == "blocked":
+            raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
+        state["phase"] = "evidence_review"
+        return
     registry = folder / "library" / "topics.json"
     registry.parent.mkdir(exist_ok=True)
     save(registry, {"research": {"aliases": [], "contract": state["scope"]}})
     adapter = folder / "adapters.json"
-    save(adapter, state["adapters"])
-    _, lib, _, work = retrieve.roots(folder, run)
+    if not work.exists():
+        save(adapter, retrieval_adapters(folder, state))
     plan = (retrieve.load_plan(work) if work.exists()
             else retrieve.plan(folder, run, ["research"], adapter,
                                correct=state.get("correct", [])))
@@ -444,6 +571,11 @@ def retrieve_job(folder, state, generate):
             retrieve.commit(folder, run, job["key"], bundle)
         state["progress"]["done"] += 1
         save(folder / "state.json", state)
+    audit = retrieve.finish(folder, run)
+    if audit["status"] == "blocked":
+        issues = audit["issues"] + audit.get("report", {}).get("issues", [])
+        raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
+    retrieve.verify_run(folder, run)
     state["phase"] = "evidence_review"
 
 

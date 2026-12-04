@@ -73,7 +73,7 @@ class MasterContracts(unittest.TestCase):
         shutil.copyfile(QA / 'task.json', self.task)
 
     def invoke(self, script, args, code=0):
-        p = subprocess.run([sys.executable, str(script), *map(str, args)],
+        p = subprocess.run([sys.executable, '-s', '-B', '-X', 'utf8', str(script), *map(str, args)],
                            capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         return json.loads(p.stdout or p.stderr) if p.stdout or p.stderr.startswith('{') else p.stderr

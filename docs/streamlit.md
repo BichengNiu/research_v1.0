@@ -1,17 +1,23 @@
 # 金轩写作
 
-金轩写作是 Streamlit 个人研究工作台。上传 DOCX、PDF、HTML、TXT、XLSX 或 CSV 后，后台先提取上传资料本身的书目信息。确认书目和主题范围后，依次检查证据和综合稿，再生成交付文件。
+金轩写作是 Streamlit 个人研究工作台。上传 DOCX、PDF、HTML、TXT、XLSX 或 CSV 后，后台先提取上传资料本身的书目信息。确认资料信息并提交研究主题后，检索完成即显示原子信息清单，并提供检索报告、证据清单和审计记录下载。需要综合时，可在「信息综合」设置综合任务并审阅综合稿。
 
 ## Windows 双击启动
 
-在项目根目录双击 `Start-Jinxuan.bat`。应用就绪后会自动用 Windows 默认浏览器打开，只监听本机 `127.0.0.1`。本地启动免登录，按启动窗口里的 Ctrl+C 可停止应用。
+在 Windows x64 下完整解压项目，再双击根目录的 `Start-Jinxuan.bat`。应用就绪后会自动用 Windows 默认浏览器打开，只监听本机 `127.0.0.1`。本地启动免登录，按启动窗口里的 Ctrl+C 可停止应用。
 
-首次使用需要安装 Python 3 和项目依赖。已有依赖后，双击启动无需联网。若启动窗口提示缺少依赖，按窗口给出的命令安装一次。启动器优先使用项目根目录下 `.venv` 的 Python。
+项目内置 Python、所有应用依赖和 Codex CLI，首次启动也可以离线。移动项目时请将 `runtime` 目录与其余项目文件一起移动。
 
 在「新建项目」页选择 AI 服务。项目会记住初始化时选择的服务。AI 提取、检索和综合都需要联网。
 
-- **OpenAI · ChatGPT 订阅**可在本地版使用。安装官方 Codex CLI，选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。也可在终端运行 `codex login`。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
+- **OpenAI · ChatGPT 订阅**可在本地版使用。选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
 - **DeepSeek API**可在本地版和云端版使用。初始化时填写 API Key，之后同一项目的资料补充、检索和综合会自动复用。密钥单独加密保存。Windows 本地版由当前 Windows 用户保护，云端由部署配置中的 OIDC Cookie 密钥保护。旧项目会迁移当前会话里已有的 Key。原会话已结束且未加密保存过 Key 时，需要重新连接一次。
+
+使用 ChatGPT 订阅解析资料时，应用会自动识别 DOCX 内嵌图片。已完成书目解析的旧项目在打开「信息核对」时会自动补做尚未运行的图片识别。识别出的表格会显示为可编辑网格，可逐格修改数值，并通过「编辑表头」修改列名。图注和其他说明可在文字栏修改。对照原图核对后，点击「保存图片核对结果」。
+
+在「项目资料」卡片点击「添加资料」，选中文件后会自动上传并开始处理。当前批次处理完成后可以继续添加。
+
+后台任务结束后，可在工作区底部点击「返回项目设置」。确认后会删除当前项目的资料、核对记录、交付成果和已保存的项目 AI 连接，然后打开空白的「新建项目」初始化页。
 
 ## Streamlit 云端部署
 
@@ -33,7 +39,7 @@ server_metadata_url = "https://your-idp.example/.well-known/openid-configuration
 ## 验证
 
 ```powershell
-python -X utf8 -m unittest discover -s tests -p 'test_streamlit_workflow.py' -v
+.\runtime\python\python.exe -s -B -X utf8 -m unittest discover -s tests -p 'test_streamlit_workflow.py' -v
 ```
 
 测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置模型与 OIDC 后，部署验收使用自有授权资料另行跑一次完整流程。

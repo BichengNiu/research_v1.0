@@ -15,6 +15,7 @@ LOOPBACK = "127.0.0.1"
 REQUIRED_MODULES = ("streamlit", "requests", "filelock", "bs4", "pymupdf", "openpyxl", "cryptography")
 if sys.platform == "win32":
     REQUIRED_MODULES += ("win32crypt",)
+BUNDLED_PYTHON = ROOT / "runtime" / "python" / "python.exe"
 
 
 def local_port():
@@ -43,14 +44,17 @@ def main():
     missing = [name for name in REQUIRED_MODULES if importlib.util.find_spec(name) is None]
     if missing:
         print("Missing local dependencies: " + ", ".join(missing), file=sys.stderr)
-        print(f'Install them once with: "{sys.executable}" -m pip install -r "{ROOT / "requirements-app.txt"}"',
-              file=sys.stderr)
+        if Path(sys.executable).resolve() == BUNDLED_PYTHON:
+            print("Extract the complete Jinxuan project, including the runtime folder.", file=sys.stderr)
+        else:
+            print(f'Install dependencies with: "{sys.executable}" -m pip install -r "{ROOT / "requirements-app.txt"}"',
+                  file=sys.stderr)
         return 1
 
     port = local_port()
     url = f"http://{LOOPBACK}:{port}"
     command = [
-        sys.executable, "-m", "streamlit", "run", str(ROOT / "streamlit_app.py"),
+        sys.executable, "-s", "-B", "-X", "utf8", "-m", "streamlit", "run", str(ROOT / "streamlit_app.py"),
         f"--server.address={LOOPBACK}", f"--server.port={port}",
         "--server.headless=true", "--browser.gatherUsageStats=false",
     ]

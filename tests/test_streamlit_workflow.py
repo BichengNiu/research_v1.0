@@ -1,5 +1,7 @@
 import io
+import json
 import os
+from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -65,6 +67,21 @@ class StreamlitWorkflow(unittest.TestCase):
                                      "Report")
                     generate.assert_called_once()
 
+    def test_windows_uses_bundled_codex_without_searching_path(self):
+        with TemporaryDirectory() as scratch:
+            executable = Path(scratch) / "codex.exe"
+            with (
+                patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}),
+                patch.object(sys, "platform", "win32"),
+                patch.object(app.chatgpt, "BUNDLED_CODEX", executable),
+                patch.object(app.chatgpt.shutil, "which") as search_path,
+            ):
+                with self.assertRaisesRegex(ValueError, "内置 Codex CLI"):
+                    app.chatgpt.codex_process()
+                executable.touch()
+                self.assertEqual(app.chatgpt.codex_process()[0], str(executable))
+                search_path.assert_not_called()
+
     def test_legacy_local_import_waits_for_an_ai_key(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.host, "model", return_value={"fields": {}}) as model:
@@ -122,6 +139,8 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn("Forecast!B1", document["issues"][0])
 
     def test_two_review_gates_and_publication(self):
+        topic_subject = "UAE sales in 2026, including annual growth and excluding ads"
+
         def fake_model(system, data, *, api_key):
             self.assertEqual(api_key, "test-key")
             if "bibliographic" in system:
@@ -129,6 +148,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"fields": {"title": {"value": "Annual report", "quote": "Annual report",
                                              "chunk_id": block["chunk_id"]}}}
             if "extraction pass" in system:
+                self.assertEqual(data["topic"]["contract"]["subject"], topic_subject)
                 rows = data["target"]
                 return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Sales recovered.",
                            quote_start=200, summary="Sales recovered", topics=["sales"],
@@ -169,24 +189,27 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
                                  "Annual report")
-                scope = {"subject": "Sales", "geography": "UAE", "period": "2026",
+                scope = {"subject": topic_subject, "geography": "UAE", "period": "2026",
                          "dimensions": ["sales"], "include": ["sales data"], "exclude": ["ads"],
                          "relation_policy": "source_explicit", "context_policy": "necessary_only",
                          "dependency": "document_local"}
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve", scope=scope, task=task,
+                           retrieve_run="retrieve", scope=scope,
                            frozen_books=state["books"], feedback=[])
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
                 self.assertEqual(state["phase"], "evidence_review", state)
-                self.assertFalse((folder / "output/retrieve").exists())
-                self.assertEqual(len(app.evidence_view(folder, state)[0][2]["evidence"]), 1)
+                _, audit, evidence, _ = app.retrieve.read_publication(folder, "retrieve")
+                self.assertEqual(audit["evidence_count"], 1)
+                self.assertEqual([row["summary"] for row in evidence.values()], ["Sales recovered"])
+                self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     app.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
-                app.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
-                           synth_run="synth")
+                app.mutate(folder, state["revision"], state["phase"], phase="synthesis_setup")
+                app.mutate(folder, state["revision"] + 1, "synthesis_setup", phase="synthesis_queued",
+                           synth_run="synth", task=task)
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)
@@ -225,13 +248,160 @@ class StreamlitWorkflow(unittest.TestCase):
 
                 confirmed_books = {source: dict(book, confirmed=True) for source, book in reset["books"].items()}
                 app.mutate(folder, reset["revision"], reset["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve-updated", scope=scope, task=task,
+                           retrieve_run="retrieve-updated", scope=scope,
                            books=confirmed_books, frozen_books=confirmed_books)
                 app.work_once(folder, "test-key")
                 updated = app.read(state_path)
                 self.assertEqual(updated["phase"], "evidence_review", updated)
                 self.assertEqual({job["source"] for job, _, _ in app.evidence_view(folder, updated)},
                                  {"sources/001.txt", new_source})
+
+    def test_subject_only_queues_retrieval_and_synthesis_is_configured_after_evidence_review(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit") as submit:
+            folder = app.create("local-dev", "研究项目", [("report.txt", b"Annual report"),
+                                ("notes.txt", b"Project notes")], False,
+                                api_key="test-key", credential_secret=CREDENTIAL_SECRET)
+            state_path = folder / "state.json"
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state["books"]["sources/001.txt"]["fields"]["title"] = {
+                "value": "Annual report", "status": "原件提取", "source": "正文",
+            }
+            app.save(state_path, state)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+
+            def button(label):
+                return next(widget for widget in ui.button if widget.label == label)
+
+            def input_with_label(label):
+                return next(widget for widget in ui.text_input if widget.label == label)
+
+            def pending_notice():
+                return next((panel for panel in ui.expander if panel.label == "待确认的资料信息"), None)
+
+            self.assertFalse(ui.exception)
+            self.assertIn("#### 研究范围", [heading.value for heading in ui.markdown])
+            files = ui.radio(key=f"bibliography-source-{folder.name}")
+            self.assertTrue(files.proto.horizontal)
+            self.assertEqual(files.options, ["report.txt · 资料信息待确认", "notes.txt · 资料信息待确认"])
+            self.assertIsNone(pending_notice())
+            self.assertFalse(any(caption.value.endswith("份资料信息待确认。") for caption in ui.caption))
+            self.assertTrue(any("点击「确认资料信息」后，文件显示「已确认」" in caption.value
+                                for caption in ui.caption))
+            self.assertNotIn("高级设置", [expander.label for expander in ui.expander])
+            self.assertTrue({"地域 / 对象", "期间", "研究维度", "纳入范围", "排除范围"}
+                            .isdisjoint(field.label for field in ui.text_input))
+            self.assertNotIn("我已核对所填地域和期间与研究主题一致", [field.label for field in ui.checkbox])
+            self.assertNotIn("综合目标与用途", [field.label for field in ui.text_area])
+
+            subject = "2026 年阿联酋石油经济，重点看产量和出口，排除与石油无关的旅游数据"
+            input_with_label("研究主题").set_value(subject)
+            self.assertFalse(button("开始检索").proto.disabled)
+            button("开始检索").click().run()
+            notice = pending_notice()
+            self.assertTrue(notice.proto.expanded)
+            self.assertEqual([element.proto.body for element in notice.get("html")],
+                             ["<strong>report.txt</strong>", "<strong>notes.txt</strong>"])
+            self.assertIn("标题 · Annual report", notice.text[0].value)
+            self.assertIn("作者 / 机构 · 暂无记录", notice.text[0].value)
+            self.assertIn("标题 · 暂无记录", notice.text[1].value)
+            self.assertEqual(app.read_project(folder), state)
+            submit.assert_not_called()
+
+            metadata_tab = next(tab for tab in ui.tabs if tab.label == "其他")
+            next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
+            self.assertTrue(app.read_project(folder)["books"]["sources/001.txt"]["confirmed"])
+            self.assertEqual(ui.radio(key=f"bibliography-source-{folder.name}").options,
+                             ["report.txt · 已确认", "notes.txt · 资料信息待确认"])
+            self.assertEqual([element.proto.body for element in pending_notice().get("html")],
+                             ["<strong>notes.txt</strong>"])
+            ui.radio(key=f"bibliography-source-{folder.name}").set_value("sources/002.txt").run()
+            metadata_tab = next(tab for tab in ui.tabs if tab.label == "其他")
+            next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
+            self.assertTrue(app.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
+            self.assertIsNone(pending_notice())
+            self.assertEqual(input_with_label("研究主题").value, subject)
+
+            input_with_label("研究主题").set_value(" ")
+            button("开始检索").click().run()
+            self.assertIn("请填写研究主题。", [error.value for error in ui.error])
+            submit.assert_not_called()
+
+            input_with_label("研究主题").set_value(subject)
+            button("开始检索").click().run()
+            self.assertFalse(ui.exception)
+            queued = app.read_project(folder)
+            self.assertEqual(queued["phase"], "retrieve_queued")
+            self.assertNotIn("task", queued)
+            scope = queued["scope"]
+            self.assertEqual(scope, app.retrieve.normalized_contract(scope))
+            self.assertEqual(scope["subject"], subject)
+            self.assertIn("无额外限制", scope["geography"])
+            self.assertIn("无额外限制", scope["period"])
+            self.assertIn("按主题指定的维度检索", scope["dimensions"][0])
+            self.assertIn("按主题指定的纳入范围检索", scope["include"][0])
+            self.assertIn("主题明确排除的内容", scope["exclude"][0])
+            submit.assert_called_with(folder, "test-key", queued["revision"])
+            retrieval_submissions = submit.call_count
+
+            def model(system, payload, *, api_key):
+                if "extraction pass" in system:
+                    return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Annual report", quote_start=0,
+                                summary="Annual report", topics=["report"], geography="unknown",
+                                reference_period="unknown", indicator="report", value=None, unit=None,
+                                basis=None, qualifier=None, original_institution=None, publication_date=None,
+                                report_label="Annual report", relevance="direct", relevance_reason="In scope",
+                                relation_anchors=[], information_type="事实事件", information_subtype="客观状态",
+                                classification_reason="Describes the report", attribute_tags=[])
+                            for row in payload["target"] if row["text"] == "Annual report"],
+                            "reasons": {row["chunk_id"]: "Reviewed" for row in payload["target"]}}
+                return {"reviews": {row["chunk_id"]: {
+                                    "final_ids": [item["id"] for item in payload["first"] if item["chunk_id"] == row["chunk_id"]],
+                                    "numeric_dispositions": [],
+                                    "relevance_candidates": [], "unresolved": []} for row in payload["chunks"]}}
+
+            with patch.object(app.host, "model", side_effect=model):
+                app.work_once(folder, "test-key", queued["revision"])
+            ui.run()
+            setup = app.read_project(folder)
+            self.assertEqual(setup["phase"], "evidence_review")
+            self.assertFalse(ui.exception)
+            self.assertIn("原子信息清单", [heading.value for heading in ui.subheader])
+            self.assertEqual(ui.dataframe[0].value["信息点"].tolist(), ["Annual report"])
+            self.assertTrue((folder / "output" / queued["retrieve_run"] / "evidence.jsonl").exists())
+            self.assertNotIn("确认证据并设置综合任务", [widget.label for widget in ui.button])
+            self.assertNotIn("task", setup)
+            self.assertEqual(submit.call_count, retrieval_submissions)
+            synthesis_tab = next(tab for tab in ui.tabs if tab.label == "信息综合")
+            language = next(field for field in synthesis_tab.selectbox if field.label == "输出语言")
+            methods = next(field for field in synthesis_tab.multiselect if field.label == "综合方法")
+            self.assertEqual(language.value, "zh-CN")
+            self.assertEqual(methods.value, ["thematic"])
+
+            button("开始综合").click().run()
+            self.assertIn("请填写综合目标与用途。", [error.value for error in ui.error])
+            self.assertEqual(app.read_project(folder), setup)
+            next(field for field in ui.text_area if field.label == "综合目标与用途").set_value("解释行业差异")
+            next(field for field in ui.selectbox if field.label == "输出语言").select("en")
+            next(field for field in ui.multiselect if field.label == "综合方法").set_value(["comparative"])
+            button("开始综合").click().run()
+            self.assertFalse(ui.exception)
+            synthesis = app.read_project(folder)
+            self.assertEqual(synthesis["phase"], "synthesis_queued")
+            self.assertEqual(synthesis["retrieve_run"], queued["retrieve_run"])
+            self.assertEqual(synthesis["scope"], scope)
+            task = app.synthesize.task_config(synthesis["task"])
+            self.assertEqual((task["objective"], task["language"], task["methods"]),
+                             ("解释行业差异", "en", ["comparative"]))
+            submit.assert_called_with(folder, "test-key", synthesis["revision"])
+            self.assertEqual({call.args[2] for call in submit.call_args_list},
+                             {queued["revision"], synthesis["revision"]})
 
     def test_workbench_and_module_tabs_render(self):
         from streamlit.testing.v1 import AppTest
@@ -246,7 +416,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
             welcome = "".join(item.proto.body for item in ui.get("html"))
             sections = ("<h3>资料搜索</h3>", "<h3>信息综合</h3>", "<h3>主题研究</h3>", "<h3>文稿写作</h3>",
-                        "中国驻阿联酋大使馆经商处 | 国家信息中心", '<img class="welcome-art"')
+                        "中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心", '<img class="welcome-art"')
             self.assertEqual(sorted(sections, key=welcome.index), list(sections))
             self.assertNotIn("主要功能", welcome)
             self.assertNotIn("开发者信息：", welcome)
@@ -254,13 +424,64 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.sidebar.selectbox)
             self.assertFalse(ui.sidebar.text_input)
             ui.button(key="nav-home").click().run()
-            self.assertEqual([heading.value for heading in ui.title], ["研究工作台"])
-            ui.session_state["route"] = folder.name
-            ui.run()
+            self.assertEqual([heading.value for heading in ui.title], ["工作台"])
+            ui.button(key=folder.name).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs],
                              ["资料搜索", "信息综合", "主题研究", "文稿写作", "文稿校对"])
             self.assertFalse(any("项目 AI 设置" in expander.label for expander in ui.expander))
+
+    def test_workbench_prioritizes_pending_projects_and_shows_actionable_details(self):
+        from bs4 import BeautifulSoup
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            waiting = app.create("local-dev", "资料待核对", [("report.docx", self.image_document())], False)
+            waiting_path = waiting / "state.json"
+            state = app.read(waiting_path)
+            app.bibliography(waiting, state, lambda *_: {"fields": {}})
+            meta, _ = app.ingest.images(self.image_document())[0]
+            state["adapters"]["sources/001.docx"] = {
+                "source_hash": state["sources"][0]["hash"],
+                "images": [{**{field: meta[field] for field in ("location", "media_hash")},
+                            "method": "visual_transcription", "status": "no_research_text",
+                            "review_note": "已核对"}],
+            }
+            app.save(waiting_path, state)
+
+            def make_project(name, phase, timestamp, **changes):
+                folder = app.create("local-dev", name, [("report.txt", b"Report")], False)
+                path = folder / "state.json"
+                app.save(path, app.read(path) | {"phase": phase, **changes})
+                os.utime(path, (timestamp, timestamp))
+                return folder.name
+
+            timestamp = waiting_path.stat().st_mtime
+            drafting = make_project("稿件待审阅 & <说明>", "draft_review", timestamp + 1)
+            processing = make_project("检索处理中", "retrieve_queued", timestamp + 2,
+                                      progress={"done": 1, "total": 3})
+            published = make_project("已完成报告", "published", timestamp + 3)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-home").click().run()
+
+            self.assertFalse(ui.exception)
+            rendered = BeautifulSoup("".join(item.proto.body for item in ui.get("html")), "html.parser")
+            cards = rendered.select(".workbench-project-copy")
+            self.assertEqual([item.h3.get_text() for item in cards],
+                             ["稿件待审阅 & <说明>", "资料待核对", "检索处理中", "已完成报告"])
+            self.assertIn("4 个项目 · 2 个待你处理", [item.value for item in ui.caption])
+            self.assertRegex(cards[0].p.get_text(), r"1 份资料 · .+ 更新")
+            statuses = [card.select_one(".workbench-project-status").get_text(" ", strip=True) for card in cards]
+            self.assertIn("信息核对 1 份资料信息待确认", statuses)
+            self.assertFalse(any("张图片待核对" in status for status in statuses))
+            self.assertIn("正在检索并校验证据 已验收 1 / 3 份资料", statuses)
+            expected = ((drafting, "审阅稿件"), (waiting.name, "去核对"),
+                        (processing, "查看进度"), (published, "查看成果"))
+            self.assertEqual([(button.key, button.label) for button in ui.main.button],
+                             [pair for project_id, action in expected for pair in
+                              ((project_id, action), (f"delete-{project_id}", "删除项目"))])
 
     def test_workbench_delete_requires_confirmation_and_removes_only_the_selected_project(self):
         from streamlit.testing.v1 import AppTest
@@ -274,10 +495,10 @@ class StreamlitWorkflow(unittest.TestCase):
             queued = app.create("local-dev", "其他项目", [("second.txt", b"Second document")], False)
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-home").click().run()
-            self.assertEqual(ui.button(key=waiting.name).label, "继续处理")
-            self.assertEqual(ui.button(key=queued.name).label, "查看项目")
+            self.assertEqual(ui.button(key=waiting.name).label, "去核对")
+            self.assertEqual(ui.button(key=queued.name).label, "查看进度")
             delete_key = "delete-" + waiting.name
-            self.assertEqual(ui.button(key=delete_key).proto.type, "primary")
+            self.assertEqual(ui.button(key=delete_key).proto.type, "tertiary")
 
             ui.button(key=delete_key).click().run()
             self.assertTrue(waiting.is_dir())
@@ -333,7 +554,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("正文已解析", [caption.value for caption in ui.caption])
-            self.assertIn("缺少标题或 DOI，暂未联网匹配，可手动填写。", [caption.value for caption in ui.caption])
+            self.assertFalse(any("DOI" in caption.value for caption in ui.caption))
             self.assertNotIn("联网候选", [select.label for select in ui.selectbox])
             self.assertFalse(ui.warning)
 
@@ -361,11 +582,11 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(reference["volume"], "12")
             self.assertEqual(reference["url"], "https://doi.org/10.1234/example")
 
-    def test_image_review_requires_transcription_or_explicit_confirmation(self):
+    @staticmethod
+    def image_document():
         from zipfile import ZipFile
 
         from PIL import Image
-        from streamlit.testing.v1 import AppTest
 
         raw_image = io.BytesIO()
         Image.new("RGB", (2, 2), "white").save(raw_image, format="PNG")
@@ -388,10 +609,15 @@ class StreamlitWorkflow(unittest.TestCase):
             archive.writestr("word/media/first.png", raw_image.getvalue())
             archive.writestr("word/media/second.png", raw_image.getvalue())
 
+        return raw_document.getvalue()
+
+    def test_image_review_requires_transcription_or_explicit_confirmation(self):
+        from streamlit.testing.v1 import AppTest
+
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ):
-            folder = app.create("local-dev", "图片核对", [("report.docx", raw_document.getvalue())], False)
+            folder = app.create("local-dev", "图片核对", [("report.docx", self.image_document())], False)
             state_path = folder / "state.json"
             state = app.read(state_path)
             app.bibliography(folder, state, lambda *_: {"fields": {}})
@@ -418,6 +644,234 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(saved[0]["text"], "Industry | GDP growth\nRetail | 6%")
             self.assertNotIn("text", saved[1])
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
+
+    def test_chatgpt_image_is_attached_to_cli_and_parsed_as_text(self):
+        raw, *_ = (image for _, image in app.ingest.images(self.image_document()))
+        expected = "| 指标 | 2026e |\n| GDP | -1.6 |"
+        events = [
+            {"type": "item.completed", "item": {"type": "agent_message",
+                                               "text": json.dumps({"text": expected})}},
+            {"type": "turn.completed"},
+        ]
+
+        def run(args, **options):
+            attachment = Path(options["cwd"]) / args[args.index("--image") + 1]
+            self.assertTrue(attachment.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertIn("original language", options["input"])
+            self.assertIn("every table and statistical chart as a Markdown table", options["input"])
+            return Mock(returncode=0, stdout="\n".join(map(json.dumps, events)))
+
+        with patch.object(app.chatgpt, "check_login", return_value=("codex", {})), patch.object(
+            app.chatgpt.subprocess, "run", side_effect=run
+        ):
+            self.assertEqual(app.chatgpt.transcribe_image(raw), expected)
+
+    def test_chatgpt_image_drafts_are_prefilled_and_editable_before_saving(self):
+        import streamlit
+        from streamlit.testing.v1 import AppTest
+
+        first = "单位：%\n\n| 指标 | 2026e |\n| :--- | ---: |\n| 实际 GDP \\| 增速 | -1.6 |\n\n说明：初值"
+        second = "原表单位：百分比"
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = app.create("local-dev", "图片识别", [("report.docx", self.image_document())],
+                                False, provider="chatgpt")
+            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                app.chatgpt, "transcribe_image", side_effect=[first, second]
+            ) as transcribe:
+                app.work_once(folder, None)
+                self.assertEqual(transcribe.call_count, 2)
+            state_path = folder / "state.json"
+            state = app.read(state_path)
+            self.assertEqual(state["phase"], "bibliography_review")
+            self.assertEqual(state["adapters"], {})
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(len(ui.dataframe), 1)
+            self.assertEqual(ui.dataframe[0].value.iloc[0].tolist(), ["实际 GDP | 增速", "-1.6"])
+            self.assertEqual([field.value for field in ui.text_area[:3]], ["单位：%", "说明：初值", second])
+            self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
+            self.assertNotIn("GPT 转录草稿。请对照原图核对后保存。", [caption.value for caption in ui.caption])
+            image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1", "图片 2"}]
+            self.assertEqual([len(tab.divider) for tab in image_tabs], [1, 1])
+            self.assertEqual([checkbox.label for tab in image_tabs for checkbox in tab.checkbox], ["该图无需录入"] * 2)
+            self.assertEqual(app.read(state_path)["adapters"], {})
+
+            def edit_cell(frame, **options):
+                updated = frame.copy()
+                updated.iloc[0, 1] = "-1.8"
+                return updated
+
+            header = next(field for field in ui.text_input if field.label == "第 2 列表头")
+            header.set_value("2026 估计值")
+            with patch.object(streamlit, "data_editor", side_effect=edit_cell):
+                next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            edited = first.replace("-1.6", "-1.8").replace("2026e", "2026 估计值")
+            self.assertFalse(ui.exception)
+            images = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
+            self.assertEqual([image["text"] for image in images], [edited, second])
+
+    def test_saved_plain_text_chart_opens_as_an_editable_table(self):
+        import streamlit
+        from streamlit.testing.v1 import AppTest
+
+        title = "2026年上半年迪拜各行业实际增长率"
+        source_note = "数据来源：迪拜数据与统计机构"
+        chart = "\n".join((title, "同比变化（%）", "医疗卫生与社会工作 +14.3%", "实际GDP -2.3%", source_note))
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            original = self.image_document()
+            folder = app.create("local-dev", "统计图核对", [("report.docx", original)], False, provider="chatgpt")
+            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                app.chatgpt, "transcribe_image", side_effect=[chart, "普通图片说明"]
+            ):
+                app.work_once(folder, None)
+            state_path = folder / "state.json"
+            state = app.read(state_path)
+            source = state["sources"][0]
+            entries = []
+            for (meta, _), text in zip(app.ingest.images(original), (chart, "普通图片说明"), strict=True):
+                entries.append(dict(location=meta["location"], media_hash=meta["media_hash"], text=text,
+                                    method="visual_transcription", status="transcribed", review_note="已核对"))
+            state["adapters"][source["source"]] = dict(source_hash=source["hash"], images=entries)
+            app.save(state_path, state)
+
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(len(ui.dataframe), 1)
+            self.assertEqual(ui.dataframe[0].value.values.tolist(), [["医疗卫生与社会工作", "+14.3%"], ["实际GDP", "-2.3%"]])
+            self.assertEqual([field.value for field in ui.text_area[:3]], [title, source_note, "普通图片说明"])
+            self.assertEqual(app.read(state_path)["adapters"][source["source"]]["images"][0]["text"], chart)
+
+            def edit_cell(frame, **options):
+                updated = frame.copy()
+                updated.iloc[1, 1] = "-2.4%"
+                return updated
+
+            with patch.object(streamlit, "data_editor", side_effect=edit_cell):
+                next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            self.assertFalse(ui.exception)
+            saved = app.read(state_path)["adapters"][source["source"]]["images"][0]["text"]
+            self.assertIn("| 类别 | 同比变化（%） |\n| --- | ---: |", saved)
+            self.assertIn("| 实际GDP | -2.4% |", saved)
+            self.assertTrue(saved.startswith(title) and saved.endswith(source_note))
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.dataframe[0].value.iloc[1].tolist(), ["实际GDP", "-2.4%"])
+
+    def test_legacy_chatgpt_image_drafts_are_queued_automatically_once(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit") as submit:
+            folder = app.create("local-dev", "旧项目", [("report.docx", self.image_document())], False)
+            state_path = folder / "state.json"
+            state = app.read(state_path)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            original_books = state["books"]
+            source = state["sources"][0]
+            first, *_ = app.ingest.images(self.image_document())
+            meta = first[0]
+            reviewed = {"location": meta["location"], "media_hash": meta["media_hash"],
+                        "method": "visual_transcription", "status": "transcribed",
+                        "review_note": "已核对", "text": "已保存的转录"}
+            state.update(provider="chatgpt", adapters={source["source"]: {"source_hash": source["hash"],
+                                                                         "images": [reviewed]}})
+            app.save(state_path, state)
+
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            with patch.object(app.chatgpt, "check_login"):
+                ui.run()
+            self.assertEqual(app.read(state_path)["phase"], "bibliography_queued")
+            submit.assert_any_call(folder, None, 1)
+
+            with patch.object(app.chatgpt, "generate") as generate, patch.object(
+                app.chatgpt, "transcribe_image", side_effect=ValueError("暂时无法识别")
+            ) as transcribe:
+                app.work_once(folder, None, expected_revision=1)
+                generate.assert_not_called()
+                transcribe.assert_called_once()
+
+            ui.run()
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(app.read(state_path)["phase"], "bibliography_review")
+            self.assertEqual(app.read(state_path)["books"], original_books)
+            self.assertEqual([field.value for field in ui.text_area[:2]], ["已保存的转录", ""])
+            self.assertIn("暂时无法识别", [warning.value for warning in ui.warning])
+            self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
+
+    def test_identical_docx_uses_existing_image_drafts_and_enters_review(self):
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            original = self.image_document()
+            folder = app.create("local-dev", "重复资料", [("report.docx", original)], False, provider="chatgpt")
+            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                app.chatgpt, "transcribe_image", side_effect=["第一张图", "第二张图"]
+            ):
+                app.work_once(folder, None)
+            previous = app.read_project(folder)
+            app.append_sources(folder, previous["revision"], [("copy.docx", original)])
+            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                app.chatgpt, "transcribe_image", return_value="不需要重新识别"
+            ) as transcribe:
+                app.work_once(folder, None)
+                transcribe.assert_not_called()
+            state = app.read_project(folder)
+            first, second = [item["source"] for item in state["sources"]]
+            self.assertEqual(state["image_drafts"][first], state["image_drafts"][second])
+            self.assertEqual(state["phase"], "bibliography_review")
+
+    def test_retrieve_reuses_saved_image_review_for_verified_identical_docx(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            original = self.image_document()
+            folder = app.create("alice", "图表核对", [("report.docx", original), ("copy.docx", original)], False)
+            state = app.read_project(folder)
+            source, duplicate = state["sources"]
+            images = [dict(location=meta["location"], media_hash=meta["media_hash"],
+                           status="transcribed", method="visual_transcription",
+                           review_note="已核对原图", text="经核对的转录") for meta, _ in app.ingest.images(original)]
+            state["adapters"][source["source"]] = {"source_hash": source["hash"], "images": images}
+            effective = app.retrieval_adapters(folder, state)
+            self.assertEqual(effective[duplicate["source"]], effective[source["source"]])
+            self.assertNotIn(duplicate["source"], state["adapters"])
+            doc = app.parsed_upload(folder, duplicate["source"], effective[duplicate["source"]])
+            self.assertEqual(doc["parse_status"], "parsed")
+            self.assertTrue(all(item["resolved"] for item in doc["visuals"]))
+            changed = original + b"changed document bytes"
+            (folder / duplicate["source"]).write_bytes(changed)
+            self.assertNotIn(duplicate["source"], app.retrieval_adapters(folder, state))
+
+    def test_returned_image_job_does_not_requeue_the_same_missing_source(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit"), patch.object(app.chatgpt, "check_login"):
+            folder = app.create("local-dev", "旧项目", [("report.docx", self.image_document())], False)
+            path = folder / "state.json"
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(path, state | {"provider": "chatgpt"})
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            queued = app.read_project(folder)
+            self.assertEqual(queued["phase"], "bibliography_queued")
+            # Simulate a worker finishing the phase without filling the missing drafts.
+            app.mutate(folder, queued["revision"], queued["phase"], phase="bibliography_review")
+            ui.run()
+            self.assertEqual(app.read_project(folder)["phase"], "bibliography_review")
+            self.assertIn("#### 资料信息", [heading.value for heading in ui.markdown])
 
     def test_cloud_new_project_offers_only_deepseek(self):
         import streamlit
@@ -554,7 +1008,70 @@ class StreamlitWorkflow(unittest.TestCase):
             state = app.read(state_path)
             self.assertEqual([item["label"] for item in state["sources"]], ["first.txt", "second.txt"])
 
-    def test_supplementary_material_reuses_the_initial_key_in_a_new_session(self):
+    def test_return_to_settings_waits_for_background_processing(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = app.create("local-dev", "正在提取", [("source.txt", b"Report")], False)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            button_key = "settings-" + folder.name
+            self.assertTrue(ui.button(key=button_key).proto.disabled)
+
+            with patch.object(app.host, "model", return_value={"fields": {}}):
+                app.work_once(folder, "test-key")
+            ui.run()
+            self.assertFalse(ui.button(key=button_key).proto.disabled)
+            ui.button(key=button_key).click().run()
+            state = app.read_project(folder)
+            app.mutate(folder, state["revision"], state["phase"], phase="bibliography_queued")
+            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
+            self.assertIn("项目正在处理，任务结束后才能返回项目设置。", [error.value for error in ui.error])
+            self.assertEqual(app.read_project(folder)["phase"], "bibliography_queued")
+            self.assertEqual(ui.session_state["route"], folder.name)
+
+    def test_return_to_settings_clears_only_the_confirmed_project(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = app.create("local-dev", "待清空项目", [("original.txt", b"Original report")], False,
+                                api_key="saved-key", credential_secret=CREDENTIAL_SECRET)
+            other = app.create("local-dev", "其他项目", [("other.txt", b"Other report")], False)
+            state = app.read(folder / "state.json")
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", state)
+            (folder / "published.md").write_text("Prior results", encoding="utf-8")
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.session_state["project_keys"] = {folder.name: "legacy-key", other.name: "other-key"}
+            ui.run()
+            self.assertEqual(ui.main.button[-1].label, "返回项目设置")
+            ui.main.button[-1].click().run()
+            self.assertTrue(folder.exists())
+            next(button for button in ui.button if button.label == "取消").click().run()
+            self.assertTrue(folder.exists())
+            self.assertEqual(app.read_project_key(folder, CREDENTIAL_SECRET), "saved-key")
+
+            ui.main.button[-1].click().run()
+            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(folder.exists())
+            self.assertEqual(app.projects("local-dev"), [other / "state.json"])
+            self.assertEqual(ui.session_state["route"], "new")
+            self.assertEqual(ui.session_state["project_keys"], {other.name: "other-key"})
+            self.assertEqual(ui.header[0].value, "新建项目")
+            self.assertEqual(ui.selectbox(key="new-ai-provider").value, "deepseek")
+            self.assertEqual({field.label: field.value for field in ui.text_input},
+                             {"项目名称": "", "项目 DeepSeek API Key": ""})
+            next(button for button in ui.button if button.label == "初始化项目").click().run()
+            self.assertIn("请上传资料", [error.value for error in ui.error])
+
+    def test_adding_materials_uploads_automatically_and_waits_for_processing(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as scratch, patch.dict(
@@ -569,24 +1086,29 @@ class StreamlitWorkflow(unittest.TestCase):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = folder.name
             ui.run()
-            self.assertIn("信息核对", [heading.value for heading in ui.subheader])
-            next(button for button in ui.button if button.label == "返回项目设置").click().run()
-            self.assertEqual(ui.title[0].value, "项目设置")
-            self.assertNotIn("项目 DeepSeek API Key", [field.label for field in ui.text_input])
-            next(button for button in ui.button if button.label == "保存补充资料").click().run()
-            self.assertEqual(ui.error[0].value, "请上传需要补充的资料")
-            self.assertEqual(app.read(path), original)
-            next(button for button in ui.button if button.label == "取消").click().run()
+            self.assertNotIn("信息核对", [heading.value for heading in ui.subheader])
+            headings = [heading.value for heading in ui.markdown if heading.value.startswith("#### ")]
+            self.assertEqual(headings, ["#### 项目资料", "#### 图表转录", "#### 资料信息", "#### 研究范围"])
+            uploader = ui.file_uploader[0]
+            self.assertEqual(uploader.label, "添加资料")
+            self.assertIn("1 份资料", [caption.value for caption in ui.caption])
+            self.assertFalse(uploader.proto.disabled)
+            self.assertNotIn("补充资料", [button.label for button in ui.button])
             self.assertEqual(app.read(path), original)
 
-            next(button for button in ui.button if button.label == "返回项目设置").click().run()
-            ui.file_uploader[0].upload("additional.txt", b"Additional report", "text/plain")
-            next(button for button in ui.button if button.label == "保存补充资料").click().run()
+            uploader.upload("invalid.txt", b"", "text/plain").run()
+            self.assertIn("空文件", ui.error[0].value)
+            self.assertEqual(app.read(path), original)
+            ui.file_uploader[0].clear().upload("additional.txt", b"Additional report", "text/plain").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.session_state["route"], folder.name)
             queued = app.read(path)
             self.assertEqual(queued["phase"], "bibliography_queued")
             self.assertTrue(queued["pending_upload"])
+            self.assertFalse(ui.file_uploader)
+            with self.assertRaisesRegex(ValueError, "处理完成后"):
+                app.append_sources(folder, queued["revision"], [("too-early.txt", b"Not queued")])
+            self.assertEqual(app.read(path), queued)
             self.assertNotIn("输入 DeepSeek API Key 以继续任务", [button.label for button in ui.button])
             submit.assert_any_call(folder, "original-project-key", queued["revision"])
 
@@ -607,13 +1129,19 @@ class StreamlitWorkflow(unittest.TestCase):
                 model.assert_called_once()
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn("信息核对", [heading.value for heading in ui.subheader])
+            self.assertIn("#### 资料信息", [heading.value for heading in ui.markdown])
             self.assertEqual(app.projects("local-dev"), [path])
             updated = app.read(path)
             self.assertTrue(updated["online"])
             self.assertEqual([row["label"] for row in updated["sources"]], ["original.txt", "additional.txt"])
             additional = updated["books"][updated["sources"][-1]["source"]]
             self.assertEqual(additional["fields"]["title"]["value"], "Additional report")
+            self.assertFalse(ui.file_uploader[0].proto.disabled)
+            ui.file_uploader[0].upload("next.txt", b"Next report", "text/plain").run()
+            update = app.read(path)
+            self.assertEqual([row["label"] for row in update["sources"]],
+                             ["original.txt", "additional.txt", "next.txt"])
+            self.assertFalse(ui.file_uploader)
 
     def test_new_project_reports_each_missing_field(self):
         from streamlit.testing.v1 import AppTest

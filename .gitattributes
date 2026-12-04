@@ -1,0 +1,4 @@
+runtime/** -text
+runtime/codex/bin/codex-code-mode-host.exe filter=lfs diff=lfs merge=lfs -text
+runtime/codex/bin/codex-exec-server.exe filter=lfs diff=lfs merge=lfs -text
+runtime/codex/bin/codex.exe filter=lfs diff=lfs merge=lfs -text

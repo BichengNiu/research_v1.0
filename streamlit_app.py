@@ -1,19 +1,24 @@
 """金轩写作的 Streamlit 界面。"""
 from base64 import b64encode
+from datetime import datetime, timedelta, timezone
 import html
 import io
 import re
 import sys
 from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host
+from research_app import chatgpt, host, transcription
 from research_app import workflow as app
 
-st.set_page_config(page_title="金轩写作", layout="wide")
+route = st.session_state.get("route", "welcome")
+in_project = bool(app.UUID.fullmatch(route.removeprefix("settings/")))
+st.set_page_config(page_title="金轩写作", layout="wide",
+                   initial_sidebar_state="collapsed" if in_project else "expanded")
 
 BRAND_IMAGE = app.ROOT / "assets" / "jinxuan-brand.webp"
 WELCOME_IMAGE = app.ROOT / "assets" / "welcome-ink.webp"
@@ -169,14 +174,77 @@ PHASES = {
     "bibliography_queued": "AI 正在提取资料信息",
     "bibliography_review": "信息核对",
     "retrieve_queued": "正在检索并校验证据",
-    "evidence_review": "待复核证据",
+    "evidence_review": "检索结果已就绪",
+    "synthesis_setup": "待设置综合任务",
     "synthesis_queued": "正在生成并校验综合稿",
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
     "published": "已交付",
     "blocked": "运行受阻",
 }
-WAITING = {"bibliography_review", "evidence_review", "draft_review", "blocked"}
+WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "blocked"}
+WORKBENCH_ACTIONS = {
+    "local_import_queued": "查看进度",
+    "bibliography_queued": "查看进度",
+    "bibliography_review": "去核对",
+    "retrieve_queued": "查看进度",
+    "evidence_review": "查看检索结果",
+    "synthesis_setup": "设置综合任务",
+    "synthesis_queued": "查看进度",
+    "draft_review": "审阅稿件",
+    "publish_queued": "查看进度",
+    "published": "查看成果",
+    "blocked": "处理问题",
+}
+WORKBENCH_STYLE = """
+<style>
+.st-key-workbench h1 { font-size: clamp(1.75rem, 3vw, 2.125rem); }
+.st-key-workbench [data-testid="stElementContainer"]:has(.workbench-project-copy) {
+    flex: 1 1 16rem;
+    min-width: 0;
+}
+.workbench-project-copy {
+    display: grid;
+    gap: .45rem;
+    overflow-wrap: anywhere;
+}
+.workbench-project-copy h3 {
+    margin: 0;
+    padding: 0;
+    font-size: 1.125rem;
+    line-height: 1.35;
+}
+.workbench-project-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem .5rem;
+    font-size: .875rem;
+    line-height: 1.5;
+}
+.workbench-project-stage {
+    padding: .1rem .45rem;
+    border-radius: .35rem;
+    background: #edf3f9;
+    color: #214f75;
+    font-weight: 600;
+}
+.workbench-project-copy .workbench-project-meta {
+    margin: 0;
+    color: #5c6874;
+    font-size: .8125rem;
+    line-height: 1.45;
+}
+.st-key-workbench [data-testid="stBaseButton-tertiary"] {
+    color: #77525a;
+    padding-inline: .5rem;
+}
+.st-key-workbench [data-testid="stBaseButton-tertiary"]:hover {
+    color: #9c3346;
+    background: #fcf0f2;
+}
+</style>
+"""
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
@@ -184,8 +252,12 @@ FEATURE_TABS = ("资料搜索", "信息综合", "主题研究", "文稿写作")
 
 
 @st.cache_resource
-def background_worker():
+def cached_background_worker(workflow_version):
     return app.BackgroundWorker()
+
+
+def background_worker():
+    return cached_background_worker(app.WORKER_VERSION)
 
 
 def project_provider(state):
@@ -239,7 +311,7 @@ def allow_submission(provider, key=None):
 
 
 def chatgpt_connection(location):
-    st.caption("通过本机 Codex CLI 使用 ChatGPT 订阅。")
+    st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
     with st.container(horizontal=True, gap="small"):
         login = st.button("打开 ChatGPT 登录", key=f"chatgpt-login-{location}")
         check = st.button("检查 ChatGPT 登录", key=f"chatgpt-check-{location}")
@@ -323,10 +395,12 @@ def live_status(folder, key):
     background_worker().submit(folder, key, state["revision"])
     st.info(PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued", "local_import_queued"}:
-        st.progress(len(state["books"]) / len(state["sources"]),
-                    text=f"已处理 {len(state['books'])} / {len(state['sources'])} 份资料")
-    elif state["phase"] == "retrieve_queued" and state.get("progress", {}).get("total"):
-        counts = state["progress"]
+        done, total = len(state["books"]), len(state["sources"])
+        if done == total and app.pending_chatgpt_image_sources(state):
+            st.info("正在识别资料图片。")
+        else:
+            st.progress(done / total, text=f"已处理 {done} / {total} 份资料")
+    elif state["phase"] == "retrieve_queued" and (counts := state.get("progress")) and counts["total"]:
         st.progress(counts["done"] / counts["total"],
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
 
@@ -381,43 +455,120 @@ def new_project(owner):
         st.rerun()
 
 
-def project_settings(folder):
-    state = active_project(folder)
+def add_project_materials(folder, state):
+    st.html("""<style>
+    .st-key-project-materials-title [data-testid="stCaptionContainer"] p {
+        color: #707b86;
+        font-size: .8125rem;
+    }
+    .st-key-project-materials-add-row > [data-testid="stLayoutWrapper"]:has([data-testid="stBaseButton-secondary"]) {
+        flex: 0 0 2rem;
+        width: 2rem;
+    }
+    .st-key-project-add-materials [data-testid="stFileUploaderDropzone"] {
+        padding: 0;
+        border: 0;
+        min-height: 0;
+        background: transparent;
+        box-shadow: none;
+    }
+    .st-key-project-add-materials [data-testid="stFileUploaderDropzoneInstructions"],
+    .st-key-project-add-materials [data-testid="stBaseButton-secondary"] > * {
+        display: none;
+    }
+    .st-key-project-add-materials [data-testid="stBaseButton-secondary"] {
+        width: 2rem;
+        height: 2rem;
+        min-height: 0;
+        padding: 0;
+        border-radius: .45rem;
+        font-size: 1.375rem;
+        line-height: 1;
+    }
+    .st-key-project-add-materials [data-testid="stBaseButton-secondary"]::after {
+        content: "+" / "添加资料";
+    }
+    </style>""")
+    if not app.can_add_sources(state):
+        st.caption("当前资料处理完成后可继续添加。")
+        return
+    with st.container(horizontal=True, horizontal_alignment="center", key="project-materials-add-row"):
+        with st.container(key="project-add-materials", width="content"):
+            files = st.file_uploader("添加资料", type=list(app.FORMATS), accept_multiple_files=True,
+                                     label_visibility="collapsed",
+                                     key=f"add-materials-{folder.name}-{state['revision']}")
+    if not files:
+        return
+
     provider = project_provider(state)
     key = credential(provider, folder)
-    st.title("项目设置")
-    st.subheader(state["name"])
-    with st.container(border=True):
-        with st.expander(f"已上传资料（{len(state['sources'])} 份）"):
-            st.text("\n".join(row["label"] for row in state["sources"]))
-        files = upload_materials(f"supplement-{folder.name}", "补充资料")
+    if not allow_submission(provider, key):
         if provider == "chatgpt":
-            chatgpt_connection("settings-" + folder.name)
-        st.caption("保存后回到信息核对，需要重新确认研究范围并运行检索和综合。已交付成果保留。")
-    with st.container(horizontal=True):
-        submit = st.button("保存补充资料", type="primary")
-        cancel = st.button("取消")
-    if submit:
-        if not files:
-            st.error("请上传需要补充的资料")
-            return
-        if provider == "deepseek" and not key:
-            st.info("此项目没有可用的已保存连接。请连接一次，之后本项目会自动复用。")
+            chatgpt_connection("add-materials-" + folder.name)
+        elif st.button("连接 DeepSeek", key="connect-add-materials-" + folder.name):
             project_key_dialog(folder)
-            return
-        if not allow_submission(provider, key):
-            return
-        try:
-            app.append_sources(folder, state["revision"], [(file.name, file.getvalue()) for file in files])
-        except Timeout:
-            st.warning("后台正在处理此项目，请稍后再保存补充资料。")
-            return
-        except (ValueError, OSError) as exc:
-            st.error(str(exc))
-            return
-    if submit or cancel:
-        st.session_state["route"] = folder.name
+        return
+    try:
+        app.append_sources(folder, state["revision"], [(file.name, file.getvalue()) for file in files])
+    except Timeout:
+        st.warning("项目正在处理，请稍后再试。")
+    except (ValueError, OSError) as exc:
+        st.error(str(exc))
+    else:
+        background_worker().submit(folder, key, state["revision"] + 1)
         st.rerun()
+
+
+def project_materials(folder, state, *, select=False):
+    source_names = {row["source"]: row["label"] for row in state["sources"]}
+    with st.container(border=True):
+        st.markdown("#### 项目资料")
+        st.caption(f"{len(source_names)} 份资料")
+        source = None
+        if select:
+            def source_label(source):
+                book = state["books"][source]
+                review = ("自动确认" if book.get("auto_confirmed") else
+                          "已确认" if book.get("confirmed") else "资料信息待确认")
+                return f"{source_names[source]} · {review}"
+
+            source = st.radio("选择资料", list(source_names), format_func=source_label,
+                              key=f"bibliography-source-{folder.name}", label_visibility="collapsed", horizontal=True)
+            st.caption("「资料信息待确认」的文件需要人工核对。逐份选中文件，在「资料信息」核对类型、标题和作者等，"
+                       "未知字段可留空。点击「确认资料信息」后，文件显示「已确认」。标为「自动确认」的文件已完成这一步。")
+        elif source_names:
+            with st.container(horizontal=True, gap="medium"):
+                for name in source_names.values():
+                    st.text(name, width="content")
+        add_project_materials(folder, state)
+    return source
+
+
+def edit_transcription(text, key):
+    parts = transcription.split_transcription(text)
+    if not any(isinstance(part, transcription.Table) for part in parts):
+        return st.text_area("转录（保留表头、行列及单位）", value=text, key=key).strip()
+
+    import pandas as pd
+
+    edited = []
+    for index, part in enumerate(parts):
+        part_key = f"{key}-{index}"
+        if not isinstance(part, transcription.Table):
+            edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
+            continue
+        columns = [f"column_{n}" for n in range(len(part.header))]
+        config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
+                  for n, (column, label) in enumerate(zip(columns, part.header, strict=True), 1)}
+        frame = pd.DataFrame(part.rows, columns=columns, dtype="string")
+        result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch",
+                                column_config=config, key=part_key)
+        with st.expander("编辑表头"):
+            header = tuple(st.text_input(f"第 {n} 列表头", value=label, key=f"{part_key}-header-{n}").strip()
+                           for n, label in enumerate(part.header, 1))
+        rows = tuple(result.fillna("").itertuples(index=False, name=None))
+        edited.append(part.markdown(header, rows))
+    return "\n\n".join(part for part in edited if part)
 
 
 def visuals(folder, state, source, *, inline=False):
@@ -429,7 +580,8 @@ def visuals(folder, state, source, *, inline=False):
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
     with (st.container() if inline else st.expander("原图核对与转录")):
         key = f"{folder.name}-{source}-{state['revision']}"
-        with st.form("visual-" + key):
+        drafts = state.get("image_drafts", {}).get(source, {})
+        with st.form("visual-" + key, border=not inline):
             entries = []
             pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
             for index, (meta, raw) in enumerate(items):
@@ -439,11 +591,19 @@ def visuals(folder, state, source, *, inline=False):
                         st.image(raw, width="stretch")
                     except Exception:
                         st.warning("浏览器无法预览此图，请从原件打开核对。")
-                    text = st.text_area("转录（保留表头、行列及单位）",
-                                        value=earlier.get("text", ""), key=f"{key}-text-{index}").strip()
-                    skipped = st.checkbox("已核对，该图无需录入", key=f"{key}-empty-{index}",
-                                          value=earlier.get("status") == "no_research_text")
-                    if bool(text) == skipped:
+                    else:
+                        st.divider(gap="xxsmall")
+                    draft = drafts.get(meta["location"], {})
+                    draft_text = draft.get("text", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                    if (not earlier.get("text") and not draft_text
+                            and draft.get("media_hash") == meta["media_hash"] and draft.get("error")):
+                        st.warning(draft["error"])
+                    text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
+                    skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
+                                          value=earlier.get("status") == "no_research_text" and not draft_text)
+                    if skipped:
+                        text = ""
+                    elif not text:
                         continue
                     status = "no_research_text" if skipped else "transcribed"
                     if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
@@ -458,7 +618,7 @@ def visuals(folder, state, source, *, inline=False):
                     entries.append(entry)
             if st.form_submit_button("保存图片核对结果", type="primary", width="stretch"):
                 if len(entries) != len(items):
-                    st.warning("请为每张图片填写转录，或留空并勾选「已核对，该图无需录入」。")
+                    st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
                     return
                 digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
                 adapters = state["adapters"] | {source: {"source_hash": digest, "images": entries}}
@@ -466,25 +626,18 @@ def visuals(folder, state, source, *, inline=False):
 
 
 def bibliography_page(folder, state):
-    st.subheader("信息核对")
-    st.caption("管理项目资料，提取并核验书目信息，为研究提供可靠依据。")
     source_names = {row["source"]: row["label"] for row in state["sources"]}
-    if not source_names:
-        st.warning("当前项目没有资料。")
-        return
-
-    def source_label(source):
-        book = state["books"][source]
-        review = ("自动确认" if book.get("auto_confirmed") else
-                  "已确认" if book.get("confirmed") else "书目待确认")
-        return f"{source_names[source]} · {review}"
 
     with st.container(key="bibliography-workspace"):
         st.html("""<style>
+        .st-key-bibliography-workspace [data-testid="stRadio"] [role="radiogroup"] {
+            flex-wrap: wrap;
+        }
         .st-key-bibliography-workspace [data-testid="stRadio"] label {
             align-items: flex-start;
             padding: .5rem .65rem;
             border-radius: .4rem;
+            max-width: 100%;
             overflow-wrap: anywhere;
         }
         .st-key-bibliography-workspace [data-testid="stRadio"] label:has(input:checked) {
@@ -496,33 +649,32 @@ def bibliography_page(folder, state):
             white-space: pre-wrap;
             overflow-wrap: anywhere;
         }
+        .st-key-bibliography-workspace [data-testid="stExpander"] > details {
+            border: 0;
+        }
         </style>""")
-        files, original, metadata = st.columns([1.2, 2.75, 2.05], gap="medium")
-        with files, st.container(border=True):
-            st.markdown(f"#### 项目资料（{len(source_names)}）")
-            source = st.radio("选择资料", list(source_names), format_func=source_label,
-                              key=f"bibliography-source-{folder.name}", label_visibility="collapsed")
+        source = project_materials(folder, state, select=bool(source_names))
+        if source is None:
+            st.warning("当前项目没有资料。")
+            return
+
+        original, metadata = st.columns(2, gap="medium")
         book = state["books"][source]
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
-            st.markdown("#### 图片核对")
+            st.markdown("#### 图表转录")
             document = app.parsed_upload(folder, source, state["adapters"].get(source))
-            pending_images = sum(not item["resolved"] for item in document["visuals"])
-            if pending_images:
-                st.caption(f"{pending_images} 张图片待核对")
-            elif document["parse_status"] == "failed" and not document["visuals"]:
-                st.warning("无法读取正文，请下载并检查原件。")
-            elif document["issues"]:
-                status = "图片已核对，仍有内容待复核" if document["visuals"] else "部分内容待复核"
-                st.caption(status)
-            elif document["visuals"]:
-                st.caption("图片已全部核对")
-            else:
-                st.caption("正文已解析")
             if document["visuals"]:
                 visuals(folder, state, source, inline=True)
+                if all(item["resolved"] for item in document["visuals"]):
+                    st.caption("图片已核对，仍有内容待复核" if document["issues"] else "图片已全部核对")
             else:
-                with st.expander("查看原文"):
+                preview, = st.tabs(["原文"])
+                with preview:
+                    if document["parse_status"] == "failed":
+                        st.warning("无法读取正文，请下载并检查原件。")
+                    else:
+                        st.caption("部分内容待复核" if document["issues"] else "正文已解析")
                     if document["chunks"]:
                         chunk = st.selectbox("原文位置", document["chunks"],
                                              format_func=lambda row: row["location"], key="preview-" + key)
@@ -531,43 +683,56 @@ def bibliography_page(folder, state):
                         st.caption("暂无可读正文。")
                     st.download_button("下载原件", (folder / source).read_bytes(), file_name=source_names[source],
                                        key="original-" + key)
-                if document["issues"]:
-                    with st.expander("技术详情"):
-                        for issue in document["issues"]:
-                            st.text(issue)
+                    if document["issues"]:
+                        with st.expander("技术详情"):
+                            for issue in document["issues"]:
+                                st.text(issue)
         with metadata, st.container(border=True):
-            st.markdown("#### 资料信息核对")
-            if book["note"]:
-                note = book["note"]
-                if note == "没有足够的 DOI 或标题用于匹配":
-                    note = "缺少标题或 DOI，暂未联网匹配，可手动填写。"
-                st.caption(note)
+            st.markdown("#### 资料信息")
+            note = book["note"]
             candidates = book["candidates"]
-            selected = None
-            if candidates:
-                selected = st.selectbox("联网候选", [None, *range(len(candidates))],
-                                        format_func=lambda index: "保留当前书目" if index is None else
-                                        (candidates[index]["fields"].get("title", "书目") + " · " +
-                                         candidates[index]["source"]), key="candidate-" + key)
-            candidate = candidates[selected] if selected is not None else None
-            if candidate:
-                st.caption(f"查询时间 {candidate['checked']}")
-                st.link_button("查看候选来源", candidate["source"])
-                if candidate["conflicts"]:
-                    st.caption("请核对与原件不一致的字段：" + "、".join(LABELS[field] for field in candidate["conflicts"]))
-            initial = {field: row.copy() for field, row in book["fields"].items()}
-            if candidate:
-                for field, value in candidate["fields"].items():
-                    if field not in initial or initial[field]["value"] != value:
-                        initial[field] = dict(value=value, status="人工选择联网候选",
-                                              source=candidate["source"], checked=candidate["checked"])
+            candidate_keys = {source_type: f"candidate-{key}-{source_type}" for source_type in SOURCE_FORMS}
+
+            def sync_candidate(widget_key):
+                selection = st.session_state[widget_key]
+                for other_key in candidate_keys.values():
+                    if other_key != widget_key:
+                        st.session_state[other_key] = selection
+
             confirmed_type = book.get("source_type")
-            default_type = confirmed_type if confirmed_type in SOURCE_FORMS else "other"
+            suggested_type = book.get("suggested_source_type")
+            default_type = confirmed_type if confirmed_type in SOURCE_FORMS else (
+                suggested_type if suggested_type in SOURCE_FORMS else "other"
+            )
             source_tabs = st.tabs([form[0] for form in SOURCE_FORMS.values()], default=SOURCE_FORMS[default_type][0],
                                   key="source-type-" + key)
             for source_type, tab in zip(SOURCE_FORMS, source_tabs, strict=True):
                 _, primary_fields, other_fields, labels = SOURCE_FORMS[source_type]
-                with tab, st.form(f"book-{key}-{selected}-{source_type}"):
+                with tab:
+                    if note and note != "没有足够的 DOI 或标题用于匹配":
+                        st.caption(note)
+                    selected = None
+                    if candidates:
+                        candidate_key = candidate_keys[source_type]
+                        selected = st.selectbox("联网候选", [None, *range(len(candidates))],
+                                                format_func=lambda index: "保留当前书目" if index is None else
+                                                (candidates[index]["fields"].get("title", "书目") + " · " +
+                                                 candidates[index]["source"]), key=candidate_key,
+                                                on_change=sync_candidate, args=(candidate_key,))
+                    initial = {field: row.copy() for field, row in book["fields"].items()}
+                    if selected is not None:
+                        candidate = candidates[selected]
+                        st.caption(f"查询时间 {candidate['checked']}")
+                        st.link_button("查看候选来源", candidate["source"])
+                        if candidate["conflicts"]:
+                            fields = "、".join(LABELS[field] for field in candidate["conflicts"])
+                            st.caption(f"请核对与原件不一致的字段：{fields}")
+                        for field, value in candidate["fields"].items():
+                            if field not in initial or initial[field]["value"] != value:
+                                initial[field] = dict(value=value, status="人工选择联网候选",
+                                                      source=candidate["source"], checked=candidate["checked"])
+
+                with tab, st.form(f"book-{key}-{selected}-{source_type}", border=False):
                     values = {}
                     sections = [(st.container(), primary_fields)]
                     if other_fields:
@@ -585,40 +750,64 @@ def bibliography_page(folder, state):
                                 if value:
                                     values[field] = (previous if value == previous.get("value") else
                                                      dict(value=value, status="人工修订", source="研究者录入"))
-                    st.caption("未知字段可留空。")
                     if st.form_submit_button("确认资料信息", type="primary", width="stretch"):
                         shown_fields = {*primary_fields, *other_fields}
                         updated = {field: row for field, row in book["fields"].items() if field not in shown_fields}
                         confirmed = dict(book, fields=updated | values, source_type=source_type,
                                          confirmed=True, auto_confirmed=False)
                         transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
-    st.subheader("研究范围")
-    with st.form("scope-" + folder.name):
-        subject = st.text_input("主题", value=state.get("scope", {}).get("subject", state["name"]))
-        geography = st.text_input("地域 / 对象")
-        period = st.text_input("期间")
-        dimensions = st.text_area("研究维度（每行一项）")
-        include = st.text_area("纳入范围（每行一项）")
-        exclude = st.text_area("排除范围（每行一项）")
-        objective = st.text_area("综合目标与用途")
-        language = st.selectbox("输出语言", ["zh-CN", "en"], format_func={"zh-CN": "中文", "en": "English"}.get)
-        methods = st.multiselect("综合方法", list(METHODS), default=["thematic"], format_func=METHODS.get)
-        if st.form_submit_button("确认范围并开始检索", type="primary",
-                                 disabled=not all(book.get("confirmed") for book in state["books"].values())):
-            lines = lambda value: [line.strip() for line in value.splitlines() if line.strip()]
-            scope = dict(subject=subject, geography=geography, period=period, dimensions=lines(dimensions),
-                         include=lines(include), exclude=lines(exclude), relation_policy="source_explicit",
-                         context_policy="necessary_only", dependency="document_local")
-            try:
-                scope = app.retrieve.normalized_contract(scope)
-                task = app.synthesize.task_config(dict(objective=objective.strip(), language=language,
-                    methods=methods, scope_confirmation="研究者确认本项目授权资料与主题范围：" + subject))
-            except ValueError as exc:
-                st.error(f"请填写完整的研究范围和综合任务。{exc}")
-            else:
-                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                           scope=scope, task=task, frozen_books=state["books"], feedback=[],
-                           correct=[], progress=None, parse_issues=[])
+    research_scope_form(folder, state)
+
+
+def research_scope_form(folder, state):
+    pending_books = [row for row in state["sources"]
+                     if not state["books"].get(row["source"], {}).get("confirmed")]
+    notice_key = f"pending-bibliography-{folder.name}"
+    if not pending_books:
+        st.session_state.pop(notice_key, None)
+    with st.container(border=True, key="research-scope"):
+        st.markdown("#### 研究范围")
+        with st.form("scope-" + folder.name, border=False):
+            subject = st.text_input("研究主题", value=state.get("scope", {}).get("subject", state["name"]),
+                                    placeholder="例如：2026 年阿联酋石油经济，重点看产量、出口和财政收入",
+                                    help="有明确的时期、重点或排除项时，直接写在主题里。AI 会据此检索。").strip()
+            submitted = st.form_submit_button("开始检索", type="primary")
+            if submitted and pending_books:
+                st.session_state[notice_key] = True
+            elif submitted and not subject:
+                st.error("请填写研究主题。")
+            elif submitted:
+                scope = app.retrieve.normalized_contract(dict(
+                    subject=subject,
+                    geography="以主题明确的地域和对象为准，无额外限制",
+                    period="以主题明确的期间为准，无额外限制",
+                    dimensions=["按主题指定的维度检索，未指定时覆盖直接相关的各维度"],
+                    include=["按主题指定的纳入范围检索，保留直接相关证据、原文明示的关联和必要上下文"],
+                    exclude=["主题明确排除的内容，以及与主题无明确关联的一般背景"],
+                    relation_policy="source_explicit", context_policy="necessary_only", dependency="document_local",
+                ))
+                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, scope=scope,
+                           frozen_books=state["books"], feedback=[], correct=[], progress=None, parse_issues=[])
+
+    if pending_books and notice_key in st.session_state:
+        with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
+            st.caption("在「项目资料」逐份选中下列文件，对照原件核对已有信息，再点击「确认资料信息」。"
+                       "暂无记录的字段可留空。")
+            for row in pending_books:
+                book = state["books"].get(row["source"], {})
+                source_type = book.get("source_type") or book.get("suggested_source_type")
+                form = SOURCE_FORMS.get(source_type)
+                type_label, primary_fields, _, labels = form or SOURCE_FORMS["other"]
+                fields = book.get("fields", {})
+                type_status = f"{type_label}（待核对）" if form else "待选择"
+                details = [f"资料类型 · {type_status}"]
+                for field in dict.fromkeys((*primary_fields, *fields)):
+                    value = fields.get(field, {}).get("value")
+                    label = labels.get(field, LABELS.get(field, field))
+                    details.append(f"{label} · {value or '暂无记录'}")
+                with st.container(gap="xxsmall"):
+                    st.html(f"<strong>{html.escape(row['label'])}</strong>")
+                    st.text("\n".join(details), width="stretch")
 
 
 def show_quote(row, chunks, label=None):
@@ -694,8 +883,95 @@ def review_evidence(folder, state):
                 st.text(review["resolution"])
             if review.get("numeric_dispositions"):
                 st.json(review["numeric_dispositions"])
-    if st.button("确认并开始综合", type="primary"):
-        transition(folder, state, "synthesis_queued", synth_run=uuid4().hex)
+
+
+def retrieval_results(folder, state):
+    run = state["retrieve_run"]
+    result_dir = folder / "output" / run
+    if not result_dir.is_dir():
+        review_evidence(folder, state)
+        return
+
+    plan, audit, evidence, _ = app.retrieve.read_publication(folder, run)
+    labels = {row["source"]: row["label"] for row in state["sources"]}
+    jobs = {job["source"]: job for job in plan["jobs"]}
+    st.subheader("原子信息清单")
+    quality = "同上下文复查" if audit["status"] == "provisional" else "已通过复查"
+    st.caption(f"{len(evidence)} 条原子信息 · {audit['documents']} 份资料 · {quality} · 来源未独立核查")
+    search, source_filter, class_filter = st.columns([2, 1, 1])
+    query = search.text_input("搜索原子信息").strip().casefold()
+    sources = list(dict.fromkeys(row["source"] for row in evidence.values()))
+    source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"))
+    classes = sorted({row["information_type"] for row in evidence.values()})
+    category = class_filter.selectbox("一级分类", ["全部", *classes])
+    rows = [row for row in evidence.values() if (source is None or row["source"] == source)
+            and (category == "全部" or row["information_type"] == category)
+            and query in (row["summary"] + " " + row["quote"]).casefold()]
+    if rows:
+        st.dataframe([{
+            "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
+            "期间": row.get("reference_period"), "数值": row.get("value_literal"),
+            "来源": labels[row["source"]], "原文位置": row["location"],
+        } for row in rows], hide_index=True, width="stretch")
+        selected = st.selectbox("查看原文", [row["id"] for row in rows],
+                                format_func=lambda eid: evidence[eid]["summary"], key="retrieve-quote-" + run)
+        row = evidence[selected]
+        show_quote(row, {}, labels[row["source"]])
+        if state["phase"] in {"evidence_review", "synthesis_setup"}:
+            with st.expander("提出证据修订"):
+                with st.form("revise-retrieved-evidence-" + selected):
+                    feedback = st.text_area("修订意见").strip()
+                    if st.form_submit_button("退回此证据"):
+                        if feedback:
+                            note = {"evidence": selected, "source": row["source"], "note": feedback}
+                            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
+                                       correct=[jobs[row["source"]]["key"]], feedback=state["feedback"] + [note],
+                                       progress=None, parse_issues=[])
+                        else:
+                            st.warning("请填写修订意见。")
+    else:
+        st.info("没有符合筛选条件的原子信息。" if evidence else "本次检索没有提取到符合主题的原子信息。")
+    with st.container(horizontal=True, gap="small"):
+        for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
+                                      ("audit.json", "下载检索审计", "application/json")):
+            st.download_button(label, (result_dir / filename).read_bytes(), filename, mime=mime)
+        if (result_dir / "attachments").is_dir():
+            archive = io.BytesIO()
+            with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
+                for relative in audit["files"]:
+                    zip_file.write(result_dir / relative, relative)
+                zip_file.write(result_dir / "audit.json", "audit.json")
+            st.download_button("下载检索报告及附件", archive.getvalue(), "retrieval.zip", mime="application/zip")
+        else:
+            st.download_button("下载检索报告", (result_dir / "report.html").read_bytes(),
+                               "report.html", mime="text/html")
+
+
+def synthesis_setup_form(folder, state):
+    previous = state.get("task") or {}
+    languages = {"zh-CN": "中文", "en": "English"}
+    subject = state["scope"]["subject"]
+    with st.container(border=True):
+        st.markdown("#### 综合设置")
+        st.caption(f"沿用已确认的研究主题「{subject}」和检索证据。")
+        with st.form("synthesis-setup-" + folder.name, border=False):
+            objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
+            language_column, method_column = st.columns(2)
+            with language_column:
+                language = st.selectbox("输出语言", list(languages), index=int(previous.get("language") == "en"),
+                                        format_func=languages.get)
+            with method_column:
+                methods = st.multiselect("综合方法", list(METHODS), default=previous.get("methods", ["thematic"]),
+                                         format_func=METHODS.get)
+            if st.form_submit_button("开始综合", type="primary"):
+                if not objective:
+                    st.error("请填写综合目标与用途。")
+                elif not methods:
+                    st.error("请至少选择一种综合方法。")
+                else:
+                    task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
+                        scope_confirmation=f"研究者提交综合任务，沿用主题「{subject}」及已冻结的检索范围。"))
+                    transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task)
 
 
 def draft_view(folder, state, published=False):
@@ -798,22 +1074,28 @@ def project_job_status(folder, state):
     key = credential(provider, folder)
     if phase in app.AI_JOBS and provider == "deepseek" and not key:
         if state.get("pending_upload"):
-            st.info("补充资料已保存。连接 DeepSeek 后，AI 会提取资料信息。")
+            st.info("资料已上传。连接 DeepSeek 后，AI 会提取资料信息。")
         if st.button("输入 DeepSeek API Key 以继续任务"):
             project_key_dialog(folder)
     elif phase in app.JOBS:
         live_status(folder, key)
     elif phase == "blocked":
-        st.error(state["error"])
+        if not state.get("parse_issues"):
+            st.error(state["error"])
         if provider == "deepseek" and state.get("retry") in app.AI_JOBS:
             if st.button("更新 DeepSeek API Key"):
                 project_key_dialog(folder)
 
 
-def project_page(folder):
+def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
     st.title(state["name"])
+    if phase == "bibliography_review" and (pending := app.pending_chatgpt_image_sources(state)):
+        if pending != state.get("image_backfill_sources"):
+            transition(folder, state, "bibliography_queued", image_backfill_sources=pending)
+        else:
+            st.warning("部分图片转录未生成，可以直接核对已有结果并填写空白转录。")
     st.html("""<style>
     [data-testid="stTabs"][class*="st-key-tabs-"] > div > [role="tablist"] > [role="tab"] p {
         font-size: 1.125rem;
@@ -821,7 +1103,7 @@ def project_page(folder):
     </style>""")
     search_tab, synthesis_tab = FEATURE_TABS[:2]
     active = search_tab
-    if (phase in {"synthesis_queued", "draft_review", "publish_queued", "published"}
+    if (phase in {"synthesis_setup", "synthesis_queued", "draft_review", "publish_queued", "published"}
             or (phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"})):
         active = synthesis_tab
     tabs = st.tabs([*FEATURE_TABS, "文稿校对"], default=active,
@@ -831,39 +1113,61 @@ def project_page(folder):
         with tabs[index]:
             st.info(f"{message}尚未开放。")
     with tabs[0]:
-        if st.button("返回项目设置", key="settings-" + folder.name):
-            st.session_state["route"] = "settings/" + folder.name
-            st.rerun()
         if active == search_tab:
             project_job_status(folder, state)
+        if phase != "bibliography_review":
+            project_materials(folder, state)
         if phase == "bibliography_review":
             bibliography_page(folder, state)
-        elif phase == "evidence_review":
-            review_evidence(folder, state)
+        elif phase in {"evidence_review", "synthesis_setup"}:
+            retrieval_results(folder, state)
         elif phase == "blocked" and active == search_tab:
             if state.get("parse_issues"):
                 labels = {row["source"]: row["label"] for row in state["sources"]}
+                adapters = app.retrieval_adapters(folder, state)
+                unresolved = []
                 for issue in state["parse_issues"]:
-                    st.text(f"{labels[issue['source']]} · {issue['reason']}")
-                    if issue["source"].endswith(".docx") and state["books"][issue["source"]]["parse_status"] != "failed":
-                        visuals(folder, state, issue["source"])
-                if st.button("按当前图表核对新建检索运行"):
+                    source = issue["source"]
+                    try:
+                        document = app.parsed_upload(folder, source, adapters.get(source))
+                    except (OSError, ValueError):
+                        unresolved.append((source, [], [issue["reason"]]))
+                    else:
+                        if document["parse_status"] != "parsed":
+                            images = [index for index, item in enumerate(document["visuals"], 1) if not item["resolved"]]
+                            unresolved.append((source, images, document["issues"]))
+                if unresolved:
+                    with st.expander("需要处理的资料", expanded=True):
+                        for source, images, issues in unresolved:
+                            detail = "、".join(f"图片 {index}" for index in images)
+                            st.text(f"{labels[source]} · {detail or '解析未完整'}")
+                            if images:
+                                visuals(folder, state, source, inline=True)
+                            with st.expander("技术详情"):
+                                st.text("\n".join(issues))
+                else:
+                    st.caption("已找到此前保存的图表核对结果，可以继续检索。")
+                if st.button("开始检索", type="primary"):
                     transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
                                correct=[], parse_issues=[], progress=None)
             elif st.button("继续此运行"):
                 transition(folder, state, state["retry"], error=None)
+        elif state.get("retrieve_run") and (folder / "output" / state["retrieve_run"]).is_dir():
+            retrieval_results(folder, state)
         elif phase not in app.JOBS:
-            st.caption("证据已确认。可在「信息综合」中通过引用查回原文。")
+            st.caption("可在「信息综合」中通过引用查回原文。")
     with tabs[1]:
         if active == synthesis_tab:
             project_job_status(folder, state)
-        if phase == "draft_review":
+        if phase in {"evidence_review", "synthesis_setup"}:
+            synthesis_setup_form(folder, state)
+        elif phase == "draft_review":
             draft_view(folder, state)
         elif phase == "blocked" and active == synthesis_tab:
             if st.button("继续此运行"):
                 transition(folder, state, state["retry"], error=None)
         elif not state["history"] and active != synthesis_tab:
-            st.info("确认检索证据后开始综合。")
+            st.info("检索结果就绪后可开始综合。")
         if state["history"]:
             history = st.selectbox("已交付运行", state["history"],
                                    index=len(state["history"]) - 1,
@@ -872,17 +1176,22 @@ def project_page(folder):
             if phase != "draft_review":
                 draft_view(folder, historical_view, published=True)
 
+    busy = phase in app.JOBS
+    if st.button("返回项目设置", key="settings-" + folder.name, disabled=busy,
+                 help="任务结束后可以返回项目设置。" if busy else None) and not busy:
+        delete_project_dialog(owner, folder.name, state["name"], reset=True)
+
 
 @st.dialog("删除项目")
-def delete_project_dialog(owner, project_id, name):
+def delete_project_dialog(owner, project_id, name, *, reset=False):
     st.text(name)
-    st.write("删除后将清除该项目的资料、核对记录和已交付成果，且无法恢复。")
+    st.write("确认后将删除当前项目的资料、核对记录、交付成果和本项目保存的 AI 连接，且无法恢复。")
     with st.container(horizontal=True):
-        confirm = st.button("确认删除项目", type="primary")
+        confirm = st.button("清空并返回项目设置" if reset else "确认删除项目", type="primary")
         cancel = st.button("取消")
     if confirm:
         try:
-            app.delete_project(owner, project_id)
+            app.delete_project(owner, project_id, require_idle=reset)
         except Timeout:
             st.warning("项目正在处理，请稍后再删除。")
             return
@@ -892,7 +1201,13 @@ def delete_project_dialog(owner, project_id, name):
         except ValueError as exc:
             st.error(str(exc))
             return
-        st.session_state.get("project_keys", {}).pop(project_id, None)
+        legacy_keys = st.session_state.get("project_keys", {})
+        legacy_keys.pop(project_id, None)
+        if reset:
+            st.session_state.clear()
+            if legacy_keys:
+                st.session_state["project_keys"] = legacy_keys
+            st.session_state["route"] = "new"
     if confirm or cancel:
         st.rerun()
 
@@ -916,47 +1231,123 @@ def welcome_page(signed_out=False):
         if signed_out:
             with st.container(key="welcome-actions", horizontal=True, horizontal_alignment="center"):
                 st.button("登录", type="primary", on_click=st.login)
-        st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家信息中心</p>'
+        st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心</p>'
                 f'<img class="welcome-art" src="{artwork}" alt="" width="1440" height="480">')
 
 
+
+def workbench_status(state):
+    phase = state["phase"]
+    stage = PHASES[phase]
+    details = []
+    books = state["books"]
+    if phase == "bibliography_review":
+        pending_books = len(state["sources"]) - sum(bool(book.get("confirmed")) for book in books.values())
+        pending_images = 0
+        for source, book in books.items():
+            completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
+            pending_images += sum(issue.removeprefix("unresolved visual: ") not in completed
+                                  for issue in book["issues"] if issue.startswith("unresolved visual: "))
+        if pending_books:
+            details.append(f"{pending_books} 份资料信息待确认")
+        if not pending_books and not pending_images:
+            details.append("待确认研究范围")
+    elif phase in {"bibliography_queued", "local_import_queued"}:
+        if len(books) == len(state["sources"]) and app.pending_chatgpt_image_sources(state):
+            stage = "正在识别资料图片"
+        else:
+            details.append(f"已处理 {len(books)} / {len(state['sources'])} 份资料")
+    elif phase == "retrieve_queued" and (progress := state.get("progress")) and progress["total"]:
+        details.append(f"已验收 {progress['done']} / {progress['total']} 份资料")
+    elif phase == "blocked" and state.get("parse_issues"):
+        details.append(f"{len(state['parse_issues'])} 项资料问题待处理")
+    return stage, " · ".join(details)
+
+
+def updated_label(timestamp, now):
+    updated = datetime.fromtimestamp(timestamp, tz=now.tzinfo)
+    if updated.date() == now.date():
+        return f"今天 {updated:%H:%M} 更新"
+    if updated.date() == now.date() - timedelta(days=1):
+        return f"昨天 {updated:%H:%M} 更新"
+    return f"{updated:%Y-%m-%d %H:%M} 更新"
+
+
+def workbench(owner, project_paths):
+    entries = []
+    for path in project_paths:
+        state = app.read_project(path.parent)
+        if state is None:
+            continue
+        try:
+            updated = path.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        phase = state["phase"]
+        priority = 0 if phase in WAITING else 1 if phase in app.JOBS else 2
+        entries.append((priority, updated, path.parent.name, state))
+    entries.sort(key=lambda entry: (entry[0], -entry[1]))
+
+    try:
+        local_timezone = ZoneInfo(st.context.timezone) if st.context.timezone else timezone.utc
+    except (ValueError, ZoneInfoNotFoundError):
+        local_timezone = timezone.utc
+    now = datetime.now(local_timezone)
+
+    with st.container(key="workbench", width="stretch", gap="small"):
+        st.html(WORKBENCH_STYLE)
+        with st.container(gap="xxsmall"):
+            st.title("工作台", anchor=False)
+            if entries:
+                pending = sum(priority == 0 for priority, *_ in entries)
+                st.caption(f"{len(entries)} 个项目 · {pending} 个待你处理")
+        if not entries:
+            st.info("还没有项目。新建项目后，上传资料即可开始整理书目。")
+            return
+        for _, updated, project_id, state in entries:
+            with st.container(border=True, horizontal=True, horizontal_alignment="right",
+                              vertical_alignment="center", gap="small", key=f"workbench-{project_id}"):
+                stage, detail = workbench_status(state)
+                detail_html = f"<span>{html.escape(detail)}</span>" if detail else ""
+                st.html(
+                    '<div class="workbench-project-copy">'
+                    f'<h3>{html.escape(state["name"])}</h3>'
+                    '<div class="workbench-project-status">'
+                    f'<span class="workbench-project-stage">{html.escape(stage)}</span>{detail_html}</div>'
+                    f'<p class="workbench-project-meta">{len(state["sources"])} 份资料 · '
+                    f'{updated_label(updated, now)}</p></div>',
+                    width="content",
+                )
+                with st.container(horizontal=True, horizontal_alignment="right", gap="xsmall", width="content"):
+                    st.button(WORKBENCH_ACTIONS[state["phase"]], key=project_id, type="primary",
+                              on_click=st.session_state.update, kwargs={"route": project_id})
+                    if st.button("删除项目", key="delete-" + project_id, type="tertiary"):
+                        delete_project_dialog(owner, project_id, state["name"])
+
+
 owner = owner_identity()
-route = st.session_state.setdefault("route", "welcome")
 sidebar()
+if in_project and st.session_state.get("last_route") != route:
+    # Reapply the entry preference when the browser remembers a manually expanded sidebar.
+    st.html("""
+    <script>
+    requestAnimationFrame(() => {
+        const button = document.querySelector('[data-testid="stSidebarCollapseButton"] button[aria-expanded="true"]');
+        if (button) button.click();
+    });
+    </script>
+    """, unsafe_allow_javascript=True)
+st.session_state["last_route"] = route
 
 if route == "welcome":
     welcome_page()
-elif route == "new":
+elif route in {"new", "setup"}:
     new_project(owner)
 else:
     project_paths = app.projects(owner)
     project_id = route.removeprefix("settings/")
     project_folder = next((path.parent for path in project_paths if path.parent.name == project_id), None)
-    if project_folder and route.startswith("settings/"):
-        project_settings(project_folder)
-    elif project_folder:
-        project_page(project_folder)
+    if project_folder:
+        project_page(owner, project_folder)
     else:
-        st.title("研究工作台")
-        entries = []
-        for path in project_paths:
-            state = app.read_project(path.parent)
-            if state is not None:
-                entries.append((path, state))
-        if not entries:
-            st.info("新建一个项目，上传资料并开始整理书目。")
-        else:
-            entries.sort(key=lambda pair: pair[1]["phase"] not in WAITING)
-            for path, state in entries:
-                content, action = st.columns([4, 2])
-                project_id = path.parent.name
-                with content:
-                    st.subheader(state["name"])
-                    st.caption(PHASES[state["phase"]])
-                with action, st.container(horizontal=True, horizontal_alignment="right"):
-                    label = "继续处理" if state["phase"] in WAITING else "查看项目"
-                    if st.button(label, key=project_id):
-                        st.session_state["route"] = project_id
-                        st.rerun()
-                    if st.button("删除项目", key="delete-" + project_id, type="primary"):
-                        delete_project_dialog(owner, project_id, state["name"])
+        workbench(owner, project_paths)
