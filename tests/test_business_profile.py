@@ -140,7 +140,7 @@ class BusinessProfile(unittest.TestCase):
             fields = {key: dict(value=value, quote=value, chunk_id=by_text[value]["chunk_id"])
                       for key, value in (("title", "Annual report"), ("author", "Institution A"))}
             fields["date"] = dict(value="2030", quote="2030", chunk_id=by_text["Annual report"]["chunk_id"])
-            return {"fields": fields}
+            return {"fields": fields, "source_type": "report"}
         transport = SimulatedModel(metadata)
         timed("bibliography", lambda: app.bibliography(folder, state, app.collaboration.bounded(transport)),
               transport, documents=2)

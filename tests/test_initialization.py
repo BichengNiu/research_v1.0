@@ -179,6 +179,47 @@ class Initialization(unittest.TestCase):
             release.set()
             self.assertTrue(finished.wait(2))
 
+    def test_metadata_only_image_inventory_does_not_read_full_image(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        import xml.etree.ElementTree as ET
+        stream = BytesIO()
+        rels = '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>'
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("word/_rels/document.xml.rels", rels)
+            archive.writestr("word/media/image.png", b"test image")
+        root = ET.Element("root")
+        ET.SubElement(root, app.ingest.A + "blip", {app.ingest.R + "embed": "r1"})
+        with ZipFile(stream) as archive, patch.object(archive, "read", wraps=archive.read) as read:
+            pictures = list(app.ingest.image_occurrences(archive, {"word/document.xml": root}, include_data=False))
+            self.assertEqual(pictures[0][0]["media_hash"], app.common.digest(b"test image"))
+            self.assertIsNone(pictures[0][1])
+            self.assertFalse(any(call.args[0] == "word/media/image.png" for call in read.call_args_list))
+
+    def test_scanning_and_metadata_calls_overlap(self):
+        from threading import Event
+        entered = Event()
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("test", "Pipeline", [("a.txt", b"First"), ("b.txt", b"Second")], False)
+            real_scan = app.initial_scan
+            def scan(folder, source, **kwargs):
+                if source.endswith("002.txt"):
+                    self.assertTrue(entered.wait(2), "First model call should begin before second scan finishes")
+                return real_scan(folder, source, **kwargs)
+            def model(*args):
+                entered.set()
+                return {"fields": {}}
+            state = app.read_project(folder)
+            with patch.object(app, "initial_scan", side_effect=scan):
+                app.bibliography(folder, state, model)
+            self.assertEqual(len(state["books"]), 2)
+
+    def test_unknown_publication_type_needs_confirmation(self):
+        fields = {"title": {"value": "Report"}, "author": {"value": "Author"}}
+        self.assertFalse(app.metadata_confirmed(fields, None))
+        self.assertTrue(app.metadata_confirmed(fields, "report"))
+        self.assertFalse(app.metadata_confirmed({"title": fields["title"]}, "report"))
+
     def test_metadata_model_input_is_bounded_without_changing_preview(self):
         blocks = [dict(chunk_id=f"metadata-{i}", location=f"line {i}", text="x" * 4000) for i in range(20)]
         def model(prompt, payload):

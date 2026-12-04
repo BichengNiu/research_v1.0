@@ -412,7 +412,7 @@ def publication_sample(units):
     return first + middle + list(last)
 
 
-def initial_scan(folder, source):
+def initial_scan(folder, source, *, include_images=False):
     """Read bounded publication clues and image inventory, without formal parsing."""
     path = folder / source
     suffix = path.suffix.lower()
@@ -434,7 +434,7 @@ def initial_scan(folder, source):
                     for index, paragraph in enumerate(part.iter(ingest.W + "p"), 1):
                         yield unit(f"{name}/paragraph {index}", ingest.word_text(paragraph))
             units = publication_sample(paragraphs())
-            pictures = list(ingest.image_occurrences(archive, parts))
+            pictures = list(ingest.image_occurrences(archive, parts, include_data=include_images))
     elif suffix == ".pdf":
         import fitz
         with fitz.open(path) as pdf:
@@ -544,6 +544,12 @@ def extract_bibliography(blocks, generate):
     return fields, kind if kind in SOURCE_TYPES else None
 
 
+def metadata_confirmed(fields, source_type):
+    """Unknown publication type requires human review; missing optional fields stay unknown."""
+    return bool(source_type in SOURCE_TYPES and fields.get("title")
+                and (fields.get("author") or fields.get("publisher")))
+
+
 def bibliography(folder, state, generate):
     pending = [item for item in state["sources"] if item["source"] not in state["books"]]
     if not pending:
@@ -551,27 +557,48 @@ def bibliography(folder, state, generate):
         return
     automatic = state["provider"] == "chatgpt" and chatgpt.local_mode()
     scans = {}
-    images = {}
     drafts = {row["media_hash"]: row["draft"] for book in state["books"].values()
               for row in book.get("images", []) if row.get("draft")}
-    for item in pending:
-        source = item["source"]
-        blocks, pictures = initial_scan(folder, source)
-        scans[source] = (blocks, [meta for meta, _ in pictures])
-        if automatic:
-            for meta, raw in pictures:
-                if meta["media_hash"] not in drafts:
-                    images.setdefault(meta["media_hash"], raw)
-    # Running network calls cannot be cancelled safely; they only return data.
-    # Cancel queued work and surface the first failure without waiting for them.
+    stopped = Event()
+    failure_lock = Lock()
+    failures = []
+
+    def check_stop():
+        if stopped.is_set():
+            raise RuntimeError("资料初始化已停止")
+
+    def guarded(function, *args, **kwargs):
+        try:
+            check_stop()
+            return function(*args, **kwargs)
+        except Exception as exc:
+            with failure_lock:
+                if not stopped.is_set():
+                    failures.append(exc)
+                    stopped.set()
+            raise
+
+    generate = collaboration.bounded(generate, before_call=check_stop)
+    transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if automatic else None
     pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
+    tasks = {}
+    submitted_images = set(drafts)
     try:
-        tasks = {pool.submit(extract_bibliography, blocks, generate): ("book", source)
-                 for source, (blocks, _) in scans.items()}
-        if automatic:
-            transcribe = collaboration.bounded(chatgpt.transcribe_image)
-            tasks.update({pool.submit(transcribe, raw, **state["ai_settings"]): ("image", digest)
-                          for digest, raw in images.items()})
+        # Submit each scanned source immediately; no all-source scan barrier.
+        for item in pending:
+            check_stop()
+            source = item["source"]
+            blocks, pictures = initial_scan(folder, source, include_images=automatic)
+            scans[source] = (blocks, [meta for meta, _ in pictures])
+            check_stop()
+            tasks[pool.submit(guarded, extract_bibliography, blocks, generate)] = ("book", source)
+            if automatic:
+                for meta, raw in pictures:
+                    digest = meta["media_hash"]
+                    if digest not in submitted_images:
+                        submitted_images.add(digest)
+                        tasks[pool.submit(guarded, transcribe, raw, **state["ai_settings"])] = ("image", digest)
+            del pictures
         metadata = {}
         for future in as_completed(tasks):
             kind, key = tasks[future]
@@ -584,13 +611,16 @@ def bibliography(folder, state, generate):
                 if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
                     continue
                 fields, source_type = metadata.pop(source)
-                confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
+                confirmed = metadata_confirmed(fields, source_type)
                 state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
                     images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
                             for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
                     source_type=source_type or "other")
     except BaseException:
+        stopped.set()
         pool.shutdown(wait=False, cancel_futures=True)
+        if failures:
+            raise failures[0]
         raise
     else:
         pool.shutdown(wait=True)
@@ -606,7 +636,7 @@ def lookup_book(book):
         for field, value in candidates[0]["fields"].items():
             fields.setdefault(field, dict(value=value, status="联网校验",
                                           source=candidates[0]["source"], checked=candidates[0]["checked"]))
-    confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher"))
+    confirmed = bool(metadata_confirmed(fields, book.get("source_type"))
                      and not note and (not candidates or matched))
     return dict(book, fields=fields, candidates=candidates, note=note,
                 confirmed=confirmed, auto_confirmed=confirmed)
@@ -616,6 +646,10 @@ def model_block(row):
     return {key: row[key] for key in ("chunk_id", "location", "kind", "text")}
 
 
+class BatchReviewError(ValueError):
+    """Local semantic failure; other independent batches may still complete."""
+
+
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None):
     """Repair only pending blocks; split only on an explicit provider output limit."""
     done, errors = dict(accepted or {}), {}
@@ -623,9 +657,9 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     def evaluate_pending(pending, attempt):
         try:
             result = evaluate(pending, done, errors, attempt)
-        except host.OutputTruncated:
+        except host.OutputTruncated as exc:
             if len(pending) == 1:
-                raise
+                raise BatchReviewError("单个原文块超出模型输出上限，请检查原文块大小") from exc
             middle = len(pending) // 2
             evaluate_pending(pending[:middle], attempt)
             evaluate_pending(pending[middle:], attempt)
@@ -645,7 +679,7 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
         evaluate_pending(pending, attempt)
     pending = [row for row in chunks if row["chunk_id"] not in done]
     if pending:
-        raise ValueError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
+        raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
     return done
 
 
@@ -720,8 +754,8 @@ def attach_candidates(raw_candidates, document, by_chunk, context, report_label)
         if web := document.get("web"):
             item["web_source"] = {key: web[key] for key in
                                   ("url", "title", "publisher", "publication_date", "capture_kind")}
-        if not common.nonempty(item.get("report_label")):
-            item["report_label"] = report_label
+        # The display label is host-owned, not an untrusted model field.
+        item["report_label"] = report_label
         item["quote_start"] = exact_offset(chunk["text"], item.get("quote"), item.get("quote_start"))
         literal = item.get("value_literal")
         if isinstance(literal, str) and literal and item["quote"].count(literal) == 1:
@@ -1002,10 +1036,11 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     class DispatchStopped(RuntimeError):
         pass
 
-    def call(*args, **kwargs):
+    def check_stop():
         if stopped.is_set():
             raise DispatchStopped("提取已暂停")
-        return generate(*args, **kwargs)
+
+    call = collaboration.bounded(generate, before_call=check_stop)
     for index in range(max((len(work["tasks"]) for work in works), default=0)):
         for work in works:
             if index < len(work["tasks"]):
@@ -1056,6 +1091,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
         except DispatchStopped:
             raise
+        except BatchReviewError as exc:
+            raise BatchReviewError(f"第 {task['number']} 批：{exc}") from exc
         except ValueError as exc:
             stopped.set()
             raise ValueError(f"第 {task['number']} 批：{exc}") from exc
@@ -1064,12 +1101,15 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             raise
 
     def persist(work, task, record):
+        if task["path"].is_file() and task["record"] == record:
+            return
         common.save_record(task["path"], record, overwrite=task["path"].exists())
         if len(task["record"]["accepted"]) < len(task["group"]) == len(record["accepted"]):
             work["completed_batches"] += 1
         task["record"] = record
 
     active, failure = 0, None
+    batch_failures = []
     workers = retrieval_worker_count()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         def start_next():
@@ -1113,6 +1153,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                     finish(work)
                 except DispatchStopped:
                     pass
+                except BatchReviewError as exc:
+                    batch_failures.append(f"{work['job'].get('source', work['report_label'])}: {exc}")
                 except Exception as exc:
                     stopped.set()
                     if failure is None:
@@ -1127,6 +1169,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                         report(other)
     if failure is not None:
         raise failure
+    if batch_failures:
+        raise BatchReviewError("以下批次未通过验收；其余已完成批次可续跑复用：\n" + "\n".join(batch_failures))
 
 
 def clear_run_checkpoints(folder, run):

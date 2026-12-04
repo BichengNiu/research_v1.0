@@ -1,5 +1,5 @@
 """Authorized files and web snapshots: one parser and one canonical document record."""
-import argparse, csv, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
+import argparse, csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
 import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -113,7 +113,7 @@ def parse(raw,suffix):
 R='{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 A='{http://schemas.openxmlformats.org/drawingml/2006/main}'
 
-def image_occurrences(z, xml):
+def image_occurrences(z, xml, *, include_data=True):
     names=set(z.namelist())
     media = {}
     for part,root in sorted(xml.items()):
@@ -126,8 +126,15 @@ def image_occurrences(z, xml):
             if target not in names:
                 continue
             if target not in media:
-                data = z.read(target)
-                media[target] = (data, digest(data))
+                if include_data:
+                    data = z.read(target)
+                    media[target] = (data, digest(data))
+                else:
+                    with z.open(target) as stream:
+                        checksum = hashlib.sha256()
+                        for block in iter(lambda: stream.read(1024 * 1024), b''):
+                            checksum.update(block)
+                    media[target] = (None, 'sha256:' + checksum.hexdigest())
             data, checksum = media[target]
             yield dict(location=f'{part}/image {i}/{target}',media=target,media_hash=checksum),data
 
@@ -149,7 +156,7 @@ def validate_adapter(adapter,source_hash):
         locations.add(e['location'])
 
 def supplement(z, xml, units, issues, adapter):
-    inv=[m for m,_ in image_occurrences(z,xml)]
+    inv=[m for m,_ in image_occurrences(z,xml,include_data=False)]
     entries=adapter.get('images',[]) if adapter else []
     by={e['location']:e for e in entries}
     expected={m['location'] for m in inv}

@@ -38,12 +38,24 @@ def feedback(exc):
     return detail[:12000]
 
 
-def bounded(generate, *, identity=None):
+def bounded(generate, *, identity=None, before_call=None):
+    """Use one global slot, checking job cancellation after acquiring it."""
+    if getattr(generate, "_research_bounded", False) is True:
+        if identity is None:
+            identity = generate.execution_identity
+        if before_call is None and identity == generate.execution_identity:
+            return generate
+        generate = generate.__wrapped__
     @wraps(generate)
     def call(*args, **kwargs):
+        if before_call is not None:
+            before_call()
         with _SLOTS:
+            if before_call is not None:
+                before_call()
             return generate(*args, **kwargs)
     call.execution_identity = identity
+    call._research_bounded = True
     return call
 
 

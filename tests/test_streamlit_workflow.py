@@ -34,7 +34,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
         def extract(_instructions, payload, *, api_key, **settings):
             first, second = payload["blocks"]
-            return {"fields": {
+            return {"source_type": "report", "fields": {
                 "title": {"value": first["text"], "chunk_id": first["chunk_id"], "quote": first["text"]},
                 "author": {"value": second["text"], "chunk_id": second["chunk_id"], "quote": second["text"]},
             }}
@@ -445,6 +445,29 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([row["chunk_id"] for row in bundle["reviews"]],
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})
+
+    def test_local_batch_failure_does_not_discard_other_batches(self):
+        document = app.ingest.parse_document(b"\n".join([b"Publication credits"] * 45), "sources/001.txt")
+        chunks = document["chunks"]
+        job = {"parse_checksum": "test-parse"}
+        failed = chunks[0]["chunk_id"]
+        reviewed = set()
+        def generate(_instructions, payload):
+            if "target" in payload:
+                rows = payload["target"]
+                return {"evidence": [], "reasons": {r["chunk_id"]: "Out of scope" for r in rows
+                                                      if r["chunk_id"] != failed}}
+            reviewed.update(r["chunk_id"] for r in payload["chunks"])
+            return {"reviews": {r["chunk_id"]: {"reason": "Checked", "reject": {}, "add": [], "numbers": {}}
+                                for r in payload["chunks"]}}
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}):
+            checkpoint = Path(scratch) / "checkpoints"
+            records = app.atom_checkpoint(checkpoint, job, [], generate, "Report")
+            with self.assertRaises(app.BatchReviewError):
+                extract_bundle(document, job, [], checkpoint, generate, report_label="Report", on_progress=Mock())
+            self.assertEqual(reviewed, {r["chunk_id"] for r in chunks[20:]})
+            self.assertEqual(len(app.common.load_record(records / "20.json")["accepted"]), 20)
+            self.assertEqual(len(app.common.load_record(records / "40.json")["accepted"]), 5)
 
     def test_long_request_flushes_actual_progress(self):
         from time import sleep
