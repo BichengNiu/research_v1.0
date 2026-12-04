@@ -21,23 +21,3 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           PYTHONUTF8: "1"
-  retire-integrated-branch:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: unittest
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Delete only the fully integrated development ref
-        shell: bash
-        run: |
-          set -euo pipefail
-          ref=refs/heads/agent-review-20261204
-          head=$(git ls-remote --heads origin "$ref" | cut -f1)
-          if [ -z "$head" ]; then exit 0; fi
-          if [ "$head" != "$GITHUB_SHA" ]; then
-            echo "Branch moved or is not the tested main commit; refusing deletion"
-            exit 1
-          fi
-          git push --force-with-lease="$ref:$head" origin ":$ref"
