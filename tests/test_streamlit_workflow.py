@@ -45,13 +45,13 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(state["books"]["sources/002.txt"]["confirmed"])
 
     def test_codex_provider_is_available_only_locally(self):
-        def flat_metadata(_instructions, payload):
+        def metadata(_instructions, payload):
             chunk = payload["blocks"][0]
-            return {"title": {"value": "Report", "chunk_id": chunk["chunk_id"],
-                              "quote": "Report"}}
+            return {"fields": {"title": {"value": "Report", "chunk_id": chunk["chunk_id"],
+                              "quote": "Report"}}}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.chatgpt, "generate", side_effect=flat_metadata) as generate:
+            with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate:
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}):
                     cloud = app.create("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
@@ -958,28 +958,6 @@ class StreamlitWorkflow(unittest.TestCase):
             changed = original + b"changed document bytes"
             (folder / duplicate["source"]).write_bytes(changed)
             self.assertNotIn(duplicate["source"], app.retrieval_adapters(folder, state))
-
-    def test_returned_image_job_does_not_requeue_the_same_missing_source(self):
-        from streamlit.testing.v1 import AppTest
-
-        with TemporaryDirectory() as scratch, patch.dict(
-            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"), patch.object(app.chatgpt, "check_login"):
-            folder = app.create("local-dev", "旧项目", [("report.docx", self.image_document())], False)
-            path = folder / "state.json"
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(path, state | {"provider": "chatgpt"})
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
-            ui.session_state["route"] = folder.name
-            ui.run()
-            queued = app.read_project(folder)
-            self.assertEqual(queued["phase"], "bibliography_queued")
-            # Simulate a worker finishing the phase without filling the missing drafts.
-            app.mutate(folder, queued["revision"], queued["phase"], phase="bibliography_review")
-            ui.run()
-            self.assertEqual(app.read_project(folder)["phase"], "bibliography_review")
-            self.assertIn("#### 资料信息", [heading.value for heading in ui.markdown])
 
     def test_cloud_access_without_login_or_secrets(self):
         import streamlit

@@ -14,16 +14,16 @@ PROJECT/
     web/                  # 仅网页导入时：registry, raw, events；未完成事务为 pending.json
     quarantine/           # 仅隔离未通过校验的记录
   output/<run-id>/
-    plan.json             # 冻结清单、主题及任务引用
+    plan.json             # 冻结原件清单及任务引用
     evidence.jsonl        # 下游研究模块的合并导出
     audit.json            # 检索与报告校验、状态、统计
     report.html           # 小文件自包含；大附件使用相对路径
     attachments/          # 附件总量超过16 MiB时生成
 ```
 
-JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为 `{ "payload": {...}, "checksum": "sha256:..." }`；checksum 是 payload 的规范化 UTF-8 JSON 哈希（字段排序、紧凑分隔符、禁止 NaN）。校验值用于检测意外损坏，不防持有本地写权限的攻击者重新计算。项目单写入者。`sources/` 全目录即授权范围；子集使用独立项目，不能靠主题合同排除未经授权的文件。计划与最终清点各一次，流式计算原件哈希，缓存未命中才加载原件解析；新解析时再次确认加载的字节匹配冻结版本。提交只校验当前文件及有效主题；没有工作区复制。计划先核对所有主题、适配器字段及原图身份，再写入解析缓存。证据导出与原文 HTML 是交付物，不属于重复的内部缓存。
+JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为 `{ "payload": {...}, "checksum": "sha256:..." }`；checksum 是 payload 的规范化 UTF-8 JSON 哈希（字段排序、紧凑分隔符、禁止 NaN）。校验值用于检测意外损坏，不防持有本地写权限的攻击者重新计算。项目单写入者。`sources/` 全目录即授权范围；子集使用独立项目，不能靠研究选证排除未经授权的文件。计划与最终清点各一次，流式计算原件哈希，缓存未命中才加载原件解析；新解析时再次确认加载的字节匹配冻结版本。提交只校验当前文件及有效主题；没有工作区复制。计划先核对所有主题、适配器字段及原图身份，再写入解析缓存。证据导出与原文 HTML 是交付物，不属于重复的内部缓存。
 
-仅接受当前定义的解析、检索、分类、校验和发布契约。缓存只有匹配当前键且通过完整校验才可复用。源文件或主题变更须新建计划；源文件删除时不出现在新报告。
+仅接受当前定义的解析、检索、分类、校验和发布契约。缓存只有匹配当前键且通过完整校验才可复用。源文件变更须新建提取计划，研究问题变化只需选证；源文件删除时不出现在新报告。
 
 ## 续跑与纠错
 
@@ -53,7 +53,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 {
   "atom_version":"atom-1",
   "parse_checksum":"sha256:...",
-  "retrieval_version":"retrieve-6",
+  "retrieval_version":"retrieve-7",
   "review_method":"same_context",
   "review_provenance":{"origin":"本次实际复查方法"},
   "evidence":[{
@@ -68,15 +68,15 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
     "chunk_id":"CH...",
     "first_pass":{"decision":"exclude","candidates":[],"reason":"首轮实际排除理由"},
     "second_pass":{"decision":"include","candidates":["E..."],"reason":"第二轮识别石油GDP"},
-    "final_ids":["E..."],"resolution":"复查确认符合主题，补入证据",
-    "numeric_dispositions":[],"relevance_candidates":[],"unresolved":[]
+    "final_ids":["E..."],"resolution":"复查确认遗漏主张，补入证据",
+    "numeric_dispositions":[],"unresolved":[]
   }]
 }
 ```
 
 `first_pass/second_pass` 分别记录真实候选与理由。未保留候选必须在同一块的 `rejected_candidates` 中逐项登记 `id,summary,quote,quote_start,decision,reason`，ID 对应两轮候选的并集减去最终集合；`decision` 为 exclude 或 replace，replace 另有非空 `replacement_ids` 指向本块最终证据。最终证据必须至少出现在一轮候选中。裁决仍写入 `resolution`；不是从最终记录反推两个相同账本。每块必有一条 reviews；即使排除或无证据也需实际判断。`decision=include` 必须有候选，`exclude` 候选为空。任一轮集合与最终集合不同或两轮不同必须有裁决。未完成块不得伪造；未裁决事项写入 unresolved，阻止提交。
 
-`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的每个候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。`relevance_candidates` 固定为空数组。
+`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的每个候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。
 
 正式对象执行字段白名单校验：bundle、证据、复查、两轮判断、排除候选、数值处置、关联锚点、解析记录及图表记录均禁止未定义字段。`review_provenance.scope` 可选，用于实际复查范围说明；其余字段按本节定义。`resolution`、`rejected_candidates` 可在无分歧时省略。所有复查方式必须提供非空 `review_provenance.origin` 说明本次实际复查方法及来源；`independent_context` 另须提供不同的 `review_provenance.first_context` 与 `second_context`。标识去除首尾空白后必须不同。这些标识由宿主提供，脚本无法证明独立性；未确实运行不得填写。仅接受 same_context 与 independent_context 两种真实复查方式。仅接受 taxonomy-1。分类字段缺失、错误或不符合当前规范均为校验失败；无效缓存统一隔离并重新提取。一级和二级均必须符合 taxonomy.md；分类无法解决则阻塞。
 
@@ -88,4 +88,4 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 
 未发布计划位于 `output/.retrieve-RUN/plan.json`。`finish` 将冻结计划、证据、HTML、附件及审计先写入同文件系统暂存目录，整体重命名到 `output/RUN/`；中途失败不发布，保留原工作计划。`audit.json` 中 `files` 绑定除审计自身外全部正式文件的 SHA-256，顶层 `checksum` 是其余字段的规范化 JSON 哈希。`verify` 只读检查当前契约、完整文件集及哈希，不重新读取原件。`finish` 默认在检索阻塞时返回诊断（退出码2），不写入 audit.json、evidence.jsonl、report.html，尚未完成的 scan 可继续提交。仅明确授权部分交付且没有独立复查要求时使用 `finish --allow-partial`，写入阻塞的正式部分成果；发布后不能再提交或覆盖。报告渲染阶段同样先验收再发布，结构失败时默认只返回诊断，临时附件自动清理；仅非严格任务且明确授权才发布阻塞报告。`audit.json` 包含解析、两轮覆盖、数值候选、分类、证据定位、缓存操作及报告状态。`passed` 表示结构及宿主申报的独立复查要求通过，不保证真实语义召回；`provisional` 表示同上下文；`blocked` 表示存在未解决问题，报告只作部分成果。正式研究报告须由下游 Verify 独立核查客观真实性。`evidence.jsonl` 是后续 Skill 的唯一导出数据契约，`audit.json` 提供覆盖和主题范围；保留原始位置与状态。`report_status` 仅代表实际 HTML 结构及附件校验，独立于 `retrieval_status`；结构正确的部分报告仍可报告 passed，但总体检索依旧 blocked，HTML 明示部分结果。报告通过不能提升检索质量。
 
-HTML 为精简阅读视图：题为“主题”检索解析报告，正文仅有全部信息点和标签、原文核验两节。仅展示命中原文及必要标题，完整解析记录与审计留在资料库及 audit.json；原件可下载（仅授权且可合法保存的原件）；总附件超过16 MiB时使用相邻相对路径附件，原件流式复制，附件与冻结的原件哈希比较，不再次读取原件计算相同哈希；图表只读取命中原图。表格按完整证据字段搜索，保留六类筛选、“查看原文”和每段返回索引链接，不提供全文切换或技术验收附录。重叠高亮保留准确的证据 ID 与角色配对。HTML 的 appendix_chunks 和 appendix_return_links 统计实际展示单元，chunks 统计全部解析块。
+HTML 为精简阅读视图：原子信息检索解析报告，正文仅有全部信息点和标签、原文核验两节。仅展示命中原文及必要标题，完整解析记录与审计留在资料库及 audit.json；原件可下载（仅授权且可合法保存的原件）；总附件超过16 MiB时使用相邻相对路径附件，原件流式复制，附件与冻结的原件哈希比较，不再次读取原件计算相同哈希；图表只读取命中原图。表格按完整证据字段搜索，保留六类筛选、“查看原文”和每段返回索引链接，不提供全文切换或技术验收附录。重叠高亮保留准确的证据 ID 与角色配对。HTML 的 appendix_chunks 和 appendix_return_links 统计实际展示单元，chunks 统计全部解析块。

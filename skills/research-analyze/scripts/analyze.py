@@ -335,11 +335,17 @@ def build(request, research, candidate, evidence):
 
 
 def finish(project, run):
+    request, research, evidence = context(project, run)
+    _, work = paths(project, run)
+    candidate = common.read_json(work / 'candidate.json')
+    return publish_built(project, run, build(request, research, candidate, evidence))
+
+
+def publish_built(project, run, built):
+    """Publish an already built, validated artifact within the same execution."""
     final, work = paths(project, run)
     require(not final.exists(), 'published run immutable')
-    request, research, evidence = context(project, run)
-    candidate = common.read_json(work / 'candidate.json')
-    result, md, page = build(request, research, candidate, evidence)
+    result, md, page = built
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=final.parent) as tmp:
         stage = Path(tmp) / 'result'
         stage.mkdir()

@@ -1,7 +1,7 @@
 ---
 name: research-retrieve
 description: >-
-  逐份提取授权资料中的原子信息，执行双轮复查与数值审计，按文档版本增量复用，并为研究问题建立可追溯的冻结证据清单。
+  逐份提取授权资料中的原子信息，执行原文复核与数值审计，按文档版本增量复用，并为研究问题建立可追溯的冻结证据清单。
 metadata:
   version: "0.9.1"
 ---
@@ -28,7 +28,7 @@ python scripts/retrieve.py --project PROJECT plan --run RUN
 
 阅读 scan 对应 `library/parsed/<parse_key>.json` 全部块及必要上下文，覆盖原文所有实质性主张。每个信息点一项核心主张，保留归属、口径、限定、反例、单位、期间及来源差异，按分类规范分类。记录真实首轮候选及理由。
 
-独立或同上下文从原文重新逐块判断，先形成第二轮候选，再对照首轮，复核遗漏、误提取、数值、否定、图表和跨块关系；按契约记录分歧与裁决、实际复查方式。构造 `result.json`，枚举未映射数值，补入相关证据或逐项登记真实处置，额外复核程序未覆盖的数量表达：
+对照首轮候选逐块复核原文，直接补录遗漏和修正错误，检查数值、否定、图表和跨块关系；按契约记录分歧与裁决、实际复查方式。构造 `result.json`，枚举未映射数值，补入相关证据或逐项登记真实处置，额外复核程序未覆盖的数量表达：
 
 ```bash
 python scripts/retrieve.py --project PROJECT numbers --run RUN --key KEY --result RESULT.json

@@ -10,21 +10,20 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析
 
 ## 全量信息提取与跨主题复用
 
-资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已冻结的资料库上逐项选证。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。历史主题成果可用原版本核验。恢复旧项目时，从保留的原件建立原子资料库。
+资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已冻结的资料库上逐项选证。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。只接受当前契约；原始资料保持只读。
 
 命令行提取使用 `retrieve.py --project PROJECT plan --run R`，按计划提交并发布。研究选证使用 `selection.py`，将选证 Run 交给 Synthesize 或 Analyze。 [原子信息与选证契约](skills/research-retrieve/references/atoms.md)
 
 ## 数据契约
 
-Retrieve 使用 retrieve-6、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-8）和 Analyze（analysis-1）从同包 Retrieve 的 selection-1 选证 Run 读取证据。选证质量为 provisional。
+Retrieve 使用 retrieve-7、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-9）和 Analyze（analysis-2）从同包 Retrieve 的 selection-2 选证 Run 读取证据。选证质量为 provisional。
 
 ## 目录
 
 - `skills/`：四个现行开发模块。
 - `project/`：原始 Word 和综合任务示例。
 - `tests/fixtures/`：工程测试模拟标注、视觉转录、候选稿；不是正式研究输入。
-- `tests/results/word-regression/`：由冷启动测试重建的检索和综合交付格式样例，**仅工程测试用途**。没有实际新语义提取、独立视觉核对或事实核查。
-- `tests/results/`：实测日志；`docs/acceptance.md`：22 项修正、二次复审及逐项验收记录。
+- [验收规范](docs/acceptance.md)：当前测试及发布质量门禁。
 
 ## 情报分析
 
@@ -54,6 +53,6 @@ $env:PYTHONUTF8 = '1'
 python -m unittest discover -s tests -v
 ```
 
-现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和选证。已打包的旧 Word 回归结果属于历史样例。
+现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和选证。测试从原件和模拟标注现场构建，不使用历史发布结果。
 
 原始 Word 冷启动生成 77 个解析块、测试夹具 136 条证据，综合按逐主张映射组织。两阶段均 provisional、来源 unverified。该工程回归不等于新研究成果；真实宿主调度、独立上下文、新视觉复查和外部事实核查不属于本轮程序测试覆盖。不存在可以证明任意输入绝对无缺陷的有限测试。

@@ -65,7 +65,7 @@ ATOM_FIELDS = (
     'wording literally with attribution and uncertainty when the rest of the claim is recoverable. '
     'Omit absent fields, and do not invent facts or context.\n'
 )
-MAX_RETRIEVAL_WORKERS = 3
+MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
 AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt}
@@ -337,8 +337,17 @@ def mutate(folder, revision, expected, **changes):
         save(path, dict(state, **changes) | {"revision": revision + 1})
 
 
-def parsed_upload(folder, source, adapter=None):
-    return ingest.parse_document((folder / source).read_bytes(), source, adapter)
+def parsed_upload(folder, source, adapter=None, *, persist=False):
+    """Use the same parse identity as Retrieve; only the worker writes the cache."""
+    source_file = common.source_path(folder / "sources", source)
+    h, size = common.file_digest(source_file)
+    row = dict(source=source, source_hash=h, size=size)
+    lib = folder / "library"
+    metrics = dict(parsed=0, parse_reused=0, quarantined=0)
+    prepared = retrieve.prepare_parse(lib, row, source_file, adapter, metrics)
+    if persist:
+        return retrieve.publish_parse(lib, prepared, metrics)[1]
+    return prepared[1]
 
 
 def bibliographic_blocks(folder, source, document):
@@ -428,7 +437,7 @@ def bibliography(folder, state, generate):
         if source in state["books"]:
             continue
         initialization_progress(folder, state, source, "parse")
-        document = parsed_upload(folder, source)
+        document = parsed_upload(folder, source, persist=True)
         blocks = bibliographic_blocks(folder, source, document)
         fields = {}
         suggested_type = None
@@ -1095,7 +1104,7 @@ def synthesis_job(folder, state, generate):
     task = state["task"]
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare(folder, retrieval, run, task)
+        synthesize.prepare_snapshot(folder, run, task, snapshot)
     error = ""
     for attempt in range(3):
         try:
@@ -1218,16 +1227,17 @@ def analysis_execute_job(folder, state, generate):
                 review["origin"] = "应用后台主 Agent 分析及双子 Agent 证据审查"
                 review.pop("first_context", None)
                 review.pop("second_context", None)
-                analyze.validate_candidate(reviewed, evidence)
+                built = analyze.build(request, research, reviewed, evidence)
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 error = collaboration.feedback(exc)
                 continue
             common.write_json(work / "candidate.json", reviewed, overwrite=True)
-            analyze.finish(folder, run)
+            checked = analyze.publish_built(folder, run, built)
             break
         else:
             raise ValueError("分析候选稿未通过验收：" + error)
-    checked = analyze.verify(folder, run)
+    else:
+        checked = analyze.verify(folder, run)
     previous = [x for x in state.get("analysis_history", []) if x["run"] != run]
     state["analysis_history"] = previous + [dict(run=run, objective=state["analysis_request"]["task"]["objective"], status=checked["status"])]
     state["phase"] = "analysis_published"
@@ -1294,7 +1304,7 @@ def analysis_web_job(folder, state, _generate):
     if receipt["status"]!="parsed":
         raise ValueError("网页正式导入失败")
     source="sources/"+receipt["path"]
-    document=parsed_upload(folder,source)
+    document=parsed_upload(folder,source,persist=True)
     metadata=document["web"]
     fields={}
     for k,value in (("title",metadata.get("title")),("publisher",metadata.get("publisher")),

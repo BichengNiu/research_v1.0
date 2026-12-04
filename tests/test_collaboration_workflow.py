@@ -220,3 +220,16 @@ class CollaborationWorkflow(unittest.TestCase):
                 app.synthesis_job(folder, blocked, lambda p, d: model(p, d, unresolved=True))
             self.assertFalse((folder / "output/blocked").exists())
             self.assertFalse((folder / "output/.synthesize-blocked/candidate.md").exists())
+
+    def test_initialization_parse_is_reused_by_retrieve(self):
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Research", [("report.txt", b"Report")], False)
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda prompt, data:
+                             {"issues": []} if prompt.startswith("COLLABORATION independent") else {"fields": {}})
+            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+                source = state["sources"][0]["source"]
+                self.assertEqual(app.parsed_upload(folder, source)["parse_status"], "parsed")
+                plan = app.retrieve.plan(folder, "cached")
+                self.assertEqual(plan["metrics"]["parse_reused"], 1)
+                self.assertEqual(plan["metrics"]["parsed"], 0)

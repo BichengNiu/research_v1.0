@@ -67,10 +67,15 @@ def task_config(task):
 
 
 def prepare(project, retrieve_run, run, task):
+    snapshot, _ = upstream(project, retrieve_run)
+    return prepare_snapshot(project, run, task, snapshot)
+
+
+def prepare_snapshot(project, run, task, snapshot):
+    """Internal handoff from an already verified snapshot in the same execution."""
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
     task = task_config(task)
-    snapshot, _ = upstream(project, retrieve_run)
     request = {'schema_version': SCHEMA, 'skill_version': VERSION, 'run': run,
                'input': snapshot, 'task': task}
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:

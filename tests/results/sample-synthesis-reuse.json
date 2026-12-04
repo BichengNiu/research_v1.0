@@ -1,8 +1,0 @@
-{
-  "status": "provisional",
-  "run": "synthesis-current",
-  "retrieve_run": "retrieve-current",
-  "requested_retrieve_run": "retrieve-current",
-  "requested_web_captures": [],
-  "output": "/mnt/data/revision015/tests/results/word-regression/output/synthesis-current"
-}

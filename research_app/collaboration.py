@@ -10,8 +10,9 @@ from common import key, load_record, save_record, nonempty
 
 VERSION = 2
 _PROTOCOL = key(Path(__file__).read_text(encoding="utf-8"))
-_REVIEW_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="research-review")
-_SLOTS = BoundedSemaphore(4)
+MAX_MODEL_CALLS = 4
+_REVIEW_POOL = ThreadPoolExecutor(max_workers=MAX_MODEL_CALLS, thread_name_prefix="research-review")
+_SLOTS = BoundedSemaphore(MAX_MODEL_CALLS)
 ROLES = {
     "A": "Check source fidelity, numeric accuracy, attribution, missing evidence and coverage.",
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",

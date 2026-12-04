@@ -2,11 +2,11 @@
 
 ## 1. 上游接口与存储
 
-运行环境：与 Retrieve 相同，综合本身仅用标准库。支持同包 Retrieve 的研究选证 Run（selection-1）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
+运行环境：与 Retrieve 相同，综合本身仅用标准库。支持同包 Retrieve 的研究选证 Run（selection-2）。读取同一 Run 的 `plan.json`（payload/checksum）、`audit.json`、`evidence.jsonl`。报告及附件仅核验文件完整性，不提取正文作为研究输入。继承证据全部字段及 `status: unverified`。与 Retrieve 相邻部署，直接使用其 common.py 及唯一 read_publication 验收入口；不复制解析库或基础契约。
 
-共享上游验收入口校验现行契约、计划与审计校验和、审计绑定的所有正式文件哈希、主题一致性、证据数量与唯一 ID。原文、分类、证据身份及业务验收由 Retrieve 保证。全量输入默认是全部主题的联合证据；缩小目标时仍为每条记录处置。脚本不重新执行上游的原文、数值、分类语义及覆盖验收。
+共享上游验收入口校验现行契约、计划与审计校验和、审计绑定的所有正式文件哈希、选证与冻结目录一致性、证据数量与唯一 ID。原文、分类、证据身份及业务验收由 Retrieve 保证。输入仅为冻结研究选证；对选入的每条证据记录处置。脚本不重新执行上游的原文、数值、分类语义及覆盖验收。
 
-上游总体 `audit.status` 是 passed/provisional/blocked；`audit.report.report_status` 只表示报告结构验收，不能提升检索质量。blocked 默认阻塞；仅用户明确授权后可部分交付，状态仍 blocked。provisional 不得升级；综合自身状态另见第6节。空证据集不是无相关事实的证明；覆盖率分母为零时返回 null，不称 100%。
+上游总体 `audit.status` 是 passed/provisional/blocked；`audit.report.report_status` 只表示报告结构验收，不能提升检索质量。blocked 阻止综合；选证仅接受完整目录。provisional 不得升级；综合自身状态另见第6节。空证据集不是无相关事实的证明；覆盖率分母为零时返回 null，不称 100%。
 
 ```
 PROJECT/output/
@@ -25,7 +25,7 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 {
   "objective": "综合石油经济表现及影响因素",
   "language": "zh-CN",
-  "scope_confirmation": "核对冻结的主题合同，确认覆盖用户要求的地域、期间及维度",
+  "scope_confirmation": "核对冻结的研究选证，确认覆盖用户要求的地域、期间及维度",
   "methods": ["thematic", "mechanism"]
 }
 ```
@@ -136,8 +136,8 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 
 ## 6. 交付与复用
 
-`synthesis.md` = 总标题、无可见引用的摘要、可跳转逻辑提纲、渲染后正文、附注及参考文献，隐藏段落注释保留；`synthesis.html` 为独立阅读版，逻辑架构图位于摘要之后、正文之前，为静态可点击树形图，无外部依赖。摘要、逻辑图、正文之间以分隔线分开。节点由正文标题唯一生成，保留全部层级、编号、原文及顺序；没有分级标题时只显示总标题。图中连线表示层级，不表示因果。Markdown 提纲与图共享相同节点及锚点，取决于阅读器是否允许 HTML 锚点。`synthesis.json` = 冻结 request（schema_version、skill_version、run、input、task、allow_partial、require_independent）+ candidate 的 abstract、units、dispositions、paragraphs、review、limitations 六字段 + publication（唯一规范化 references、notes、citation_groups、logic_tree）+ audit（脚本计算）。正式 JSON 顶层另有 `checksum`；候选数据仍为第4节八字段，版本由冻结 request 的 synthesis-8 标识；正式 JSON 不重复存储候选 references/notes，不存手填反向索引。只接受本版准备的 Run。audit 包含 status（总体）、synthesis_status（本阶段）、structural_status、semantic_review、source_truth、Markdown 与 HTML 哈希、正文篇幅、摘要独立篇幅、逻辑节点数、处置覆盖及重要证据纳入统计。publication.logic_tree 为顺序节点表 `{id, level, title, parent}`，总标题 parent 为 null；各 heading-N 锚点对应正文真实标题。`publication.citation_groups` 只记录正文引用；摘要证据标记直接保留在 `abstract` 字段，不再重复生成摘要引用簇，不参与正文覆盖率。语义审查标记 host_reported，不冒充程序验证。上游状态保存在 input.retrieval_status；本阶段 synthesis_status 在结构通过且实际隔离复查由宿主申报时为 passed，同上下文复查为 provisional；总体 status 取 blocked、provisional、passed 中较保守者。未完成语义审查阻止发布；授权上游部分交付仍为 blocked。总附注明确同上下文复查及来源未独立核查的限制。passed 不证明实际独立性或语义正确。important_inclusion_rate 的分母是宿主判定的重要证据，不是独立人工金标准。空分母返回 null。无实际语义审查不得 finish。
+`synthesis.md` = 总标题、无可见引用的摘要、可跳转逻辑提纲、渲染后正文、附注及参考文献，隐藏段落注释保留；`synthesis.html` 为独立阅读版，逻辑架构图位于摘要之后、正文之前，为静态可点击树形图，无外部依赖。摘要、逻辑图、正文之间以分隔线分开。节点由正文标题唯一生成，保留全部层级、编号、原文及顺序；没有分级标题时只显示总标题。图中连线表示层级，不表示因果。Markdown 提纲与图共享相同节点及锚点，取决于阅读器是否允许 HTML 锚点。`synthesis.json` = 冻结 request（schema_version、skill_version、run、input、task）+ candidate 的 abstract、units、dispositions、paragraphs、review、limitations 六字段 + publication（唯一规范化 references、notes、citation_groups、logic_tree）+ audit（脚本计算）。正式 JSON 顶层另有 `checksum`；候选数据仍为第4节八字段，版本由冻结 request 的 synthesis-9 标识；正式 JSON 不重复存储候选 references/notes，不存手填反向索引。只接受本版准备的 Run。audit 包含 status（总体）、synthesis_status（本阶段）、structural_status、semantic_review、source_truth、Markdown 与 HTML 哈希、正文篇幅、摘要独立篇幅、逻辑节点数、处置覆盖及重要证据纳入统计。publication.logic_tree 为顺序节点表 `{id, level, title, parent}`，总标题 parent 为 null；各 heading-N 锚点对应正文真实标题。`publication.citation_groups` 只记录正文引用；摘要证据标记直接保留在 `abstract` 字段，不再重复生成摘要引用簇，不参与正文覆盖率。语义审查标记 host_reported，不冒充程序验证。上游状态保存在 input.retrieval_status；本阶段 synthesis_status 在结构通过且实际隔离复查由宿主申报时为 passed，同上下文复查为 provisional；总体 status 取 blocked、provisional、passed 中较保守者。未完成语义审查阻止发布；总附注明确同上下文复查及来源未独立核查的限制。passed 不证明实际独立性或语义正确。important_inclusion_rate 的分母是宿主判定的重要证据，不是独立人工金标准。空分母返回 null。无实际语义审查不得 finish。
 
 下游读取 `input.retrieve_run` 对应的原始导出并比较 plan_hash、audit_hash、evidence_hash，核对 synthesis.md 的 markdown_hash；只有当前任务适用且哈希一致才使用。ID 链为段落 → 单元 → 真实证据 → 原件位置。下游不得仅凭综合文字进行事实核查。来源未验证，局限必须传递；阅读版通过附注提示。
 
-实质输入身份、任务及现行契约一致的既有合格结果可复用；只改研究重点或结构可在新 Run 复用适用单元并重新生成处置、段落和审查。输入变化时新 Run 重新评估全部处置，复用语义仍适用且通过现行校验的单元。脚本运行失败返回 2；授权的 blocked 部分交付也返回 2，但明确输出路径。成功/provisional 返回 0，不能以退出码代替读取 audit。无脚本或文件能力时明确阻塞，可提供未验收草稿，不伪造正式输出。
+实质输入身份、任务及现行契约一致的既有合格结果可复用；只改研究重点或结构可在新 Run 复用适用单元并重新生成处置、段落和审查。输入变化时新 Run 重新评估全部处置，复用语义仍适用且通过现行校验的单元。脚本运行失败返回 2。成功/provisional 返回 0，不能以退出码代替读取 audit。无脚本或文件能力时明确阻塞，可提供未验收草稿，不伪造正式输出。
