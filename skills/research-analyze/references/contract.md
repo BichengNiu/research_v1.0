@@ -1,0 +1,25 @@
+# analysis-1 数据契约
+
+现行同包 Retrieve 0.9.1 / retrieve-6 / taxonomy-1，Synthesize 0.5.1 / synthesis-8。沿用 common.py、Retrieve 正式读入口及 Synthesize reuse；不解析 HTML，不复制证据。正式输入可为 Retrieve 单独成果，或与之精确匹配的 Synthesize 正式成果。补充资料由宿主搜索、授权并用 Retrieve ingest.py web URL --project PROJECT 导入，按新主题和新 Run 检索验收；新输入另建 Analyze Run。原冻结成果不变。不得把搜索预览或未经导入的网页作为正式证据。
+
+CLI（在项目根目录执行，脚本路径 skills/research-analyze/scripts/analyze.py）：
+- prepare --project PROJECT --retrieve-run R --synthesis-run S --run A --task TASK.json [--require-independent | --allow-partial]。S 可省略；task 仅含 objective, language, scope_confirmation（真实授权范围确认）。先冻结上游身份与任务，严禁修改 request.json。
+- focus --project PROJECT --run A --expected-revision N --state STATE.json；用户明确确认时改用 --confirm。保存真实对话，不允许模型自行确认。
+- finish --project PROJECT --run A。候选满足规则时原子发布。
+- verify --project PROJECT --run A。只读核对输入与发布成果。
+- reuse --project PROJECT --retrieve-run R --synthesis-run S --run A --task TASK.json --contract CONTRACT.json [质量参数]。先验收原发布，再检查请求范围、契约、实质 Retrieve 输入身份、Synthesize 快照与质量是否一致。相同实质 Retrieve 输入且未换综合快照可复用原 Run。
+
+工作目录 output/.analyze-A/：带 checksum 的 request.json；research.json（带 checksum，通过 focus/write_research 原子保存，revision 从 0 增长）；candidate.json。宿主自行生成内容并使用 Python 接口或 CLI 提交。研究草案、对话记录、方法产物均非独立事实证据。
+
+research 字段：revision（整数）、directions（对象列表，question/value/hypothesis/method/gap/limitation 为非空字符串，evidence_ids 可空但说明缺证）、recommendation（字符串，可在初始状态空）、decisions（question/answer 非空）、proposal（null 或含 question/scope/purpose/criteria/constraints 五个非空字符串）、next_question（null 或 {question,recommendation}）、confirmed（布尔，真实用户确认，proposal 完整且无下一问题）、gaps（字符串数组）。已确认内容不可编辑；新决策不应覆盖已确认历史。初始空状态可以续跑。CLI 宿主用 write_research(project,run,state,expected_revision) 保存新状态；明确确认调用 confirm(project,run,expected_revision)，不让模型写 confirmed。Python 不能验证宿主是否如实记录用户授权。
+
+candidate 字段：
+- methods: [{id:M001,family,name,rationale,artifact,limitations,evidence_ids}]，artifact 为实际分析产物：{format:text,text:非空字符串} 或 {format:table,columns:非空且不重复字符串数组,rows:至少一行与列数匹配的非空字符串数组}，limitations 可空数组。
+- hypotheses: [{id:H001,statement,supporting_evidence,contradicting_evidence,assessment}]，可为空（非解释性问题）。
+- judgments: [{id:J001,kind,statement,method_ids,hypothesis_ids,supporting_evidence,contradicting_evidence,assumptions,rationale,alternatives,confidence,confidence_basis,limitations,revision_triggers}]。kind 为 inference/judgment/prediction/unknown；confidence 为 high/moderate/low/unknown。经验性肯定判断须直接关联至少一条真实证据；unknown 允许无证据但须披露缺口；prediction 另必填 time_horizon 非空字符串、conditions 非空字符串列表并说明依据；其他类型禁止这两字段。方法引用非空。数组可为空处由语义审查解释。assumptions/alternatives/limitations 为非空字符串数组或空数组；revision_triggers 必须非空。引用集合不得在同一判断中既支持又反驳。
+- dispositions: 键必须精确覆盖全部输入 EID，每项 {status:used/unused,reason:非空字符串}，used 必须与方法、假设、研判实际引用一致。unused 须说明排除理由，不能隐藏重要反证。
+- gaps: [{question,missing,priority,supplement,status}]；priority high/medium/low，status open/resolved/unavailable。重要未补足缺口需明确影响。
+- review: {method,origin,findings,corrections,unresolved}；method same_context/independent_context；独立另填 first_context/second_context，两个实际隔离上下文身份不重复。findings 非空，corrections 可空；unresolved 非空时禁止发布（已披露的研究局限不属于未解决的审查错误）。
+- limitations: 字符串列表。不得制造来源、假设、审查或置信度。
+
+正式文件仅 analysis.json（冻结 request、research、candidate、audit、checksum）、analysis.md、analysis.html（由结构化对象同源渲染，核心摘要、可跳转的研判-方法逻辑架构图、研究契约、方法产物、假设、研判、缺口及来源索引）。所有 HTML 文本转义。只读 verify 检查正式文件集合、校验和、实际哈希、上游冻结身份及候选结构。程序验证只说明结构与引用完整，不证明语义有效或来源真实。状态取上游与本阶段较保守者：blocked / provisional / passed；严格模式只接受实际独立复查和 passed 上游。非严格部分交付须显式授权，保持 blocked。程序不把风险披露当作事实已验证。 

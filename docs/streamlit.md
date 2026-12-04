@@ -43,3 +43,7 @@ server_metadata_url = "https://your-idp.example/.well-known/openid-configuration
 ```
 
 测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置模型与 OIDC 后，部署验收使用自有授权资料另行跑一次完整流程。
+
+## 情报分析（开发候选）
+
+在已交付检索或综合成果的项目内打开情报分析页，确认冻结证据范围，填写问题，提交研究意见直至确认契约，再执行研判。结果提供 HTML、Markdown 和 JSON。私有证据模型调用不启用搜索。本地 Codex 的独立公开搜索入口只接收用户确认的公开搜索词；DeepSeek 可输入公开 HTTPS URL。正式网页获取固定公开 IP、无重定向、只接受完整 HTML；不完整时不改变资料范围。成功后交既有书目确认和 Retrieve 新检索路径。应用审查为 same_context，保留 provisional 状态。

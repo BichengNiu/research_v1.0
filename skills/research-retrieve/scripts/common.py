@@ -176,7 +176,8 @@ def run_paths(project,run,stage):
 def ensure_available(project,run):
     final,r=run_paths(project,run,'retrieve')
     _,s=run_paths(project,run,'synthesize')
-    if any(p.exists() for p in (final,r,s)): raise ValueError('run already exists: '+run)
+    _,a=run_paths(project,run,'analyze')
+    if any(p.exists() for p in (final,r,s,a)): raise ValueError('run already exists: '+run)
 
 def record_payload(obj):
     fields(obj,('payload','checksum'),label='record')

@@ -1,0 +1,285 @@
+"""Actual producer/consumer contract integration; synthetic evidence, no model-quality claims."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_synthesize import project, retrieval, candidate, TASK, s
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'skills/research-analyze/scripts'))
+import analyze as a
+import common
+
+TASK_A = dict(objective='分析增长机制', language='zh-CN', scope_confirmation='合成测试范围')
+CONTRACT = dict(question='为何增长？', scope='示例经济体2026', purpose='解释', criteria='机制证据', constraints='仅合成证据')
+
+
+def valid_candidate(evidence):
+    eid = next(iter(evidence))
+    return dict(methods=[dict(id='M001',family='diagnostic',name='ACH',rationale='竞争解释',artifact=dict(format='table',columns=['证据','假设'],rows=[['示例证据','相容']]),limitations=[],evidence_ids=[eid])],
+                hypotheses=[dict(id='H001',statement='候选解释',supporting_evidence=[eid],contradicting_evidence=[],assessment='尚待检验')],
+                judgments=[dict(id='J001',kind='judgment',statement='合成资料支持候选解释',method_ids=['M001'],hypothesis_ids=['H001'],
+                                supporting_evidence=[eid],contradicting_evidence=[],assumptions=[],rationale='引用资料中的解释',
+                                alternatives=['其他驱动'],confidence='low',confidence_basis='仅测试资料',limitations=['未证实'],revision_triggers=['新增反证'])],
+                dispositions={i:dict(status='used' if i==eid else 'unused',reason='测试范围内的处置') for i in evidence},
+                gaps=[dict(question='机制',missing='实际数据',priority='high',supplement='官方统计',status='open')],
+                review=dict(method='same_context',origin='工程夹具，不是实际语义审查',findings=['存在未检验的机制'],corrections=[],unresolved=[]),limitations=['模拟测试'])
+
+
+class AnalyzeContracts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = project(Path(tmp.name)/'project')
+        retrieval(self.root, 'r', ['oil'])
+        self.snapshot, self.evidence = a.upstream(self.root,'r')
+        self.work = self.root/'output/.analyze-a'
+
+    def prepare(self):
+        a.prepare(self.root,'r',None,'a',TASK_A)
+
+    def focus(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT)
+        a.write_research(self.root,'a',state,0)
+        a.confirm(self.root,'a',1)
+        common.write_json(self.work/'candidate.json',valid_candidate(self.evidence))
+
+    def test_publish_verify_and_exact_reuse(self):
+        self.focus()
+        self.assertEqual(a.finish(self.root,'a')['status'],'provisional')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+        self.assertEqual(a.reuse(self.root,'r',None,'a',TASK_A,CONTRACT)['status'],'provisional')
+        self.assertEqual(a.reuse(self.root,'r',None,'a',TASK_A,dict(CONTRACT,question='另一个问题'))['reason'],'task_changed')
+        with self.assertRaises(ValueError):
+            a.finish(self.root,'a')
+        self.assertFalse(self.work.exists())
+
+    def test_reject_tampered_output_and_upstream(self):
+        self.focus()
+        a.finish(self.root,'a')
+        path=self.root/'output/a/analysis.md'
+        path.write_text('tampered')
+        with self.assertRaises(ValueError): a.verify(self.root,'a')
+
+    def test_frozen_input_integrity(self):
+        self.focus()
+        (self.root/'output/r/evidence.jsonl').write_text('{}')
+        with self.assertRaises(ValueError): a.finish(self.root,'a')
+
+    def test_unconfirmed_and_unresolved_reject(self):
+        self.prepare()
+        common.write_json(self.work/'candidate.json',valid_candidate(self.evidence))
+        with self.assertRaises(ValueError): a.finish(self.root,'a')
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='是否确认范围',recommendation='确认'))
+        a.write_research(self.root,'a',state,0)
+        with self.assertRaises(ValueError): a.confirm(self.root,'a',1)
+
+    def test_dialogue_resume_and_revision(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='指标？',recommendation='GDP'))
+        a.write_research(self.root,'a',state,0)
+        state.update(revision=2,decisions=[dict(question='指标？',answer='GDP')],next_question=None)
+        a.write_research(self.root,'a',state,1)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,1)
+        a.confirm(self.root,'a',2)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,3)
+        self.assertEqual(a.context(self.root,'a')[1]['decisions'],state['decisions'])
+
+    def test_reject_duplicate_question_and_model_confirmation(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,decisions=[dict(question='指标？',answer='GDP')],
+                     next_question=dict(question='指标？',recommendation='GDP'))
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,0)
+        state.update(next_question=None,confirmed=True)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,0)
+
+    def test_all_method_families_and_invalid_method(self):
+        for family in a.FAMILIES:
+            c=valid_candidate(self.evidence)
+            c['methods'][0]['family']=family
+            a.validate_candidate(c,self.evidence)
+        c['methods'][0]['family']='made_up'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_unknown_and_invalid_evidence(self):
+        c=valid_candidate(self.evidence)
+        j=c['judgments'][0]
+        j['supporting_evidence']=['fake']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j['supporting_evidence']=[]
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j.update(kind='unknown',confidence='unknown')
+        a.validate_candidate(c,self.evidence)
+
+    def test_prediction_requires_time_and_conditions(self):
+        c=valid_candidate(self.evidence)
+        c['judgments'][0]['kind']='prediction'
+        with self.assertRaises((ValueError,KeyError)): a.validate_candidate(c,self.evidence)
+        c['judgments'][0].update(time_horizon='2027年',conditions=['假设成立'])
+        a.validate_candidate(c,self.evidence)
+        c['judgments'][0]['kind']='judgment'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_dispositions_and_structured_artifacts(self):
+        c=valid_candidate(self.evidence)
+        key=next(iter(c['dispositions']))
+        c['dispositions'].pop(key)
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        c=valid_candidate(self.evidence)
+        c['dispositions'][key]['status']='unused'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        c=valid_candidate(self.evidence)
+        c['methods'][0]['artifact']['rows']=[['ragged']]
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_research_state_tamper_and_unanswered_question(self):
+        self.prepare()
+        _,state,_=a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='指标？',recommendation='GDP'))
+        a.write_research(self.root,'a',state,0)
+        state.update(revision=2,next_question=None)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,1)
+        common.write_json(self.work/'research.json',state,overwrite=True)
+        with self.assertRaises(ValueError): a.context(self.root,'a')
+
+    def test_logic_links_and_equivalent_input_reuse(self):
+        self.focus()
+        a.finish(self.root,'a')
+        page=(self.root/'output/a/analysis.html').read_text(encoding='utf-8')
+        self.assertIn('href="#J001"',page)
+        self.assertIn('id="J001"',page)
+        self.assertIn('<table>',page)
+        retrieval(self.root,'r2',['oil'])
+        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['status'],'provisional')
+
+    def test_contradictory_roles_and_unresolved_review(self):
+        c=valid_candidate(self.evidence)
+        j=c['judgments'][0]
+        j['contradicting_evidence']=j['supporting_evidence']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j['contradicting_evidence']=[]
+        c['review']['unresolved']=['错误']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_strict_gate_and_no_run_collision(self):
+        with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A,require_independent=True)
+        self.prepare()
+        with self.assertRaises(ValueError): common.ensure_available(self.root,'a')
+        with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A)
+
+    def test_html_escape_and_same_context_provenance(self):
+        self.focus()
+        c=valid_candidate(self.evidence)
+        c['judgments'][0]['statement']='<script>alert(1)</script>'
+        common.write_json(self.work/'candidate.json',c,overwrite=True)
+        a.finish(self.root,'a')
+        page=(self.root/'output/a/analysis.html').read_text(encoding='utf-8')
+        self.assertNotIn('<script>',page)
+        self.assertIn('&lt;script&gt;',page)
+        c['review'].update(method='independent_context',first_context='same',second_context='same')
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_partial_scope_remains_blocked(self):
+        retrieval(self.root,'partial',['oil2'],partial=True)
+        with self.assertRaises(ValueError): a.prepare(self.root,'partial',None,'a',TASK_A)
+        a.prepare(self.root,'partial',None,'a',TASK_A,allow_partial=True)
+        _, state, evidence=a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT)
+        a.write_research(self.root,'a',state,0)
+        a.confirm(self.root,'a',1)
+        common.write_json(self.work/'candidate.json',valid_candidate(evidence))
+        self.assertEqual(a.finish(self.root,'a')['status'],'blocked')
+
+    def test_new_retrieval_does_not_overwrite_analysis(self):
+        self.focus()
+        a.finish(self.root,'a')
+        retrieval(self.root,'r2',['oil2'])
+        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['reason'],'input_changed')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+
+
+    def test_synthesis_input_and_mismatch(self):
+        s.prepare(self.root,'r','s',TASK)
+        _,work=common.run_paths(self.root,'s','synthesize')
+        c,md=candidate(self.evidence)
+        common.write_json(work/'candidate.json',c)
+        (work/'candidate.md').write_text(md,encoding='utf-8')
+        s.finish(self.root,'s')
+        a.prepare(self.root,'r','s','a',TASK_A)
+        self.assertEqual(a.context(self.root,'a')[0]['input']['synthesis']['run'],'s')
+        retrieval(self.root,'r2',['oil2'])
+        with self.assertRaises(ValueError): a.prepare(self.root,'r2','s','other',TASK_A)
+
+    def test_application_model_dialogue_and_analysis_jobs(self):
+        from research_app import workflow as app
+        direction=dict(question='为何增长？',value='解释',hypothesis='候选机制',method='ACH',
+                       gap='缺实际数据',limitation='合成资料',evidence_ids=[next(iter(self.evidence))])
+        state=dict(analysis_run='a',analysis_request=dict(retrieve_run='r',synthesis_run=None,task=TASK_A),
+                   analysis_revision=0,phase='analysis_explore_queued')
+        def initial(*_):
+            return dict(directions=[direction],recommendation='建议研究机制',proposal=CONTRACT,
+                        next_question=dict(question='指标？',recommendation='GDP'),gaps=['缺统计'])
+        app.analysis_dialogue_job(self.root,state,initial)
+        self.assertEqual(state['phase'],'analysis_review')
+        self.assertEqual(state['analysis_revision'],1)
+        state.update(phase='analysis_focus_queued',analysis_reply='GDP')
+        app.analysis_dialogue_job(self.root,state,lambda *_:dict(initial(),next_question=None))
+        self.assertEqual(a.context(self.root,'a')[1]['decisions'],[dict(question='指标？',answer='GDP')])
+        self.assertEqual(state['analysis_revision'],2)
+        app.analysis_execute_job(self.root,state,lambda *_:valid_candidate(self.evidence))
+        self.assertEqual(state['phase'],'analysis_published')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+
+
+
+    def test_public_search_only_approved_query_and_no_private_payload(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        state=dict(online=True,provider='chatgpt',analysis_web_query='UAE public statistics',
+                   analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
+        result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
+        with patch.object(app.chatgpt,'local_mode',return_value=True), patch.object(app.chatgpt,'generate',return_value=result) as generate:
+            app.analysis_search_job(self.root,state,None)
+        self.assertEqual(generate.call_args.args[1],{'public_query':'UAE public statistics'})
+        self.assertTrue(generate.call_args.kwargs['public_search'])
+        self.assertEqual(state['phase'],'analysis_review')
+        state['provider']='deepseek'
+        with self.assertRaises(ValueError): app.analysis_search_job(self.root,state,None)
+
+    def test_explicit_web_capture_uses_retrieve_importer(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
+        url='https://example.com/report'
+        state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
+                   books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
+        with patch.object(app.host,'public_html',return_value=(raw,url,{'status':200})):
+            app.analysis_web_job(self.root,state,None)
+        self.assertEqual(state['phase'],'bibliography_review')
+        self.assertNotIn('analysis_run',state)
+        source=state['sources'][-1]['source']
+        self.assertTrue((self.root/source).is_file())
+        self.assertTrue((self.root/'library/web/registry.json').is_file())
+        self.assertEqual(app.parsed_upload(self.root,source)['web']['url'],url)
+        self.assertFalse(state['books'][source]['confirmed'])
+
+    def test_incomplete_web_preflight_does_not_change_corpus(self):
+        from unittest.mock import patch
+        from research_app import workflow as app
+        url='https://example.com/preview'
+        state=dict(online=True,sources=[],books={},analysis_web_url=url,analysis_run='a')
+        with patch.object(app.host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
+            with self.assertRaises(ValueError): app.analysis_web_job(self.root,state,None)
+        self.assertEqual(state['sources'],[])
+        self.assertFalse((self.root/'sources/web').exists())
+        self.assertEqual(state['analysis_run'],'a')
+
+
+if __name__ == '__main__':
+    unittest.main()

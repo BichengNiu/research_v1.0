@@ -90,15 +90,15 @@ def datacite(item):
                 doi=doi, url=works_url(doi) if doi else None, version=item.get("version"))
 
 
-def official_page(url):
-    """Fetch only the submitted HTTPS URL, pinned to a public DNS result."""
+def public_html(url):
+    """Fetch one explicit HTTPS URL, pinned to a public address; no redirects."""
     target = urlsplit(url)
     if (target.scheme != "https" or not target.hostname or target.username or target.password
             or target.port not in (None, 443)):
-        return {}
+        raise ValueError("仅支持公开 HTTPS 网页")
     addresses = socket.getaddrinfo(target.hostname, 443, type=socket.SOCK_STREAM)
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
-        return {}
+        raise ValueError("目标不是公开网络地址")
     conn = http.client.HTTPSConnection(target.hostname, timeout=8)
     conn._create_connection = lambda _, timeout, source: socket.create_connection(
         (addresses[0][4][0], 443), timeout, source)
@@ -108,12 +108,23 @@ def official_page(url):
                      headers={"Accept": "text/html", "User-Agent": "JinxuanWriting/1.0"})
         response = conn.getresponse()
         if response.status != 200 or "text/html" not in response.getheader("Content-Type", ""):
-            return {}
+            raise ValueError("网页不可直接获取：请提供最终 HTTPS HTML 页面")
         raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            return {}
+            raise ValueError("网页超过 1 MiB 获取限制")
+        receipt = dict(status=response.status, content_type=response.getheader("Content-Type"),
+                       etag=response.getheader("ETag"), last_modified=response.getheader("Last-Modified"))
     finally:
         conn.close()
+    return raw, url, receipt
+
+
+def official_page(url):
+    """Extract bibliographic metadata via the same pinned public transport."""
+    try:
+        raw, _, _ = public_html(url)
+    except ValueError:
+        return {}
     soup = BeautifulSoup(raw, "html.parser")
     metadata = {}
     for tag in soup.find_all("meta"):

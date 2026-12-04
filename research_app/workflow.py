@@ -27,11 +27,14 @@ import ingest
 import retrieve
 import synthesize
 import validate
+sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
+import analyze
 
 WORKER_VERSION = common.file_digest(Path(__file__))
 SCHEMA = (SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8")
 SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
+ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -234,7 +237,9 @@ def append_sources(folder, revision, uploads):
             Path(temporary).replace(stage)
 
         for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
-                      "progress", "parse_issues", "retry", "error"):
+                      "progress", "parse_issues", "retry", "error", "analysis_run", "analysis_request",
+                      "analysis_revision", "analysis_reply", "analysis_web_query", "analysis_web_url",
+                      "analysis_web_results", "analysis_return_phase"):
             state.pop(field, None)
         state.update(sources=state["sources"] + added, pending_upload=batch, feedback=[],
                      phase="bibliography_queued", revision=revision + 1)
@@ -700,11 +705,183 @@ def publish(folder, state, _generate):
     state["phase"] = "published"
 
 
+
+def analysis_prompt(*references):
+    return (ANALYSIS_ROOT / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(
+        (ANALYSIS_ROOT / "references" / (name + ".md")).read_text(encoding="utf-8")
+        for name in references)
+
+
+def analysis_payload(folder, request, research, evidence):
+    source = request["input"]["synthesis"]
+    synthesis = None
+    if source:
+        final, _ = common.run_paths(folder, source["run"], "synthesize")
+        synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
+    return dict(task=request["task"], scope=request["input"]["retrieve"]["topics"],
+                research=research, evidence=evidence, synthesis=synthesis,
+                web_search_available=False)
+
+
+def analysis_dialogue_job(folder, state, generate):
+    run = state["analysis_run"]
+    _, work = analyze.paths(folder, run)
+    task = state["analysis_request"]
+    if not work.exists():
+        analyze.prepare(folder, task["retrieve_run"], task["synthesis_run"], run, task["task"])
+    request, research, evidence = analyze.context(folder, run)
+    if (request["task"] != task["task"] or request["input"]["retrieve"]["retrieve_run"] != task["retrieve_run"]
+            or (request["input"]["synthesis"] or {}).get("run") != task["synthesis_run"]):
+        raise ValueError("分析任务与冻结请求不一致")
+    expected = state["analysis_revision"]
+    if research["revision"] == expected + 1:
+        state["phase"] = "analysis_review"
+        state["analysis_revision"] = research["revision"]
+        state.pop("analysis_reply", None)
+        return
+    if research["revision"] != expected or research["confirmed"]:
+        raise ValueError("研究对话已更新")
+    reply = state.get("analysis_reply")
+    if reply:
+        question = (research["next_question"] or {}).get("question") or f"修改研究契约（第{expected}轮）"
+        research["decisions"].append(dict(question=question, answer=reply))
+    response = generate(analysis_prompt("contract", "dialogue") +
+                        "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
+                        "Respect prior user decisions; no fabricated browsing or user confirmation. "
+                        "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action.",
+                        analysis_payload(folder, request, research, evidence))
+    common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
+    research.update(response, revision=expected+1)
+    analyze.write_research(folder, run, research, expected)
+    state["analysis_revision"] = research["revision"]
+    state.pop("analysis_reply", None)
+    state["phase"] = "analysis_review"
+
+
+def analysis_execute_job(folder, state, generate):
+    run = state["analysis_run"]
+    final, work = analyze.paths(folder, run)
+    if not final.exists():
+        request, research, evidence = analyze.context(folder, run)
+        expected = state["analysis_revision"]
+        if not research["confirmed"]:
+            research = analyze.confirm(folder, run, expected)
+        elif research["revision"] != expected + 1:
+            raise ValueError("分析确认版本不一致")
+        payload = analysis_payload(folder, request, research, evidence)
+        error = ""
+        for _ in range(3):
+            candidate = generate(analysis_prompt("contract", "methods") +
+                                 "\nReturn the complete candidate object exactly as specified. No external facts or invented review.",
+                                 dict(payload, validation_feedback=error))
+            reviewed = generate(analysis_prompt("contract", "methods") +
+                                "\nReview the candidate against all evidence; challenge assumptions, alternatives, source dependence and uncertainty. "
+                                "Return corrected complete candidate, with honest same_context review findings.",
+                                dict(payload, candidate=candidate))
+            try:
+                review = reviewed["review"]
+                review["method"] = "same_context"
+                review["origin"] = "应用后台依据相同证据上下文执行的二次审查"
+                review.pop("first_context", None)
+                review.pop("second_context", None)
+                analyze.validate_candidate(reviewed, evidence)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                error = str(exc)[:4000]
+                continue
+            common.write_json(work / "candidate.json", reviewed, overwrite=True)
+            analyze.finish(folder, run)
+            break
+        else:
+            raise ValueError("分析候选稿未通过验收：" + error)
+    checked = analyze.verify(folder, run)
+    previous = [x for x in state.get("analysis_history", []) if x["run"] != run]
+    state["analysis_history"] = previous + [dict(run=run, objective=state["analysis_request"]["task"]["objective"], status=checked["status"])]
+    state["phase"] = "analysis_published"
+
+
+
+def analysis_search_job(folder, state, _generate):
+    if not state["online"] or state.get("provider") != "chatgpt" or not chatgpt.local_mode():
+        raise ValueError("当前宿主不支持通用联网搜索；可输入已知公开网页地址")
+    query = state["analysis_web_query"]
+    if not isinstance(query,str) or not query.strip() or len(query)>1000:
+        raise ValueError("公开检索词不能为空或超过 1000 字符")
+    result = chatgpt.generate(
+        "Search the public web for the approved query. Prefer primary sources. "
+        "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
+        "Links are discovery leads, not accepted evidence.",
+        {"public_query":query}, public_search=True)
+    common.fields(result, ("results",), label="public search")
+    rows = common.sequence(result["results"], "public search results")
+    if len(rows)>8:
+        raise ValueError("网络候选超过限制")
+    urls=set()
+    for row in rows:
+        common.fields(row, ("title","url","reason"), label="search result")
+        if not all(common.nonempty(row[k]) for k in ("title","url","reason")):
+            raise ValueError("网络候选字段缺失")
+        url=ingest.url_key(row["url"])
+        if not url.startswith("https://") or url in urls:
+            raise ValueError("无效或重复的公开网页地址")
+        urls.add(url)
+        row["url"]=url
+    state["analysis_web_results"]=rows
+    state["phase"]=state["analysis_return_phase"]
+
+
+def analysis_web_job(folder, state, _generate):
+    if not state["online"]:
+        raise ValueError("项目未授权网络访问")
+    url=ingest.url_key(state["analysis_web_url"])
+    if not url.startswith("https://"):
+        raise ValueError("仅接受明确确认的公开 HTTPS 网页")
+    sources, store = folder/"sources", folder/"library/web"
+    registry=store/"registry.json"
+    existing=common.read_json(registry).get(url) if registry.exists() else None
+    existing_source = "sources/"+existing["path"] if existing else None
+    if existing_source and any(row["source"]==existing_source for row in state["sources"]):
+        raise ValueError("该网页已在项目中；直接使用现有快照或重新检索")
+    if len(state["sources"])>=20:
+        raise ValueError("资料数量超过限制")
+    # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
+    raw, final_url, http = host.public_html(url)
+    preview=ingest.parse_html(raw,final_url)
+    units,issues,_=ingest.snapshot_units(preview)
+    if ingest.parse_status(units,issues)!="parsed":
+        raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。"+ "；".join(issues))
+    existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
+    if existing_size+len(common.canonical(preview))+1>60*1024*1024:
+        raise ValueError("资料总大小超过限制")
+    receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
+    if receipt["status"]!="parsed":
+        raise ValueError("网页正式导入失败")
+    source="sources/"+receipt["path"]
+    document=parsed_upload(folder,source)
+    metadata=document["web"]
+    fields={}
+    for k,value in (("title",metadata.get("title")),("publisher",metadata.get("publisher")),
+                    ("date",metadata.get("publication_date")),("url",metadata.get("url"))):
+        if common.nonempty(value):
+            fields[k]=dict(value=value,status="原件提取",source="网页快照元数据")
+    state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
+    state["books"][source]=dict(fields=fields,candidates=[],note="",issues=document["issues"],
+                                 parse_status=document["parse_status"],confirmed=False,auto_confirmed=False,
+                                 suggested_source_type="webpage")
+    for key in ("scope","task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
+                "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
+                "analysis_web_url","analysis_web_results","analysis_return_phase","retry"):
+        state.pop(key,None)
+    state.update(phase="bibliography_review",feedback=[])
+
+
 # Treat queued imports written by older versions as AI bibliography jobs.
 JOBS = {"local_import_queued": bibliography, "bibliography_queued": bibliography,
         "retrieve_queued": retrieve_job,
-        "synthesis_queued": synthesis_job, "publish_queued": publish}
-AI_JOBS = JOBS.keys() - {"publish_queued"}
+        "synthesis_queued": synthesis_job, "publish_queued": publish,
+        "analysis_explore_queued": analysis_dialogue_job, "analysis_focus_queued": analysis_dialogue_job,
+        "analysis_execute_queued": analysis_execute_job, "analysis_search_queued": analysis_search_job,
+        "analysis_web_queued": analysis_web_job}
+AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
 def work_once(folder, api_key, expected_revision=None):

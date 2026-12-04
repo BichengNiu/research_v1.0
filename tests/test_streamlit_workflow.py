@@ -415,7 +415,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
             welcome = "".join(item.proto.body for item in ui.get("html"))
-            sections = ("<h3>资料搜索</h3>", "<h3>信息综合</h3>", "<h3>主题研究</h3>", "<h3>文稿写作</h3>",
+            sections = ("<h3>资料搜索</h3>", "<h3>信息综合</h3>", "<h3>情报分析</h3>", "<h3>文稿写作</h3>",
                         "中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心", '<img class="welcome-art"')
             self.assertEqual(sorted(sections, key=welcome.index), list(sections))
             self.assertNotIn("主要功能", welcome)
@@ -428,7 +428,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key=folder.name).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs],
-                             ["资料搜索", "信息综合", "主题研究", "文稿写作", "文稿校对"])
+                             ["资料搜索", "信息综合", "情报分析", "文稿写作", "文稿校对"])
             self.assertFalse(any("项目 AI 设置" in expander.label for expander in ui.expander))
 
     def test_workbench_prioritizes_pending_projects_and_shows_actionable_details(self):
