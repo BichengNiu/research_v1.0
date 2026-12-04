@@ -451,16 +451,21 @@ def new_project(owner):
                 st.error(error)
             return
         key = project_key or None
-        if not allow_submission(provider, key):
-            return
         try:
+            if provider == "chatgpt":
+                chatgpt.check_login()
+            elif not key:
+                raise ValueError("请填写项目的 DeepSeek API Key。")
             secret = credential_secret() if key else None
-            folder = app.create(owner, name, [(file.name, file.getvalue()) for file in files],
-                                online=True, provider=provider, api_key=key, credential_secret=secret)
-        except (ValueError, OSError, Timeout) as exc:
-            st.error(str(exc))
+            with st.spinner("正在初始化项目并提取资料信息……"):
+                folder = app.initialize(owner, name, [(file.name, file.getvalue()) for file in files],
+                                        provider=provider, api_key=key, credential_secret=secret)
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
+            if key:
+                message = message.replace(key, "[密钥已隐藏]")
+            st.error(message or "初始化失败，请重试。")
             return
-        background_worker().submit(folder, key, revision=0)
         st.session_state["route"] = folder.name
         st.rerun()
 

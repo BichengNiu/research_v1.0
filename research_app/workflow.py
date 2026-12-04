@@ -180,8 +180,13 @@ def create(owner, name, uploads, online, *, provider='deepseek', api_key=None, c
     errors = project_input_errors(name, uploads)
     if errors:
         raise ValueError("\n".join(errors))
-    inventory = upload_inventory(uploads, "sources")
     folder = owner_folder(owner) / uuid4().hex
+    return create_at(folder, name, uploads, online, provider=provider, api_key=api_key,
+                     credential_secret=credential_secret)
+
+
+def create_at(folder, name, uploads, online, *, provider, api_key, credential_secret):
+    inventory = upload_inventory(uploads, "sources")
     (folder / "sources").mkdir(parents=True)
     for record, (_, raw) in zip(inventory, uploads, strict=True):
         common.atomic(folder / record["source"], raw)
@@ -191,6 +196,37 @@ def create(owner, name, uploads, online, *, provider='deepseek', api_key=None, c
                  revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider)
     save(folder / "state.json", state)
     return folder
+
+
+def initialize(owner, name, uploads, *, provider, api_key, credential_secret):
+    """Publish a new project only after its initial bibliography job succeeds."""
+    errors = project_input_errors(name, uploads)
+    if errors:
+        raise ValueError("\n".join(errors))
+    if provider == "deepseek" and not api_key:
+        raise ValueError("请填写项目的 DeepSeek API Key。")
+    workspace = owner_folder(owner)
+    workspace.mkdir(parents=True, exist_ok=True)
+    destination = workspace / uuid4().hex
+    with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
+        # The same owner and project basenames preserve the encryption context after rename.
+        folder = Path(temporary) / workspace.name / destination.name
+        create_at(folder, name, uploads, True, provider=provider, api_key=api_key,
+                  credential_secret=credential_secret)
+        work_once(folder, api_key, expected_revision=0)
+        state = read_project(folder)
+        if state is None:
+            raise ValueError("初始化状态丢失，请重试。")
+        if state["phase"] == "blocked":
+            raise ValueError(state["error"])
+        if state["phase"] != "bibliography_review" or len(state["books"]) != len(state["sources"]):
+            raise ValueError("初始化未完成，请重试。")
+        for source in state["sources"]:
+            book = state["books"][source["source"]]
+            if book["parse_status"] == "failed":
+                raise ValueError(f"「{source['label']}」解析失败：" + "；".join(book["issues"]))
+        folder.rename(destination)
+    return destination
 
 
 def activate_upload(folder, state):

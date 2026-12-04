@@ -891,7 +891,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
-        ), patch.object(app.BackgroundWorker, "submit") as submit:
+        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             first = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             token = first.session_state["_workspace_token"]
             owner = "anonymous:" + token
@@ -905,7 +905,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(first.session_state["_workspace_token"], token)
             self.assertEqual(app.read_project_key(folder, token), "test-key")
             self.assertNotIn(b"test-key", (folder / ".deepseek-key").read_bytes())
-            submit.assert_any_call(folder, "test-key", revision=0)
+            self.assertEqual(app.read_project(folder)["phase"], "bibliography_review")
 
             second = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             second_token = second.session_state["_workspace_token"]
@@ -949,14 +949,14 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"):
+        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.checkbox)
             next(field for field in ui.text_input if field.label == "项目名称").set_value("AI project")
             ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
             next(button for button in ui.button if button.label == "初始化项目").click().run()
-            self.assertEqual(ui.warning[0].value, "请填写项目的 DeepSeek API Key。")
+            self.assertEqual(ui.error[0].value, "请填写项目的 DeepSeek API Key。")
             self.assertFalse(app.projects("local-dev"))
 
             next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
@@ -965,15 +965,71 @@ class StreamlitWorkflow(unittest.TestCase):
             state_path, = app.projects("local-dev")
             self.assertEqual(state_path.parent.name, ui.session_state["route"])
             state = app.read(state_path)
-            self.assertEqual(state["phase"], "bibliography_queued")
+            self.assertEqual(state["phase"], "bibliography_review")
             self.assertTrue(state["online"])
+
+    def test_initialization_errors_stay_on_form_and_retry(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}
+        ), patch.object(app.host, "lookup", return_value=([], "")), patch.object(
+            app.host, "model", side_effect=ValueError("DeepSeek API Key 无效，请更新后重试")
+        ) as model:
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            owner = "anonymous:" + ui.session_state["_workspace_token"]
+            ui.button(key="nav-new").click().run()
+            next(field for field in ui.text_input if field.label == "项目名称").set_value("Retry project")
+            ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
+            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("bad-key")
+
+            def submit():
+                next(button for button in ui.button if button.label == "初始化项目").click().run()
+
+            submit()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.session_state["route"], "new")
+            self.assertIn("DeepSeek API Key 无效", ui.error[0].value)
+            self.assertFalse(app.projects(owner))
+            self.assertFalse(list(app.owner_folder(owner).iterdir()))
+            self.assertEqual(next(field.value for field in ui.text_input if field.label == "项目名称"), "Retry project")
+
+            model.side_effect = RuntimeError("bad-key transport failure")
+            submit()
+            self.assertFalse(ui.exception)
+            self.assertNotIn("bad-key", ui.error[0].value)
+            self.assertFalse(app.projects(owner))
+
+            model.side_effect = None
+            model.return_value = {"fields": {}}
+            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("correct-key")
+            submit()
+            self.assertFalse(ui.exception)
+            path, = app.projects(owner)
+            self.assertEqual(ui.session_state["route"], path.parent.name)
+            self.assertEqual(app.read(path)["phase"], "bibliography_review")
+            self.assertEqual(app.read_project_key(path.parent, ui.session_state["_workspace_token"]), "correct-key")
+
+    def test_initialization_rolls_back_partial_results_and_storage_failure(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), patch.object(
+            app.host, "lookup", return_value=([], "")
+        ), patch.object(app.host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
+            args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
+            with self.assertRaisesRegex(ValueError, "second source failed"):
+                app.initialize("alice", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
+            self.assertFalse(app.projects("alice"))
+            self.assertFalse(list(app.owner_folder("alice").iterdir()))
+            with patch.object(app, "save_project_key", side_effect=OSError("disk failure")):
+                with self.assertRaises(OSError):
+                    app.initialize("alice", "Example", [("one.txt", b"One")], **args)
+            self.assertFalse(list(app.owner_folder("alice").iterdir()))
 
     def test_each_project_keeps_its_provider_and_key(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"), patch.object(
+        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
             app.chatgpt, "check_login"
         ), patch.object(app.chatgpt, "start_browser_login") as login:
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
@@ -1031,7 +1087,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"):
+        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             ui.radio(key="project-upload-mode").set_value("文件夹").run()
