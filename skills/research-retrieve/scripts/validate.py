@@ -3,7 +3,7 @@ import re, unicodedata, math
 from collections import defaultdict
 from decimal import Decimal
 from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
-                    canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata)
+                    canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location)
 
 TAXONOMY = {
     '事实事件': ('事件','行动','制度与规则','客观状态'),
@@ -109,7 +109,23 @@ def validate_parse(doc):
         if c['chunk_id']!=cid or c['text_hash']!=h or cid in seen or loc in locs: raise ValueError('invalid parsed chunk')
         seen.add(cid)
         locs.add(loc)
-    if {c['location'] for c in chunks if c['kind']=='visual_transcription'}!={v['location'] for v in doc['visuals'] if v['resolved'] and v.get('status')=='transcribed'}: raise ValueError('visual transcription/record mismatch')
+    visual_groups=defaultdict(list)
+    for c in chunks:
+        if c['kind']=='visual_transcription':
+            visual_groups[visual_location(c['location'])].append(c)
+            if len(list(visual_segments(c['text'])))!=1:
+                raise ValueError('oversized visual transcription must be split')
+    if set(visual_groups)!={v['location'] for v in doc['visuals'] if v['resolved'] and v.get('status')=='transcribed'}:
+        raise ValueError('visual transcription/record mismatch')
+    for loc,group in visual_groups.items():
+        if len(group)==1 and group[0]['location']==loc:
+            continue
+        start=0
+        for c in group:
+            end=start+len(c['text'])
+            if c['location']!=f'{loc}/chars {start+1}-{end}':
+                raise ValueError('non-contiguous visual segments')
+            start=end
     if doc['backend']=='web' and doc['parse_status']!='failed':
         web=doc.get('web')
         validate_web_metadata(web)
@@ -152,14 +168,29 @@ def numeric_spans(chunk):
     return sorted(matches)
 
 
-def number_candidates(chunks,evidence):
+def visual_segments(text):
+    """Split oversized charts on row boundaries without duplicating or altering source text."""
+    start = size = count = 0
+    for line in text.splitlines(keepends=True):
+        numbers = len(numeric_spans(dict(text=line, kind="visual_transcription")))
+        if size and line.strip() and text[start:start+size].strip() and (size+len(line)>2500 or count+numbers>96):
+            yield start,text[start:start+size]
+            start += size
+            size = count = 0
+        size += len(line)
+        count += numbers
+    if size:
+        yield start,text[start:start+size]
+
+
+def number_candidates(chunks,evidence,*,spans=None):
     """Enumerate unit-bearing numbers and exact bare cell spans."""
     by=defaultdict(list)
     for e in evidence: by[e['chunk_id']].append(e)
     rows=[]
     for c in chunks:
         cid=c['chunk_id']
-        for a,b,token in numeric_spans(c):
+        for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
             mapped=[e['id'] for e in by[cid] if e.get('value') is not None and type(e.get('value_start')) is int and nonempty(e.get('value_literal')) and e['value_start']<=a and b<=e['value_start']+len(e['value_literal'])]
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows

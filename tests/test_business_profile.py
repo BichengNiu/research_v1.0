@@ -412,6 +412,39 @@ class BusinessProfile(unittest.TestCase):
         timed("ui_module_navigation_test", lambda: case.run(result), model_calls=0)
         self.assertTrue(result.wasSuccessful(), (result.errors, result.failures))
 
+    def test_large_visual_is_split_with_shared_header_and_exact_offsets(self):
+        from test_streamlit_workflow import StreamlitWorkflow
+        raw = StreamlitWorkflow.image_document()
+        images = app.ingest.images(raw)
+        text = "Indicator | Percent\n" + "".join(f"Series {i} | {i}%\n" for i in range(220))
+        adapter = {"source_hash": app.common.digest(raw), "images": [
+            dict(location=meta["location"], media_hash=meta["media_hash"], method="visual_transcription",
+                 review_note="Fixture", status="transcribed", text=text if i==0 else "Other picture")
+            for i,(meta,_) in enumerate(images)]}
+        doc = app.ingest.parse_document(raw, "sources/large.docx", adapter)
+        app.validate.validate_parse(doc)
+        loc=images[0][0]["location"]
+        parts=[row for row in doc["chunks"] if app.common.visual_location(row["location"])==loc]
+        self.assertGreater(len(parts), 1)
+        self.assertEqual("".join(row["text"] for row in parts), text)
+        self.assertTrue(all(len(row["text"]) <= 2500 and len(app.validate.numeric_spans(row)) <= 96 for row in parts))
+        contexts = {group[0]["chunk_id"]: adjacent for _,_,group,adjacent in app.batch_context(doc["chunks"])}
+        self.assertTrue(all(parts[0]["chunk_id"] in {row["chunk_id"] for row in contexts[part["chunk_id"]]} for part in parts[1:]))
+        # Render the actual original image for a claim located in a later segment.
+        from report import render
+        chunk=parts[-1]
+        line=chunk["text"].splitlines()[0]
+        evidence=dict(id="E"+"1"*24, chunk_id=chunk["chunk_id"], source=doc["source"],
+                      source_hash=doc["source_hash"], location=chunk["location"], quote=line, quote_start=0,
+                      summary=line, information_type="事实数据", information_subtype="水平数据", relation_anchors=[])
+        with TemporaryDirectory() as scratch:
+            path=Path(scratch)/"large.docx"
+            path.write_bytes(raw)
+            html,audit=render({doc["source"]:doc},[evidence],{doc["source"]:path},
+                              {"status":"provisional"},source_hashes={doc["source"]:doc["source_hash"]})
+            self.assertEqual(audit["report_status"],"passed",audit["issues"])
+            self.assertIn("原始嵌入图表",html)
+
     def test_09_real_word_batch_replay(self):
         qa = app.ROOT / "tests" / "fixtures"
         adapters = qa / "word-visuals.json"

@@ -3,7 +3,7 @@ import base64, html, mimetypes, re, zipfile, shutil, json
 from collections import defaultdict, Counter
 from pathlib import Path
 from html.parser import HTMLParser
-from common import TAXONOMY_VERSION, atomic, digest, file_digest
+from common import TAXONOMY_VERSION, atomic, digest, file_digest, visual_location
 from validate import locate, TAXONOMY
 
 def esc(v): return html.escape('未注明' if v is None else str(v), quote=True).replace('\r','&#13;')
@@ -147,7 +147,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
         except Exception as exc:issues.append('无法唯一高亮 '+eid+': '+str(exc))
     # Only load images actually referenced in the displayed appendix. No XML reparse.
     for src,doc in docs.items():
-        locations={c['location'] for c in doc['chunks'] if c['kind']=='visual_transcription' and spanmap.get(c['chunk_id'])}
+        locations={visual_location(c['location']) for c in doc['chunks'] if c['kind']=='visual_transcription' and spanmap.get(c['chunk_id'])}
         if not locations or src not in assets:
             continue
         try:
@@ -237,7 +237,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
             if not is_heading:
                 H.append(f'<small class="block-meta">原文段落 {i:03} · {len(ids)} 条关联记录'+(' · PDF 第'+str(ch['page'])+'页' if 'page' in ch else '')+'</small>')
             if ch['kind']=='visual_transcription':
-                loc=ch['location']
+                loc=visual_location(ch['location'])
                 v=visuals.get((src,loc))
                 key=src+'#'+loc
                 if v:

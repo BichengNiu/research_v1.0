@@ -21,6 +21,9 @@ def file_digest(path):
     return 'sha256:'+h.hexdigest(),size
 
 def key(value): return digest(canonical(value))[7:]
+
+def visual_location(location):
+    return location.split("/chars ",1)[0]
 def decode(data):
     def pairs(items):
         result={}

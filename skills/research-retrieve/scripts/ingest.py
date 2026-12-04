@@ -13,6 +13,15 @@ def short_heading(text):
     t=text.strip()
     return 0<len(t)<=48 and '\n' not in t and re.fullmatch(r'[^。！？；:：.!?;]+[:：]',t) is not None and not re.match(r'\d+[.、)]',t)
 
+def word_parts(archive):
+    """Only content parts and parts with relationships can supply text or images."""
+    names = set(archive.namelist())
+    return {name: ET.fromstring(archive.read(name)) for name in names
+            if name.startswith("word/") and name.endswith(".xml") and (
+                re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml", name)
+                or posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name)+".rels") in names)}
+
+
 def parse_docx(raw, adapter=None):
     units=[]
     issues=[]
@@ -38,7 +47,7 @@ def parse_docx(raw, adapter=None):
             else: walk(child,loc)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         names=z.namelist()
-        xml={n:ET.fromstring(z.read(n)) for n in names if n.startswith('word/') and n.endswith('.xml')}
+        xml=word_parts(z)
         if 'word/document.xml' not in names: raise ValueError('missing document.xml')
         for n in sorted(names,key=lambda x:(x!='word/document.xml',x)):
             if not re.fullmatch(r'word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml',n): continue
@@ -118,7 +127,7 @@ def image_occurrences(z, xml):
 
 def images(raw):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        xml={n:ET.fromstring(z.read(n)) for n in z.namelist() if n.startswith('word/') and n.endswith('.xml')}
+        xml=word_parts(z)
         return list(image_occurrences(z,xml))
 
 def validate_adapter(adapter,source_hash):
@@ -492,7 +501,14 @@ def parse_document(raw, source, adapter=None):
             loc,kind,text=u['location'],u['kind'],u['text']
             if not all(nonempty(x) for x in (loc,kind,text)) or loc in seen: raise ValueError('invalid or duplicate unit')
             seen.add(loc)
-            for start,t in ([(0,text)] if kind in ('table_row','csv_row','tsv_row','visual_text','visual_transcription') else text_segments(text)):
+            if kind=='visual_transcription':
+                from validate import visual_segments
+                segments=visual_segments(text)
+            elif kind in ('table_row','csv_row','tsv_row','visual_text'):
+                segments=[(0,text)]
+            else:
+                segments=text_segments(text)
+            for start,t in segments:
                 position=loc if len(t)==len(text) else f'{loc}/chars {start+1}-{start+len(t)}'
                 th=digest(t.encode())
                 cid='CH'+key([source,h,position,th])[:24]

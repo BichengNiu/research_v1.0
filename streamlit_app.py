@@ -695,7 +695,7 @@ def bibliography_page(folder, state):
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
             st.markdown("#### 图表转录")
-            pictures = app.ingest.images((folder / source).read_bytes()) if source.endswith(".docx") else []
+            pictures = app.ingest.images((folder / source).read_bytes()) if book["images"] else []
             if pictures:
                 visuals(folder, state, source, inline=True, items=pictures)
                 completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}

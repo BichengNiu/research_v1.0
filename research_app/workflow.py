@@ -4,7 +4,7 @@ import csv
 from collections import defaultdict, deque
 from time import monotonic
 from functools import partial
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from io import BytesIO
 import json
@@ -62,6 +62,21 @@ ATOM_FIELDS = (
     "disambiguate repeated text. Institution-only labels are attribution context. "
     "Omit unknown optional fields; do not invent facts.\n"
 )
+EXTRACT_PROMPT = (
+    "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
+    "Give a brief judgment for every target chunk, including headings; explain exclusions. "
+    "Extract every substantive claim including table values, competing estimates, explanations, "
+    "assumptions, recommendations and negations. Adjacent is context only. "
+    "Apply human_feedback to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
+REVIEW_PROMPT = (
+    "Review each source chunk against its first extraction. Check omissions, fidelity, "
+    "classification, attribution, numeric accuracy, scope and uncertainty. Keep supported atoms; "
+    "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
+    "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
+    "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
+    "Give a brief judgment for every chunk. For unmapped numeric tokens explain metadata "
+    "or context_only; extract substantive numbers. Record unresolved claims. "
+    "Use validation_feedback to repair only the affected chunks.\n" + ATOM_FIELDS + TAXONOMY)
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -347,7 +362,7 @@ def validate_visual_confirmation(folder, state, source, adapter):
     if common.digest(raw) != record["hash"]:
         raise ValueError("原件已变化")
     ingest.validate_adapter(adapter, record["hash"])
-    expected = {meta["location"]: meta["media_hash"] for meta, _ in ingest.images(raw)}
+    expected = {meta["location"]: meta["media_hash"] for meta in state["books"][source]["images"]}
     supplied = {entry["location"]: entry["media_hash"] for entry in adapter["images"]}
     if supplied != expected:
         raise ValueError("请核对所有图片及原件标识")
@@ -394,10 +409,10 @@ def initial_scan(folder, source):
     def unit(location, text):
         return dict(location=location, text=text)
     if suffix == ".docx":
-        import xml.etree.ElementTree as ET
         with ZipFile(BytesIO(raw)) as archive:
-            parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist()
-                     if name.startswith("word/") and name.endswith(".xml")}
+            parts = ingest.word_parts(archive)
+            if "word/document.xml" not in parts:
+                raise ValueError("Word 缺少正文文件")
             root = parts["word/document.xml"]
             if root.find(ingest.W + "body") is None:
                 raise ValueError("Word 缺少正文")
@@ -529,25 +544,36 @@ def bibliography(folder, state, generate):
             for meta, raw in pictures:
                 if meta["media_hash"] not in drafts:
                     images.setdefault(meta["media_hash"], raw)
-    # One executor for all sources; one model request per distinct image.
+    # One executor for all sources; cancel queued calls immediately on failure.
     with ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS) as pool:
-        metadata = {source: pool.submit(extract_bibliography, blocks, generate)
-                    for source, (blocks, _) in scans.items()}
+        tasks = {pool.submit(extract_bibliography, blocks, generate): ("book", source)
+                 for source, (blocks, _) in scans.items()}
         if automatic:
             transcribe = collaboration.bounded(chatgpt.transcribe_image)
-            pictures = {digest: pool.submit(transcribe, raw, **state["ai_settings"]) for digest, raw in images.items()}
-            for digest, future in pictures.items():
-                drafts[digest] = future.result()
-        prepared = {}
-        for source, future in metadata.items():
-            fields, source_type = future.result()
-            blocks, inventory = scans[source]
-            confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
-            prepared[source] = dict(fields=fields, candidates=[], note="", preview=blocks,
-                images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
-                        for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
-                source_type=source_type or "other")
-    state["books"].update(prepared)
+            tasks.update({pool.submit(transcribe, raw, **state["ai_settings"]): ("image", digest)
+                          for digest, raw in images.items()})
+        metadata = {}
+        try:
+            for future in as_completed(tasks):
+                kind, key = tasks[future]
+                if kind == "book":
+                    metadata[key] = future.result()
+                else:
+                    drafts[key] = future.result()
+                for source in list(metadata):
+                    blocks, inventory = scans[source]
+                    if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
+                        continue
+                    fields, source_type = metadata.pop(source)
+                    confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
+                    state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
+                        images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
+                                for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
+                        source_type=source_type or "other")
+        except Exception:
+            for future in tasks:
+                future.cancel()
+            raise
     state["phase"] = "bibliography_review"
 
 
@@ -589,12 +615,7 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None):
 
 
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None):
-    instructions = (
-        "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
-        "Give a brief judgment for every target chunk, including headings; explain exclusions. "
-        "Extract every substantive claim including table values, competing estimates, explanations, "
-        "assumptions, recommendations and negations. Adjacent is context only. "
-        "Apply human_feedback to correct fidelity or coverage.\n" + ATOM_FIELDS + TAXONOMY)
+    instructions = EXTRACT_PROMPT
     by_chunk = {row["chunk_id"]: row for row in chunks}
 
     def evaluate(pending, done, errors, attempt):
@@ -701,15 +722,7 @@ def exact_offset(text, quote, offset):
 
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
                  *, report_label, show_stage, accepted=None, save_accepted=None):
-    instructions = (
-        "Review each source chunk against its first extraction. Check omissions, fidelity, "
-        "classification, attribution, numeric accuracy, scope and uncertainty. Keep supported atoms; "
-        "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
-        "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
-        "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
-        "Give a brief judgment for every chunk. For unmapped numeric tokens explain metadata "
-        "or context_only; extract substantive numbers. Record unresolved claims. "
-        "Use validation_feedback to repair only the affected chunks.\n" + ATOM_FIELDS + TAXONOMY)
+    instructions = REVIEW_PROMPT
     first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
     for eid, row in first.items():
         first_by_chunk[row["chunk_id"]][eid] = row
@@ -758,7 +771,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if retained.keys() & added.keys():
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
                 final = retained | added
-                numbers = validate.number_candidates([chunk], list(final.values()))
+                spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
+                numbers = validate.number_candidates([chunk], list(final.values()), spans={cid: spans})
                 unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
                 numeric = []
                 for index, decision in dispositions.items():
@@ -814,6 +828,13 @@ def table_context(chunks):
             table = tables.setdefault(chunk["location"].rsplit("/row ", 1)[0], [])
             table.append(index)
     supplementary = {}
+    visuals = defaultdict(list)
+    for index, chunk in enumerate(chunks):
+        if chunk["kind"] == "visual_transcription":
+            visuals[common.visual_location(chunk["location"])].append(index)
+    for indexes in visuals.values():
+        if len(indexes) > 1:
+            supplementary.update((index, {indexes[0]}) for index in indexes)
     for indexes in tables.values():
         first, end = indexes[0], indexes[-1] + 1
         context = set(indexes[:2])
@@ -843,9 +864,9 @@ def atom_batch_starts(chunks):
         yield start
 
 
-def atom_checkpoint(checkpoint, document, job, feedback, generate, report_label):
+def atom_checkpoint(checkpoint, job, feedback, generate, report_label):
     identity = common.key([ATOM_CHECKPOINT_VERSION, common.RETRIEVE_VERSION, common.TAXONOMY_VERSION,
-        ATOM_FIELDS, TAXONOMY, job["parse_checksum"], getattr(generate, "execution_identity", None),
+        EXTRACT_PROMPT, REVIEW_PROMPT, job["parse_checksum"], getattr(generate, "execution_identity", None),
         report_label, feedback, RETRIEVAL_BATCH_SIZE, ATOM_BATCH_CHARS, ATOM_BATCH_NUMBERS])
     return checkpoint / identity
 
@@ -888,7 +909,7 @@ def correction_blocks(previous, feedback):
 
 
 def prepare_atom_work(document, job, feedback, checkpoint, generate, report_label, previous=None):
-    checkpoint = atom_checkpoint(checkpoint, document, job, feedback, generate, report_label)
+    checkpoint = atom_checkpoint(checkpoint, job, feedback, generate, report_label)
     bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
                   review_provenance={"origin": "后台直接原文复查及局部修复", "protocol": "direct-review"},
@@ -1091,7 +1112,7 @@ def retrieve_job(folder, state, generate):
         else:
             state["progress"]["done"] += 1
             state["progress"]["documents"][source] = {"stage": "reused" if job["action"] == "reuse" else "done"}
-    last_progress = monotonic()
+    last_progress = 0.0
 
     def progress(job, stage, **details):
         nonlocal last_progress

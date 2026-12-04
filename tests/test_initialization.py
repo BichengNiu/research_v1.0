@@ -102,6 +102,25 @@ class Initialization(unittest.TestCase):
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
             self.assertFalse((folder / "library" / "parsed").exists())
 
+    def test_lightweight_scan_does_not_call_formal_readers(self):
+        from openpyxl import Workbook
+        from io import BytesIO
+        workbook=Workbook()
+        workbook.active.append(["Title", "Workbook report"])
+        workbook.active.append(["Value", 10])
+        raw=BytesIO()
+        workbook.save(raw)
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder=app.create("test","Formats",[("a.txt",b"Title: Report"),("b.csv",b"Title,Report"),
+                ("c.html",b"<html><head><title>Report</title></head><body><p>Text</p></body></html>"),
+                ("d.xlsx",raw.getvalue())],False)
+            state=app.read_project(folder)
+            with patch.object(app.ingest,"parse",side_effect=AssertionError("Formal reader called")), patch.object(
+                app.ingest,"parse_document",side_effect=AssertionError("Formal parse called")):
+                app.bibliography(folder,state,lambda *_:{"fields":{}})
+            self.assertEqual(len(state["books"]),4)
+            self.assertFalse((folder/"library"/"parsed").exists())
+
     def test_image_failure_rolls_back(self):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
         with TemporaryDirectory() as scratch, patch.dict(

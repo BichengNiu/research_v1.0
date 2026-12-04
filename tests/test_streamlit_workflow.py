@@ -410,7 +410,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(app.common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
-            records = app.atom_checkpoint(checkpoint, document, job, [], interrupted, "Report")
+            records = app.atom_checkpoint(checkpoint, job, [], interrupted, "Report")
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
@@ -969,7 +969,9 @@ class StreamlitWorkflow(unittest.TestCase):
                            status="transcribed", method="visual_transcription",
                            review_note="已核对原图", text="经核对的转录") for meta, _ in app.ingest.images(original)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
-            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")):
+            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")), patch.object(
+                app.ingest, "images", side_effect=AssertionError("Repeated image scan")
+            ):
                 app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
             self.assertFalse((folder / "library" / "parsed").exists())
             adapter_path = folder / "adapters.json"
