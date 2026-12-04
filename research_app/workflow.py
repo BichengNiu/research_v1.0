@@ -19,7 +19,7 @@ from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock, Timeout
 
-from research_app import chatgpt, credentials, host
+from research_app import chatgpt, collaboration, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
@@ -34,7 +34,7 @@ import validate
 sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 import analyze
 
-WORKER_VERSION = common.file_digest(Path(__file__))
+WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
 RETRIEVAL_SCHEMA = ((SCRIPTS.parent / "references" / "schema.md").read_text(encoding="utf-8")
                     .partition("## 提交 result.json\n")[2].partition("## 网页获取\n")[0].strip())
 ATOM_SCHEMA = (SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
@@ -422,7 +422,7 @@ def bibliography(folder, state, generate):
             initialization_progress(folder, state, source, "bibliography")
         for offset in range(0, len(blocks), 20):
             group = blocks[offset:offset + 20]
-            result = generate(
+            result = collaboration.run(generate,
                 "Read all blocks for bibliographic metadata of the uploaded work itself. "
                 'Ignore works cited within it. Return JSON like {"fields":{"title":'
                 '{"value":"Report","chunk_id":"CH…","quote":"Title: Report"}}}. '
@@ -432,7 +432,8 @@ def bibliography(folder, state, generate):
                 "as one of the supplied types. Prefer the publication type over the file format. "
                 "If unclear, omit source_type. For paired first and last pages, preserve their exact "
                 "combined printed range only when it occurs verbatim in a single block.",
-                {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": group})
+                {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": group},
+                stage="bibliography", checkpoint=folder / "checkpoints" / "bibliography")
             kind = result.get("source_type")
             if suggested_type is None and kind in SOURCE_TYPES:
                 suggested_type = kind
@@ -587,7 +588,7 @@ def subset_by_chunk(candidates, chunk_id):
     return [item for item in candidates.values() if item["chunk_id"] == chunk_id]
 
 
-def adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback, show_stage):
+def adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback, show_stage, *, checkpoint=None):
     instructions = (
         "Compare the two actual passes. Return {reviews:{chunk_id:{final_ids:[],"
         "resolution:string,numeric_dispositions:[],relevance_candidates:[],unresolved:[],"
@@ -619,14 +620,14 @@ def adjudicate_batch(group, first, second, topic, feedback, generate, validation
             show_stage("adjudication")
         selected_candidates = [row for row in candidates.values() if row["chunk_id"] in ids]
         try:
-            response = generate(instructions, {
+            response = collaboration.run(generate, instructions, {
                 "first": [row for row in first.values() if row["chunk_id"] in ids],
                 "second": [row for row in second.values() if row["chunk_id"] in ids],
                 **({"topic": topic} if topic is not None else {}),
                 "chunks": pending, "numeric_tokens": validate.number_candidates(pending, selected_candidates),
                 "human_feedback": feedback, "validation_feedback": validation_feedback,
-                "coverage_feedback": {"missing_chunk_ids": sorted(ids)} if attempt else None,
-            }).get("reviews")
+                "coverage_feedback": {"missing_chunk_ids": sorted(ids), "attempt": attempt} if attempt else None,
+            }, stage="extraction-adjudication", checkpoint=checkpoint).get("reviews")
         except chatgpt.InvalidModelOutput:
             continue
         if isinstance(response, list):
@@ -654,7 +655,8 @@ def adjudicate_batch(group, first, second, topic, feedback, generate, validation
 
 
 def extract_batch(document, group, adjacent, topic, checksum, feedback, generate, *,
-                  report_label, validation_feedback, show_stage, pass_checkpoint=None, save_pass=save):
+                  report_label, validation_feedback, show_stage, pass_checkpoint=None, save_pass=save,
+                  review_checkpoint=None):
     passes = []
     for name in ("first", "second"):
         path = pass_checkpoint / f"{name}.json" if pass_checkpoint is not None else None
@@ -677,7 +679,8 @@ def extract_batch(document, group, adjacent, topic, checksum, feedback, generate
         if item.get("relevance") in ("direct", "indirect") and item.get("context_for") in (None, []):
             item.pop("context_for", None)
     candidates = first | second
-    reviews = adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback, show_stage)
+    reviews = adjudicate_batch(group, first, second, topic, feedback, generate, validation_feedback,
+                               show_stage, checkpoint=review_checkpoint)
     batch = {"evidence": [], "reviews": []}
     for chunk in group:
         cid = chunk["chunk_id"]
@@ -729,7 +732,7 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
     table_blocks = table_context(chunks) if topic is None else {}
     bundle = dict(**identity, parse_checksum=job["parse_checksum"],
                   retrieval_version=common.RETRIEVE_VERSION, review_method="same_context",
-                  review_provenance={"origin": "后台 AI 两轮逐块提取后对照裁决"},
+                  review_provenance={"origin": "后台 AI 双轮提取、主 Agent 初裁及双子 Agent 审查"},
                   evidence=[], reviews=[])
     paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
     results = {offset: read(path) for offset, path in paths.items() if path.is_file()}
@@ -765,7 +768,12 @@ def extract_bundle(document, job, topic, feedback, checkpoint, generate, *, repo
                                       generate, report_label=report_label,
                                       validation_feedback=validation_feedback, show_stage=show_stage,
                                       pass_checkpoint=checkpoint / f"{offset}-passes" if not retry else None,
-                                      save_pass=save_pass)
+                                      save_pass=save_pass,
+                                      review_checkpoint=checkpoint / f"{offset}-collaboration")
+            except collaboration.ReviewBlocked as exc:
+                validation_issues = [str(exc)]
+                validation_feedback = {"issues": validation_issues, "collaboration_attempt": retry + 1}
+                continue
             except ValueError as exc:
                 raise ValueError(f"第 {batch_number} 批：{exc}") from exc
             show_stage("validate_batch")
@@ -937,14 +945,15 @@ def discover_web_sources(folder, state, generate, search, adapters):
         state["progress"] = {"done": 0, "total": 0, "stage": "web"}
         save(folder / "state.json", state)
         try:
-            gaps = generate(
+            gaps = collaboration.run(generate,
                 "Identify information missing for the research topic, using the excerpts and available source list. "
                 "Excerpts are samples, so distinguish an unconfirmed gap from verified absence. "
                 "Return a JSON object with a queries array of at most three public web search strings. "
                 "Each query must be at most 128 characters. Seek authoritative primary sources. "
                 "Avoid including confidential information, exact excerpts or internal filenames in queries. "
                 "Return an empty array if no useful supplementation is needed.",
-                {"topic": state["scope"], "parsed_materials": materials}).get("queries")
+                {"topic": state["scope"], "parsed_materials": materials}, stage="web-gap-planning",
+                checkpoint=folder / "checkpoints" / state["retrieve_run"] / "web-gaps").get("queries")
             if not isinstance(gaps, list):
                 raise ValueError("AI 未返回有效的联网搜索词。")
             queries = list(dict.fromkeys(query.strip() for query in gaps if common.nonempty(query) and len(query.strip()) <= 128))[:3]
@@ -1174,14 +1183,15 @@ def prepare_selection(folder, request, generate):
             error = ""
             for _ in range(3):
                 try:
-                    response = generate(
+                    response = collaboration.run(generate,
                         "Select evidence for this research question from already accepted source claims. "
                         "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
                         "indirect, necessary_context, or exclude. Include counterevidence, conflicting "
                         "sources, and context needed to interpret accepted claims. Respect the stated "
                         "time, entities and scope. Check every exclusion for overlooked counterevidence. "
                         "Do not edit or invent any claims. Explain every decision.",
-                        {"objective": request["objective"], "atoms": batch, "validation_feedback": error})
+                        {"objective": request["objective"], "atoms": batch, "validation_feedback": error},
+                        stage="selection", checkpoint=checkpoint / "collaboration")
                     common.fields(response, ("decisions",), label="research selection response")
                     result = response["decisions"]
                     selection.validate_decisions(result, ids)
@@ -1211,22 +1221,18 @@ def synthesis_job(folder, state, generate):
         synthesize.prepare(folder, retrieval, run, task)
     error = ""
     for _ in range(3):
-        obj = generate(
-            "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
-            "Candidate must match the Skill schema. Leave references empty; host supplies "
-            "the frozen bibliography. Report review honestly.\n" + SYNTHESIS,
-            {"task": task, "scope": snapshot["topics"], "evidence": evidence, "feedback": state["feedback"],
-             "validation_feedback": error})
         try:
-            revision = generate(
-                "Review this draft against all supplied evidence for coverage, fidelity and "
-                "reference support, then correct it. Return {markdown,candidate}. Leave "
-                "references empty. Provide actual same_context review observations.\n" + SYNTHESIS,
+            revision = collaboration.run(generate,
+                "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
+                "Candidate must match the Skill schema. Leave references empty; host supplies "
+                "the frozen bibliography. Check coverage, fidelity, logic and reference support; "
+                "report review honestly.\n" + SYNTHESIS,
                 {"task": task, "scope": snapshot["topics"], "evidence": evidence,
-                 "draft": obj, "feedback": state["feedback"]})
+                 "feedback": state["feedback"], "validation_feedback": error},
+                stage="synthesis", checkpoint=folder / "checkpoints" / run / "collaboration")
             candidate, markdown = revision["candidate"], revision["markdown"]
             candidate["review"]["method"] = "same_context"
-            candidate["review"]["origin"] = "后台 AI 综合后按全部证据逐项复查"
+            candidate["review"]["origin"] = "后台主 Agent 综合及双子 Agent 证据审查"
             candidate["review"].pop("first_context", None)
             candidate["review"].pop("second_context", None)
             candidate["references"] = reference_rows(candidate, evidence, state["frozen_books"])
@@ -1297,11 +1303,12 @@ def analysis_dialogue_job(folder, state, generate):
     if reply:
         question = (research["next_question"] or {}).get("question") or f"修改研究契约（第{expected}轮）"
         research["decisions"].append(dict(question=question, answer=reply))
-    response = generate(analysis_prompt("contract", "dialogue") +
+    response = collaboration.run(generate, analysis_prompt("contract", "dialogue") +
                         "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
                         "Respect prior user decisions; no fabricated browsing or user confirmation. "
                         "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action.",
-                        analysis_payload(folder, request, research, evidence))
+                        analysis_payload(folder, request, research, evidence),
+                        stage="analysis-dialogue", checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}")
     common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
     research.update(response, revision=expected+1)
     analyze.write_research(folder, run, research, expected)
@@ -1323,17 +1330,15 @@ def analysis_execute_job(folder, state, generate):
         payload = analysis_payload(folder, request, research, evidence)
         error = ""
         for _ in range(3):
-            candidate = generate(analysis_prompt("contract", "methods") +
-                                 "\nReturn the complete candidate object exactly as specified. No external facts or invented review.",
-                                 dict(payload, validation_feedback=error))
-            reviewed = generate(analysis_prompt("contract", "methods") +
-                                "\nReview the candidate against all evidence; challenge assumptions, alternatives, source dependence and uncertainty. "
-                                "Return corrected complete candidate, with honest same_context review findings.",
-                                dict(payload, candidate=candidate))
             try:
+                reviewed = collaboration.run(generate, analysis_prompt("contract", "methods") +
+                    "\nReturn the complete candidate object exactly as specified. No external facts or invented review. "
+                    "Challenge assumptions, alternatives, source dependence and uncertainty.",
+                    dict(payload, validation_feedback=error), stage="analysis",
+                    checkpoint=folder / "checkpoints" / run / "collaboration")
                 review = reviewed["review"]
                 review["method"] = "same_context"
-                review["origin"] = "应用后台依据相同证据上下文执行的二次审查"
+                review["origin"] = "应用后台主 Agent 分析及双子 Agent 证据审查"
                 review.pop("first_context", None)
                 review.pop("second_context", None)
                 analyze.validate_candidate(reviewed, evidence)
@@ -1461,6 +1466,7 @@ def work_once(folder, api_key, expected_revision=None):
                         generate = partial(host.model, api_key=api_key, **settings)
                     else:
                         raise ValueError("???????? DeepSeek API?")
+                    generate = collaboration.bounded(generate)
                 else:
                     generate = None
                 if phase == "retrieve_queued" and state.get("search_web"):

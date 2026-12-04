@@ -31,6 +31,10 @@ def word_document():
 
 
 class AtomWorkflow(unittest.TestCase):
+    def setUp(self):
+        # Existing fixture models represent the original producer contract only.
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, i, p, **_: g(i, p)))
+
     def extraction(self, instructions, payload):
         self.assertNotIn("topic", payload)
         if "extraction pass" not in instructions:
