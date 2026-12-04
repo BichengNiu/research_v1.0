@@ -441,9 +441,8 @@ def live_status(folder, key):
         done, total = len(state["books"].keys() - pending_images), len(state["sources"])
         if progress := state.get("initialization_progress"):
             names = {row["source"]: row["label"] for row in state["sources"]}
-            stage = {"parse": "读取资料", "bibliography": "提取出版信息", "lookup": "联网核对出版信息",
-                     "images": "识别内嵌图片"}[progress["stage"]]
-            if progress["stage"] == "images":
+            stage = {"scan": "扫描出版线索及图片", "recognize": "识别出版信息及图片"}[progress["stage"]]
+            if progress["stage"] == "recognize" and progress["total"]:
                 stage += f" {progress['current']} / {progress['total']}"
             st.caption(f"{names.get(progress['source'], progress['source'])} · {stage}")
         if total:
@@ -499,9 +498,7 @@ def new_project(owner):
             return
         key = project_key or None
         try:
-            if provider == "chatgpt":
-                chatgpt.check_login()
-            elif not key:
+            if provider == "deepseek" and not key:
                 raise ValueError("请填写项目的 DeepSeek API Key。")
             secret = credential_secret() if key else None
             with st.spinner("正在初始化项目并提取资料信息……"):
@@ -727,32 +724,29 @@ def bibliography_page(folder, state):
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
             st.markdown("#### 图表转录")
-            document = app.parsed_upload(folder, source, state["adapters"].get(source))
-            if document["visuals"]:
+            pictures = app.ingest.images((folder / source).read_bytes()) if source.endswith(".docx") else []
+            if pictures:
                 visuals(folder, state, source, inline=True)
-                if all(item["resolved"] for item in document["visuals"]):
-                    st.caption("图片已核对，仍有内容待复核" if document["issues"] else "图片已全部核对")
+                completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
+                if all(meta["location"] in completed for meta, _ in pictures):
+                    st.caption("图片已全部核对")
             else:
                 preview, = st.tabs(["原文"])
                 with preview:
-                    if document["parse_status"] == "failed":
-                        st.warning("无法读取正文，请下载并检查原件。")
-                    else:
-                        st.caption("部分内容待复核" if document["issues"] else "正文已解析")
-                    if document["chunks"]:
-                        chunk = st.selectbox("原文位置", document["chunks"],
+                    st.caption("出版信息线索预览；正式全文解析在信息提取阶段执行。")
+                    if book.get("preview"):
+                        block = st.selectbox("原文位置", book["preview"],
                                              format_func=lambda row: row["location"], key="preview-" + key)
-                        st.text(chunk["text"])
-                    else:
-                        st.caption("暂无可读正文。")
+                        st.text(block["text"])
                     st.download_button("下载原件", (folder / source).read_bytes(), file_name=source_names[source],
                                        key="original-" + key)
-                    if document["issues"]:
-                        with st.expander("技术详情"):
-                            for issue in document["issues"]:
-                                st.text(issue)
         with metadata, st.container(border=True):
             st.markdown("#### 资料信息")
+            if state["online"] and (book["fields"].get("title") or book["fields"].get("doi")):
+                if st.button("联网核对出版信息", key="lookup-" + key):
+                    with st.spinner("正在联网核对出版信息……"):
+                        updated = app.lookup_book(book)
+                    transition(folder, state, state["phase"], books=state["books"] | {source: updated})
             note = book["note"]
             candidates = book["candidates"]
             candidate_keys = {source_type: f"candidate-{key}-{source_type}" for source_type in SOURCE_FORMS}
@@ -837,17 +831,17 @@ def inline_parse_warnings(folder, state):
         reason = issue["reason"]
         images = []
         if source.endswith(".docx"):
-            try:
-                document = app.parsed_upload(folder, source, adapters.get(source))
-            except (OSError, ValueError):
-                pass
-            else:
-                if document["parse_status"] == "parsed":
+            completed = {entry["location"] for entry in adapters.get(source, {}).get("images", [])}
+            pictures = app.ingest.images((folder / source).read_bytes())
+            images = [meta for meta, _ in pictures if meta["location"] not in completed]
+            visual_issues = [value for value in state["books"][source]["issues"]
+                             if not value.startswith("unresolved visual: ")]
+            if state["phase"] != "blocked":
+                reason = "；".join(visual_issues)
+                if not images and not reason:
                     continue
-                images = [item for item in document["visuals"] if not item["resolved"]]
-                reason = "；".join(value for value in document["issues"] if not images or not (
-                    value.startswith("unresolved visual:") or value.endswith("complex content needs review: drawing")
-                    or value == "embedded media/objects need inspection"))
+            elif images:
+                reason = "；".join(visual_issues)
         shown = True
         label = labels.get(source, source)
         if images:

@@ -73,7 +73,7 @@ class CollaborationWorkflow(unittest.TestCase):
             changed[eid] = dict(changed[eid], reason="tampered")
             with self.assertRaisesRegex(ValueError, "differ from reviewed result"):
                 app.selection.validate_receipts(receipts, changed)
-            self.assertEqual(Counter(seen), {"bibliography": 2, "atom-review": 2, "selection": 2})
+            self.assertEqual(Counter(seen), {"atom-review": 2, "selection": 2})
             self.assertTrue(list((folder / "checkpoints" / request["run"]).rglob("verdict.json")))
             app.prepare_selection(folder, request, lambda *_: self.fail("Selection should be reused"))
             state.update(retrieve_run="catalog-next")

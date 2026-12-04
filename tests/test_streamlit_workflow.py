@@ -47,10 +47,12 @@ class StreamlitWorkflow(unittest.TestCase):
                 app.host, "lookup", side_effect=[([], ""), ([{"matched": True, "conflicts": ["author"]}], "")]
             ):
                 app.work_once(folder, "test-key")
-            state = app.read(folder / "state.json")
-            self.assertEqual(state["phase"], "bibliography_review", state)
-            self.assertTrue(state["books"]["sources/001.txt"]["auto_confirmed"])
-            self.assertFalse(state["books"]["sources/002.txt"]["confirmed"])
+                state = app.read(folder / "state.json")
+                self.assertEqual(state["phase"], "bibliography_review", state)
+                self.assertTrue(state["books"]["sources/001.txt"]["auto_confirmed"])
+                self.assertTrue(state["books"]["sources/002.txt"]["confirmed"])
+                self.assertTrue(app.lookup_book(state["books"]["sources/001.txt"])["confirmed"])
+                self.assertFalse(app.lookup_book(state["books"]["sources/002.txt"])["confirmed"])
 
     def test_codex_provider_is_available_only_locally(self):
         def metadata(_instructions, payload, **settings):
@@ -889,7 +891,7 @@ class StreamlitWorkflow(unittest.TestCase):
             folder = app.create("local-dev", "图片识别", [("report.docx", self.image_document())],
                                 False, provider="chatgpt")
             with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-                app.chatgpt, "transcribe_image", side_effect=[first, second]
+                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: {app.common.digest(image): text for (_, image), text in zip(app.ingest.images(self.image_document()), (first, second), strict=True)}[app.common.digest(raw)]
             ) as transcribe:
                 app.work_once(folder, None)
                 self.assertEqual(transcribe.call_count, 2)
@@ -948,7 +950,7 @@ class StreamlitWorkflow(unittest.TestCase):
             app.append_sources(folder, before["revision"], [("report.txt", b"Different text")])
             self.assertEqual(len(app.read_project(folder)["sources"]), 2)
 
-    def test_confirmed_visual_adapter_reuses_parser_cache(self):
+    def test_confirmed_visual_adapter_defers_parser_cache_until_retrieval(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
             folder = app.create("alice", "图表核对", [("report.docx", original)], False)
@@ -960,10 +962,15 @@ class StreamlitWorkflow(unittest.TestCase):
                            status="transcribed", method="visual_transcription",
                            review_note="已核对原图", text="经核对的转录") for meta, _ in app.ingest.images(original)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
-            app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")):
+                app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+            self.assertFalse((folder / "library" / "parsed").exists())
+            adapter_path = folder / "adapters.json"
+            app.save(adapter_path, {source: adapter})
+            self.assertEqual(app.retrieve.plan(folder, "first-parse", adapter_path=adapter_path)["metrics"]["parsed"], 1)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
                 self.assertEqual(app.parsed_upload(folder, source, adapter)["parse_status"], "parsed")
-                self.assertEqual(app.retrieve.plan(folder, "cached-adapter")["metrics"]["parse_reused"], 1)
+                self.assertEqual(app.retrieve.plan(folder, "cached-adapter", adapter_path=adapter_path)["metrics"]["parse_reused"], 1)
 
     def test_cloud_access_without_login_or_secrets(self):
         import streamlit

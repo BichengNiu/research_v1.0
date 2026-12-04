@@ -398,12 +398,15 @@ class BusinessProfile(unittest.TestCase):
         self.assertNotEqual(document["parse_status"], "parsed")
         self.assertEqual(len(document["visuals"]), 2)
         texts = ["Industry | GDP growth\nRetail | 6%", "Unit: percent"]
-        def transcribe(_raw, **_settings):
+        mapping = {app.common.digest(raw): text for (_, raw), text in zip(app.ingest.images(raw_doc), texts, strict=True)}
+        def transcribe(raw, **_settings):
             sleep(DELAY)
-            return texts[transcribe.calls.pop(0)]
-        transcribe.calls = [0, 1]
-        with patch.object(app.chatgpt, "transcribe_image", side_effect=transcribe) as call:
-            timed("visual_transcription", lambda: app.prepare_image_drafts(folder, state, source, document),
+            return mapping[app.common.digest(raw)]
+        with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}), patch.object(
+            app.chatgpt, "transcribe_image", side_effect=transcribe
+        ) as call:
+            state.update(provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"))
+            timed("visual_transcription", lambda: app.bibliography(folder, state, lambda *_: {"fields": {}}),
                   model_calls=2)
             self.assertEqual(call.call_count, 2)
             self.assertCountEqual([row["text"] for row in state["image_drafts"][source].values()], texts)

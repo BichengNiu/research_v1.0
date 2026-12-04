@@ -1,0 +1,74 @@
+"""Initialization boundary and real Word fixture with simulated AI transport."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
+from time import perf_counter, sleep
+import unittest
+from unittest.mock import patch
+
+from research_app import workflow as app
+
+
+class Initialization(unittest.TestCase):
+    def test_analysis_framework_real_word(self):
+        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        for provider, expected_images in (("deepseek", 0), ("chatgpt", 4)):
+            with self.subTest(provider=provider), TemporaryDirectory() as scratch, patch.dict(
+                os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+            ):
+                events = []
+                lock = Lock()
+                def model(*args, **kwargs):
+                    start = perf_counter()
+                    sleep(0.1)
+                    with lock:
+                        events.append(("book", start, perf_counter()))
+                    return {"fields": {}}
+                def picture(*args, **kwargs):
+                    start = perf_counter()
+                    sleep(0.1)
+                    with lock:
+                        events.append(("image", start, perf_counter()))
+                    return "模拟图表转录"
+                with patch.object(app.host, "model", side_effect=model), patch.object(
+                    app.chatgpt, "generate", side_effect=model
+                ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
+                    app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
+                ), patch.object(app.host, "lookup", side_effect=AssertionError("Unexpected lookup")), patch.object(
+                    app.collaboration, "run", side_effect=AssertionError("Unexpected peer review")
+                ):
+                    start = perf_counter()
+                    folder = app.initialize("test", "Word", [("分析框架.docx", raw)],
+                                            provider=provider, api_key="test-key" if provider == "deepseek" else None,
+                                            credential_secret="test-secret")
+                    elapsed = perf_counter() - start
+                state = app.read_project(folder)
+                source = state["sources"][0]["source"]
+                self.assertEqual(state["phase"], "bibliography_review")
+                self.assertEqual(state["books"][source]["parse_status"], "unparsed")
+                self.assertFalse((folder / "library" / "parsed").exists())
+                self.assertEqual(len(state["books"][source]["issues"]), 4)
+                self.assertEqual(sum(kind == "book" for kind, *_ in events), 1)
+                self.assertEqual(sum(kind == "image" for kind, *_ in events), expected_images)
+                if expected_images:
+                    self.assertEqual(len(state["image_drafts"][source]), 4)
+                    book = next(event for event in events if event[0] == "book")
+                    self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
+                print(f"INITIALIZATION {provider}: {len(events)} calls, {elapsed:.3f}s; no formal parse or lookup", flush=True)
+                # Only a later retrieval plan creates the canonical parse record.
+                plan = app.retrieve.plan(folder, "formal-parse")
+                self.assertEqual(plan["metrics"]["parsed"], 1)
+                self.assertEqual(plan["jobs"][0]["action"], "blocked")
+
+    def test_image_failure_rolls_back(self):
+        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+            app.chatgpt, "transcribe_image", side_effect=ValueError("image failure")
+        ):
+            with self.assertRaisesRegex(ValueError, "image failure"):
+                app.initialize("test", "Word", [("分析框架.docx", raw)], provider="chatgpt",
+                               api_key=None, credential_secret=None)
+            self.assertFalse(list(app.owner_folder("test").iterdir()))
