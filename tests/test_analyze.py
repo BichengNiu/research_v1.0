@@ -1,0 +1,168 @@
+"""Actual producer/consumer contract integration; synthetic evidence, no model-quality claims."""
+import copy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_synthesize import project, retrieval, candidate, TASK, s
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'skills/research-analyze/scripts'))
+import analyze as a
+import common
+
+TASK_A = dict(objective='分析增长机制', language='zh-CN', scope_confirmation='合成测试范围')
+CONTRACT = dict(question='为何增长？', scope='示例经济体2026', purpose='解释', criteria='机制证据', constraints='仅合成证据')
+
+
+def valid_candidate(evidence):
+    eid = next(iter(evidence))
+    return dict(methods=[dict(id='M001',family='diagnostic',name='ACH',rationale='竞争解释',artifact='证据与假设相容性',limitations=[],evidence_ids=[eid])],
+                hypotheses=[dict(id='H001',statement='候选解释',supporting_evidence=[eid],contradicting_evidence=[],assessment='尚待检验')],
+                judgments=[dict(id='J001',kind='judgment',statement='合成资料支持候选解释',method_ids=['M001'],hypothesis_ids=['H001'],
+                                supporting_evidence=[eid],contradicting_evidence=[],assumptions=[],rationale='引用资料中的解释',
+                                alternatives=['其他驱动'],confidence='low',confidence_basis='仅测试资料',limitations=['未证实'],revision_triggers=['新增反证'])],
+                gaps=[dict(question='机制',missing='实际数据',priority='high',supplement='官方统计',status='open')],
+                review=dict(method='same_context',origin='工程夹具，不是实际语义审查',findings=['存在未检验的机制'],corrections=[],unresolved=[]),limitations=['模拟测试'])
+
+
+class AnalyzeContracts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = project(Path(tmp.name)/'project')
+        retrieval(self.root, 'r', ['oil'])
+        self.snapshot, self.evidence = a.upstream(self.root,'r')
+        self.work = self.root/'output/.analyze-a'
+
+    def prepare(self):
+        a.prepare(self.root,'r',None,'a',TASK_A)
+
+    def focus(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT)
+        a.write_research(self.root,'a',state,0)
+        a.confirm(self.root,'a',1)
+        common.write_json(self.work/'candidate.json',valid_candidate(self.evidence))
+
+    def test_publish_verify_and_exact_reuse(self):
+        self.focus()
+        self.assertEqual(a.finish(self.root,'a')['status'],'provisional')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+        self.assertEqual(a.reuse(self.root,'r',None,'a',TASK_A,CONTRACT)['status'],'provisional')
+        self.assertEqual(a.reuse(self.root,'r',None,'a',TASK_A,dict(CONTRACT,question='另一个问题'))['reason'],'task_changed')
+        with self.assertRaises(ValueError):
+            a.finish(self.root,'a')
+        self.assertFalse(self.work.exists())
+
+    def test_reject_tampered_output_and_upstream(self):
+        self.focus()
+        a.finish(self.root,'a')
+        path=self.root/'output/a/analysis.md'
+        path.write_text('tampered')
+        with self.assertRaises(ValueError): a.verify(self.root,'a')
+
+    def test_frozen_input_integrity(self):
+        self.focus()
+        (self.root/'output/r/evidence.jsonl').write_text('{}')
+        with self.assertRaises(ValueError): a.finish(self.root,'a')
+
+    def test_unconfirmed_and_unresolved_reject(self):
+        self.prepare()
+        common.write_json(self.work/'candidate.json',valid_candidate(self.evidence))
+        with self.assertRaises(ValueError): a.finish(self.root,'a')
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='是否确认范围',recommendation='确认'))
+        a.write_research(self.root,'a',state,0)
+        with self.assertRaises(ValueError): a.confirm(self.root,'a',1)
+
+    def test_dialogue_resume_and_revision(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='指标？',recommendation='GDP'))
+        a.write_research(self.root,'a',state,0)
+        state.update(revision=2,decisions=[dict(question='指标？',answer='GDP')],next_question=None)
+        a.write_research(self.root,'a',state,1)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,1)
+        a.confirm(self.root,'a',2)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,3)
+        self.assertEqual(a.context(self.root,'a')[1]['decisions'],state['decisions'])
+
+    def test_reject_duplicate_question_and_model_confirmation(self):
+        self.prepare()
+        _, state, _ = a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,decisions=[dict(question='指标？',answer='GDP')],
+                     next_question=dict(question='指标？',recommendation='GDP'))
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,0)
+        state.update(next_question=None,confirmed=True)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,0)
+
+    def test_all_method_families_and_invalid_method(self):
+        for family in a.FAMILIES:
+            c=valid_candidate(self.evidence)
+            c['methods'][0]['family']=family
+            a.validate_candidate(c,self.evidence)
+        c['methods'][0]['family']='made_up'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_unknown_and_invalid_evidence(self):
+        c=valid_candidate(self.evidence)
+        j=c['judgments'][0]
+        j['supporting_evidence']=['fake']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j['supporting_evidence']=[]
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j.update(kind='unknown',confidence='unknown')
+        a.validate_candidate(c,self.evidence)
+
+    def test_contradictory_roles_and_unresolved_review(self):
+        c=valid_candidate(self.evidence)
+        j=c['judgments'][0]
+        j['contradicting_evidence']=j['supporting_evidence']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        j['contradicting_evidence']=[]
+        c['review']['unresolved']=['错误']
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_strict_gate_and_no_run_collision(self):
+        with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A,require_independent=True)
+        self.prepare()
+        with self.assertRaises(ValueError): common.ensure_available(self.root,'a')
+        with self.assertRaises(ValueError): a.prepare(self.root,'r',None,'a',TASK_A)
+
+    def test_html_escape_and_same_context_provenance(self):
+        self.focus()
+        c=valid_candidate(self.evidence)
+        c['judgments'][0]['statement']='<script>alert(1)</script>'
+        common.write_json(self.work/'candidate.json',c,overwrite=True)
+        a.finish(self.root,'a')
+        page=(self.root/'output/a/analysis.html').read_text(encoding='utf-8')
+        self.assertNotIn('<script>',page)
+        self.assertIn('&lt;script&gt;',page)
+        c['review'].update(method='independent_context',first_context='same',second_context='same')
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_partial_scope_remains_blocked(self):
+        retrieval(self.root,'partial',['oil'],partial=True)
+        with self.assertRaises(ValueError): a.prepare(self.root,'partial',None,'a',TASK_A)
+        a.prepare(self.root,'partial',None,'a',TASK_A,allow_partial=True)
+        _, state, evidence=a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT)
+        a.write_research(self.root,'a',state,0)
+        a.confirm(self.root,'a',1)
+        common.write_json(self.work/'candidate.json',valid_candidate(evidence))
+        self.assertEqual(a.finish(self.root,'a')['status'],'blocked')
+
+    def test_new_retrieval_does_not_overwrite_analysis(self):
+        self.focus()
+        a.finish(self.root,'a')
+        retrieval(self.root,'r2',['oil2'])
+        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['reason'],'input_changed')
+        self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
+
+
+if __name__ == '__main__':
+    unittest.main()
