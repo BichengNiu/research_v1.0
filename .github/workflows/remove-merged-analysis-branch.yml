@@ -1,0 +1,27 @@
+name: Remove merged analysis branch (one-time)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/remove-merged-analysis-branch.yml']
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify merge and remove exact branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch='feature/research-analyze'
+          expected='6479d6a54bb166a2c5dd49b78d60b97a1925fac2'
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha)
+          test "$actual" = "$expected"
+          test "$(gh api "repos/$GH_REPO/pulls/2" --jq .merged)" = true
+          status=$(gh api "repos/$GH_REPO/compare/$actual...main" --jq .status)
+          test "$status" = ahead || test "$status" = identical
+          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$branch"
+          echo 'Removed merged feature/research-analyze branch.'
