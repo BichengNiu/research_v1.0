@@ -1,0 +1,345 @@
+"""Focused business-unit benchmarks. No external AI, network, or live data.
+
+The gold answers are manually specified; simulated reviewers deliberately identify
+injected errors. These tests measure engineering correctness and repair paths,
+not the accuracy of a real model.
+"""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from threading import Lock
+from time import perf_counter, sleep
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from research_app import workflow as app
+import test_atom_workflow as atom_fixture
+import test_synthesize as synthesis_fixture
+import test_analyze as analysis_fixture
+
+DELAY = .035
+GOLD = {
+    "The UAE reported higher oil output.": "事实事件",
+    "The authors expect tourism demand to improve.": "观点判断",
+    "The authors attribute the higher output to relaxed quotas.": "分析解释",
+    "Oil output | 4%": "事实数据",
+}
+
+
+class SimulatedModel:
+    def __init__(self, respond, delay=DELAY):
+        self.respond = respond
+        self.delay = delay
+        self.lock = Lock()
+        self.calls = 0
+        self.bytes = 0
+        self.active = 0
+        self.peak = 0
+
+    def __call__(self, prompt, payload):
+        size = len(prompt.encode("utf-8")) + len(app.common.canonical(payload))
+        with self.lock:
+            self.calls += 1
+            self.bytes += size
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            sleep(self.delay)
+            return self.respond(prompt, payload)
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def metrics(self):
+        return dict(model_calls=self.calls, input_bytes=self.bytes, peak=self.peak)
+
+
+def metric(name, elapsed, **fields):
+    print("BUSINESS_PROFILE " + json.dumps(dict(unit=name, elapsed_ms=round(elapsed * 1000, 2),
+                                                  **fields), ensure_ascii=False), flush=True)
+
+
+def timed(name, fn, model=None, **fields):
+    start = perf_counter()
+    result = fn()
+    metric(name, perf_counter() - start, **(model.metrics() if model else {}), **fields)
+    return result
+
+
+def scores(expected, actual):
+    tp = len(expected & actual)
+    fp = len(actual - expected)
+    fn = len(expected - actual)
+    return dict(tp=tp, fp=fp, fn=fn, precision=tp / (tp + fp) if tp + fp else 0,
+                recall=tp / (tp + fn) if tp + fn else 0)
+
+
+def peer(prompt, data, *, issue=None, revised=None):
+    if prompt.startswith("COLLABORATION independent"):
+        return {"issues": [issue] if issue and "source fidelity" in prompt else []}
+    if prompt.startswith("COLLABORATION cross"):
+        return {"opinions": {key: {"status": "support", "reason": "Fixture source check"}
+                             for key in data["issues"]}}
+    if prompt.startswith("COLLABORATION main"):
+        return {"result": revised(data), "decisions": {
+            key: {"status": "accept", "reason": "Fixture source correction"}
+            for key in data["issues"]}}
+    if prompt.startswith("COLLABORATION targeted"):
+        return {"checks": {key: {"status": "resolved", "reason": "Fixture source check"}
+                           for key in data["issues"]}, "regressions": []}
+    raise AssertionError("Unexpected model call: " + prompt[:80])
+
+
+class BusinessProfile(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.enterContext(patch.dict(os.environ, {"RESEARCH_DATA_DIR": self.tmp.name,
+                                                  "RESEARCH_RETRIEVAL_WORKERS": "4"}))
+        # Fail closed if a stage accidentally invokes an external model or public lookup.
+        for module, name in ((app.host, "model"), (app.host, "lookup"),
+                             (app.chatgpt, "generate"), (app.chatgpt, "transcribe_image")):
+            self.enterContext(patch.object(module, name, side_effect=AssertionError("External AI/lookup forbidden")))
+
+    def create(self, uploads):
+        return app.create("profile", "Synthetic test", uploads, False)
+
+    def test_01_ingestion_parse_and_metadata(self):
+        raw = atom_fixture.word_document()
+        folder = timed("upload", lambda: self.create([("report.docx", raw),
+            ("bibliography.txt", b"Annual report\nInstitution A")]), documents=2)
+        source = "sources/001.docx"
+        doc = timed("parse_cold", lambda: app.parsed_upload(folder, source, persist=True), documents=1)
+        expected = set(GOLD) | {"Indicator | Year-over-year change", "Note: Growth excludes condensate."}
+        actual = {row["text"] for row in doc["chunks"]}
+        self.assertEqual(actual, expected)
+        self.assertEqual(doc["parse_status"], "parsed")
+        warm = []
+        with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+            for _ in range(5):
+                start = perf_counter()
+                cached = app.parsed_upload(folder, source)
+                warm.append(perf_counter() - start)
+                self.assertEqual(cached, doc)
+        metric("parse_warm_median", median(warm), repeats=5, **scores(expected, actual))
+        before = app.read_project(folder)
+        with self.assertRaisesRegex(ValueError, "内容完全相同"):
+            self.create([("a.docx", raw), ("b.docx", raw)])
+        self.assertEqual(app.read_project(folder), before)
+        state = app.read_project(folder)
+        def metadata(prompt, data):
+            if prompt.startswith("COLLABORATION"):
+                return peer(prompt, data)
+            by_text = {row["text"]: row for row in data["blocks"]}
+            if "Annual report" not in by_text:
+                return {"fields": {}}
+            fields = {key: dict(value=value, quote=value, chunk_id=by_text[value]["chunk_id"])
+                      for key, value in (("title", "Annual report"), ("author", "Institution A"))}
+            fields["date"] = dict(value="2030", quote="2030", chunk_id=by_text["Annual report"]["chunk_id"])
+            return {"fields": fields}
+        transport = SimulatedModel(metadata)
+        timed("bibliography", lambda: app.bibliography(folder, state, app.collaboration.bounded(transport)),
+              transport, documents=2)
+        fields = state["books"]["sources/002.txt"]["fields"]
+        actual = {(key, row["value"]) for key, row in fields.items()}
+        expected = {("title", "Annual report"), ("author", "Institution A")}
+        self.assertEqual(actual, expected)
+        self.assertTrue(state["books"]["sources/002.txt"]["confirmed"])
+        metric("bibliography_accuracy", 0, **scores(expected, actual), unsupported_field_rejected=1)
+
+    def catalog(self, omit=False):
+        fixture = atom_fixture.AtomWorkflow()
+        folder = self.create([("report.docx", atom_fixture.word_document())])
+        state = app.read_project(folder)
+        state.update(retrieve_run="catalog", feedback=[], correct=[])
+        omitted = "The UAE reported higher oil output."
+        def respond(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                if omit and "source fidelity" in prompt:
+                    chunk = next(row for row in data["input"]["chunks"] if row["text"] == omitted)
+                    return {"issues": [dict(severity="major", target=chunk["chunk_id"],
+                                            problem="Claim omitted", evidence=omitted, suggestion="Restore the claim")]}
+                return {"issues": []}
+            if prompt.startswith("COLLABORATION main"):
+                def repair(data):
+                    original = data["input"]
+                    item = next(row for row in fixture.extraction("extraction pass",
+                        {"target": original["chunks"], "adjacent": original["adjacent"]})["evidence"]
+                                if row["quote"] == omitted)
+                    cid = item.pop("chunk_id")
+                    draft = data["draft"]
+                    draft["reviews"][cid]["add"] = [item]
+                    return draft
+                return peer(prompt, data, revised=repair)
+            if prompt.startswith("COLLABORATION"):
+                return peer(prompt, data)
+            self.assertIn("extraction pass", prompt)
+            result = fixture.extraction(prompt, data)
+            if omit:
+                result["evidence"] = [row for row in result["evidence"] if row["quote"] != omitted]
+            return result
+        transport = SimulatedModel(respond)
+        start = perf_counter()
+        app.retrieve_job(folder, state, app.collaboration.bounded(transport))
+        elapsed = perf_counter() - start
+        _, audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
+        actual = {(row["quote"], row["information_type"]) for row in atoms.values()}
+        expected = set(GOLD.items())
+        self.assertEqual(actual, expected)
+        number, = [row for row in atoms.values() if row["value"] is not None]
+        self.assertEqual((number["value"], number["unit"], number["value_literal"]), ("4", "%", "4%"))
+        self.assertEqual(len(number["relation_anchors"]), 2)
+        self.assertEqual(audit["status"], "provisional")
+        before = expected - {(omitted, GOLD[omitted])} if omit else expected
+        metric("atom_repair" if omit else "atom_clean", elapsed, **transport.metrics(),
+               initial=scores(expected, before), final=scores(expected, actual), numeric_exact=1,
+               relation_anchors=2)
+        self.assertEqual(transport.calls, 7 if omit else 3)
+        return folder, state, atoms
+
+    def test_02_atom_extraction_repair_and_reuse(self):
+        folder, state, atoms = self.catalog()
+        _, _, repaired = self.catalog(omit=True)
+        self.assertEqual(set(atoms), set(repaired))
+        state["retrieve_run"] = "catalog-reuse"
+        timed("atom_catalog_reuse", lambda: app.retrieve_job(folder, state,
+              lambda *_: self.fail("Accepted catalog must not call AI")), model_calls=0)
+        self.assertEqual(app.retrieve.read_publication(folder, "catalog-reuse")[2], atoms)
+
+    def test_03_selection(self):
+        folder, _, atoms = self.catalog()
+        expected = {eid for eid, atom in atoms.items() if atom["information_type"] != "观点判断"}
+        wrong = next(eid for eid, atom in atoms.items() if atom["information_type"] == "观点判断")
+        omitted = next(eid for eid, atom in atoms.items() if atom["information_type"] == "事实事件")
+        initial = (expected - {omitted}) | {wrong}
+        def respond(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": [
+                    dict(severity="major", target=eid, problem=problem, evidence=atoms[eid]["quote"],
+                         suggestion="Correct the selection")
+                    for eid, problem in ((omitted, "Relevant claim omitted"), (wrong, "Unrelated claim included"))
+                ] if "source fidelity" in prompt else []}
+            if prompt.startswith("COLLABORATION main"):
+                def repair(data):
+                    return {"decisions": {eid: dict(role="direct" if eid in expected else "exclude",
+                                                   reason="Gold selection") for eid in atoms}}
+                return peer(prompt, data, revised=repair)
+            if prompt.startswith("COLLABORATION"):
+                return peer(prompt, data)
+            self.assertIn("Select evidence", prompt)
+            return {"decisions": {row["id"]: dict(role="direct" if row["id"] in initial else "exclude",
+                                                  reason="Injected mistake") for row in data["atoms"]}}
+        request = app.new_selection(folder, "catalog", "Oil output and its causes; exclude tourism")
+        transport = SimulatedModel(respond)
+        start = perf_counter()
+        app.prepare_selection(folder, request, app.collaboration.bounded(transport))
+        elapsed = perf_counter() - start
+        plan, _, selected, _ = app.retrieve.read_publication(folder, request["run"])
+        self.assertEqual(set(selected), expected)
+        self.assertEqual(set(plan["selection"]["decisions"]), set(atoms))
+        app.selection.validate_receipts(plan["selection"]["review_receipts"], plan["selection"]["decisions"])
+        metric("selection_repair", elapsed, **transport.metrics(),
+               initial=scores(expected, initial), final=scores(expected, set(selected)))
+        timed("selection_reuse", lambda: app.prepare_selection(folder, request,
+              lambda *_: self.fail("Frozen selection must not call AI")), model_calls=0)
+
+    def test_04_synthesis_analysis_and_publication(self):
+        folder = synthesis_fixture.project(Path(self.tmp.name) / "fixed")
+        timed("fixture_catalog_and_selection", lambda: synthesis_fixture.retrieval(folder, "r"),
+              model_calls=0)
+        _, evidence = app.synthesize.upstream(folder, "r")
+        gold = {"机构A预计2026年石油GDP增长6.5%。", "机构B预计2026年石油GDP增长7.2%。",
+                "机构A认为石油增产是增长动力。", "机构B认为生产配额放宽促进产出增长。"}
+        self.assertEqual({row["quote"] for row in evidence.values()}, gold)
+        candidate, markdown = synthesis_fixture.candidate(evidence)
+        books = {row["source"]: {"fields": {}} for row in evidence.values()}
+        state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                     feedback=[], frozen_books=books, history=[])
+        def writer(prompt, data):
+            if prompt.startswith("COLLABORATION"):
+                return peer(prompt, data)
+            self.assertIn("Synthesize all evidence", prompt)
+            return {"candidate": candidate, "markdown": markdown}
+        transport = SimulatedModel(writer)
+        timed("synthesis_draft", lambda: app.synthesis_job(folder, state, app.collaboration.bounded(transport)),
+              transport, evidence_count=4)
+        actual = {row["statement"] for row in app.read(folder / "output/.synthesize-s/candidate.json")["units"]}
+        self.assertEqual(actual, gold)
+        metric("synthesis_claims", 0, **scores(gold, actual))
+        timed("synthesis_publish", lambda: app.publish(folder, state, None), model_calls=0)
+        self.assertEqual(state["phase"], "published")
+        state = dict(analysis_run="a", analysis_request=dict(retrieve_run="r", synthesis_run=None,
+                     task=analysis_fixture.TASK_A), analysis_revision=0)
+        def analyst(prompt, data):
+            if prompt.startswith("COLLABORATION"):
+                return peer(prompt, data)
+            if "Only return an object with directions" in prompt:
+                direction = dict(question="为何增长？", value="解释", hypothesis="候选机制", method="ACH",
+                                 gap="缺实际数据", limitation="合成资料", evidence_ids=[next(iter(evidence))])
+                return dict(directions=[direction], recommendation="建议研究机制",
+                            proposal=analysis_fixture.CONTRACT, next_question=None, gaps=["缺统计"])
+            return analysis_fixture.valid_candidate(evidence)
+        transport = SimulatedModel(analyst)
+        timed("analysis_dialogue", lambda: app.analysis_dialogue_job(folder, state, app.collaboration.bounded(transport)),
+              transport)
+        transport = SimulatedModel(analyst)
+        timed("analysis_execute_publish", lambda: app.analysis_execute_job(folder, state, app.collaboration.bounded(transport)),
+              transport)
+        self.assertEqual(state["phase"], "analysis_published")
+        timed("analysis_verify", lambda: self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional"),
+              model_calls=0)
+        # A structurally valid-looking but ungrounded judgment must fail the deterministic gate.
+        malformed = analysis_fixture.valid_candidate(evidence)
+        malformed["judgments"][0]["supporting_evidence"] = ["invented-id"]
+        with self.assertRaises(ValueError):
+            app.analyze.validate_candidate(malformed, evidence)
+
+    def test_05_same_corpus_concurrency_experiment(self):
+        # Compare the same real extraction/validation functions with identical inputs.
+        # Only the experiment dispatches whole documents in parallel. Publication stays serial.
+        fixture = atom_fixture.AtomWorkflow()
+        uploads = [(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
+                   for i, letter in enumerate("ABCD")]
+        gold = {raw.decode() for _, raw in uploads}
+        def trial(workers):
+            folder = self.create(uploads)
+            def respond(prompt, data):
+                if prompt.startswith("COLLABORATION"):
+                    return peer(prompt, data)
+                return fixture.extraction(prompt, data)
+            transport = SimulatedModel(respond)
+            generate = app.collaboration.bounded(transport)
+            start = perf_counter()
+            plan = app.retrieve.plan(folder, "profile")
+            jobs = plan["jobs"]
+            def extract(job):
+                doc = app.retrieve.read_parse(folder / "library", job)
+                return app.extract_bundle(doc, job, [], folder / "checkpoints" / job["key"],
+                                          generate, report_label=job["source"], on_progress=lambda *_a, **_kw: None)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                bundles = list(pool.map(extract, jobs))
+            for job, bundle in zip(jobs, bundles, strict=True):
+                app.retrieve.commit(folder, "profile", job["key"], bundle)
+            audit = app.retrieve.finish(folder, "profile")
+            atoms = app.retrieve.read_publication(folder, "profile")[2]
+            elapsed = perf_counter() - start
+            self.assertEqual(audit["status"], "provisional")
+            self.assertEqual({row["quote"] for row in atoms.values()}, gold)
+            self.assertEqual(transport.calls, 12)
+            return elapsed, transport.metrics(), atoms
+        serial, parallel = [], []
+        for _ in range(3):
+            a, b, sa = trial(1)
+            c, d, pa = trial(4)
+            self.assertEqual(sa, pa)
+            serial.append(a)
+            parallel.append(c)
+        metric("same_corpus_serial_median", median(serial), **b, repeats=3, evidence_count=4)
+        metric("same_corpus_parallel_prototype_median", median(parallel), **d, repeats=3, evidence_count=4,
+               identical_results=True, speedup=round(median(serial)/median(parallel), 3))
+        self.assertEqual(b["peak"], 2)
+        self.assertEqual(d["peak"], 4)
