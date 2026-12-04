@@ -16,3 +16,7 @@
 所有方法必须声明实际输入、假设、产物和局限；关键经验性判断直接引用 Retrieve EID。原始来源同源转引不算独立佐证。来源可信度与具体信息可信度分别判断。
 
 所有研判都要反向审查确认、锚定、可得性、幸存者、共同来源和因果混淆偏差。高置信度需较强独立印证且主要替代解释经充分检验；中为合理依据但重要缺口或假设仍在；低为证据有限或冲突。无法判断单独标 unknown；不是低置信度的确定判断。
+
+## 方法来源
+
+SATs 参考 CIA, [A Tradecraft Primer](https://www.cia.gov/resources/csi/books-monographs/a-tradecraft-primer/)；分析规范参考 ODNI [Objectivity / ICD 203](https://www.dni.gov/index.php/how-we-work/objectivity)；分析技术的行为科学与证据局限参见 National Research Council, [Intelligence Analysis: Behavioral and Social Scientific Foundations](https://www.nationalacademies.org/read/13062/chapter/8)。上述为方法来源，不是效果保证。经济与社会科学扩展方法按各自识别条件执行。

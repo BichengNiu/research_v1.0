@@ -736,6 +736,7 @@ def analysis_dialogue_job(folder, state, generate):
     if research["revision"] == expected + 1:
         state["phase"] = "analysis_review"
         state["analysis_revision"] = research["revision"]
+        state.pop("analysis_reply", None)
         return
     if research["revision"] != expected or research["confirmed"]:
         raise ValueError("研究对话已更新")

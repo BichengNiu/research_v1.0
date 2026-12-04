@@ -1,4 +1,4 @@
-# Jinxuan Research Skills — v0.1.5
+# Jinxuan Research Skills — v0.1.6（开发候选）
 
 Windows x64 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。项目已内置 Python、应用依赖和 Codex CLI，可以离线启动。AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
 
@@ -10,7 +10,7 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析
 
 ## 数据契约
 
-Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结已验收缓存及网页抓取凭据；submit 完整验收，finish 核验冻结身份后整体发布，未完成可续跑。网页快照与登记表通过待提交事务恢复，未完成事务阻止检索。`verify` 只读验收。Synthesize：synthesis-8，唯一支持同包 Retrieve；原子主张与引用簇精确映射，复用先核验原成果完整性再判断任务适用性。所有运行时接口仅接受现行契约。
+Retrieve：retrieve-6 / taxonomy-1；解析版本按后端区分。计划冻结已验收缓存及网页抓取凭据；submit 完整验收，finish 核验冻结身份后整体发布，未完成可续跑。网页快照与登记表通过待提交事务恢复，未完成事务阻止检索。`verify` 只读验收。Synthesize：synthesis-8，唯一支持同包 Retrieve；原子主张与引用簇精确映射，复用先核验原成果完整性再判断任务适用性。Analyze：analysis-1；证据处置、研究确认、结构化方法产物、原子发布与复用。所有运行时接口仅接受现行契约。
 
 ## 目录
 

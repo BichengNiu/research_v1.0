@@ -17,11 +17,12 @@ CONTRACT = dict(question='为何增长？', scope='示例经济体2026', purpose
 
 def valid_candidate(evidence):
     eid = next(iter(evidence))
-    return dict(methods=[dict(id='M001',family='diagnostic',name='ACH',rationale='竞争解释',artifact='证据与假设相容性',limitations=[],evidence_ids=[eid])],
+    return dict(methods=[dict(id='M001',family='diagnostic',name='ACH',rationale='竞争解释',artifact=dict(format='table',columns=['证据','假设'],rows=[['示例证据','相容']]),limitations=[],evidence_ids=[eid])],
                 hypotheses=[dict(id='H001',statement='候选解释',supporting_evidence=[eid],contradicting_evidence=[],assessment='尚待检验')],
                 judgments=[dict(id='J001',kind='judgment',statement='合成资料支持候选解释',method_ids=['M001'],hypothesis_ids=['H001'],
                                 supporting_evidence=[eid],contradicting_evidence=[],assumptions=[],rationale='引用资料中的解释',
                                 alternatives=['其他驱动'],confidence='low',confidence_basis='仅测试资料',limitations=['未证实'],revision_triggers=['新增反证'])],
+                dispositions={i:dict(status='used' if i==eid else 'unused',reason='测试范围内的处置') for i in evidence},
                 gaps=[dict(question='机制',missing='实际数据',priority='high',supplement='官方统计',status='open')],
                 review=dict(method='same_context',origin='工程夹具，不是实际语义审查',findings=['存在未检验的机制'],corrections=[],unresolved=[]),limitations=['模拟测试'])
 
@@ -115,6 +116,47 @@ class AnalyzeContracts(unittest.TestCase):
         with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
         j.update(kind='unknown',confidence='unknown')
         a.validate_candidate(c,self.evidence)
+
+    def test_prediction_requires_time_and_conditions(self):
+        c=valid_candidate(self.evidence)
+        c['judgments'][0]['kind']='prediction'
+        with self.assertRaises((ValueError,KeyError)): a.validate_candidate(c,self.evidence)
+        c['judgments'][0].update(time_horizon='2027年',conditions=['假设成立'])
+        a.validate_candidate(c,self.evidence)
+        c['judgments'][0]['kind']='judgment'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_dispositions_and_structured_artifacts(self):
+        c=valid_candidate(self.evidence)
+        key=next(iter(c['dispositions']))
+        c['dispositions'].pop(key)
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        c=valid_candidate(self.evidence)
+        c['dispositions'][key]['status']='unused'
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+        c=valid_candidate(self.evidence)
+        c['methods'][0]['artifact']['rows']=[['ragged']]
+        with self.assertRaises(ValueError): a.validate_candidate(c,self.evidence)
+
+    def test_research_state_tamper_and_unanswered_question(self):
+        self.prepare()
+        _,state,_=a.context(self.root,'a')
+        state.update(revision=1,proposal=CONTRACT,next_question=dict(question='指标？',recommendation='GDP'))
+        a.write_research(self.root,'a',state,0)
+        state.update(revision=2,next_question=None)
+        with self.assertRaises(ValueError): a.write_research(self.root,'a',state,1)
+        common.write_json(self.work/'research.json',state,overwrite=True)
+        with self.assertRaises(ValueError): a.context(self.root,'a')
+
+    def test_logic_links_and_equivalent_input_reuse(self):
+        self.focus()
+        a.finish(self.root,'a')
+        page=(self.root/'output/a/analysis.html').read_text(encoding='utf-8')
+        self.assertIn('href="#J001"',page)
+        self.assertIn('id="J001"',page)
+        self.assertIn('<table>',page)
+        retrieval(self.root,'r2',['oil'])
+        self.assertEqual(a.reuse(self.root,'r2',None,'a',TASK_A,CONTRACT)['status'],'provisional')
 
     def test_contradictory_roles_and_unresolved_review(self):
         c=valid_candidate(self.evidence)
