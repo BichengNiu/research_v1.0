@@ -23,6 +23,6 @@ Use four-space Python indentation and `snake_case` for modules, functions, and v
 
 Use standard-library `unittest` with `test_*.py` files and descriptive `test_*` methods. Add focused regressions for behavior changes, especially validation, interrupted publication, and reuse. Use temporary projects for tests that write files. Treat the bundled Word regression outputs as engineering fixtures. There is no documented numeric coverage target. Run the full suite on a Unix-like system with a UTF-8 locale and support for FIFOs and symbolic links.
 
-## Commits and Pull Requests
+## Branch and Commit Policy
 
-This checkout has no Git history to establish a commit convention. Use a short, imperative subject such as `Validate retrieval metadata before reuse`. In pull requests, describe the workflow affected, identify any CLI or schema changes, record the checks you ran, and link related issues when available.
+Develop directly on `main`. Do not create feature, development, or temporary branches or pull requests unless the repository owner explicitly overrides this policy. Before committing, verify the current `main` head, run relevant tests, and keep commits focused. Use a short, imperative commit subject. Record contract changes and actual verification results. Never force-push or overwrite unrelated changes.
