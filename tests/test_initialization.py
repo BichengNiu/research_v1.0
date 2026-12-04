@@ -102,6 +102,27 @@ class Initialization(unittest.TestCase):
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
             self.assertFalse((folder / "library" / "parsed").exists())
 
+    def test_repeated_word_image_read_and_hash_once_per_archive(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        import xml.etree.ElementTree as ET
+        stream = BytesIO()
+        rels = '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/></Relationships>'
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("word/_rels/document.xml.rels", rels)
+            archive.writestr("word/media/image.png", b"test image")
+        root = ET.Element("root")
+        for _ in range(2):
+            ET.SubElement(root, app.ingest.A + "blip", {app.ingest.R + "embed": "r1"})
+        with ZipFile(stream) as archive, patch.object(archive, "read", wraps=archive.read) as read, \
+                patch.object(app.ingest, "digest", wraps=app.ingest.digest) as digest:
+            pictures = list(app.ingest.image_occurrences(archive, {"word/document.xml": root}))
+            self.assertEqual(len(pictures), 2)
+            self.assertNotEqual(pictures[0][0]["location"], pictures[1][0]["location"])
+            self.assertEqual(pictures[0][0]["media_hash"], pictures[1][0]["media_hash"])
+            self.assertEqual(sum(call.args[0] == "word/media/image.png" for call in read.call_args_list), 1)
+            self.assertEqual(digest.call_count, 1)
+
     def test_lightweight_scan_does_not_call_formal_readers(self):
         from openpyxl import Workbook
         from io import BytesIO

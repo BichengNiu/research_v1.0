@@ -1483,12 +1483,14 @@ def synthesis_outline(evidence, payload, generate, path):
     """One global grouping pass on compact claims; every atom is assigned exactly once."""
     ids = list(evidence)
     sizes = [len(common.canonical(evidence[eid])) for eid in ids]
+    max_items = min(SYNTHESIS_SECTION_MAX_ATOMS, max(1, len(ids) - 1))
     compact = [dict(index=i, bytes=sizes[i], **{k: row[k] for k in
                 ("summary", "source", "subjects", "indicator", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row})
                for i, row in enumerate(evidence.values())]
     def title(value):
-        return common.nonempty(value) and "\n" not in value and "\r" not in value
+        return (common.nonempty(value) and "\n" not in value and "\r" not in value
+                and not re.search(r"[<>#]|" + synthesize.EID, value))
     def validate_outline(outline):
         common.fields(outline, ("title", "sections"), label="synthesis outline")
         if not title(outline["title"]) or not isinstance(outline["sections"], list) or not outline["sections"]:
@@ -1501,7 +1503,7 @@ def synthesis_outline(evidence, payload, generate, path):
                     or not isinstance(items, list) or not items
                     or any(type(i) is not int or not 0 <= i < len(ids) for i in items)
                     or len(set(items)) != len(items) or seen.intersection(items)
-                    or len(items) > SYNTHESIS_SECTION_MAX_ATOMS
+                    or len(items) > max_items
                     or (len(items) > 1 and sum(sizes[i] for i in items) > SYNTHESIS_SECTION_MAX_BYTES)):
                 raise ValueError("分节重复、超出预算或信息点索引无效")
             headings.add(section["title"])
@@ -1521,7 +1523,7 @@ def synthesis_outline(evidence, payload, generate, path):
                 "Use substantive unnumbered conclusion titles, no evidence IDs in titles. Respect each section's item and byte budget. "
                 "Do not select out evidence here; partition it for reviewed section writing.",
                 {"task": payload["task"], "scope": payload["scope"], "atoms": compact,
-                 "max_items": SYNTHESIS_SECTION_MAX_ATOMS, "max_bytes": SYNTHESIS_SECTION_MAX_BYTES,
+                 "max_items": max_items, "max_bytes": SYNTHESIS_SECTION_MAX_BYTES,
                  "validation_feedback": error})
             outline = validate_outline(result)
         except (host.ModelTransportError, host.OutputTruncated):
@@ -1598,7 +1600,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     if "previous_candidate" in payload:
         if previous_large is None or not (previous_large / "mapping.json").is_file():
             raise ValueError("大稿缺少原分节断点，不能安全执行局部修订")
-        previous_mapping = common.load_record(previous_large / "mapping.json")
+        previous_receipt = common.load_record(previous_large / "mapping.json")
+        if previous_receipt["draft_hash"] != common.key(payload["previous_candidate"]):
+            raise ValueError("原分节映射与冻结候选稿不一致")
+        previous_mapping = previous_receipt["paragraphs"]
         feedback = payload["feedback"][-1]
         if feedback["paragraph"] not in previous_mapping:
             raise ValueError("待修订段落不存在于原分节映射")
@@ -1606,8 +1611,13 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if not outline_path.exists():
             common.save_record(outline_path, common.load_record(previous_large / "outline.json"))
     outline = synthesis_outline(evidence, payload, generate, outline_path)
-    sections = []
-    for index, section in enumerate(outline["sections"]):
+    def previous_section(index):
+        prior = common.load_record(previous_large / f"section-{index}.json")["result"]
+        if common.key(prior) != previous_receipt["section_hashes"][index]:
+            raise ValueError("原分节断点与已验收候选稿不一致")
+        return prior
+
+    def build_section(index, section):
         subset = {ids[i]: evidence[ids[i]] for i in section["items"]}
         section_path = root / f"section-{index}.json"
         section_payload = {key: payload[key] for key in ("task", "scope")}
@@ -1617,23 +1627,38 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
         if affected == index:
-            previous = common.load_record(previous_large / f"section-{index}.json")
-            section_payload["previous_candidate"] = previous
+            section_payload["previous_candidate"] = previous_section(index)
             section_payload["feedback"] = [dict(payload["feedback"][-1],
                 paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
-        if section_path.is_file():
-            result = common.load_record(section_path)
+        identity = common.key([collaboration.execution_key(generate), section_instructions,
+                               section_payload, books])
+        cached = section_path.is_file()
+        if cached:
+            record = common.load_record(section_path)
+            if record["identity"] != identity:
+                raise ValueError("分节检查点与当前任务或执行身份不一致")
+            result = record["result"]
         elif affected is not None and affected != index:
-            result = common.load_record(previous_large / f"section-{index}.json")
-            common.save_record(section_path, result)
+            result = previous_section(index)
         else:
             candidate, markdown = reviewed_synthesis(task, subset, books, section_instructions,
                 section_payload, generate, root / f"review-{index}", section_title=section["title"])
             result = dict(candidate=candidate, markdown=markdown)
-            common.save_record(section_path, result)
         synthesize.validate_candidate(result["candidate"], synthesize.parse_document(result["markdown"],
             zh=task["language"].lower().startswith("zh")), subset, task)
-        sections.append((result["candidate"], result["markdown"]))
+        if not cached:
+            common.save_record(section_path, dict(identity=identity, result=result))
+        return result["candidate"], result["markdown"]
+
+    # Section checkpoints have disjoint paths; the main thread alone assembles/publishes.
+    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
+        futures = [pool.submit(build_section, i, section) for i, section in enumerate(outline["sections"])]
+        try:
+            sections = [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
     candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
     included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
     global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
@@ -1658,8 +1683,14 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     candidate["references"] = reference_rows(candidate, evidence, books)
     synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
         zh=task["language"].lower().startswith("zh")), evidence, task)
-    if not (root / "mapping.json").exists():
-        common.save_record(root / "mapping.json", mapping)
+    receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
+                   section_hashes=[common.key(dict(candidate=c, markdown=md)) for c, md in sections])
+    receipt_path = root / "mapping.json"
+    if receipt_path.exists():
+        if common.load_record(receipt_path) != receipt:
+            raise ValueError("分节合并凭据与实际稿件不一致")
+    else:
+        common.save_record(receipt_path, receipt)
     return candidate, markdown
 
 
@@ -1721,6 +1752,8 @@ def synthesis_job(folder, state, generate):
             candidate, markdown = reviewed_synthesis(task, evidence, state["frozen_books"],
                 instructions, payload, generate, checkpoint)
         except host.OutputTruncated:
+            if len(evidence) < 2:
+                raise ValueError("单条证据综合已达到输出上限，无法安全拆分原子主张")
             large = True
     if large:
         candidate, markdown = large_synthesis(task, evidence, state["frozen_books"],

@@ -403,6 +403,60 @@ class CollaborationWorkflow(unittest.TestCase):
                     app.publication_view(folder, "r", cache)
                 self.assertGreater(read.call_count, initial_reads)
 
+    def test_synthesis_prompt_excludes_renderer_only_rules(self):
+        raw = (app.ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
+        original = "\n".join(line for line in raw.split("## 2.", 1)[1].split("## 6.", 1)[0].splitlines()
+                             if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序")))
+        self.assertLess(len(app.SYNTHESIS.encode("utf-8")), len(original.encode("utf-8")))
+        for key in ("abstract", "units", "dispositions", "paragraphs", "review", "notes", "重要性"):
+            self.assertIn(key, app.SYNTHESIS)
+        self.assertIn('"references": []', app.SYNTHESIS)
+        self.assertNotIn("篇幅仅作审计统计", app.SYNTHESIS)
+
+    def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
+        from threading import Lock
+        from time import sleep
+        evidence = {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt",
+                    quote=f"研究事项 {i} 的来源陈述。", summary=f"研究事项 {i} 的来源陈述。",
+                    original_institution="机构A", value=None, information_type="分析解释")
+                    for i in range(70)}
+        calls = Counter()
+        lock = Lock()
+        active = peak = 0
+        def model(prompt, data):
+            nonlocal active, peak
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("Plan one coherent"):
+                calls["outline"] += 1
+                return dict(title="研究材料", sections=[dict(title=f"主题 {i//24+1}", items=list(range(i, min(i+24, 70))))
+                                                        for i in range(0, 70, 24)])
+            if prompt.startswith("Synthesize global abstract"):
+                calls["abstract"] += 1
+                return {"abstract": data["sections"][0]["abstract"], "issues": []}
+            self.assertLessEqual(len(data["evidence"]), 24)
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                calls["section"] += 1
+            try:
+                sleep(.04)
+                candidate, markdown = synthesis_fixture.candidate(data["evidence"])
+                return dict(candidate=candidate, markdown=markdown.replace("# 测试材料", "# " + data["section"]))
+            finally:
+                with lock:
+                    active -= 1
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
+            candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
+                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                app.collaboration.bounded(model), Path(temp))
+            self.assertEqual(set(candidate["dispositions"]), set(evidence))
+            self.assertEqual(len(candidate["units"]), 70)
+            self.assertEqual(calls, {"outline": 1, "section": 3, "abstract": 1})
+            self.assertEqual(peak, 3)
+            self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
+
     def test_partitioned_synthesis_and_targeted_revision(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_DIRECT_MAX_ATOMS", 2), \
                 patch.object(app, "SYNTHESIS_SECTION_MAX_ATOMS", 2):
@@ -468,7 +522,8 @@ class CollaborationWorkflow(unittest.TestCase):
             state.update(synth_run="new", synthesis_selection=request)
             def forbidden(*args):
                 self.fail("identical task must not call AI")
-            app.synthesis_job(folder, state, forbidden)
+            with patch.object(app.synthesize, "upstream", side_effect=AssertionError("duplicate upstream read")):
+                app.synthesis_job(folder, state, forbidden)
             self.assertEqual((state["phase"], state["synth_run"]), ("published", "s"))
 
     def test_revision_receives_frozen_previous_candidate(self):
