@@ -31,7 +31,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
-        def extract(_instructions, payload, *, api_key):
+        def extract(_instructions, payload, *, api_key, **settings):
             first, second = payload["blocks"]
             return {"fields": {
                 "title": {"value": first["text"], "chunk_id": first["chunk_id"], "quote": first["text"]},
@@ -53,7 +53,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(state["books"]["sources/002.txt"]["confirmed"])
 
     def test_codex_provider_is_available_only_locally(self):
-        def metadata(_instructions, payload):
+        def metadata(_instructions, payload, **settings):
             chunk = payload["blocks"][0]
             return {"fields": {"title": {"value": "Report", "chunk_id": chunk["chunk_id"],
                               "quote": "Report"}}}
@@ -204,7 +204,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn("Forecast!B1", document["issues"][0])
 
     def test_two_review_gates_and_publication(self):
-        def fake_model(system, data, *, api_key):
+        def fake_model(system, data, *, api_key, **settings):
             self.assertEqual(api_key, "test-key")
             if "bibliographic" in system:
                 block = data["blocks"][0]
@@ -325,13 +325,13 @@ class StreamlitWorkflow(unittest.TestCase):
         chunks = document["chunks"]
         model = Mock(return_value={"evidence": [
             dict(chunk_id=chunks[0]["chunk_id"], quote=chunks[0]["text"], quote_start=0,
-                 summary="Approximate growth", value="26", value_literal="26%", qualifier=None),
+                 summary="Approximate growth", value="26", value_literal="26%", unit="%", qualifier=None),
             dict(chunk_id=chunks[1]["chunk_id"], quote=chunks[1]["text"], quote_start=0,
-                 summary="Actual growth", value="9", value_literal="9%", qualifier="约"),
+                 summary="Actual growth", value="9", value_literal="9%", unit="%", qualifier="约"),
             dict(chunk_id=chunks[2]["chunk_id"], quote=chunks[2]["text"], quote_start=0,
-                 summary="Exact turnover", value="20", value_literal="20%", qualifier="over"),
+                 summary="Exact turnover", value="20", value_literal="20%", unit="%", qualifier="over"),
             dict(chunk_id=chunks[3]["chunk_id"], quote=chunks[3]["text"], quote_start=0,
-                 summary="Lower bound on turnover", value="30", value_literal="30%"),
+                 summary="Lower bound on turnover", value="30", value_literal="30%", unit="%"),
         ], "reasons": {row["chunk_id"]: "Reviewed" for row in chunks}})
         evidence, _ = app.candidate_pass(document, chunks, [], "test", [], model,
                                          report_label="Sales")
@@ -543,7 +543,7 @@ class StreamlitWorkflow(unittest.TestCase):
             submit.assert_called_with(folder, "test-key", queued["revision"])
             retrieval_submissions = submit.call_count
 
-            def model(system, payload, *, api_key):
+            def model(system, payload, *, api_key, **settings):
                 if "extraction pass" in system:
                     return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Annual report", quote_start=0,
                                 summary="Annual report", subjects=["report"], geography="unknown",
@@ -1288,7 +1288,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("输入 DeepSeek API Key 以继续任务", [button.label for button in ui.button])
             submit.assert_any_call(folder, "original-project-key", queued["revision"])
 
-            def extract_title(_instructions, payload, *, api_key):
+            def extract_title(_instructions, payload, *, api_key, **settings):
                 self.assertEqual(api_key, "original-project-key")
                 block, = payload["blocks"]
                 self.assertEqual(block["text"], "Additional report")

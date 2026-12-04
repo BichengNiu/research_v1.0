@@ -245,7 +245,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_public_search_only_approved_query_and_no_private_payload(self):
         from unittest.mock import patch
         from research_app import workflow as app
-        state=dict(online=True,provider='chatgpt',analysis_web_query='UAE public statistics',
+        state=dict(online=True,provider='chatgpt',ai_settings=app.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
                    analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
         result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
         with patch.object(app.chatgpt,'local_mode',return_value=True), patch.object(app.chatgpt,'generate',return_value=result) as generate:

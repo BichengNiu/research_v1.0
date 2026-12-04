@@ -299,8 +299,7 @@ class BusinessProfile(unittest.TestCase):
             app.analyze.validate_candidate(malformed, evidence)
 
     def test_05_same_corpus_concurrency_experiment(self):
-        # Compare the same real extraction/validation functions with identical inputs.
-        # Only the experiment dispatches whole documents in parallel. Publication stays serial.
+        # Compare the production scheduler with identical inputs and fixed model latency.
         fixture = atom_fixture.AtomWorkflow()
         uploads = [(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
                    for i, letter in enumerate("ABCD")]
@@ -314,18 +313,11 @@ class BusinessProfile(unittest.TestCase):
             transport = SimulatedModel(respond)
             generate = app.collaboration.bounded(transport)
             start = perf_counter()
-            plan = app.retrieve.plan(folder, "profile")
-            jobs = plan["jobs"]
-            def extract(job):
-                doc = app.retrieve.read_parse(folder / "library", job)
-                return app.extract_bundle(doc, job, [], folder / "checkpoints" / job["key"],
-                                          generate, report_label=job["source"], on_progress=lambda *_a, **_kw: None)
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                bundles = list(pool.map(extract, jobs))
-            for job, bundle in zip(jobs, bundles, strict=True):
-                app.retrieve.commit(folder, "profile", job["key"], bundle)
-            audit = app.retrieve.finish(folder, "profile")
-            atoms = app.retrieve.read_publication(folder, "profile")[2]
+            state = app.read_project(folder)
+            state.update(retrieve_run="profile", feedback=[], correct=[])
+            with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": str(workers)}):
+                app.retrieve_job(folder, state, generate)
+            _, audit, atoms, _ = app.retrieve.read_publication(folder, "profile")
             elapsed = perf_counter() - start
             self.assertEqual(audit["status"], "provisional")
             self.assertEqual({row["quote"] for row in atoms.values()}, gold)
@@ -339,7 +331,7 @@ class BusinessProfile(unittest.TestCase):
             serial.append(a)
             parallel.append(c)
         metric("same_corpus_serial_median", median(serial), **b, repeats=3, evidence_count=4)
-        metric("same_corpus_parallel_prototype_median", median(parallel), **d, repeats=3, evidence_count=4,
+        metric("same_corpus_parallel_median", median(parallel), **d, repeats=3, evidence_count=4,
                identical_results=True, speedup=round(median(serial)/median(parallel), 3))
         self.assertEqual(b["peak"], 2)
         self.assertEqual(d["peak"], 4)
@@ -433,7 +425,7 @@ class BusinessProfile(unittest.TestCase):
 
     def test_08_public_search_capture_and_privacy(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "web")
-        state = dict(online=True, provider="chatgpt", analysis_web_query="UAE public statistics",
+        state = dict(online=True, provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"), analysis_web_query="UAE public statistics",
                      analysis_return_phase="analysis_review", phase="analysis_search_queued", private="SECRET")
         search = {"results": [dict(title="Source", url="https://example.com/report", reason="Fixture")]}
         def fake_search(_prompt, payload, **options):

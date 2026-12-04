@@ -333,5 +333,5 @@ class CollaborationWorkflow(unittest.TestCase):
         long = measure([("long.txt", "\n".join(
             f"Oil output increased in region {chr(65 + i % 26)}." for i in range(32)).encode())])
         print("CONCURRENCY_PROFILE short_files=%s multi_batch=%s" % (short, long), flush=True)
-        self.assertEqual(short[:2], (2, 12))
+        self.assertEqual(short[:2], (4, 12))
         self.assertEqual(long[:2], (4, 12))

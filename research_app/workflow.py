@@ -3,6 +3,7 @@ import hashlib
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from contextlib import nullcontext
 from io import BytesIO
 import json
 import os
@@ -238,9 +239,8 @@ def create_at(folder, name, uploads, online, *, provider, api_key, credential_se
     if provider == "deepseek" and api_key:
         save_project_key(folder, api_key, credential_secret)
     state = dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
-                 revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider)
-    if ai_settings is not None:
-        state["ai_settings"] = settings
+                 revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
+                 ai_settings=settings)
     save(folder / "state.json", state)
     return folder
 
@@ -322,7 +322,7 @@ def append_sources(folder, revision, uploads):
 
         for field in ("task", "frozen_books", "retrieve_run", "synth_run", "correct",
                       "catalog_run", "synthesis_selection",
-                      "progress", "parse_issues", "retry", "error", "web_discovery",
+                      "progress", "parse_issues", "retry", "error",
                       "analysis_run", "analysis_request", "analysis_revision", "analysis_reply",
                       "analysis_web_query", "analysis_web_url", "analysis_web_results",
                       "analysis_return_phase"):
@@ -402,7 +402,7 @@ def initialization_progress(folder, state, source, stage, **counts):
 
 
 def pending_chatgpt_image_sources(state):
-    if state.get("provider") != "chatgpt" or not chatgpt.local_mode():
+    if state["provider"] != "chatgpt" or not chatgpt.local_mode():
         return []
     drafts = state.get("image_drafts", {})
     return [item["source"] for item in state["sources"]
@@ -419,12 +419,6 @@ def prepare_image_drafts(folder, state, source, document=None):
         document = parsed_upload(folder, source)
     entries = {}
     if document["visuals"]:
-        source_hash = document["source_hash"]
-        reusable = {
-            location: entry
-            for item in state["sources"] if item["hash"] == source_hash
-            for location, entry in drafts.get(item["source"], {}).items() if entry.get("text")
-        }
         reviewed = {entry["location"]: entry["media_hash"]
                     for entry in state["adapters"].get(source, {}).get("images", [])}
         pictures = list(ingest.images((folder / source).read_bytes()))
@@ -432,14 +426,10 @@ def prepare_image_drafts(folder, state, source, document=None):
             location, media_hash = meta["location"], meta["media_hash"]
             if reviewed.get(location) == media_hash:
                 continue
-            previous = reusable.get(location, {})
-            if previous.get("media_hash") == media_hash:
-                entries[location] = previous.copy()
-                continue
             initialization_progress(folder, state, source, "images", current=index, total=len(pictures))
             try:
                 entries[location] = {"media_hash": media_hash,
-                                     "text": collaboration.bounded(chatgpt.transcribe_image)(raw, **state.get("ai_settings", {}))}
+                                     "text": collaboration.bounded(chatgpt.transcribe_image)(raw, **state["ai_settings"])}
             except ValueError as exc:
                 entries[location] = {"media_hash": media_hash, "error": str(exc)}
     drafts[source] = entries
@@ -558,6 +548,15 @@ def candidate_pass(document, chunks, context, checksum, feedback, generate, *,
                 prepared = attach_candidates(
                     [row for row in returned_evidence if row["chunk_id"] == cid],
                     document, by_chunk, context, report_label)
+                for item in prepared.values():
+                    if item["value"] is not None:
+                        chunk = by_chunk[cid]
+                        lo, hi = validate.locate(chunk["text"], item["quote"], item["quote_start"])
+                        problems = []
+                        validate.check_numeric(item, chunk["text"], lo, hi, problems.append, chunk["kind"],
+                            allow_unknown_unit=chunk["kind"] in ("table_row", "csv_row", "tsv_row", "visual_transcription", "visual_text"))
+                        if problems:
+                            raise ValueError("; ".join(problems))
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
                 del completed[cid]
@@ -791,7 +790,7 @@ def atom_batch_starts(chunks):
         yield start
 
 
-def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
+def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress, executor=None):
     chunks = document["chunks"]
     offsets = list(atom_batch_starts(chunks))
     ends = dict(zip(offsets, offsets[1:] + [len(chunks)]))
@@ -871,7 +870,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
     workers = min(retrieval_worker_count(), len(offsets) - len(results))
     if workers:
         failure = None
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with (nullcontext(executor) if executor is not None else ThreadPoolExecutor(max_workers=workers)) as pool:
             for _ in range(workers):
                 start_next(pool)
             report_progress()
@@ -909,52 +908,6 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
     return bundle
 
 
-def retrieval_adapters(folder, state):
-    adapters = state["adapters"].copy()
-    groups = {}
-    for row in state["sources"]:
-        if row["source"].endswith(".docx"):
-            groups.setdefault(row["hash"], []).append(row["source"])
-    for source_hash, sources in groups.items():
-        if len(sources) < 2 or not any(source in adapters for source in sources):
-            continue
-        matches = {}
-        for source in sources:
-            try:
-                raw = common.read_bytes(common.source_path(folder / "sources", source))
-            except (OSError, ValueError):
-                continue  # Retrieve reports unreadable or changed source files during planning.
-            if common.digest(raw) == source_hash:
-                matches[source] = {meta["location"]: meta["media_hash"] for meta, _ in ingest.images(raw)}
-        donors = {}
-        for source, images in matches.items():
-            adapter = adapters.get(source)
-            if not adapter or adapter.get("source_hash") != source_hash:
-                continue
-            ingest.validate_adapter(adapter, source_hash)
-            for entry in adapter["images"]:
-                if images.get(entry["location"]) == entry["media_hash"]:
-                    donors.setdefault(entry["location"], []).append(entry)
-        for source, images in matches.items():
-            current = adapters.get(source, {"source_hash": source_hash, "images": []})
-            if current["source_hash"] != source_hash:
-                continue
-            entries = {entry["location"]: entry for entry in current["images"]}
-            for location, media_hash in images.items():
-                candidates = donors.get(location, [])
-                if location in entries or not candidates:
-                    continue
-                first = candidates[0]
-                if first["media_hash"] == media_hash and all(
-                    (entry["status"], entry.get("text")) == (first["status"], first.get("text"))
-                    for entry in candidates
-                ):
-                    entries[location] = first
-            if len(entries) > len(current["images"]):
-                adapters[source] = {"source_hash": source_hash, "images": list(entries.values())}
-    return adapters
-
-
 def retrieval_stage(folder, state, source, stage, **details):
     state["progress"]["documents"][source] = {"stage": stage, **details}
     save(folder / "state.json", state)
@@ -974,8 +927,7 @@ def retrieve_job(folder, state, generate):
     save(folder / "state.json", state)
     adapter = folder / "adapters.json"
     if not work.exists():
-        adapters = retrieval_adapters(folder, state)
-        save(adapter, adapters)
+        save(adapter, state["adapters"])
     plan = (retrieve.load_plan(work) if work.exists()
             else retrieve.plan(folder, run, adapter_path=adapter,
                                correct=state.get("correct", [])))
@@ -989,22 +941,73 @@ def retrieve_job(folder, state, generate):
         raise ValueError("以下资料尚未完整解析，请处理后新建检索运行")
     filenames = {row["source"]: row["label"] for row in state["sources"]}
     books = state.get("frozen_books", state["books"])
+    scans = []
     for job in plan["jobs"]:
         source = job["source"]
-        on_progress = partial(retrieval_stage, folder, state, source)
         if job["action"] == "scan" and not (work / (job["key"] + ".json")).is_file():
-            on_progress("load")
-            doc = retrieve.read_parse(lib, job)
-            title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
-            report_label = title.strip() if common.nonempty(title) else filenames.get(source, source)
-            checkpoint = folder / "checkpoints" / run / job["key"]
-            feedback = [note for note in state["feedback"] if note["source"] == source]
-            bundle = extract_bundle(doc, job, feedback, checkpoint,
-                                    generate, report_label=report_label, on_progress=on_progress)
-            on_progress("submit")
-            retrieve.commit(folder, run, job["key"], bundle)
+            scans.append(job)
+        else:
+            state["progress"]["done"] += 1
+            retrieval_stage(folder, state, source, "reused" if job["action"] == "reuse" else "done")
+
+    def extract(job, notify, executor=None):
+        source = job["source"]
+        notify("load")
+        doc = retrieve.read_parse(lib, job)
+        title = books.get(source, {}).get("fields", {}).get("title", {}).get("value")
+        report_label = title.strip() if common.nonempty(title) else filenames[source]
+        checkpoint = folder / "checkpoints" / run / job["key"]
+        feedback = [note for note in state["feedback"] if note["source"] == source]
+        return extract_bundle(doc, job, feedback, checkpoint, generate,
+                              report_label=report_label, on_progress=notify, executor=executor)
+
+    def submit(job, bundle):
+        source = job["source"]
+        retrieval_stage(folder, state, source, "submit")
+        retrieve.commit(folder, run, job["key"], bundle)
         state["progress"]["done"] += 1
-        on_progress("reused" if job["action"] == "reuse" else "done")
+        retrieval_stage(folder, state, source, "done")
+
+    workers = retrieval_worker_count()
+    if len(scans) <= 1 or workers == 1:
+        for job in scans:
+            submit(job, extract(job, partial(retrieval_stage, folder, state, job["source"])))
+    else:
+        # Document coordinators share one bounded batch executor; they never write state or publish.
+        events = SimpleQueue()
+        pending = iter(scans)
+        active = {}
+        failure = None
+        with ThreadPoolExecutor(max_workers=workers) as batches, ThreadPoolExecutor(
+                max_workers=min(workers, len(scans))) as documents:
+            def start_next():
+                job = next(pending, None)
+                if job is None:
+                    return
+                source = job["source"]
+                def notify(stage, **details):
+                    events.put(("progress", source, (stage, details)))
+                future = documents.submit(extract, job, notify, batches)
+                active[source] = job
+                future.add_done_callback(lambda f: events.put(("finished", source, f)))
+            for _ in range(min(workers, len(scans))):
+                start_next()
+            while active:
+                event, source, value = events.get()
+                if event == "progress":
+                    stage, details = value
+                    retrieval_stage(folder, state, source, stage, **details)
+                    continue
+                job = active.pop(source)
+                try:
+                    submit(job, value.result())
+                except Exception as exc:
+                    if failure is None:
+                        failure = exc
+                if failure is None:
+                    start_next()
+        if failure is not None:
+            raise failure
     state["progress"]["stage"] = "finish"
     save(folder / "state.json", state)
     audit = retrieve.finish(folder, run)
@@ -1283,7 +1286,7 @@ def analysis_execute_job(folder, state, generate):
 
 
 def analysis_search_job(folder, state, _generate):
-    if not state["online"] or state.get("provider") != "chatgpt" or not chatgpt.local_mode():
+    if not state["online"] or state["provider"] != "chatgpt" or not chatgpt.local_mode():
         raise ValueError("当前宿主不支持通用联网搜索；可输入已知公开网页地址")
     query = state["analysis_web_query"]
     if not isinstance(query,str) or not query.strip() or len(query)>1000:
@@ -1292,7 +1295,7 @@ def analysis_search_job(folder, state, _generate):
         "Search the public web for the approved query. Prefer primary sources. "
         "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
         "Links are discovery leads, not accepted evidence.",
-        {"public_query":query}, public_search=True, **state.get("ai_settings", {}))
+        {"public_query":query}, public_search=True, **state["ai_settings"])
     common.fields(result, ("results",), label="public search")
     rows = common.sequence(result["results"], "public search results")
     if len(rows)>8:
@@ -1381,20 +1384,20 @@ def work_once(folder, api_key, expected_revision=None):
             if phase not in JOBS or (expected_revision is not None and
                                      state["revision"] != expected_revision):
                 return
-            provider = state.get("provider", "deepseek")
+            provider = state["provider"]
             if phase in AI_JOBS and provider == "deepseek" and not api_key:
                 return
             try:
                 activate_upload(folder, state)
                 if phase in AI_JOBS:
-                    settings = state.get("ai_settings", {})
+                    settings = state["ai_settings"]
                     if provider == "chatgpt" and chatgpt.local_mode():
                         generate = partial(chatgpt.generate, **settings)
                     elif provider == "deepseek":
                         generate = partial(host.model, api_key=api_key, **settings)
                     else:
                         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-                    generate = collaboration.bounded(generate, identity=[provider, resolve_ai_settings(provider, settings)])
+                    generate = collaboration.bounded(generate, identity=[provider, settings])
                 else:
                     generate = None
                 JOBS[phase](folder, state, generate)

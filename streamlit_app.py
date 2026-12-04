@@ -271,7 +271,10 @@ def background_worker():
 
 
 def project_provider(state):
-    return state.get("provider", "deepseek") if chatgpt.local_mode() else "deepseek"
+    provider = state["provider"]
+    if provider not in app.AI_PROVIDERS or (provider == "chatgpt" and not chatgpt.local_mode()):
+        raise ValueError("当前环境不支持项目保存的 AI 服务，不会自动切换。")
+    return provider
 
 
 def valid_key(key):
@@ -827,7 +830,7 @@ def inline_parse_warnings(folder, state):
     if not issues:
         return False
     labels = {row["source"]: row["label"] for row in state["sources"]}
-    adapters = app.retrieval_adapters(folder, state)
+    adapters = state["adapters"]
     shown = False
     for issue in issues:
         source = issue["source"]
@@ -1058,14 +1061,13 @@ def draft_view(folder, state, published=False):
         st.subheader("复核综合稿")
         st.caption("候选稿 · 来源未独立核查")
         text = (work / "candidate.md").read_text(encoding="utf-8")
-    if plan.get("selection"):
-        with st.expander("本次研究选证"):
-            st.text(plan["selection"]["objective"])
-            counts = audit["selection"]
-            st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
-            report = folder / "output" / retrieval / "report.html"
-            st.download_button("下载选证报告", report.read_bytes, "selection.html", mime="text/html",
-                               key="selection-report-" + run)
+    with st.expander("本次研究选证"):
+        st.text(plan["selection"]["objective"])
+        counts = audit["selection"]
+        st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
+        report = folder / "output" / retrieval / "report.html"
+        st.download_button("下载选证报告", report.read_bytes, "selection.html", mime="text/html",
+                           key="selection-report-" + run)
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
