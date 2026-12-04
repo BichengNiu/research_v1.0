@@ -196,8 +196,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": [issue] if "source fidelity" in prompt else []}
                 if prompt.startswith("COLLABORATION cross"):
-                    return {"opinions": {key: dict(status="support", reason="Source confirms")
-                                         for key in data["issues"]}}
+                    self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
                     return {"result": correct, "decisions": {
                         key: dict(status="accept", reason="Restored source year") for key in data["issues"]}}
@@ -360,6 +359,56 @@ class CollaborationWorkflow(unittest.TestCase):
             decisions = publish.call_args.args[4]
             self.assertEqual(list(decisions), list(atoms))
             self.assertFalse((Path(temp) / "checkpoints" / "sel").exists())
+
+    def test_selection_batch_size_budget(self):
+        rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
+        self.assertEqual(list(app.selection_batches(rows, max_bytes=10000)),
+                         [(i, i + 1) for i in range(6)])
+        self.assertEqual(list(app.selection_batches([{}] * 25)), [(0, 24), (24, 25)])
+
+    def test_identical_selection_and_synthesis_reuse(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            plan, _, evidence, _ = app.retrieve.read_publication(folder, "r")
+            selected = plan["selection"]
+            request = app.new_selection(folder, selected["catalog_run"], selected["objective"])
+            self.assertEqual(request["run"], "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                return {"candidate": candidate, "markdown": markdown}
+            app.synthesis_job(folder, state, model)
+            app.publish(folder, state, None)
+            state.update(synth_run="new", synthesis_selection=request)
+            def forbidden(*args):
+                self.fail("identical task must not call AI")
+            app.synthesis_job(folder, state, forbidden)
+            self.assertEqual((state["phase"], state["synth_run"]), ("published", "s"))
+
+    def test_revision_receives_frozen_previous_candidate(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if state["feedback"]:
+                    self.assertEqual(payload["previous_candidate"]["markdown"], markdown)
+                return {"candidate": candidate, "markdown": markdown}
+            app.synthesis_job(folder, state, model)
+            state.update(synth_run="revision", feedback=[dict(paragraph="P001", note="修订", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(state["phase"], "draft_review")
 
     def test_document_batch_concurrency_profile(self):
         import time

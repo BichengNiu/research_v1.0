@@ -1236,8 +1236,19 @@ def reference_rows(candidate, evidence, books):
 def new_selection(folder, catalog_run, objective):
     catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
     audit_hash = common.file_digest(catalog_path / "audit.json")[0]
+    objective = objective.strip()
+    for path in sorted((folder / "output").glob("*/plan.json")):
+        if path.parent.name.startswith(".") or path.parent == catalog_path:
+            continue
+        plan = common.load_record(path)
+        if (plan.get("selection_version") == selection.VERSION_SELECTION
+                and plan.get("catalog_run") == catalog_run
+                and plan.get("catalog_audit_hash") == audit_hash
+                and plan.get("objective") == objective):
+            return dict(run=path.parent.name, catalog_run=catalog_run,
+                        catalog_audit_hash=audit_hash, objective=objective)
     return dict(run=uuid4().hex, catalog_run=catalog_run, catalog_audit_hash=audit_hash,
-                objective=objective.strip())
+                objective=objective)
 
 
 SELECTION_PROMPT = (
@@ -1252,6 +1263,19 @@ SELECTION_REVIEW = (
     "correct both false inclusions and exclusions. Return the complete corrected "
     "{decisions:{id:{role,reason}}}, using direct, indirect, necessary_context, or exclude. "
     "Do not invent or alter evidence. Give a reason for each ID.")
+
+
+def selection_batches(rows, *, max_rows=24, max_bytes=24000):
+    """Bound atom count and serialized size without dropping atoms."""
+    start = size = 0
+    for index, row in enumerate(rows):
+        length = len(common.canonical(row))
+        if index > start and (index - start >= max_rows or size + length > max_bytes):
+            yield start, index
+            start, size = index, 0
+        size += length
+    if start < len(rows):
+        yield start, len(rows)
 
 
 def prepare_selection(folder, request, generate):
@@ -1270,12 +1294,12 @@ def prepare_selection(folder, request, generate):
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
     rows = list(atoms.values())
-    identity = common.key(["selection-direct-1", SELECTION_PROMPT, SELECTION_REVIEW,
+    identity = common.key(["selection-direct-2", SELECTION_PROMPT, SELECTION_REVIEW,
                            getattr(generate, "execution_identity", None), request])
     checkpoint = folder / "checkpoints" / run / identity
 
-    def batch_selection(start):
-        batch = rows[start:start + 24]
+    def batch_selection(start, end):
+        batch = rows[start:end]
         ids = {row["id"]: row for row in batch}
         path = checkpoint / f"{start}.json"
         first_path = checkpoint / f"{start}-first.json"
@@ -1327,9 +1351,9 @@ def prepare_selection(folder, request, generate):
         return result, receipt
 
     decisions, receipts, completed = {}, [], {}
-    starts = list(range(0, len(rows), 24))
+    batches = list(selection_batches(rows))
     with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
-        tasks = {pool.submit(batch_selection, start): start for start in starts}
+        tasks = {pool.submit(batch_selection, start, end): start for start, end in batches}
         try:
             for future in as_completed(tasks):
                 completed[tasks[future]] = future.result()
@@ -1337,7 +1361,7 @@ def prepare_selection(folder, request, generate):
             for future in tasks:
                 future.cancel()
             raise
-    for start in starts:
+    for start, _ in batches:
         result, receipt = completed[start]
         decisions.update(result)
         receipts.append(receipt)
@@ -1354,6 +1378,16 @@ def synthesis_job(folder, state, generate):
         prepare_selection(folder, request, generate)
     snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
+    books_hash = common.key(state["frozen_books"])
+    if not state["feedback"]:
+        for row in reversed(state.get("history", [])):
+            if (row["retrieve_run"] == retrieval and row["task"] == task
+                    and row.get("books_hash") == books_hash):
+                reused = synthesize._reuse(folder, retrieval, row["synth_run"], task,
+                                          verified=(snapshot, evidence))
+                if reused["status"] in {"passed", "provisional"}:
+                    state.update(synth_run=row["synth_run"], phase="published")
+                    return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
         synthesize.prepare_snapshot(folder, run, task, snapshot)
@@ -1369,6 +1403,17 @@ def synthesis_job(folder, state, generate):
         "report review honestly.\n" + SYNTHESIS)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
+    if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
+        _, previous_work = common.run_paths(folder, source_run, "synthesize")
+        previous_request = common.load_record(previous_work / "request.json")
+        if previous_request["input"] != snapshot or previous_request["task"] != task:
+            raise ValueError("修订原稿与当前冻结任务不一致")
+        payload["previous_candidate"] = {
+            "candidate": read(previous_work / "candidate.json"),
+            "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
+        instructions += ("\nRevise the supplied previous_candidate according to the latest human feedback. "
+                         "Preserve unaffected paragraphs, units, citations and evidence dispositions; "
+                         "update dependent logic and abstract only where needed.")
 
     def check(revision):
         nonlocal latest, validated
@@ -1419,7 +1464,7 @@ def publish(folder, state, _generate):
     previous = [row for row in state["history"] if row["synth_run"] != state["synth_run"]]
     state["history"] = previous + [dict(retrieve_run=state["retrieve_run"],
                                        synth_run=state["synth_run"], task=state["task"],
-                                       audit=result["audit"])]
+                                       audit=result["audit"], books_hash=common.key(state["frozen_books"]))]
     clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
 

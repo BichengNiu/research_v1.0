@@ -173,7 +173,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         return complete(draft, issues, {})
     debate = {}
     semantic = {key: row for key, row in material.items() if row["reviewer"] != "program"}
-    if semantic:
+    if semantic and stage != "synthesis":
         def challenge(role):
             other = {key: row for key, row in semantic.items() if row["reviewer"] != role}
             if not other:

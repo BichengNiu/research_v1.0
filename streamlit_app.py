@@ -1042,7 +1042,8 @@ def draft_view(folder, state, published=False):
                     st.warning("请填写修订意见。")
                 else:
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
-                               feedback=state["feedback"] + [{"paragraph": paragraph, "note": note.strip()}])
+                               feedback=state["feedback"] + [{"paragraph": paragraph, "note": note.strip(),
+                                                               "source_run": run}])
         if st.button("确认交付", type="primary"):
             transition(folder, state, "publish_queued")
         return
