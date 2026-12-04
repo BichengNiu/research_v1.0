@@ -115,7 +115,7 @@ class CollaborationTests(unittest.TestCase):
                                      for key in payload["issues"]}}
             if prompt.startswith("COLLABORATION main"):
                 self.assertEqual(payload["debate"]["B"]["A1"]["status"], "oppose")
-                self.assertEqual(payload["debate"]["A"]["B1"]["status"], "support")
+                self.assertEqual(payload["debate"]["A"], {})
                 return {"result": {"year": 2027}, "decisions": {
                     "A1": {"status": "accept", "reason": "The original source gives 2027"},
                     "B1": {"status": "reject", "reason": "User requested current wording"}}}
@@ -124,7 +124,7 @@ class CollaborationTests(unittest.TestCase):
                 return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}, "regressions": []}
             return {"year": 2026}
         self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})
-        self.assertCountEqual(seen, ["A1", "B1"])
+        self.assertCountEqual(seen, ["A1"])
 
     def test_retry_identity_does_not_reuse_failed_attempt(self):
         calls = []
@@ -183,3 +183,46 @@ class CollaborationTests(unittest.TestCase):
             path.write_text('{"payload":{},"checksum":"bad"}')
             with self.assertRaises(c.CheckpointCorrupt):
                 c.run(self.model(), "produce", {}, stage="test", checkpoint=Path(temp))
+
+    def test_seeded_draft_reuses_first_extraction_and_verification_has_no_old_draft(self):
+        original = self.model()
+        prompts = []
+        def model(prompt, payload):
+            prompts.append(prompt)
+            if prompt.startswith("COLLABORATION targeted"):
+                self.assertNotIn("draft", payload)
+                self.assertNotIn("debate", payload)
+                self.assertIn("verdict", payload)
+            self.assertTrue(prompt.startswith("COLLABORATION"))
+            return original(prompt, payload)
+        with TemporaryDirectory() as temp:
+            result = c.run(model, "produce", {}, stage="test", checkpoint=Path(temp), initial={"year": 2026})
+            self.assertEqual(result, {"year": 2027})
+            self.assertFalse(list(Path(temp).rglob("draft.json")))
+            self.assertEqual(len(prompts), 6)
+
+    def test_minor_only_review_does_not_trigger_revision(self):
+        calls = []
+        def model(prompt, data):
+            calls.append(prompt)
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": [dict(ISSUE, severity="preference")]}
+            self.assertEqual(prompt, "produce")
+            return {"year": 2027}
+        audit = {}
+        self.assertEqual(c.run(model, "produce", {}, stage="test", audit=audit), {"year": 2027})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(audit["issues"], 2)
+        self.assertEqual(audit["material"], 0)
+
+    def test_program_issue_never_enters_debate(self):
+        calls = []
+        def model(prompt, data):
+            calls.append(prompt)
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            return self.model()(prompt, data)
+        self.assertEqual(c.run(model, "produce", {}, stage="test", initial={"year": 2026},
+                               required_issues=[ISSUE]), {"year": 2027})
+        self.assertFalse(any(p.startswith("COLLABORATION cross") for p in calls))
+        self.assertEqual(len(calls), 5)

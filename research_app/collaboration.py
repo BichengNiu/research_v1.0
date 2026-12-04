@@ -8,7 +8,7 @@ from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
 
-VERSION = 3
+VERSION = 5
 _PROTOCOL = key(Path(__file__).read_text(encoding="utf-8"))
 MAX_MODEL_CALLS = 4
 _REVIEW_POOL = ThreadPoolExecutor(max_workers=MAX_MODEL_CALLS, thread_name_prefix="research-review")
@@ -92,13 +92,15 @@ def _verification(response, material):
     return {"checks": checks, "regressions": regressions}
 
 
-def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None, audit=None):
+def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
+        audit=None, initial=None, required_issues=()):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
-    identity = key([execution_key(generate), stage, instructions, payload, attempt, expected])
+    identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
+                    initial, list(required_issues)])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -138,7 +140,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     raise ReviewBlocked("主 Agent 输出缺少有效字段：" + field)
         return response
 
-    draft = step("draft", instructions, payload, obj)
+    if initial is None:
+        draft = step("draft", instructions, payload, obj)
+    else:
+        draft = obj(deepcopy(initial))
+        step_hashes["input-draft"] = key(draft)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
 
     def parallel(fn):
@@ -158,20 +164,24 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     reviews = parallel(review)
     issues = {f"{role}{i + 1}": dict(row, reviewer=role) for role, rows in reviews.items()
               for i, row in enumerate(rows)}
-    if not issues:
-        return complete(draft, issues, {})
+    issues.update({f"P{i + 1}": dict(row, reviewer="program")
+                   for i, row in enumerate(_issues({"issues": list(required_issues)}))})
     material = {key: row for key, row in issues.items() if row["severity"] in MATERIAL}
+    if not material:
+        return complete(draft, issues, {})
     debate = {}
-    if material:
+    semantic = {key: row for key, row in material.items() if row["reviewer"] != "program"}
+    if semantic:
         def challenge(role):
-            other = {key: row for key, row in issues.items() if row["reviewer"] != role}
+            other = {key: row for key, row in semantic.items() if row["reviewer"] != role}
             if not other:
                 return {}
             return step("debate-" + role,
                         "COLLABORATION cross examination. Evaluate every supplied opposing issue against the original input. "
                         'Return {"opinions":{"issue_id":{"status":"support|oppose|supplement","reason":"evidence-based reason"}}}. '
                         "Do not force consensus or invent facts.",
-                        dict(context, issues=other), lambda r: _dispositions(r, other))
+                        {"stage": stage, "task": instructions, "input": payload, "issues": other},
+                        lambda r: _dispositions(r, other))
         debate = parallel(challenge)
 
     def decision(response):
@@ -195,26 +205,26 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
                    "Critical issues must be fully corrected. Do not invent evidence or hide disagreement.",
                    dict(context, issues=issues, debate=debate), decision)
-    if issues:
-        def verify(role):
-            return step("verify-" + role, "COLLABORATION targeted verification. " + ROLES[role] +
-                        " Check every material issue against the revised result and source. A rejected issue is resolved "
-                        "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                        "Inspect the entire revised result for new material errors or omissions, not only the listed issues. "
-                        'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.',
-                        dict(context, issues=material, verdict=verdict, debate=debate),
-                        lambda r: _verification(r, material))
-        checks = parallel(verify)
-        regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
-                       for index, issue in enumerate(result["regressions"], 1)}
-        if regressions:
-            raise ReviewBlocked("修订引入新的重大问题", issues=regressions)
-        checks = {role: result["checks"] for role, result in checks.items()}
-        unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
-                      if row["status"] == "unresolved"]
-        if unresolved:
-            failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
-                      for key, issue in material.items()
-                      if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
-            raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
+    def verify(role):
+        return step("verify-" + role, "COLLABORATION targeted verification. " + ROLES[role] +
+                    " Check every material issue against the revised result and source. A rejected issue is resolved "
+                    "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
+                    "Inspect the entire revised result for new material errors or omissions, not only the listed issues. "
+                    'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.',
+                    {"stage": stage, "task": instructions, "input": payload,
+                     "issues": material, "verdict": verdict},
+                    lambda r: _verification(r, material))
+    checks = parallel(verify)
+    regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
+                   for index, issue in enumerate(result["regressions"], 1)}
+    if regressions:
+        raise ReviewBlocked("修订引入新的重大问题", issues=regressions)
+    checks = {role: result["checks"] for role, result in checks.items()}
+    unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
+                  if row["status"] == "unresolved"]
+    if unresolved:
+        failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
+                  for key, issue in material.items()
+                  if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
+        raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
     return complete(verdict["result"], issues, verdict["decisions"])

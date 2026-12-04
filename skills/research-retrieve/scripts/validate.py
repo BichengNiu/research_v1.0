@@ -58,14 +58,14 @@ def check_classification(e):
 def bundle_fields(bundle):
     fields(bundle, ('atom_version','parse_checksum','retrieval_version','review_method',
                     'review_provenance','evidence','reviews'), label='bundle')
-    fields(bundle['review_provenance'], ('origin',), ('scope','first_context','second_context'), 'review provenance')
+    fields(bundle['review_provenance'], ('origin',), ('scope','first_context','second_context','protocol'), 'review provenance')
     for e in sequence(bundle['evidence'],'evidence'):
         if not isinstance(e,dict): raise ValueError('invalid evidence object')
         for anchor in sequence(e.get('relation_anchors',[]),'relation anchors'):
             fields(anchor, ('chunk_id','quote','quote_start'), label='relation anchor')
     for r in sequence(bundle['reviews'],'reviews'):
         fields(r, ('chunk_id','first_pass','second_pass','final_ids','numeric_dispositions',
-                   'unresolved'), ('resolution','rejected_candidates'), 'review')
+                   'unresolved'), ('resolution','rejected_candidates','review_receipt'), 'review')
         for name in ('first_pass','second_pass'):
             fields(r[name], ('decision','candidates','reason'), label=name)
         for n in sequence(r['numeric_dispositions'],'numeric dispositions'):
@@ -312,6 +312,17 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
         if not distinct_contexts(provenance): add('independent review requires distinct context identifiers')
     es=bundle.get('evidence',[])
     reviews=bundle.get('reviews',[])
+    receipts={}
+    if 'protocol' in provenance:
+        if provenance['protocol'] != 'agent-review': add('unknown review protocol')
+        for row in reviews:
+            receipt=row.get('review_receipt')
+            if not isinstance(receipt,str) or not re.fullmatch(r'[0-9a-f]{64}',receipt):
+                add('missing/invalid agent review receipt: '+str(row.get('chunk_id')))
+            else: receipts[row['chunk_id']]=receipt
+        if set(receipts)!=set(chunks): add('agent receipt coverage mismatch')
+    elif any('review_receipt' in row for row in reviews):
+        add('agent review receipts require explicit protocol')
     byid={}
     bychunk=defaultdict(set)
     located=0
@@ -425,4 +436,4 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None):
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
     if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
     status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')
-    return dict(status=status,review_method=method,expected_chunks=len(chunks),first_pass_chunks=len(first_done),second_pass_chunks=len(second_done),evidence_count=len(es),located_evidence=located,pass_differences=differences,numeric_candidates=len(numbers),numeric_mapped=len(numbers)-len(need),numeric_disposed=len(need&set(disposed)),issues=errs,source_truth='unverified')
+    return dict(status=status,review_method=method,expected_chunks=len(chunks),first_pass_chunks=len(first_done),second_pass_chunks=len(second_done),evidence_count=len(es),located_evidence=located,pass_differences=differences,numeric_candidates=len(numbers),numeric_mapped=len(numbers)-len(need),numeric_disposed=len(need&set(disposed)),issues=errs,source_truth='unverified',**({'review_receipts': receipts} if 'protocol' in provenance else {}))

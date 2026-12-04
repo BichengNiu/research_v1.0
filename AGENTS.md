@@ -4,14 +4,14 @@
 
 - `skills/research-master/SKILL.md` coordinates the research workflow. `skills/research-retrieve/` contains ingestion, retrieval, validation, and reporting code. `skills/research-synthesize/` contains synthesis and reuse code. `skills/research-analyze/` contains structured analysis, dialogue and publication. Keep the four active skill directories adjacent and consult each skill’s `references/` for its contracts.
 - `project/` contains the original Word source under `sources/` and the synthesis task at `task.json`.
-- `tests/` contains Python tests, simulated inputs in `fixtures/`, and recorded regression artifacts in `results/`. See `docs/acceptance.md` for release acceptance checks.
+- `tests/` contains Python tests, simulated inputs in `fixtures/`, and focused regression tests. See `docs/acceptance.md` for release acceptance checks.
 
 ## Development and Verification
 
 Run commands from the repository root. The Python CLIs run directly from source.
 
 - `python -m pip install -r skills/research-retrieve/requirements.txt` installs the PDF and HTML parsing dependencies.
-- `python -m unittest discover -s tests -v` runs the full automated suite.
+- `python tests/run_related.py PATH [PATH ...]` runs only tests for changed files and affected interfaces. Use explicit test module/method names when narrowing further.
 - `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
 
@@ -21,7 +21,7 @@ Use four-space Python indentation and `snake_case` for modules, functions, and v
 
 ## Testing
 
-Use standard-library `unittest` with `test_*.py` files and descriptive `test_*` methods. Add focused regressions for behavior changes, especially validation, interrupted publication, and reuse. Use temporary projects for tests that write files. Treat the bundled Word regression outputs as engineering fixtures. There is no documented numeric coverage target. Run the full suite on a Unix-like system with a UTF-8 locale and support for FIFOs and symbolic links.
+Use standard-library `unittest` with `test_*.py` files and descriptive `test_*` methods. Add focused regressions for behavior changes, especially validation, interrupted publication, and reuse. Use temporary projects for tests that write files. Use Word test fixtures only for engineering regression. There is no documented numeric coverage target. Do not run the full suite by default. Use relevant feature tests and necessary integration checks on a Unix-like UTF-8 system.
 
 ## Branch and Commit Policy
 

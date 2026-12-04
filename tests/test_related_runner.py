@@ -1,0 +1,16 @@
+import unittest
+from run_related import related
+
+class RelatedRunner(unittest.TestCase):
+    def test_docs_only_runs_no_feature_tests(self):
+        self.assertEqual(related(["README.md", "docs/acceptance.md"]), [])
+
+    def test_collaboration_is_scoped(self):
+        self.assertEqual(related(["research_app/collaboration.py"]),
+                         ["test_collaboration", "test_collaboration_workflow"])
+
+    def test_selection_includes_downstream(self):
+        names = related(["skills/research-retrieve/scripts/selection.py"])
+        self.assertIn("test_atom_workflow", names)
+        self.assertIn("test_synthesize.Tests.test_changed_upstream_after_prepare", names)
+        self.assertNotIn("test_streamlit_workflow", names)

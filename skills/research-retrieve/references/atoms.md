@@ -10,7 +10,7 @@
 - `relation_anchors` 是补充的 `{chunk_id,quote,quote_start}` 数组，可引用可见的相邻块。无需补充时为空数组。不把原文未陈述的因果关系补入。
 - `information_type, information_subtype, classification_reason, attribute_tags` 按六类规范。宿主填写 `id, source, source_hash, location, taxonomy_version, status` 及网页来源；`status` 为 `unverified`。
 
-提取对象无主题相关性字段。每个块两轮分别记录候选和理由，裁决保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`。其余复查和数值格式见 [数据契约](schema.md)。
+提取对象无主题相关性字段。每个块记录首轮候选、双子 Agent 审查后结果及理由，裁决保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`。应用生成的逐块审查记录包含 review_receipt 哈希，覆盖审计绑定该哈希；选证 plan 的 review_receipts 绑定批次 ID 与处置结果。CLI 宿主自行声明真实复核方法，不伪造应用凭据。其余复查和数值格式见 [数据契约](schema.md)。
 
 ## 目录与研究选证
 
