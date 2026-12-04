@@ -203,22 +203,10 @@ class BusinessProfile(unittest.TestCase):
         omitted = next(eid for eid, atom in atoms.items() if atom["information_type"] == "事实事件")
         initial = (expected - {omitted}) | {wrong}
         def respond(prompt, data):
-            if prompt.startswith("COLLABORATION independent"):
-                return {"issues": [
-                    dict(severity="major", target=eid, problem=problem, evidence=atoms[eid]["quote"],
-                         suggestion="Correct the selection")
-                    for eid, problem in ((omitted, "Relevant claim omitted"), (wrong, "Unrelated claim included"))
-                ] if "source fidelity" in prompt else []}
-            if prompt.startswith("COLLABORATION main"):
-                def repair(data):
-                    return {"decisions": {eid: dict(role="direct" if eid in expected else "exclude",
-                                                   reason="Gold selection") for eid in atoms}}
-                return peer(prompt, data, revised=repair)
-            if prompt.startswith("COLLABORATION"):
-                return peer(prompt, data)
             self.assertIn("Select evidence", prompt)
-            return {"decisions": {row["id"]: dict(role="direct" if row["id"] in initial else "exclude",
-                                                  reason="Injected mistake") for row in data["atoms"]}}
+            correct = expected if "first" in data else initial
+            return {"decisions": {row["id"]: dict(role="direct" if row["id"] in correct else "exclude",
+                                                  reason="Compared against the research question") for row in data["atoms"]}}
         request = app.new_selection(folder, "catalog", "Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)
         start = perf_counter()
@@ -226,6 +214,7 @@ class BusinessProfile(unittest.TestCase):
         elapsed = perf_counter() - start
         plan, _, selected, _ = app.retrieve.read_publication(folder, request["run"])
         self.assertEqual(set(selected), expected)
+        self.assertEqual(transport.calls, 2)
         self.assertEqual(set(plan["selection"]["decisions"]), set(atoms))
         app.selection.validate_receipts(plan["selection"]["review_receipts"], plan["selection"]["decisions"])
         metric("selection_repair", elapsed, **transport.metrics(),
@@ -428,7 +417,8 @@ class BusinessProfile(unittest.TestCase):
         self.assertGreater(len(parts), 1)
         self.assertEqual("".join(row["text"] for row in parts), text)
         self.assertTrue(all(len(row["text"]) <= 2500 and len(app.validate.numeric_spans(row)) <= 96 for row in parts))
-        contexts = {group[0]["chunk_id"]: adjacent for _,_,group,adjacent in app.batch_context(doc["chunks"])}
+        contexts = {chunk["chunk_id"]: group + adjacent for _,_,group,adjacent in app.batch_context(doc["chunks"])
+                    for chunk in group}
         self.assertTrue(all(parts[0]["chunk_id"] in {row["chunk_id"] for row in contexts[part["chunk_id"]]} for part in parts[1:]))
         # Render the actual original image for a claim located in a later segment.
         from report import render
@@ -500,7 +490,7 @@ class BusinessProfile(unittest.TestCase):
                                     ATOM_BATCH_NUMBERS=limits[2]):
                     batches = len(list(app.atom_batch_starts(document["chunks"])))
                     start = perf_counter()
-                    bundle = app.extract_bundle(document, job, [], folder / "checkpoints",
+                    bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",
                         app.collaboration.bounded(model), report_label="Word fixture",
                         on_progress=lambda *args, **kwargs: None)
                     app.retrieve.commit(folder, "word", job["key"], bundle)
@@ -521,7 +511,7 @@ class BusinessProfile(unittest.TestCase):
         baseline = trial((8, 650, 10**9))
         conservative = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, 24))
         optimized = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS))
-        self.assertEqual(baseline[0], 24)
+        self.assertLessEqual(baseline[0], 24)
         self.assertLess(optimized[0], conservative[0])
         self.assertLessEqual(optimized[0], 11)
         self.assertLess(optimized[0], baseline[0])

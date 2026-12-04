@@ -39,12 +39,17 @@ import analyze
 
 WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
 TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8").split("## 存储与验收")[0]
-SYNTHESIS = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
+# Model instructions are the semantic/output sections of the authoritative contract.
+# Storage, reuse and renderer-owned references are enforced by Python, not the model.
+_synthesis_contract = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
+SYNTHESIS = "\n".join(line for line in _synthesis_contract.split("## 2.", 1)[1].split("## 6.", 1)[0].splitlines()
+                      if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序")))
+del _synthesis_contract
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-2"
+ATOM_CHECKPOINT_VERSION = "atom-direct-3"
 RETRIEVAL_BATCH_SIZE = 20
 ATOM_BATCH_CHARS = 2500
 ATOM_BATCH_NUMBERS = 48
@@ -424,8 +429,7 @@ def initial_scan(folder, source):
                     if not re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
                         continue
                     for index, paragraph in enumerate(part.iter(ingest.W + "p"), 1):
-                        yield unit(f"{name}/paragraph {index}", "".join(node.text or "" for node in paragraph.iter()
-                                   if node.tag in (ingest.W + "t", ingest.M + "t")))
+                        yield unit(f"{name}/paragraph {index}", ingest.word_text(paragraph))
             units = publication_sample(paragraphs())
             pictures = list(ingest.image_occurrences(archive, parts))
     elif suffix == ".pdf":
@@ -506,6 +510,9 @@ def extraction_readiness(state):
 def extract_bibliography(blocks, generate):
     if not blocks:
         return {}, None
+    # Limit model input separately from the human-readable preview.
+    per_block = min(1200, 16000 // len(blocks))
+    blocks = [dict(row, text=row["text"][:per_block]) for row in blocks]
     result = generate(
         "Read the supplied excerpts for bibliographic metadata of the uploaded work itself. "
         'Ignore works cited within it. Return JSON like {"fields":{"title":'
@@ -552,8 +559,10 @@ def bibliography(folder, state, generate):
             for meta, raw in pictures:
                 if meta["media_hash"] not in drafts:
                     images.setdefault(meta["media_hash"], raw)
-    # One executor for all sources; cancel queued calls immediately on failure.
-    with ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS) as pool:
+    # Running network calls cannot be cancelled safely; they only return data.
+    # Cancel queued work and surface the first failure without waiting for them.
+    pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
+    try:
         tasks = {pool.submit(extract_bibliography, blocks, generate): ("book", source)
                  for source, (blocks, _) in scans.items()}
         if automatic:
@@ -561,27 +570,27 @@ def bibliography(folder, state, generate):
             tasks.update({pool.submit(transcribe, raw, **state["ai_settings"]): ("image", digest)
                           for digest, raw in images.items()})
         metadata = {}
-        try:
-            for future in as_completed(tasks):
-                kind, key = tasks[future]
-                if kind == "book":
-                    metadata[key] = future.result()
-                else:
-                    drafts[key] = future.result()
-                for source in list(metadata):
-                    blocks, inventory = scans[source]
-                    if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
-                        continue
-                    fields, source_type = metadata.pop(source)
-                    confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
-                    state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
-                        images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
-                                for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
-                        source_type=source_type or "other")
-        except Exception:
-            for future in tasks:
-                future.cancel()
-            raise
+        for future in as_completed(tasks):
+            kind, key = tasks[future]
+            if kind == "book":
+                metadata[key] = future.result()
+            else:
+                drafts[key] = future.result()
+            for source in list(metadata):
+                blocks, inventory = scans[source]
+                if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
+                    continue
+                fields, source_type = metadata.pop(source)
+                confirmed = bool(fields.get("title") and (fields.get("author") or fields.get("publisher")))
+                state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
+                    images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
+                            for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
+                    source_type=source_type or "other")
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
     state["phase"] = "bibliography_review"
 
 
@@ -604,25 +613,41 @@ def model_block(row):
     return {key: row[key] for key in ("chunk_id", "location", "kind", "text")}
 
 
-def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None):
-    """Shared bounded repair driver; never retry a block that has passed its stage."""
+def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None):
+    """Repair only pending blocks; split only on an explicit provider output limit."""
     done, errors = dict(accepted or {}), {}
+
+    def evaluate_pending(pending, attempt):
+        try:
+            result = evaluate(pending, done, errors, attempt)
+        except host.OutputTruncated:
+            if len(pending) == 1:
+                raise
+            middle = len(pending) // 2
+            evaluate_pending(pending[:middle], attempt)
+            evaluate_pending(pending[middle:], attempt)
+        except host.InvalidModelOutput as exc:
+            for row in pending:
+                errors[row["chunk_id"]] = str(exc)
+        else:
+            done.update(result)
+            if save_partial and result and len(done) < len(chunks):
+                save_partial(done)
+
     for attempt in range(3):
         pending = [row for row in chunks if row["chunk_id"] not in done]
         if not pending:
             return done
         on_attempt(attempt, pending)
-        try:
-            done.update(evaluate(pending, done, errors, attempt))
-        except chatgpt.InvalidModelOutput:
-            continue
+        evaluate_pending(pending, attempt)
     pending = [row for row in chunks if row["chunk_id"] not in done]
     if pending:
         raise ValueError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
     return done
 
 
-def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None):
+def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
+                   accepted=None, save_partial=None):
     instructions = EXTRACT_PROMPT
     by_chunk = {row["chunk_id"]: row for row in chunks}
 
@@ -630,7 +655,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         ids = {row["chunk_id"] for row in pending}
         obj = generate(instructions, {
             "target": [model_block(row) for row in pending],
-            "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] in done]],
+            "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] not in ids]],
             "human_feedback": feedback, "validation_feedback": errors,
             "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
         })
@@ -662,7 +687,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         if attempt and on_missing:
             on_missing(missing=len(pending), attempt=attempt)
 
-    result = complete_blocks(chunks, evaluate, stage, "首轮提取仍有")
+    result = complete_blocks(chunks, evaluate, stage, "首轮提取仍有", accepted, save_partial)
     return ({eid: item for chunk in chunks for eid, item in result[chunk["chunk_id"]][0].items()},
             {chunk["chunk_id"]: result[chunk["chunk_id"]][1] for chunk in chunks})
 
@@ -729,12 +754,12 @@ def exact_offset(text, quote, offset):
 
 
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
-                 *, report_label, show_stage, accepted=None, save_accepted=None):
+                 *, report_label, show_stage, accepted=None, save_accepted=None, spans=None):
     instructions = REVIEW_PROMPT
     first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
     for eid, row in first.items():
         first_by_chunk[row["chunk_id"]][eid] = row
-    for index, token in enumerate(validate.number_candidates(group, list(first.values())), 1):
+    for index, token in enumerate(validate.number_candidates(group, list(first.values()), spans=spans), 1):
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
@@ -750,7 +775,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             "chunks": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in adjacent + [row for row in group if row["chunk_id"] not in ids]],
             "first": [{key: value for key, value in row.items() if key not in
-                       {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label"}}
+                       {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
+                       and value is not None}
                       for row in candidates],
             "numeric_tokens": {index: token for cid in ids for index, token in tokens_by_chunk[cid].items()},
             "human_feedback": feedback, "validation_feedback": errors,
@@ -808,7 +834,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if audit["status"] == "blocked":
                     omitted = [token for token in numbers if not token["evidence_ids"]]
                     raise ValueError(json.dumps({"issues": audit["issues"], "unmapped": omitted,
-                                                 "previous": review}, ensure_ascii=False))
+                                                 "unresolved": row["unresolved"]}, ensure_ascii=False))
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
@@ -853,21 +879,21 @@ def table_context(chunks):
     return supplementary
 
 
-def atom_batch_starts(chunks):
+def atom_batch_starts(chunks, *, spans=None):
     start = size = numbers = 0
     for index, chunk in enumerate(chunks):
         length = len(chunk["text"])
         visual = chunk["kind"] == "visual_transcription"
-        numeric = len(validate.numeric_spans(chunk))
-        if index > start and (visual or size + length > ATOM_BATCH_CHARS
+        numeric = len(validate.numeric_spans(chunk) if spans is None else spans[chunk["chunk_id"]])
+        # Keep text and image contexts separate. Small adjacent images may share
+        # a request; large transcription segments remain isolated by the same budgets.
+        boundary = index > start and visual != (chunks[start]["kind"] == "visual_transcription")
+        if index > start and (boundary or size + length > ATOM_BATCH_CHARS
                               or numbers + numeric > ATOM_BATCH_NUMBERS or index - start == RETRIEVAL_BATCH_SIZE):
             yield start
             start, size, numbers = index, 0, 0
         size += length
         numbers += numeric
-        if visual:
-            yield start
-            start, size, numbers = index + 1, 0, 0
     if start < len(chunks):
         yield start
 
@@ -879,7 +905,7 @@ def atom_checkpoint(checkpoint, job, feedback, generate, report_label):
     return checkpoint / identity
 
 
-def batch_context(chunks):
+def batch_context(chunks, *, spans=None):
     tables = table_context(chunks)
     headings = {}
     heading = None
@@ -888,7 +914,7 @@ def batch_context(chunks):
             heading = index
         if heading is not None and chunk["kind"] != "visual_transcription":
             headings[index] = heading
-    offsets = list(atom_batch_starts(chunks))
+    offsets = list(atom_batch_starts(chunks, spans=spans))
     for offset, end in zip(offsets, offsets[1:] + [len(chunks)]):
         group = chunks[offset:end]
         nearby = set()
@@ -938,7 +964,8 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 retained[cid] = dict(evidence=evidence[cid], reviews=[row])
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
-    for offset, end, group, adjacent in batch_context(document["chunks"]):
+    spans = {row["chunk_id"]: validate.numeric_spans(row) for row in document["chunks"]}
+    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans):
         if affected is not None:
             targets = [row for row in group if row["chunk_id"] in affected]
             if not targets:
@@ -952,11 +979,14 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
             group = targets
         path = checkpoint / f"{offset}.json"
         record = common.load_record(path) if path.is_file() else {"accepted": {}}
-        if not set(record["accepted"]) <= {row["chunk_id"] for row in group}:
+        ids = {row["chunk_id"] for row in group}
+        if not (set(record["accepted"]) | set(record.get("first_partial", {}))) <= ids:
             raise ValueError("提取检查点的原文块不匹配")
-        tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path, record=record))
+        tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path,
+                          record=record, spans={cid: spans[cid] for cid in ids}))
     return dict(document=document, job=job, feedback=feedback, report_label=report_label,
-                bundle=bundle, tasks=tasks, retained=retained, active={})
+                bundle=bundle, tasks=tasks, retained=retained, active={},
+                completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in tasks))
 
 
 def extract_documents(requests, generate, on_progress, on_done, *, flush_progress=None):
@@ -974,11 +1004,11 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
 
     def report(work):
         on_progress(work["job"], "batches",
-            completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in work["tasks"]),
+            completed_batches=work["completed_batches"],
             batches=len(work["tasks"]), active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
 
     def finish(work):
-        if work.get("done") or work["active"] or any(len(t["record"]["accepted"]) != len(t["group"]) for t in work["tasks"]):
+        if work.get("done") or work["active"] or work["completed_batches"] != len(work["tasks"]):
             return
         blocks = dict(work["retained"])
         for task in work["tasks"]:
@@ -1003,18 +1033,22 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             else:
                 stage("first_pass")
                 candidates, reasons = candidate_pass(work["document"], group, adjacent, work["feedback"], generate,
-                    report_label=work["report_label"], on_missing=partial(stage, "first_missing"))
+                    report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
+                    accepted=record.get("first_partial"),
+                    save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
                 first = dict(candidates=candidates, reasons=reasons)
                 checkpoint(dict(first=first, accepted=record["accepted"]))
             return {"accepted": review_atoms(work["document"], group, adjacent, first["candidates"],
                 first["reasons"], work["bundle"], work["feedback"], generate,
                 report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
-                save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)))}
+                save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
         except ValueError as exc:
             raise ValueError(f"第 {task['number']} 批：{exc}") from exc
 
-    def persist(task, record):
+    def persist(work, task, record):
         common.save_record(task["path"], record, overwrite=task["path"].exists())
+        if len(task["record"]["accepted"]) < len(task["group"]) == len(record["accepted"]):
+            work["completed_batches"] += 1
         task["record"] = record
 
     active, failure = 0, None
@@ -1045,7 +1079,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 flush_progress()
                 continue
             if event == "checkpoint":
-                persist(task, value)
+                persist(work, task, value)
                 continue
             if event == "stage":
                 detail = work["active"][task["offset"]]
@@ -1057,7 +1091,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 active -= 1
                 del work["active"][task["offset"]]
                 try:
-                    persist(task, value.result())
+                    persist(work, task, value.result())
                     finish(work)
                 except Exception as exc:
                     if failure is None:
@@ -1074,13 +1108,10 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
         raise failure
 
 
-def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
-    """Single-document entry uses the same dispatcher as multi-document runs."""
-    result = []
-    extract_documents([(document, job, feedback, checkpoint, report_label)], generate,
-                      lambda _, stage, **details: on_progress(stage, **details),
-                      lambda _, bundle: result.append(bundle))
-    return result[0]
+def clear_run_checkpoints(folder, run):
+    path = folder / "checkpoints" / run
+    if path.is_dir():
+        shutil.rmtree(path)
 
 
 def retrieve_job(folder, state, generate):
@@ -1090,6 +1121,7 @@ def retrieve_job(folder, state, generate):
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
         if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
+        clear_run_checkpoints(folder, run)
         state["catalog_run"] = run
         state["phase"] = "evidence_review"
         return
@@ -1154,6 +1186,7 @@ def retrieve_job(folder, state, generate):
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
+    clear_run_checkpoints(folder, run)
     state["catalog_run"] = run
     state["phase"] = "evidence_review"
 
@@ -1209,6 +1242,20 @@ def new_selection(folder, catalog_run, objective):
                 objective=objective.strip())
 
 
+SELECTION_PROMPT = (
+    "Select evidence for this research question from already accepted source claims. "
+    "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
+    "indirect, necessary_context, or exclude. Include counterevidence, conflicting sources "
+    "and context needed to interpret claims. Respect time, entities and scope. "
+    "Do not edit or invent claims. Explain every decision.")
+SELECTION_REVIEW = (
+    "Select evidence: directly review the first decisions against every supplied atom and the question. "
+    "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
+    "correct both false inclusions and exclusions. Return the complete corrected "
+    "{decisions:{id:{role,reason}}}, using direct, indirect, necessary_context, or exclude. "
+    "Do not invent or alter evidence. Give a reason for each ID.")
+
+
 def prepare_selection(folder, request, generate):
     run, catalog_run = request["run"], request["catalog_run"]
     final, _ = common.run_paths(folder, run, "retrieve")
@@ -1218,58 +1265,87 @@ def prepare_selection(folder, request, generate):
         if any(frozen.get(field) != request[field] for field in
                ("catalog_run", "catalog_audit_hash", "objective")):
             raise ValueError("研究选证与冻结请求不一致")
+        clear_run_checkpoints(folder, run)
         return
 
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
     rows = list(atoms.values())
-    decisions = {}
-    receipts = []
-    checkpoint = folder / "checkpoints" / run / ("selection-" + collaboration.execution_key(generate))
-    for start in range(0, len(rows), 24):
+    identity = common.key(["selection-direct-1", SELECTION_PROMPT, SELECTION_REVIEW,
+                           getattr(generate, "execution_identity", None), request])
+    checkpoint = folder / "checkpoints" / run / identity
+
+    def batch_selection(start):
         batch = rows[start:start + 24]
         ids = {row["id"]: row for row in batch}
         path = checkpoint / f"{start}.json"
+        first_path = checkpoint / f"{start}-first.json"
         if path.exists():
             previous = common.load_record(path)
             if previous["request"] != request:
                 raise ValueError("研究选证断点与冻结请求不一致")
-            result = previous["decisions"]
+            result, receipt = previous["decisions"], previous["receipt"]
             selection.validate_decisions(result, ids)
-            receipt = previous["receipt"]
             selection.validate_receipts([receipt], result)
-        else:
+            return result, receipt
+
+        # Keep substantive fields (including null value for qualitative atoms).
+        # Exclude only deterministic storage identities and character offsets.
+        payload = {"objective": request["objective"], "atoms": [
+            {key: value for key, value in atom.items() if key not in
+             {"source_hash", "status", "taxonomy_version", "quote_start", "value_start", "report_label"}}
+            for atom in batch]}
+
+        def decide(prompt, data):
             error = ""
-            for attempt in range(3):
-                review_audit = {}
+            for _ in range(3):
                 try:
-                    response = collaboration.run(generate,
-                        "Select evidence for this research question from already accepted source claims. "
-                        "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
-                        "indirect, necessary_context, or exclude. Include counterevidence, conflicting "
-                        "sources, and context needed to interpret accepted claims. Respect the stated "
-                        "time, entities and scope. Check every exclusion for overlooked counterevidence. "
-                        "Do not edit or invent any claims. Explain every decision.",
-                        {"objective": request["objective"], "atoms": batch, "validation_feedback": error},
-                        stage="selection", expected={"decisions": "dict"}, checkpoint=checkpoint / "collaboration", attempt=attempt, audit=review_audit)
+                    response = generate(prompt, dict(data, validation_feedback=error))
+                except host.InvalidModelOutput as exc:
+                    error = str(exc)
+                    continue
+                try:
                     common.fields(response, ("decisions",), label="research selection response")
                     result = response["decisions"]
                     selection.validate_decisions(result, ids)
-                    break
-                except ValueError as exc:
-                    error = collaboration.feedback(exc)
-            else:
-                raise ValueError("选证校验失败：" + error)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            receipt = dict(ids=sorted(ids), receipt_hash=review_audit["receipt_hash"],
-                           result_hash=review_audit["result_hash"])
-            selection.validate_receipts([receipt], result)
-            common.save_record(path, dict(request=request, decisions=result, receipt=receipt))
-        receipts.append(receipt)
+                    return result
+                except (ValueError, KeyError, TypeError) as exc:
+                    error = str(exc)
+            raise ValueError("选证校验失败：" + error)
+
+        if first_path.exists():
+            initial = common.load_record(first_path)
+            selection.validate_decisions(initial, ids)
+        else:
+            initial = decide(SELECTION_PROMPT, payload)
+            common.save_record(first_path, initial)
+        result = decide(SELECTION_REVIEW, dict(payload, first=initial))
+        receipt = dict(ids=sorted(ids), receipt_hash=common.key(
+            ["direct-review", request, initial, result]), result_hash=common.key({"decisions": result}))
+        selection.validate_receipts([receipt], result)
+        common.save_record(path, dict(request=request, decisions=result, receipt=receipt))
+        first_path.unlink(missing_ok=True)
+        return result, receipt
+
+    decisions, receipts, completed = {}, [], {}
+    starts = list(range(0, len(rows), 24))
+    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
+        tasks = {pool.submit(batch_selection, start): start for start in starts}
+        try:
+            for future in as_completed(tasks):
+                completed[tasks[future]] = future.result()
+        except BaseException:
+            for future in tasks:
+                future.cancel()
+            raise
+    for start in starts:
+        result, receipt = completed[start]
         decisions.update(result)
+        receipts.append(receipt)
     selection.publish(folder, run, catalog_run, request["objective"], decisions,
                       catalog_hash=request["catalog_audit_hash"], review_receipts=receipts)
+    clear_run_checkpoints(folder, run)
 
 
 def synthesis_job(folder, state, generate):
@@ -1283,27 +1359,48 @@ def synthesis_job(folder, state, generate):
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
         synthesize.prepare_snapshot(folder, run, task, snapshot)
-    error = ""
+    elif common.load_record(work / "request.json")["input"] != snapshot:
+        raise ValueError("综合冻结输入已变化，请新建运行。")
+    error, latest, validated = "", None, None
+    instructions = (
+        "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
+        "Candidate must match the Skill schema. Leave references empty; host supplies "
+        "the frozen bibliography. Check coverage, fidelity, logic, structure, style and reference support; "
+        "report review honestly.\n" + SYNTHESIS)
+    payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
+               "feedback": state["feedback"]}
+
+    def check(revision):
+        nonlocal latest, validated
+        latest = revision
+        validated = None
+        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
+        candidate["review"]["method"] = "same_context"
+        candidate["review"]["origin"] = "后台语义审查"
+        candidate["review"].pop("first_context", None)
+        candidate["review"].pop("second_context", None)
+        candidate["references"] = reference_rows(candidate, evidence, state["frozen_books"])
+        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
+        synthesize.validate_candidate(candidate, document, evidence, task)
+        validated = (candidate, markdown)
+
     for attempt in range(3):
         review_audit = {}
         try:
-            revision = collaboration.run(generate,
-                "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
-                "Candidate must match the Skill schema. Leave references empty; host supplies "
-                "the frozen bibliography. Check coverage, fidelity, logic, structure, style and reference support; "
-                "report review honestly.\n" + SYNTHESIS,
-                {"task": task, "scope": snapshot["objective"], "evidence": evidence,
-                 "feedback": state["feedback"], "validation_feedback": error},
-                stage="synthesis", expected={"candidate": "dict", "markdown": "str"}, checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt, audit=review_audit)
-            candidate, markdown = revision["candidate"], revision["markdown"]
-            candidate["review"]["method"] = "same_context"
+            # A structural failure is repaired before paying for semantic reviews.
+            initial = None
+            if latest is not None and error:
+                initial = generate(instructions +
+                    "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings.",
+                    dict(payload, previous_candidate=latest, validation_feedback=error))
+            revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
+                stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
+                checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt,
+                audit=review_audit, initial=initial, validate_result=check)
+            if latest is not revision or validated is None:
+                check(revision)
+            candidate, markdown = validated
             candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
-            candidate["review"].pop("first_context", None)
-            candidate["review"].pop("second_context", None)
-            candidate["references"] = reference_rows(candidate, evidence, state["frozen_books"])
-            document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-            synthesize.validate_candidate(candidate, document, evidence, task)
-            synthesize.render_publication(candidate, document, evidence, task, snapshot)
         except (ValueError, KeyError, TypeError) as exc:
             error = collaboration.feedback(exc)
             continue

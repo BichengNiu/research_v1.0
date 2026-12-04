@@ -12,6 +12,8 @@ from threading import Lock
 
 from PIL import Image, ImageOps
 
+from research_app.host import InvalidModelOutput
+
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
 MODEL = "gpt-6-luna"
 MODELS = (MODEL, "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
@@ -19,10 +21,6 @@ REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_REASONING_EFFORT = "medium"
 _login_lock = Lock()
 _login_process = None
-
-
-class InvalidModelOutput(ValueError):
-    """The model call completed without a usable JSON object."""
 
 
 def local_mode():

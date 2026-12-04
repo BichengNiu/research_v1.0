@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from openpyxl import Workbook
 
 from research_app import workflow as app
+from test_atom_workflow import extract_bundle
 
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
@@ -95,6 +96,15 @@ class StreamlitWorkflow(unittest.TestCase):
                 search_path.assert_not_called()
 
 
+    def test_deepseek_malformed_and_truncated_outputs_share_error_contract(self):
+        for reason, content, expected in (("stop", "{", app.host.InvalidModelOutput),
+                                          ("length", "{", app.host.OutputTruncated)):
+            response = Mock(status_code=200)
+            response.json.return_value = {"choices": [{"finish_reason": reason, "message": {"content": content}}]}
+            with patch.object(app.host._session(), "post", return_value=response), self.assertRaises(expected):
+                app.host.model("test", {}, api_key="test-key")
+        self.assertIs(app.chatgpt.InvalidModelOutput, app.host.InvalidModelOutput)
+
     def test_deepseek_transport_uses_supplied_key_and_retries_empty_json(self):
         blank = Mock(status_code=200)
         blank.json.return_value = {"choices": [{"finish_reason": "stop",
@@ -102,7 +112,7 @@ class StreamlitWorkflow(unittest.TestCase):
         success = Mock(status_code=200)
         success.json.return_value = {"choices": [{"finish_reason": "stop",
                                                   "message": {"content": '{"ok": true}'}}]}
-        with patch.object(app.host.requests, "post", side_effect=[blank, success, success]) as post:
+        with patch.object(app.host._session(), "post", side_effect=[blank, success, success]) as post:
             with self.assertRaisesRegex(ValueError, "API Key"):
                 app.host.model("test", {}, api_key=None)
             self.assertFalse(post.called)
@@ -412,7 +422,7 @@ class StreamlitWorkflow(unittest.TestCase):
             checkpoint = Path(scratch) / "checkpoints"
             records = app.atom_checkpoint(checkpoint, job, [], interrupted, "Report")
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
-                app.extract_bundle(document, job, [], checkpoint, interrupted,
+                extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
             self.assertIn("first", app.common.load_record(records / "0.json"))
             self.assertNotIn("first", app.common.load_record(records / "20.json"))
@@ -424,7 +434,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 resumed_calls.append((payload.get("target") or payload["chunks"])[0]["chunk_id"])
                 return respond(instructions, payload)
 
-            bundle = app.extract_bundle(document, job, [], checkpoint, resumed,
+            bundle = extract_bundle(document, job, [], checkpoint, resumed,
                                         report_label="Report", on_progress=Mock())
             self.assertEqual(resumed_calls.count(first_id), 1)
             self.assertNotIn(second_id, resumed_calls)

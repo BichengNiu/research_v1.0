@@ -22,26 +22,28 @@ def word_parts(archive):
                 or posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name)+".rels") in names)}
 
 
+def word_text(node):
+    return ''.join(e.text or '' if e.tag in (W+'t',M+'t') else '\t' if e.tag==W+'tab' else '\n' for e in node.iter() if e.tag in (W+'t',M+'t',W+'tab',W+'br'))
+
+
 def parse_docx(raw, adapter=None):
     units=[]
     issues=[]
-    def text(node):
-        return ''.join(e.text or '' if e.tag in (W+'t',M+'t') else '\t' if e.tag==W+'tab' else '\n' for e in node.iter() if e.tag in (W+'t',M+'t',W+'tab',W+'br'))
     def walk(node, prefix):
         for i, child in enumerate(node,1):
             loc=f'{prefix}/{i}'
             if child.tag==W+'p':
-                v=text(child)
+                v=word_text(child)
                 if v.strip():
                     style=child.find(W+'pPr/'+W+'pStyle')
                     outline=child.find(W+'pPr/'+W+'outlineLvl')
-                    runs=[r for r in child.iter(W+'r') if text(r).strip()]
+                    runs=[r for r in child.iter(W+'r') if word_text(r).strip()]
                     bold=bool(runs) and all((b:=r.find(W+'rPr/'+W+'b')) is not None and b.get(W+'val','1') not in ('0','false','off') for r in runs)
                     title=(style is not None and re.search(r'heading|title|标题',style.get(W+'val',''),re.I)) or outline is not None or (bold and len(v.strip())<=100 and not re.search(r'[。！？；.!?;]$',v.strip()))
                     units.append(dict(location=loc,kind='heading' if title or short_heading(v) else 'paragraph',text=v))
             elif child.tag==W+'tbl':
                 for j,row in enumerate(child.findall(W+'tr'),1):
-                    v=' | '.join('\n'.join(text(para) for para in cell.findall(W+'p')) for cell in row.findall(W+'tc'))
+                    v=' | '.join('\n'.join(word_text(para) for para in cell.findall(W+'p')) for cell in row.findall(W+'tc'))
                     if v.strip(' |'): units.append(dict(location=f'{loc}/row {j}',kind='table_row',text=v))
             elif child.tag in (W+'sectPr',W+'pPr',W+'tblPr'): continue
             else: walk(child,loc)

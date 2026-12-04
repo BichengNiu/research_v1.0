@@ -605,11 +605,27 @@ def edit_transcription(text, key):
     return "\n\n".join(part for part in edited if part)
 
 
+def source_images(folder, state, source):
+    """A single session-local image cache; invalidate on source version/stat change."""
+    path = folder / source
+    expected = next(row["hash"] for row in state["sources"] if row["source"] == source)
+    stat = path.stat()
+    identity = (str(path), expected, stat.st_mtime_ns, stat.st_size)
+    cached = st.session_state.get("_source_images")
+    if cached is None or cached[0] != identity:
+        raw = path.read_bytes()
+        if app.common.digest(raw) != expected:
+            raise ValueError("原件已变化，请重新初始化资料。")
+        cached = (identity, app.ingest.images(raw))
+        st.session_state["_source_images"] = cached
+    return cached[1]
+
+
 def visuals(folder, state, source, *, inline=False, items=None):
     if not source.endswith(".docx"):
         return
     if items is None:
-        items = app.ingest.images((folder / source).read_bytes())
+        items = source_images(folder, state, source)
     if not items:
         return
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
@@ -698,7 +714,7 @@ def bibliography_page(folder, state):
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
             st.markdown("#### 图表转录")
-            pictures = app.ingest.images((folder / source).read_bytes()) if book["images"] else []
+            pictures = source_images(folder, state, source) if book["images"] else []
             if pictures:
                 visuals(folder, state, source, inline=True, items=pictures)
                 completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
@@ -712,7 +728,7 @@ def bibliography_page(folder, state):
                         block = st.selectbox("原文位置", book["preview"],
                                              format_func=lambda row: row["location"], key="preview-" + key)
                         st.text(block["text"])
-                    st.download_button("下载原件", (folder / source).read_bytes(), file_name=source_names[source],
+                    st.download_button("下载原件", (folder / source).read_bytes, file_name=source_names[source],
                                        key="original-" + key)
         with metadata, st.container(border=True):
             st.markdown("#### 资料信息")

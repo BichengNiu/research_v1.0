@@ -121,7 +121,8 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
 
 
 def read_selection(project, run, final, audit, audit_bytes):
-    captured = dict.fromkeys(FILES)
+    # The report is rendered at publication; verify its sealed bytes by hash.
+    captured = dict.fromkeys(("plan.json", "evidence.jsonl"))
     files = publication_files(final, captured=captured)
     if files != audit['files'] or files.keys() != FILES:
         raise ValueError('selection publication file mismatch')
@@ -138,8 +139,6 @@ def read_selection(project, run, final, audit, audit_bytes):
     chosen = selected_atoms(atoms, snapshot['decisions'])
     if not chosen or list(chosen.values()) != [decode(line) for line in captured['evidence.jsonl'].splitlines()]:
         raise ValueError('selection evidence differs from frozen catalog')
-    if render(snapshot, chosen) != captured['report.html']:
-        raise ValueError('selection report differs from frozen evidence')
     if audit != selection_audit(snapshot, upstream, chosen, files):
         raise ValueError('selection audit differs from frozen input')
     view = dict(plan, selection=snapshot)

@@ -121,6 +121,38 @@ class Initialization(unittest.TestCase):
             self.assertEqual(len(state["books"]),4)
             self.assertFalse((folder/"library"/"parsed").exists())
 
+    def test_initialization_failure_does_not_wait_for_other_running_call(self):
+        from threading import Event
+        entered, release, finished = Event(), Event(), Event()
+        def generate(prompt, data):
+            if data["blocks"][0]["text"] == "slow":
+                entered.set()
+                try:
+                    release.wait(5)
+                    return {"fields": {}}
+                finally:
+                    finished.set()
+            self.assertTrue(entered.wait(2))
+            raise ValueError("fast failure")
+        try:
+            with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+                folder = app.create("test", "Failure", [("slow.txt", b"slow"), ("fail.txt", b"fail")], False)
+                with self.assertRaisesRegex(ValueError, "fast failure"):
+                    app.bibliography(folder, app.read_project(folder), generate)
+                self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+            self.assertTrue(finished.wait(2))
+
+    def test_metadata_model_input_is_bounded_without_changing_preview(self):
+        blocks = [dict(chunk_id=f"metadata-{i}", location=f"line {i}", text="x" * 4000) for i in range(20)]
+        def model(prompt, payload):
+            self.assertEqual(len(payload["blocks"]), 20)
+            self.assertLessEqual(sum(len(row["text"]) for row in payload["blocks"]), 16000)
+            return {"fields": {}}
+        app.extract_bibliography(blocks, model)
+        self.assertTrue(all(len(row["text"]) == 4000 for row in blocks))
+
     def test_image_failure_rolls_back(self):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
         with TemporaryDirectory() as scratch, patch.dict(

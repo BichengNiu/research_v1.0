@@ -5,6 +5,7 @@ import json
 import re
 import socket
 from datetime import datetime, timezone
+from threading import local
 from urllib.parse import quote, urljoin, urlsplit
 
 import requests
@@ -18,6 +19,21 @@ MODELS = (MODEL, "deepseek-v4-pro")
 REASONING_EFFORTS = ("none", "low", "high", "max")
 DEFAULT_REASONING_EFFORT = "none"
 API_URL = "https://api.deepseek.com/chat/completions"
+_sessions = local()
+
+
+class InvalidModelOutput(ValueError):
+    """The model completed but did not return a valid JSON object."""
+
+
+class OutputTruncated(InvalidModelOutput):
+    """The provider explicitly reported its output limit."""
+
+
+def _session():
+    if not hasattr(_sessions, "http"):
+        _sessions.http = requests.Session()
+    return _sessions.http
 
 
 def model(instructions, payload, *, api_key, model_name=MODEL,
@@ -38,7 +54,9 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
         request.update(thinking={"type": "enabled"}, reasoning_effort=reasoning_effort)
     for _ in range(2):
         try:
-            response = requests.post(
+            session = _session()
+            session.cookies.clear()
+            response = session.post(
                 API_URL, headers={"Authorization": "Bearer " + api_key},
                 json=request, timeout=(10, 180), allow_redirects=False,
             )
@@ -53,6 +71,8 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
             raise ValueError(message)
         try:
             choice = response.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise OutputTruncated("DeepSeek 输出达到长度上限")
             if choice.get("finish_reason") != "stop":
                 raise ValueError("DeepSeek 输出未完整结束，请重试或缩小研究范围")
             content = choice["message"]["content"]
@@ -60,11 +80,11 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
                 result = json.loads(content)
                 break
         except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            raise ValueError("DeepSeek 返回格式错误，请重试") from None
+            raise InvalidModelOutput("DeepSeek 返回格式错误，请重试") from None
     else:
-        raise ValueError("DeepSeek 两次返回空内容，请重试")
+        raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
     if not isinstance(result, dict):
-        raise ValueError("AI 返回格式错误")
+        raise InvalidModelOutput("AI 返回格式错误")
     return result
 
 

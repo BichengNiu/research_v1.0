@@ -17,30 +17,14 @@ class CollaborationWorkflow(unittest.TestCase):
         seen = []
         fixture = atoms_fixture.AtomWorkflow()
         def model(prompt, data):
-            if prompt.startswith("COLLABORATION independent"):
-                seen.append(data["stage"])
-                if data["stage"] == "selection" and "source fidelity" in prompt:
-                    target = data["input"]["atoms"][0]["id"]
-                    return {"issues": [{"severity": "major", "target": target,
-                                       "problem": "Relevant atom excluded", "evidence": "Original atom",
-                                       "suggestion": "Include the relevant atom"}]}
-                return {"issues": []}
-            if prompt.startswith("COLLABORATION cross"):
-                return {"opinions": {key: {"status": "support", "reason": "Source supports inclusion"}
-                                     for key in data["issues"]}}
-            if prompt.startswith("COLLABORATION main"):
-                revised = data["draft"]["decisions"].copy()
-                for issue in data["issues"].values():
-                    revised[issue["target"]] = {"role": "direct", "reason": "Relevant to the question"}
-                return {"result": {"decisions": revised},
-                        "decisions": {key: {"status": "accept", "reason": "Source supports inclusion"}
-                                      for key in data["issues"]}}
-            if prompt.startswith("COLLABORATION targeted"):
-                return {"checks": {key: {"status": "resolved", "reason": "Corrected selection"}
-                                   for key in data["issues"]}, "regressions": []}
             if "bibliographic" in prompt:
                 return {"fields": {}}
             if "Select evidence" in prompt:
+                seen.append("selection")
+                if "first" in data:
+                    revised = data["first"].copy()
+                    revised[data["atoms"][0]["id"]] = {"role": "direct", "reason": "Relevant to the question"}
+                    return {"decisions": revised}
                 return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
                                       for row in data["atoms"]}}
             self.assertTrue("extraction pass" in prompt or "Review each source chunk" in prompt)
@@ -58,11 +42,7 @@ class CollaborationWorkflow(unittest.TestCase):
             atom_receipts = catalog_audit["profiles"][0]["coverage"]["review_receipts"]
             self.assertTrue(atom_receipts)
             self.assertTrue(all(len(receipt) == 64 for receipt in atom_receipts.values()))
-            for path in (folder / "checkpoints" / "catalog").rglob("*.json"):
-                for block in app.common.load_record(path)["accepted"].values():
-                    row = block["reviews"][0]
-                    self.assertEqual(row["review_receipt"], app.validate.review_record_hash(row, block["evidence"]))
-                    self.assertEqual(atom_receipts[row["chunk_id"]], row["review_receipt"])
+            self.assertFalse((folder / "checkpoints" / "catalog").exists())
             request = app.new_selection(folder, "catalog", "Compare oil growth")
             app.prepare_selection(folder, request, model)
             _, evidence = app.synthesize.upstream(folder, request["run"])
@@ -77,7 +57,7 @@ class CollaborationWorkflow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ from reviewed result"):
                 app.selection.validate_receipts(receipts, changed)
             self.assertEqual(Counter(seen), {"selection": 2})
-            self.assertTrue(list((folder / "checkpoints" / request["run"]).rglob("verdict.json")))
+            self.assertFalse((folder / "checkpoints" / request["run"]).exists())
             app.prepare_selection(folder, request, lambda *_: self.fail("Selection should be reused"))
             state.update(retrieve_run="catalog-next")
             app.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
@@ -280,6 +260,106 @@ class CollaborationWorkflow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "待解决原文块"):
                 app.retrieve_job(folder, state, model)
             self.assertFalse((folder / "output" / "catalog").exists())
+
+    def test_structural_synthesis_error_is_repaired_before_agent_review(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            calls = []
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    return {"issues": []}
+                candidate, markdown = synthesis_fixture.candidate(evidence)
+                if "previous_candidate" not in data:
+                    calls.append("bad")
+                    return {"candidate": candidate, "markdown": "not a valid report"}
+                calls.append("repair")
+                self.assertTrue(data["validation_feedback"])
+                return {"candidate": candidate, "markdown": markdown}
+            with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
+                app.synthesis_job(folder, state, model)
+            self.assertEqual(calls[:2], ["bad", "repair"])
+            self.assertEqual(calls[2:], ["review", "review"])
+            self.assertEqual(state["phase"], "draft_review")
+
+    def test_explicit_output_limit_splits_and_checkpoints_only_pending_blocks(self):
+        chunks = [{"chunk_id": str(i)} for i in range(4)]
+        calls, snapshots = [], []
+        def evaluate(pending, done, errors, attempt):
+            ids = [row["chunk_id"] for row in pending]
+            calls.append(ids)
+            if len(ids) > 2:
+                raise app.host.OutputTruncated("output limit")
+            return {cid: cid for cid in ids}
+        result = app.complete_blocks(chunks, evaluate, lambda *_: None, "failed",
+                                     save_partial=lambda data: snapshots.append(dict(data)))
+        self.assertEqual(calls, [["0", "1", "2", "3"], ["0", "1"], ["2", "3"]])
+        self.assertEqual(snapshots, [{"0": "0", "1": "1"}])
+        self.assertEqual(set(result), {"0", "1", "2", "3"})
+        calls.clear()
+        app.complete_blocks(chunks, evaluate, lambda *_: None, "failed", accepted=snapshots[0])
+        self.assertEqual(calls, [["2", "3"]])
+
+    def test_first_pass_partial_success_is_persisted_across_interruption(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = app.create("alice", "Resume", [("report.docx", atoms_fixture.word_document())], False)
+            state = app.read_project(folder)
+            state.update(retrieve_run="catalog", feedback=[], correct=[])
+            completed = set()
+            def first(prompt, payload):
+                if completed:
+                    raise ValueError("interrupted")
+                result = fixture.extraction(prompt, payload)
+                missing = payload["target"][-1]["chunk_id"]
+                result["reasons"].pop(missing)
+                result["evidence"] = [row for row in result["evidence"] if row["chunk_id"] != missing]
+                completed.update(result["reasons"])
+                return result
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                app.retrieve_job(folder, state, first)
+            def resumed(prompt, payload):
+                if "extraction pass" in prompt:
+                    self.assertFalse(completed & {row["chunk_id"] for row in payload["target"]})
+                return fixture.extraction(prompt, payload)
+            app.retrieve_job(folder, state, resumed)
+            self.assertEqual(len(app.retrieve.read_publication(folder, "catalog")[2]), 4)
+
+    def test_selection_batches_are_concurrent_and_reviewed_twice(self):
+        import time
+        from threading import Lock
+        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "value": None, "summary": str(i),
+                                "source_hash": "unused", "quote_start": 0} for i in range(73)}
+        active = peak = calls = 0
+        lock = Lock()
+        def model(prompt, payload):
+            nonlocal active, peak, calls
+            self.assertTrue(all("source_hash" not in row for row in payload["atoms"]))
+            with lock:
+                active += 1
+                calls += 1
+                peak = max(peak, active)
+            try:
+                time.sleep(.03)
+                return {"decisions": {row["id"]: {"role": "direct", "reason": "Relevant"}
+                                      for row in payload["atoms"]}}
+            finally:
+                with lock:
+                    active -= 1
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
+                patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
+                patch.object(app.selection, "publish") as publish:
+            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+            app.prepare_selection(Path(temp), request, app.collaboration.bounded(model))
+            self.assertEqual((peak, calls), (4, 8))
+            decisions = publish.call_args.args[4]
+            self.assertEqual(list(decisions), list(atoms))
+            self.assertFalse((Path(temp) / "checkpoints" / "sel").exists())
 
     def test_document_batch_concurrency_profile(self):
         import time

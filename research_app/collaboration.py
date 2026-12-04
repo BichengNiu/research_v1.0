@@ -93,7 +93,7 @@ def _verification(response, material):
 
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
-        audit=None, initial=None, required_issues=()):
+        audit=None, initial=None, required_issues=(), validate_result=None):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
@@ -138,6 +138,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 types = {"dict": dict, "list": list, "str": str}
                 if not isinstance(response.get(field), types[kind]):
                     raise ReviewBlocked("主 Agent 输出缺少有效字段：" + field)
+        if validate_result is not None:
+            validate_result(response)
         return response
 
     if initial is None:

@@ -38,6 +38,15 @@ def fixture_collaboration(generate, prompt, data, **options):
     return result
 
 
+def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
+    """Test helper; exercise the production multi-document dispatcher."""
+    result = []
+    app.extract_documents([(document, job, feedback, checkpoint, report_label)], generate,
+                      lambda _, stage, **details: on_progress(stage, **details),
+                      lambda _, bundle: result.append(bundle))
+    return result[0]
+
+
 class AtomWorkflow(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
