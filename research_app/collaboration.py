@@ -3,11 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import wraps
 from threading import BoundedSemaphore
-import hashlib
 import json
 from pathlib import Path
-import os
-import tempfile
+
+from common import key, load_record, save_record, nonempty
 
 VERSION = 1
 _SLOTS = BoundedSemaphore(4)
@@ -40,41 +39,11 @@ def bounded(generate):
     return call
 
 
-def _hash(value):
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
-                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
-def _record(path, value):
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
-        name = f.name
-        try:
-            json.dump({"payload": value, "checksum": _hash(value)}, f, ensure_ascii=False, allow_nan=False)
-            f.flush()
-            os.fsync(f.fileno())
-        except BaseException:
-            f.close()
-            os.unlink(name)
-            raise
-    try:
-        os.replace(name, path)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
-
-
 def _read(path):
-    obj = json.loads(path.read_text(encoding="utf-8"))
-    if set(obj) != {"payload", "checksum"} or _hash(obj["payload"]) != obj["checksum"]:
-        raise ReviewBlocked("协作审查断点校验失败")
-    return obj["payload"]
-
-
-def _nonempty(value):
-    return isinstance(value, str) and bool(value.strip())
+    try:
+        return load_record(path)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ReviewBlocked("协作审查断点校验失败") from exc
 
 
 def _issues(response):
@@ -83,7 +52,7 @@ def _issues(response):
     for row in response["issues"]:
         if (not isinstance(row, dict) or set(row) != {"severity", "target", "problem", "evidence", "suggestion"}
                 or row["severity"] not in {"critical", "major", "minor", "preference"}
-                or not all(_nonempty(row[k]) for k in ("target", "problem", "evidence", "suggestion"))):
+                or not all(nonempty(row[k]) for k in ("target", "problem", "evidence", "suggestion"))):
             raise ReviewBlocked("审查意见字段无效")
     return response["issues"]
 
@@ -95,7 +64,7 @@ def _dispositions(response, ids, *, verification=False):
     rows = response[field]
     allowed = {"resolved", "unresolved"} if verification else {"support", "oppose", "supplement"}
     if set(rows) != set(ids) or any(not isinstance(row, dict) or set(row) != {"status", "reason"}
-                                    or row["status"] not in allowed or not _nonempty(row["reason"])
+                                    or row["status"] not in allowed or not nonempty(row["reason"])
                                     for row in rows.values()):
         raise ReviewBlocked("审查未覆盖全部指定问题")
     return rows
@@ -107,7 +76,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
-    identity = _hash([VERSION, stage, instructions, payload, attempt])
+    identity = key([VERSION, stage, instructions, payload, attempt])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     def step(name, prompt, data, check):
@@ -115,7 +84,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
         response = _read(path) if path is not None and path.exists() else generate(prompt, deepcopy(data))
         checked = check(response)
         if path is not None and not path.exists():
-            _record(path, response)
+            save_record(path, response)
         return checked
 
     def obj(response):
@@ -166,7 +135,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
             raise ReviewBlocked("主 Agent 未逐项裁决")
         for key, row in response["decisions"].items():
             if (not isinstance(row, dict) or set(row) != {"status", "reason"}
-                    or row["status"] not in {"accept", "partial", "reject"} or not _nonempty(row["reason"])):
+                    or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
                 raise ReviewBlocked("主 Agent 裁决格式无效")
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
                 raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key,

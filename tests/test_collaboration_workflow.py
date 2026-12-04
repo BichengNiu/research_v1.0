@@ -184,3 +184,39 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(observed), 1)
             self.assertEqual(observed[0]["evidence"], issue["evidence"])
             self.assertEqual(observed[0]["verification"]["A"]["status"], "unresolved")
+
+    def test_writer_correction_and_unresolved_issue_blocks_publication(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            correct = {"candidate": candidate, "markdown": markdown}
+            issue = dict(severity="critical", target="draft", problem="Unsupported 2027",
+                         evidence="Source says 2026", suggestion="Restore the source year")
+            def model(prompt, data, *, unresolved=False):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": [issue] if "source fidelity" in prompt else []}
+                if prompt.startswith("COLLABORATION cross"):
+                    return {"opinions": {key: dict(status="support", reason="Source confirms")
+                                         for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION main"):
+                    return {"result": correct, "decisions": {
+                        key: dict(status="accept", reason="Restored source year") for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
+                                                reason="Source comparison") for key in data["issues"]}}
+                return {"candidate": candidate, "markdown": markdown.replace("2026", "2027")}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(state["phase"], "draft_review")
+            app.publish(folder, state, None)
+            self.assertIn("2026", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
+            self.assertNotIn("2027", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
+            blocked = dict(state, synth_run="blocked", phase="synthesis_queued")
+            with self.assertRaisesRegex(ValueError, "重大问题尚未解决"):
+                app.synthesis_job(folder, blocked, lambda p, d: model(p, d, unresolved=True))
+            self.assertFalse((folder / "output/blocked").exists())
+            self.assertFalse((folder / "output/.synthesize-blocked/candidate.md").exists())

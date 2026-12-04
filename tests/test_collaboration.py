@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Lock
 import time
 import unittest
-from research_app import collaboration as c
+from research_app.workflow import collaboration as c
 
 ISSUE = dict(severity="critical", target="E1", problem="Wrong year", evidence="2027", suggestion="Correct year")
 
@@ -125,3 +125,17 @@ class CollaborationTests(unittest.TestCase):
             return {"year": 2026}
         self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})
         self.assertCountEqual(seen, ["A1", "B1"])
+
+    def test_retry_identity_does_not_reuse_failed_attempt(self):
+        calls = []
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            calls.append(prompt)
+            return {"year": 2027}
+        with TemporaryDirectory() as temp:
+            args = dict(stage="test", checkpoint=Path(temp))
+            c.run(model, "produce", {}, **args, attempt=0)
+            c.run(model, "produce", {}, **args, attempt=1)
+            c.run(model, "produce", {}, **args, attempt=1)
+            self.assertEqual(calls, ["produce", "produce"])

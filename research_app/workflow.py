@@ -18,13 +18,14 @@ from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock, Timeout
 
-from research_app import chatgpt, collaboration, credentials, host
+from research_app import chatgpt, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
 import common
+from research_app import collaboration
 import ingest
 import retrieve
 import selection
