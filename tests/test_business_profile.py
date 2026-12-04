@@ -170,7 +170,9 @@ class BusinessProfile(unittest.TestCase):
             return result
         transport = SimulatedModel(respond)
         start = perf_counter()
-        app.retrieve_job(folder, state, app.collaboration.bounded(transport))
+        with patch.object(app.retrieve, "load_plan", wraps=app.retrieve.load_plan) as load_plan:
+            app.retrieve_job(folder, state, app.collaboration.bounded(transport))
+        self.assertEqual(load_plan.call_count, 1)  # finish checks the frozen plan; each submit reuses it.
         elapsed = perf_counter() - start
         _, audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
         actual = {(row["quote"], row["information_type"]) for row in atoms.values()}
@@ -439,6 +441,18 @@ class BusinessProfile(unittest.TestCase):
             self.assertEqual(audit["report_status"],"passed",audit["issues"])
             self.assertEqual(html.count('alt="原始嵌入图表"'),1)
             self.assertIn("查看同一原图",html)
+
+    def test_explicit_distant_caption_reference_keeps_targeted_context(self):
+        lines = ["图1：原油产量（万桶）"] + [f"无关背景段落{i}" for i in range(60)] + ["具体趋势参见图1。"]
+        document = app.ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
+        chunks = document["chunks"]
+        target = chunks[-1]["chunk_id"]
+        group, adjacent = next((group, adjacent) for _, _, group, adjacent in app.batch_context(chunks)
+                               if any(row["chunk_id"] == target for row in group))
+        visible = {row["chunk_id"] for row in group + adjacent}
+        self.assertIn(chunks[0]["chunk_id"], visible)
+        self.assertNotIn(chunks[20]["chunk_id"], visible)
+        self.assertLess(len(visible), len(chunks))
 
     def test_09_real_word_batch_replay(self):
         qa = app.ROOT / "tests" / "fixtures"

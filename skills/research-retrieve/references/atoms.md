@@ -4,11 +4,11 @@
 
 ## 模型提取字段
 
-- `chunk_id, quote, quote_start, summary`。使用准确的连续原文和零基字符位置。摘要可独立理解，保留限定及归属。
-- `subjects` 为非空、去重的主体和概念名称数组。可选 `attribution` 为原文明确的主张归属。地理 `geography`、指标或主张维度 `indicator` 为非空字符串，原文未说明时写 `unknown`。机构 `original_institution`、发布日期 `publication_date`、期间 `reference_period`、口径 `basis` 缺失时填 null，数值主张的未知期间写 `unknown`。`report_label` 为提取时的稳定来源标签；应用使用上传文件名，书目标题从冻结书目记录读取。
-- `value, unit, qualifier` 必填，无对应内容时为 null。有数值时 `value` 和 `unit` 为字符串，`value_literal` 必须是引文内原样取值，`value_start` 为块内零基字符位置。保留正负号、区间、限定和原单位。表头、分母及必要脚注由原文锚点支持。仅在表格单元格是裸数值且原文无单位时，`unit` 可写 `unknown`。
-- `relation_anchors` 是补充的 `{chunk_id,quote,quote_start}` 数组，可引用可见的相邻块。无需补充时为空数组。不把原文未陈述的因果关系补入。
-- `information_type, information_subtype, classification_reason, attribute_tags` 按六类规范。宿主填写 `id, source, source_hash, location, taxonomy_version, status` 及网页来源；`status` 为 `unverified`。
+Atom: chunk_id, exact quote, summary (one independent claim in source language), subjects (nonempty array), indicator, information_type, information_subtype, classification_reason. Optional: geography, attribution, original_institution, publication_date, reference_period, basis, qualifier, attribute_tags. For numeric claims supply string value/unit, reference_period (unknown if absent), exact value_literal with printed unit and sign. Anchor separate endpoints; never invent computed values. For a named percent denominator use % and record basis. Use unknown unit only for a bare table value with no source unit. Preserve uncertainty, decline wording, and qualitative expressions such as 翻倍. When necessary include relation_anchors [{chunk_id,quote,quote_start}] for exact supporting context (unit, period, attribution); use exact header unit quotes. Supply quote_start/value_start only to disambiguate repeated text. Institution-only labels are attribution context. Omit unknown optional fields; do not invent facts.
+
+## 宿主记录
+
+正式证据的字段和精确偏移见 [数据契约](schema.md)。应用宿主填充 `id, source, source_hash, location, taxonomy_version, status`、网页来源、稳定的上传文件名 `report_label`、必要的字符偏移和缺失字段；外部宿主按契约自行提供。`status` 为 `unverified`；主体去重，未知地理和指标写 `unknown`，未说明的可空字段写 null。关联依据为空时记录空数组，不把原文未陈述的因果关系补入。书目标题从冻结书目记录读取。
 
 提取对象无主题相关性字段。每个块记录首轮候选、对照原文直接复查后的结果及理由、保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`。应用生成的逐块审查记录包含 review_receipt 哈希，覆盖审计绑定该哈希；选证 plan 的 review_receipts 绑定批次 ID 与处置结果。CLI 宿主自行声明真实复核方法，不伪造应用凭据。其余复查和数值格式见 [数据契约](schema.md)。
 

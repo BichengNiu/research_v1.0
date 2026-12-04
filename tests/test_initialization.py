@@ -251,6 +251,10 @@ class Initialization(unittest.TestCase):
         self.assertFalse(app.metadata_confirmed(fields, None))
         self.assertTrue(app.metadata_confirmed(fields, "report"))
         self.assertFalse(app.metadata_confirmed({"title": fields["title"]}, "report"))
+        self.assertFalse(app.metadata_confirmed(fields, "journal_article"))
+        self.assertTrue(app.metadata_confirmed(dict(fields, container={"value": "Journal"}), "journal_article"))
+        self.assertFalse(app.metadata_confirmed(fields, "webpage"))
+        self.assertTrue(app.metadata_confirmed(dict(fields, url={"value": "https://example.com"}), "webpage"))
 
     def test_metadata_model_input_is_bounded_without_changing_preview(self):
         blocks = [dict(chunk_id=f"metadata-{i}", location=f"line {i}", text="x" * 4000) for i in range(20)]

@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 import analyze
 
 WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
-TAXONOMY = (SCRIPTS.parent / "references" / "taxonomy.md").read_text(encoding="utf-8").split("## 存储与验收")[0]
+TAXONOMY = validate.TAXONOMY_PROMPT
 # Model instructions are the semantic/output sections of the authoritative contract.
 # Storage, reuse and renderer-owned references are enforced by Python, not the model.
 _synthesis_contract = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
@@ -54,24 +54,12 @@ ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-3"
+ATOM_CHECKPOINT_VERSION = "atom-direct-4"
 RETRIEVAL_BATCH_SIZE = 20
 ATOM_BATCH_CHARS = 2500
 ATOM_BATCH_NUMBERS = 48
-ATOM_FIELDS = (
-    "Atom: chunk_id, exact quote, summary (one independent claim in source language), "
-    "subjects (nonempty array), indicator, information_type, information_subtype, classification_reason. "
-    "Optional: geography, attribution, original_institution, publication_date, reference_period, "
-    "basis, qualifier, attribute_tags. For numeric claims supply string value/unit, reference_period "
-    "(unknown if absent), exact value_literal with printed unit and sign. Anchor separate endpoints; "
-    "never invent computed values. For a named percent denominator use % and record basis. "
-    "Use unknown unit only for a bare table value with no source unit. Preserve uncertainty, "
-    "decline wording, and qualitative expressions such as 翻倍. When necessary include "
-    "relation_anchors [{chunk_id,quote,quote_start}] for exact supporting context (unit, period, "
-    "attribution); use exact header unit quotes. Supply quote_start/value_start only to "
-    "disambiguate repeated text. Institution-only labels are attribution context. "
-    "Omit unknown optional fields; do not invent facts.\n"
-)
+ATOM_FIELDS = ((SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
+               .split("## 模型提取字段\n\n", 1)[1].split("\n## 宿主记录", 1)[0].rstrip() + "\n")
 EXTRACT_PROMPT = (
     "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
     "Briefly justify each target block, including exclusions. Extract all substantive claims "
@@ -547,8 +535,14 @@ def extract_bibliography(blocks, generate):
 
 def metadata_confirmed(fields, source_type):
     """Unknown publication type requires human review; missing optional fields stay unknown."""
-    return bool(source_type in SOURCE_TYPES and fields.get("title")
-                and (fields.get("author") or fields.get("publisher")))
+    if not (source_type in SOURCE_TYPES and fields.get("title")
+            and (fields.get("author") or fields.get("publisher"))):
+        return False
+    if source_type in {"journal_article", "chapter"}:
+        return bool(fields.get("author") and fields.get("container"))
+    if source_type == "webpage":
+        return bool(fields.get("url"))
+    return True
 
 
 def bibliography(folder, state, generate):
@@ -971,8 +965,30 @@ def atom_checkpoint(checkpoint, job, feedback, generate, report_label):
     return checkpoint / identity
 
 
+# Only explicit figure/table numbers are matched; ambiguous captions are not guessed.
+CAPTION_REFERENCE = re.compile(r"(图|表|figure|table)[ \t]*([0-9]+(?:[.－-][0-9]+)*|[一二三四五六七八九十百]+)", re.I)
+
+
+def caption_context(chunks):
+    def label(match):
+        kind, number = match.groups()
+        return ("图" if kind.lower() in {"图", "figure"} else "表", number.replace("－", "-"))
+
+    captions = defaultdict(list)
+    references = {}
+    for index, chunk in enumerate(chunks):
+        text = chunk["text"].lstrip()
+        references[index] = {label(match) for match in CAPTION_REFERENCE.finditer(text)}
+        match = CAPTION_REFERENCE.match(text)
+        if match and (chunk["kind"] == "heading" or re.match(r"[ \t]*[:：、．–—]|[ \t]+\S", text[match.end():])):
+            captions[label(match)].append(index)
+    return {index: {captions[key][0] for key in keys if len(captions[key]) == 1}
+            for index, keys in references.items() if keys}
+
+
 def batch_context(chunks, *, spans=None):
     tables = table_context(chunks)
+    captions = caption_context(chunks)
     headings = {}
     heading = None
     for index, chunk in enumerate(chunks):
@@ -989,6 +1005,7 @@ def batch_context(chunks, *, spans=None):
                           and chunks[index]["kind"] != "visual_transcription")
         for index in range(offset, end):
             nearby.update(tables.get(index, ()))
+            nearby.update(captions.get(index, ()))
             if index in headings:
                 nearby.add(headings[index])
         yield offset, end, group, [chunks[index] for index in sorted(nearby) if not offset <= index < end]

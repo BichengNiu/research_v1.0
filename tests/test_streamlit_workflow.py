@@ -446,6 +446,15 @@ class StreamlitWorkflow(unittest.TestCase):
                              [row["chunk_id"] for row in chunks])
             self.assertEqual(set(writes), {writer})
 
+    def test_single_chunk_output_limit_is_not_retried_pointlessly(self):
+        calls = []
+        def evaluate(pending, done, errors, attempt):
+            calls.append(attempt)
+            raise app.host.OutputTruncated("provider output limit")
+        with self.assertRaises(app.BatchReviewError):
+            app.complete_blocks([{"chunk_id": "one"}], evaluate, lambda *_: None, "failed")
+        self.assertEqual(calls, [0])
+
     def test_first_pass_validation_is_supplied_before_review(self):
         document = app.ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")
         chunk, = document["chunks"]

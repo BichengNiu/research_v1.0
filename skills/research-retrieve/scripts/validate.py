@@ -2,17 +2,31 @@
 import re, unicodedata, math
 from collections import defaultdict
 from decimal import Decimal
+from pathlib import Path
 from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location)
 
-TAXONOMY = {
-    '事实事件': ('事件','行动','制度与规则','客观状态'),
-    '事实数据': ('水平数据','变化数据','结构数据','比较数据','统计关系'),
-    '预测/估计数据': ('估计数据','预测数据','情景测算'),
-    '观点判断': ('评价判断','趋势判断','风险判断','建议主张'),
-    '情景假设': ('待检验假设','条件假设','情景设定','方法假设'),
-    '分析解释': ('关系分析','原因解释','机制解释','理论命题','逻辑推演','概念与方法说明'),
-}
+# The same normative table supplies both the model's rules and the allowed classes.
+TAXONOMY_PROMPT = ((Path(__file__).resolve().parents[1] / 'references' / 'taxonomy.md')
+                   .read_text(encoding='utf-8').split('## 存储与验收',1)[0])
+
+
+def taxonomy_table():
+    section=TAXONOMY_PROMPT.split('## 六类及二级分类',1)[1].split('## 优先判定',1)[0]
+    rows=[line for line in section.splitlines() if line.startswith('|')]
+    result={}
+    for line in rows[2:]:
+        primary,subtype,boundary=(cell.strip() for cell in line.strip('|').split('|'))
+        children=result.setdefault(primary,[])
+        if not primary or not subtype or not boundary or subtype in children:
+            raise ValueError('invalid taxonomy table row')
+        children.append(subtype)
+    if len(result)!=6 or sum(map(len,result.values()))!=26:
+        raise ValueError('invalid taxonomy-1 table size')
+    return {name:tuple(children) for name,children in result.items()}
+
+
+TAXONOMY = taxonomy_table()
 # One numeric grammar for both audit and validation. Grouped thousands are indivisible.
 NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
