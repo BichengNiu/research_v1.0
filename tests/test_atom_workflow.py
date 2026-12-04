@@ -132,7 +132,7 @@ class AtomWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = app.create("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
-            extraction = Mock(side_effect=self.extraction)
+            extraction = Mock(side_effect=self.extraction, execution_identity=None)
             plan, audit, atoms, _ = self.run_catalog(folder, state, "catalog", extraction)
             self.assertNotIn("topics", plan)
             self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 2, 4))
@@ -150,7 +150,7 @@ class AtomWorkflow(unittest.TestCase):
                         reason="Compared against the question")
                     for row in payload["atoms"]}}
 
-            select = Mock(side_effect=choose)
+            select = Mock(side_effect=choose, execution_identity=None)
             first = app.new_selection(folder, "catalog", "Compare oil growth")
             app.prepare_selection(folder, first, select)
             second = app.new_selection(folder, "catalog", "Compare growth in oil and tourism")
@@ -165,7 +165,7 @@ class AtomWorkflow(unittest.TestCase):
             with patch.object(Path, "rename", interrupt), self.assertRaisesRegex(OSError, "interrupted"):
                 app.prepare_selection(folder, second, select)
             self.assertFalse(final.exists())
-            app.prepare_selection(folder, second, Mock(side_effect=AssertionError("reselected finished batch")))
+            app.prepare_selection(folder, second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
             _, first_atoms = app.synthesize.upstream(folder, first["run"])
             snapshot, second_atoms = app.synthesize.upstream(folder, second["run"])
             self.assertEqual(set(first_atoms), {datum["id"]})
@@ -191,7 +191,7 @@ class AtomWorkflow(unittest.TestCase):
             self.run_catalog(folder, app.read_project(folder), "catalog", self.extraction)
             request = app.new_selection(folder, "catalog", "Oil")
             with self.assertRaisesRegex(ValueError, "cover every supplied atom"):
-                app.prepare_selection(folder, request, Mock(return_value={"decisions": {}}))
+                app.prepare_selection(folder, request, Mock(return_value={"decisions": {}}, execution_identity=None))
             self.assertFalse((folder / "output" / request["run"]).exists())
 
     def test_accepted_correction_retains_prior_document_revision(self):
