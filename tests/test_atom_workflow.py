@@ -30,9 +30,15 @@ def word_document():
     return raw.getvalue()
 
 
+def fixture_collaboration(generate, prompt, data, **options):
+    if options.get("audit") is not None:
+        options["audit"]["receipt_hash"] = "test-fixture"
+    return generate(prompt, data)
+
+
 class AtomWorkflow(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, p, d, **_: g(p, d)))
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
 
     def test_unit_unknown_is_limited_to_bare_atom_table_values(self):
         for text, literal, kind, allowed in (

@@ -15,10 +15,16 @@ from research_app import workflow as app
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
 
+def fixture_collaboration(generate, prompt, data, **options):
+    if options.get("audit") is not None:
+        options["audit"]["receipt_hash"] = "test-fixture"
+    return generate(prompt, data)
+
+
 class StreamlitWorkflow(unittest.TestCase):
     def setUp(self):
         # These fixtures test stage contracts; collaboration itself is exercised by dedicated integration tests.
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, p, d, **_: g(p, d)))
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
         if CREDENTIAL_SECRET:
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
@@ -386,16 +392,16 @@ class StreamlitWorkflow(unittest.TestCase):
             if [batch["batch"] for batch in active_batches] == [2]:
                 first_failed.set()
 
-        original_save = app.save
+        original_save = app.common.save_record
 
         def save(path, value):
             writes.append(get_ident())
             original_save(path, value)
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
-                patch.object(app, "save", side_effect=save):
+                patch.object(app.common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
-            records = checkpoint / ("atom-audit-" + str(app.collaboration.VERSION))
+            records = checkpoint / ("atom-audit-" + app.collaboration.execution_key(interrupted))
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)

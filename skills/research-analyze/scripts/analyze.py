@@ -74,7 +74,7 @@ def upstream(project, retrieve_run, synthesis_run=None):
         folder, _ = common.run_paths(project, synthesis_run, 'synthesize')
         data = common.unseal(common.read_json(folder / 'synthesis.json'))
         require(data['input']['retrieve_run'] == retrieve_run, 'synthesis does not use requested retrieval')
-        checked = synthesize.reuse(project, retrieve_run, synthesis_run, data['task'])
+        checked = synthesize._reuse(project, retrieve_run, synthesis_run, data['task'], verified=(snapshot, evidence))
         require(checked['status'] in QUALITY and 'output' in checked, 'synthesis validation failed')
         result['synthesis'] = {'run': synthesis_run, 'hash': common.file_digest(folder / 'synthesis.json')[0],
                                'status': checked['status']}

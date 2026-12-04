@@ -698,13 +698,17 @@ def finish(project, run):
 
 def reuse(project, retrieve_run, run, task):
     """Check one existing publication against the requested snapshot; never write or relabel it."""
+    return _reuse(project, retrieve_run, run, task)
+
+
+def _reuse(project, retrieve_run, run, task, *, verified=None):
     folder, _ = run_paths(project, run, 'synthesize')
     result = unseal(decode(read_bytes(folder / 'synthesis.json')))
     require(result.get('schema_version') == SCHEMA and result.get('skill_version') == VERSION and result.get('run') == run, 'unsupported/mismatched published run')
     require({p.name for p in folder.iterdir()}=={'synthesis.json','synthesis.md','synthesis.html'}, 'unexpected/missing publication files')
     for entry in folder.iterdir(): require(safe_path(entry).is_file(), 'invalid publication file')
     original = result['input']['retrieve_run']
-    origin_snapshot,evidence=upstream(project,original)
+    origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
     fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), label='publication')
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
@@ -717,7 +721,7 @@ def reuse(project, retrieve_run, run, task):
     for name, field in (('synthesis.md','markdown_hash'), ('synthesis.html','html_hash')):
         require(digest(read_bytes(folder / name)) == audit[field], 'published output hash mismatch: ' + name)
     task=task_config(task)
-    snapshot=origin_snapshot if original==retrieve_run else upstream(project,retrieve_run)[0]
+    snapshot=origin_snapshot if original==retrieve_run else (verified[0] if verified is not None else upstream(project,retrieve_run)[0])
     if task != result['task']: return {'status':'not_applicable','reason':'task_changed','run':run}
     if snapshot['input_identity']!=result['input']['input_identity']: return {'status':'not_applicable','reason':'input_changed','run':run}
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
 
-VERSION = 2
+VERSION = 3
 _PROTOCOL = key(Path(__file__).read_text(encoding="utf-8"))
 MAX_MODEL_CALLS = 4
 _REVIEW_POOL = ThreadPoolExecutor(max_workers=MAX_MODEL_CALLS, thread_name_prefix="research-review")
@@ -45,6 +45,10 @@ def bounded(generate, *, identity=None):
             return generate(*args, **kwargs)
     call.execution_identity = identity
     return call
+
+
+def execution_key(generate):
+    return key([VERSION, _PROTOCOL, getattr(generate, "execution_identity", None)])
 
 
 def _read(path):
@@ -88,15 +92,16 @@ def _verification(response, material):
     return {"checks": checks, "regressions": regressions}
 
 
-def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None):
+def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None, audit=None):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
-    identity = key([VERSION, _PROTOCOL, stage, instructions, payload, attempt,
-                    getattr(generate, "execution_identity", None), expected])
+    identity = key([execution_key(generate), stage, instructions, payload, attempt, expected])
     root = Path(checkpoint) / identity if checkpoint is not None else None
+
+    step_hashes = {}
 
     def step(name, prompt, data, check):
         path = root / (name + ".json") if root is not None else None
@@ -104,7 +109,24 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         checked = check(response)
         if path is not None and not path.exists():
             save_record(path, response)
+        step_hashes[name] = key(response)
         return checked
+
+    def complete(result, issues, decisions):
+        receipt = {"identity": identity, "stage": stage, "steps": step_hashes,
+                   "result_hash": key(result), "issues": len(issues),
+                   "material": sum(row["severity"] in MATERIAL for row in issues.values()),
+                   "decisions": {name: row["status"] for name, row in decisions.items()}}
+        if root is not None:
+            path = root / "receipt.json"
+            if path.exists():
+                if _read(path) != receipt:
+                    raise CheckpointCorrupt("协作验收凭据与实际步骤不一致")
+            else:
+                save_record(path, receipt)
+        if audit is not None:
+            audit.update(receipt_hash=key(receipt), **receipt)
+        return result
 
     def obj(response):
         if not isinstance(response, dict):
@@ -137,7 +159,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     issues = {f"{role}{i + 1}": dict(row, reviewer=role) for role, rows in reviews.items()
               for i, row in enumerate(rows)}
     if not issues:
-        return draft
+        return complete(draft, issues, {})
     material = {key: row for key, row in issues.items() if row["severity"] in MATERIAL}
     debate = {}
     if material:
@@ -195,4 +217,4 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                       for key, issue in material.items()
                       if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
             raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
-    return verdict["result"]
+    return complete(verdict["result"], issues, verdict["decisions"])

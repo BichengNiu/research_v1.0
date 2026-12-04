@@ -771,7 +771,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
     batch_numbers = {offset: index for index, offset in enumerate(offsets, 1)}
     table_blocks = table_context(chunks)
     headings = {}
-    checkpoint = checkpoint / ("atom-audit-" + str(collaboration.VERSION))
+    checkpoint = checkpoint / ("atom-audit-" + collaboration.execution_key(generate))
     heading = None
     for index, chunk in enumerate(chunks):
         if chunk["kind"] == "heading":
@@ -783,7 +783,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
                   review_provenance={"origin": "后台逐块提取、原文查漏纠错、双子 Agent 审查与主 Agent 裁决"},
                   evidence=[], reviews=[])
     paths = {offset: checkpoint / f"{offset}.json" for offset in offsets}
-    results = {offset: read(path) for offset, path in paths.items() if path.is_file()}
+    results = {offset: common.load_record(path) for offset, path in paths.items() if path.is_file()}
     pending = iter(offset for offset in offsets if offset not in results)
     events = SimpleQueue()
     active = {}
@@ -815,7 +815,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
         try:
             if path.is_file():
                 show_stage("first_reused")
-                extracted = read(path)
+                extracted = common.load_record(path)
             else:
                 show_stage("first_pass")
                 candidates, reasons = candidate_pass(
@@ -850,7 +850,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
             while active:
                 event, key, data = events.get()
                 if event == "checkpoint":
-                    save(key, data)
+                    common.save_record(key, data)
                     continue
                 if event == "stage":
                     active[key].update(data)
@@ -865,7 +865,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
                         if failure is None:
                             failure = exc
                     else:
-                        save(paths[key], batch)
+                        common.save_record(paths[key], batch)
                         results[key] = batch
                     if failure is None:
                         start_next(pool)
@@ -1055,7 +1055,7 @@ def prepare_selection(folder, request, generate):
         raise ValueError("资料快照已变化，请重新提交研究问题")
     rows = list(atoms.values())
     decisions = {}
-    checkpoint = folder / "checkpoints" / run / "selection"
+    checkpoint = folder / "checkpoints" / run / ("selection-" + collaboration.execution_key(generate))
     for start in range(0, len(rows), 24):
         batch = rows[start:start + 24]
         ids = {row["id"]: row for row in batch}
@@ -1107,6 +1107,7 @@ def synthesis_job(folder, state, generate):
         synthesize.prepare_snapshot(folder, run, task, snapshot)
     error = ""
     for attempt in range(3):
+        review_audit = {}
         try:
             revision = collaboration.run(generate,
                 "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
@@ -1115,10 +1116,10 @@ def synthesis_job(folder, state, generate):
                 "report review honestly.\n" + SYNTHESIS,
                 {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                  "feedback": state["feedback"], "validation_feedback": error},
-                stage="synthesis", expected={"candidate": "dict", "markdown": "str"}, checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt)
+                stage="synthesis", expected={"candidate": "dict", "markdown": "str"}, checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt, audit=review_audit)
             candidate, markdown = revision["candidate"], revision["markdown"]
             candidate["review"]["method"] = "same_context"
-            candidate["review"]["origin"] = "后台主 Agent 综合写作及双子 Agent 证据和逻辑审查"
+            candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
             candidate["review"].pop("first_context", None)
             candidate["review"].pop("second_context", None)
             candidate["references"] = reference_rows(candidate, evidence, state["frozen_books"])
@@ -1216,15 +1217,16 @@ def analysis_execute_job(folder, state, generate):
         payload = analysis_payload(folder, request, research, evidence)
         error = ""
         for attempt in range(3):
+            review_audit = {}
             try:
                 reviewed = collaboration.run(generate, analysis_prompt("contract", "methods") +
                     "\nReturn the complete candidate object exactly as specified. No external facts or invented review. "
                     "Challenge assumptions, alternatives, source dependence and uncertainty.",
                     dict(payload, validation_feedback=error), stage="analysis", expected={"review": "dict"},
-                    checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt)
+                    checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt, audit=review_audit)
                 review = reviewed["review"]
                 review["method"] = "same_context"
-                review["origin"] = "应用后台主 Agent 分析及双子 Agent 证据审查"
+                review["origin"] = "应用后台双子 Agent 证据审查；凭据 " + review_audit["receipt_hash"]
                 review.pop("first_context", None)
                 review.pop("second_context", None)
                 built = analyze.build(request, research, reviewed, evidence)
@@ -1356,7 +1358,7 @@ def work_once(folder, api_key, expected_revision=None):
                         generate = partial(host.model, api_key=api_key, **settings)
                     else:
                         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-                    generate = collaboration.bounded(generate, identity=[provider, settings])
+                    generate = collaboration.bounded(generate, identity=[provider, resolve_ai_settings(provider, settings)])
                 else:
                     generate = None
                 JOBS[phase](folder, state, generate)

@@ -27,6 +27,12 @@ def valid_candidate(evidence):
                 review=dict(method='same_context',origin='工程夹具，不是实际语义审查',findings=['存在未检验的机制'],corrections=[],unresolved=[]),limitations=['模拟测试'])
 
 
+def fixture_collaboration(generate, prompt, data, **options):
+    if options.get("audit") is not None:
+        options["audit"]["receipt_hash"] = "test-fixture"
+    return generate(prompt, data)
+
+
 class AnalyzeContracts(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -212,7 +218,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_application_model_dialogue_and_analysis_jobs(self):
         from research_app import workflow as app
         from unittest.mock import patch
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=lambda g, p, d, **_: g(p, d)))
+        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
         direction=dict(question='为何增长？',value='解释',hypothesis='候选机制',method='ACH',
                        gap='缺实际数据',limitation='合成资料',evidence_ids=[next(iter(self.evidence))])
         state=dict(analysis_run='a',analysis_request=dict(retrieve_run='r',synthesis_run=None,task=TASK_A),

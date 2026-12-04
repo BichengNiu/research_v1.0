@@ -169,3 +169,17 @@ class CollaborationTests(unittest.TestCase):
             return result
         with self.assertRaisesRegex(c.ReviewBlocked, "新的重大问题"):
             c.run(model, "produce", {}, stage="test")
+
+    def test_receipt_binds_result_and_review_steps(self):
+        with TemporaryDirectory() as temp:
+            audit = {}
+            result = c.run(self.model(), "produce", {}, stage="test", checkpoint=Path(temp), audit=audit)
+            self.assertEqual(audit["result_hash"], c.key(result))
+            self.assertEqual(audit["issues"], 1)
+            self.assertIn("review-A", audit["steps"])
+            self.assertIn("verify-B", audit["steps"])
+            path = next(Path(temp).rglob("receipt.json"))
+            self.assertEqual(c.key(c.load_record(path)), audit["receipt_hash"])
+            path.write_text('{"payload":{},"checksum":"bad"}')
+            with self.assertRaises(c.CheckpointCorrupt):
+                c.run(self.model(), "produce", {}, stage="test", checkpoint=Path(temp))
