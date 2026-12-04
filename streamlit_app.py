@@ -1215,16 +1215,18 @@ def analysis_page(folder, state):
     if phase not in {"published","analysis_published","evidence_review","synthesis_setup"}:
         st.info("请先完成检索或综合。")
         return
-    choices = state["history"]
-    if choices:
-        source = st.selectbox("使用已冻结综合材料", choices, index=len(choices)-1,
-                              format_func=lambda row: row["synth_run"], key="analysis-input")
-        retrieval, synthesis = source["retrieve_run"], source["synth_run"]
-    else:
-        retrieval, synthesis = state.get("retrieve_run"), None
-        if not retrieval or not (folder/"output"/retrieval/"audit.json").exists():
-            st.info("请先完成并交付检索成果。")
-            return
+    choices = [dict(row) for row in state["history"]]
+    current = state.get("retrieve_run")
+    if current and (folder/"output"/current/"audit.json").exists():
+        if not any(row["retrieve_run"] == current for row in choices):
+            choices.append(dict(retrieve_run=current,synth_run=None))
+    if not choices:
+        st.info("请先完成并交付检索成果。")
+        return
+    source = st.selectbox("使用已冻结检索或综合材料", choices, index=len(choices)-1,
+                          format_func=lambda row: row["synth_run"] or ("检索："+row["retrieve_run"]),
+                          key="analysis-input")
+    retrieval, synthesis = source["retrieve_run"], source["synth_run"]
     with st.form("new-analysis"):
         objective = st.text_area("研究主题或具体研究问题")
         confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")

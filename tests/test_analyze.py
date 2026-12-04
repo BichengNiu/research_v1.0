@@ -255,7 +255,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_explicit_web_capture_uses_retrieve_importer(self):
         from unittest.mock import patch
         from research_app import workflow as app
-        raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text.</p></article></body></html>'
+        raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
         url='https://example.com/report'
         state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
                    books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
