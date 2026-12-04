@@ -24,7 +24,7 @@ SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 def model(instructions, payload, *, api_key, model_name=MODEL,
           reasoning_effort=DEFAULT_REASONING_EFFORT):
     if not api_key:
-        raise ValueError("请先在侧栏填写 DeepSeek API Key")
+        raise ValueError("请填写项目的 DeepSeek API Key")
     request = {
         "model": model_name, "response_format": {"type": "json_object"},
         "messages": [
@@ -47,7 +47,7 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
             raise ValueError("无法连接 DeepSeek，请稍后重试") from None
         if response.status_code != 200:
             message = {
-                401: "DeepSeek API Key 无效，请在侧栏更新后重试",
+                401: "DeepSeek API Key 无效，请更新后重试",
                 402: "DeepSeek 账户余额不足，请充值后重试",
                 429: "DeepSeek 请求受限，请稍后重试",
             }.get(response.status_code, f"DeepSeek 请求失败（HTTP {response.status_code}）")
@@ -123,9 +123,17 @@ def public_html_response(url):
         raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError("网页正文超过采集大小上限。")
-        return raw, {"status": response.status, "content_type": content_type}
+        return raw, dict(status=response.status, content_type=content_type,
+                         etag=response.getheader("ETag"), last_modified=response.getheader("Last-Modified"))
     finally:
         conn.close()
+
+
+def public_html(url):
+    raw, receipt = public_html_response(url)
+    if raw is None:
+        raise ValueError("????? HTTPS HTML ??")
+    return raw, url, receipt
 
 
 def capture_public_html(url):

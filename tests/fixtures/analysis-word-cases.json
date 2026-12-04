@@ -1,0 +1,3495 @@
+[
+  {
+    "key": "growth",
+    "task": {
+      "objective": "2027年阿联酋石油经济复苏的主要传导机制是什么？",
+      "language": "zh-CN",
+      "scope_confirmation": "仅用于开发回归的冻结Word资料"
+    },
+    "contract": {
+      "question": "2027年阿联酋石油经济复苏的主要传导机制是什么？",
+      "scope": "阿联酋，2026年冲击至2027年预测；区分实际产量、实际GDP与名义收入",
+      "purpose": "检验分析方法及可追溯研判",
+      "criteria": "区分事实、材料判断、条件预测和未证实机制",
+      "constraints": "不引入未检索外部事实；不得将测试夹具当正式研究成果"
+    },
+    "candidate": {
+      "methods": [
+        {
+          "id": "M001",
+          "family": "causal",
+          "name": "机制链与替代解释",
+          "rationale": "围绕已聚焦的研究问题组织和检验材料",
+          "artifact": {
+            "format": "table",
+            "columns": [
+              "机制",
+              "资料所述现象",
+              "反向检验"
+            ],
+            "rows": [
+              [
+                "数量→实际产出",
+                "2026年5月至6月日产量由210万桶升至380万桶",
+                "低基数和航运恢复亦可能影响增速"
+              ],
+              [
+                "价格→名义收入",
+                "ENBD认为油价抵消部分数量损失",
+                "收入与实际GDP不可混同"
+              ],
+              [
+                "非油部门→总量",
+                "IMF预测非油部门亦复苏",
+                "不可将总GDP增速全部归因于石油"
+              ]
+            ]
+          },
+          "limitations": [
+            "需要官方实际产量、分行业实际GDP及财政收入同频数据。"
+          ],
+          "evidence_ids": [
+            "Eef2a537a9ca4fa11466aa726",
+            "Ee53e01cb93e38abf57442439",
+            "E7d1e874e5f501bb195af8b1a",
+            "E3d292b5f60b2609fe6e059f8",
+            "Ed4bafa687882943da8030e8a",
+            "Ec5ceac829e599d184cec4c87",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Eed874acf5777ca4428259079",
+            "Efa22f8917ee484ee0dfb5d57",
+            "E1da736bd24896afc3675392d",
+            "Eba0bca28362aa1670973d109",
+            "E59c9abef7bea7a17bca9cbb2"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "id": "H001",
+          "statement": "数量恢复是材料所述实际石油GDP复苏的直接机制；价格主要影响名义收入及财政，整体经济复苏仍取决于非油活动。",
+          "supporting_evidence": [
+            "Eef2a537a9ca4fa11466aa726",
+            "Ee53e01cb93e38abf57442439",
+            "E7d1e874e5f501bb195af8b1a",
+            "E3d292b5f60b2609fe6e059f8",
+            "Ed4bafa687882943da8030e8a",
+            "Ec5ceac829e599d184cec4c87",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Eed874acf5777ca4428259079",
+            "Efa22f8917ee484ee0dfb5d57"
+          ],
+          "contradicting_evidence": [
+            "E1da736bd24896afc3675392d",
+            "Eba0bca28362aa1670973d109",
+            "E59c9abef7bea7a17bca9cbb2"
+          ],
+          "assessment": "与部分材料相容；仍需原始独立数据核查"
+        }
+      ],
+      "judgments": [
+        {
+          "id": "J001",
+          "kind": "judgment",
+          "statement": "数量恢复是材料所述实际石油GDP复苏的直接机制；价格主要影响名义收入及财政，整体经济复苏仍取决于非油活动。",
+          "method_ids": [
+            "M001"
+          ],
+          "hypothesis_ids": [
+            "H001"
+          ],
+          "supporting_evidence": [
+            "Eef2a537a9ca4fa11466aa726",
+            "Ee53e01cb93e38abf57442439",
+            "E7d1e874e5f501bb195af8b1a",
+            "E3d292b5f60b2609fe6e059f8",
+            "Ed4bafa687882943da8030e8a",
+            "Ec5ceac829e599d184cec4c87",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Eed874acf5777ca4428259079",
+            "Efa22f8917ee484ee0dfb5d57"
+          ],
+          "contradicting_evidence": [
+            "E1da736bd24896afc3675392d",
+            "Eba0bca28362aa1670973d109",
+            "E59c9abef7bea7a17bca9cbb2"
+          ],
+          "assumptions": [
+            "既有材料摘录忠实反映其所述来源；未独立核实"
+          ],
+          "rationale": "产量回升与实际石油产出方向相容；价格与财政是另一条传导链。2027年数据为预测而非实现值。",
+          "alternatives": [
+            "其他机制或统计口径差异可能改变解释"
+          ],
+          "confidence": "low",
+          "confidence_basis": "来自同一份研究汇编的既有标注，缺少独立原始来源核查",
+          "limitations": [
+            "需要官方实际产量、分行业实际GDP及财政收入同频数据。"
+          ],
+          "revision_triggers": [
+            "获得可比官方数据或原始机构报告并重新检索"
+          ]
+        }
+      ],
+      "dispositions": {
+        "Eaec7d4e5a62dda7ea8c5366f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E13a1d997afd20d5960acc4b0": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E09614430b6c5135cf42baae4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0264aa1c2d887948185836a3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb90f369c45a82e042f0761b5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E68ecbb59cab8f1e6470a33b6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51936e5e1aa80d0bf112275b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E81b6c70863cabdf93e711608": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4e1ebe713f1d2bc39a014ec9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1da736bd24896afc3675392d": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Edff555af3035abf2f4047a4d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec4f085e788eef0fd9ed560e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8f3913d1c2299dc9e148a6f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1aa0b0860919dc717139bf8f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d92964000bc6e266ffff339": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E101fb109c51b1d06fd1e5042": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae72ba654f39e2288942149": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E341b258be82a732a88310a73": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E115eaddd6efe2b23a3dcd207": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2130ecfdb5a21e6907b3f0d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c51d24976a4713bd155a4e5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4ec87ddb08f3767d375e9762": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efc01803ee30087091735aff3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E60d08dad23026f81328cea56": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eeee2e51e1eb2be3bfa9c1fe6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d04626535d3095292b4a7f4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eca55548963d6e2958e384956": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0e956afc2887612a6ede0153": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2ec4b345aef88a53389cd0fc": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecf0dbb706847c32380fa331c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec12f645de86c61f268ec12f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1b9e1eedf56bb20ec96931ae": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea96bbba4633e4d390f036398": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed3a20c5b975a43395fb95cf2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edb0571ae9dd445a9466088ab": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4a506c829169e51d44e6c8db": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E673b42f7c31a8474fd68058f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4eed3749262bcb17ce73bfe1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9282f449baf8ddc9d6a6a63b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eef2a537a9ca4fa11466aa726": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ee53e01cb93e38abf57442439": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E077f34144cde5d1e799e98a4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d1e874e5f501bb195af8b1a": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E3d292b5f60b2609fe6e059f8": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E80301c4bfaf3c72d25130a46": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed4bafa687882943da8030e8a": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ec5ceac829e599d184cec4c87": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ecdc259337838c36ddf54631e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3c99b563929e00a456005751": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec33554022ea678d6c7ca500c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E389bc022806754c9a5fee689": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8a7c93f7be53e27c527eec5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec685a6f91a08f1cf48a431b8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E16b3f8506b71051e5888755d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb00bd039b405a4c819dad218": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb3fcca1d3fc770762ad6a592": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eb620a935e8fbe2a2747be667": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebea935037ecf9d6daf7d1681": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6b559a1ae1a4fe58c85f3224": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eed874acf5777ca4428259079": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Efa22f8917ee484ee0dfb5d57": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E4271fb2c1712da1a272d30e4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eba0bca28362aa1670973d109": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ed98de5697dfbde7acfd0a5d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E187bb730661ef6c24822149c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E193515cd6c11e611529cc3a8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E013070db71ebb88eaa0e3073": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4c2ed82ec0aa389319f90927": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E733a108ffa6b0343866d2a00": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edcc65db82026d63e9ee75774": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E617203f6380d8aa67ecc4663": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7dab92a927889e1e08b86f06": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d72b31d824c77fa8da027d3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E74541d54fc0f6fae1bc82582": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5a0040bc4df19b48fd266f02": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c9f897ecf7b1aebdcbc3c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebd5d5827f2eefddf5406669c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E725e9e53366a9ddd5f063b99": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbbe0af2f4eebb0b53271f62": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E428fafed45301c2927e9d40b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E59c9abef7bea7a17bca9cbb2": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Efbb7ef957a86825c8c7a65d1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83d46c12cf1b88367595640d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef93b651563217db06454110c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d9ea7d53ee523b03c8b6911": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec833a8fd2b8e737672efc5be": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E31d78ec243237a34885a3399": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0ca85bf7471c3f1e5d177653": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E54812e60d81c9e3067d3952f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efcd860bc34da679320259c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2adf8515cbd58b18d9c9d957": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec3a62946b6ae40ec795cdd33": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8f4bc1017e296d809b759d60": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed9b25c55e0b6c3a59c8961f5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E92ef7ec6b900eb4abe00d29f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c28cee916fcd6f46ad30bbf": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0cc165775bbe46250bfcc984": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ece8e188137ef9f58abaf87e2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E71e4ce10b5097bf9358e4427": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed960d5604dcedd37e753bb3e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e7e95e4bc0791b77e82bdc5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e5df6427ac0b2398fc692d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E904ffe4151d6427c29c6a6e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8bbdf119e6ba09068bb55c3a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E39bb829c61b8e3c788b92949": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2232d7b3463f7aa3e702c514": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eee61479f94a2eff3b076e4d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea68e6ffae0d530314df68946": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d2592d7e855b3324fbe5446": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E40f35b38a2db74eb9bc4301f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee1d97eb1a9818dfae50f1801": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78bc3ebfb565d96b71db6602": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec953e7f6ed34d1107756fd9a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E42e3ca99c0aed2cf4ddfc96c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed362b45a2100448c7e0c3011": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E07f5f5a41f14677459d6b668": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1ddc3526c7aded3fc3a06652": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83573b18efa7594e71c2aa21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51ec51278c85c6c0c3d3476b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c12b5b7ac22f0df88f0d94c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed40415c07bd8993d5a04c1df": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E795968f37458213958fd9376": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ede9e6ceccce717e963f55389": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E294009a3cce3255693869b7f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E396fc9aa7fb3c634bd36c25e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9a511febcaa8861cf6603987": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E86381c0ba354ba265aae37b9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebab8dba3fa6bd40d51ace8d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edbd2350f37d778c41bb8b71c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E468d67a1eed9bc3b06c4e92a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3313b7e56d33de231c09df21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8a5df38d1ee891865e1bfd38": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E992590ea0c55f9fa995e5462": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae314f03d5cee4c62e7da24": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef7f4c0e092e3b0f39f2c66eb": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78b701a7e43aed4cf05a9cbe": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        }
+      },
+      "gaps": [
+        {
+          "question": "2027年阿联酋石油经济复苏的主要传导机制是什么？",
+          "missing": "需要官方实际产量、分行业实际GDP及财政收入同频数据。",
+          "priority": "high",
+          "supplement": "原始报告及官方统计",
+          "status": "open"
+        }
+      ],
+      "review": {
+        "method": "same_context",
+        "origin": "开发会话基于真实Word既有136条标注、摘要及原文摘录撰写；非独立盲测或目标宿主新生成",
+        "findings": [
+          "不可将价格上升、实际GDP增长和财政改善合并为一个因果效应。"
+        ],
+        "corrections": [],
+        "unresolved": []
+      },
+      "limitations": [
+        "既有标注为测试夹具，模拟研究者确认，来源未独立核查。"
+      ]
+    }
+  },
+  {
+    "key": "diversification",
+    "task": {
+      "objective": "非油产出扩张能否证明阿联酋已摆脱石油依赖？",
+      "language": "zh-CN",
+      "scope_confirmation": "仅用于开发回归的冻结Word资料"
+    },
+    "contract": {
+      "question": "非油产出扩张能否证明阿联酋已摆脱石油依赖？",
+      "scope": "长期产业结构及2026—2027年财政与非油经济；阿联酋及酋长国差异",
+      "purpose": "检验分析方法及可追溯研判",
+      "criteria": "区分事实、材料判断、条件预测和未证实机制",
+      "constraints": "不引入未检索外部事实；不得将测试夹具当正式研究成果"
+    },
+    "candidate": {
+      "methods": [
+        {
+          "id": "M001",
+          "family": "diagnostic",
+          "name": "竞争性假设矩阵",
+          "rationale": "围绕已聚焦的研究问题组织和检验材料",
+          "artifact": {
+            "format": "table",
+            "columns": [
+              "假设",
+              "相容证据",
+              "不能解释或限制"
+            ],
+            "rows": [
+              [
+                "H001 产出结构多元化",
+                "石油GDP占比下降的历史描述",
+                "近期年份及价格口径不详"
+              ],
+              [
+                "H002 财政与金融仍依赖油气",
+                "Fitch指出信用稳定依赖油气出口收入与主权财富",
+                "不能直接量化油气对各部门贡献"
+              ],
+              [
+                "地域异质性",
+                "ENBD称阿布扎比传导强于迪拜",
+                "不能把全国均值外推到各酋长国"
+              ]
+            ]
+          },
+          "limitations": [
+            "补充同价基准的分行业GDP、油气财政收入占比及各酋长国资金流量。"
+          ],
+          "evidence_ids": [
+            "Eaec7d4e5a62dda7ea8c5366f",
+            "E13a1d997afd20d5960acc4b0",
+            "E2ec4b345aef88a53389cd0fc",
+            "Ebea935037ecf9d6daf7d1681",
+            "E6b559a1ae1a4fe58c85f3224",
+            "Eba0bca28362aa1670973d109",
+            "E31d78ec243237a34885a3399",
+            "E1ddc3526c7aded3fc3a06652",
+            "E1da736bd24896afc3675392d"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "id": "H001",
+          "statement": "产出结构多元化与财政金融依赖油气并不矛盾；现有证据不足以证明脱离石油依赖。",
+          "supporting_evidence": [
+            "Eaec7d4e5a62dda7ea8c5366f",
+            "E13a1d997afd20d5960acc4b0",
+            "E2ec4b345aef88a53389cd0fc",
+            "Ebea935037ecf9d6daf7d1681",
+            "E6b559a1ae1a4fe58c85f3224",
+            "Eba0bca28362aa1670973d109",
+            "E31d78ec243237a34885a3399",
+            "E1ddc3526c7aded3fc3a06652"
+          ],
+          "contradicting_evidence": [
+            "E1da736bd24896afc3675392d"
+          ],
+          "assessment": "与部分材料相容；仍需原始独立数据核查"
+        }
+      ],
+      "judgments": [
+        {
+          "id": "J001",
+          "kind": "judgment",
+          "statement": "产出结构多元化与财政金融依赖油气并不矛盾；现有证据不足以证明脱离石油依赖。",
+          "method_ids": [
+            "M001"
+          ],
+          "hypothesis_ids": [
+            "H001"
+          ],
+          "supporting_evidence": [
+            "Eaec7d4e5a62dda7ea8c5366f",
+            "E13a1d997afd20d5960acc4b0",
+            "E2ec4b345aef88a53389cd0fc",
+            "Ebea935037ecf9d6daf7d1681",
+            "E6b559a1ae1a4fe58c85f3224",
+            "Eba0bca28362aa1670973d109",
+            "E31d78ec243237a34885a3399",
+            "E1ddc3526c7aded3fc3a06652"
+          ],
+          "contradicting_evidence": [
+            "E1da736bd24896afc3675392d"
+          ],
+          "assumptions": [
+            "既有材料摘录忠实反映其所述来源；未独立核实"
+          ],
+          "rationale": "GDP占比、财政来源和信用支撑是不同维度；材料只提供局部证据，不能确定因果效应。",
+          "alternatives": [
+            "其他机制或统计口径差异可能改变解释"
+          ],
+          "confidence": "low",
+          "confidence_basis": "来自同一份研究汇编的既有标注，缺少独立原始来源核查",
+          "limitations": [
+            "补充同价基准的分行业GDP、油气财政收入占比及各酋长国资金流量。"
+          ],
+          "revision_triggers": [
+            "获得可比官方数据或原始机构报告并重新检索"
+          ]
+        }
+      ],
+      "dispositions": {
+        "Eaec7d4e5a62dda7ea8c5366f": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E13a1d997afd20d5960acc4b0": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E09614430b6c5135cf42baae4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0264aa1c2d887948185836a3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb90f369c45a82e042f0761b5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E68ecbb59cab8f1e6470a33b6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51936e5e1aa80d0bf112275b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E81b6c70863cabdf93e711608": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4e1ebe713f1d2bc39a014ec9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1da736bd24896afc3675392d": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Edff555af3035abf2f4047a4d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec4f085e788eef0fd9ed560e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8f3913d1c2299dc9e148a6f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1aa0b0860919dc717139bf8f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d92964000bc6e266ffff339": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E101fb109c51b1d06fd1e5042": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae72ba654f39e2288942149": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E341b258be82a732a88310a73": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E115eaddd6efe2b23a3dcd207": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2130ecfdb5a21e6907b3f0d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c51d24976a4713bd155a4e5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4ec87ddb08f3767d375e9762": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efc01803ee30087091735aff3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E60d08dad23026f81328cea56": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eeee2e51e1eb2be3bfa9c1fe6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d04626535d3095292b4a7f4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eca55548963d6e2958e384956": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0e956afc2887612a6ede0153": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2ec4b345aef88a53389cd0fc": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ecf0dbb706847c32380fa331c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec12f645de86c61f268ec12f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1b9e1eedf56bb20ec96931ae": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea96bbba4633e4d390f036398": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed3a20c5b975a43395fb95cf2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edb0571ae9dd445a9466088ab": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4a506c829169e51d44e6c8db": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E673b42f7c31a8474fd68058f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4eed3749262bcb17ce73bfe1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9282f449baf8ddc9d6a6a63b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eef2a537a9ca4fa11466aa726": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee53e01cb93e38abf57442439": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E077f34144cde5d1e799e98a4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d1e874e5f501bb195af8b1a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3d292b5f60b2609fe6e059f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E80301c4bfaf3c72d25130a46": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed4bafa687882943da8030e8a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec5ceac829e599d184cec4c87": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecdc259337838c36ddf54631e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3c99b563929e00a456005751": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec33554022ea678d6c7ca500c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E389bc022806754c9a5fee689": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8a7c93f7be53e27c527eec5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec685a6f91a08f1cf48a431b8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E16b3f8506b71051e5888755d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb00bd039b405a4c819dad218": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb3fcca1d3fc770762ad6a592": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb620a935e8fbe2a2747be667": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebea935037ecf9d6daf7d1681": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E6b559a1ae1a4fe58c85f3224": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eed874acf5777ca4428259079": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efa22f8917ee484ee0dfb5d57": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4271fb2c1712da1a272d30e4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eba0bca28362aa1670973d109": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ed98de5697dfbde7acfd0a5d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E187bb730661ef6c24822149c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E193515cd6c11e611529cc3a8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E013070db71ebb88eaa0e3073": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4c2ed82ec0aa389319f90927": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E733a108ffa6b0343866d2a00": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edcc65db82026d63e9ee75774": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E617203f6380d8aa67ecc4663": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7dab92a927889e1e08b86f06": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d72b31d824c77fa8da027d3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E74541d54fc0f6fae1bc82582": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5a0040bc4df19b48fd266f02": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c9f897ecf7b1aebdcbc3c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebd5d5827f2eefddf5406669c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E725e9e53366a9ddd5f063b99": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbbe0af2f4eebb0b53271f62": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E428fafed45301c2927e9d40b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E59c9abef7bea7a17bca9cbb2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbb7ef957a86825c8c7a65d1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83d46c12cf1b88367595640d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef93b651563217db06454110c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d9ea7d53ee523b03c8b6911": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec833a8fd2b8e737672efc5be": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E31d78ec243237a34885a3399": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E0ca85bf7471c3f1e5d177653": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E54812e60d81c9e3067d3952f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efcd860bc34da679320259c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2adf8515cbd58b18d9c9d957": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec3a62946b6ae40ec795cdd33": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8f4bc1017e296d809b759d60": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed9b25c55e0b6c3a59c8961f5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E92ef7ec6b900eb4abe00d29f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c28cee916fcd6f46ad30bbf": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0cc165775bbe46250bfcc984": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ece8e188137ef9f58abaf87e2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E71e4ce10b5097bf9358e4427": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed960d5604dcedd37e753bb3e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e7e95e4bc0791b77e82bdc5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e5df6427ac0b2398fc692d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E904ffe4151d6427c29c6a6e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8bbdf119e6ba09068bb55c3a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E39bb829c61b8e3c788b92949": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2232d7b3463f7aa3e702c514": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eee61479f94a2eff3b076e4d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea68e6ffae0d530314df68946": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d2592d7e855b3324fbe5446": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E40f35b38a2db74eb9bc4301f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee1d97eb1a9818dfae50f1801": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78bc3ebfb565d96b71db6602": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec953e7f6ed34d1107756fd9a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E42e3ca99c0aed2cf4ddfc96c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed362b45a2100448c7e0c3011": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E07f5f5a41f14677459d6b668": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1ddc3526c7aded3fc3a06652": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E83573b18efa7594e71c2aa21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51ec51278c85c6c0c3d3476b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c12b5b7ac22f0df88f0d94c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed40415c07bd8993d5a04c1df": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E795968f37458213958fd9376": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ede9e6ceccce717e963f55389": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E294009a3cce3255693869b7f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E396fc9aa7fb3c634bd36c25e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9a511febcaa8861cf6603987": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E86381c0ba354ba265aae37b9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebab8dba3fa6bd40d51ace8d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edbd2350f37d778c41bb8b71c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E468d67a1eed9bc3b06c4e92a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3313b7e56d33de231c09df21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8a5df38d1ee891865e1bfd38": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E992590ea0c55f9fa995e5462": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae314f03d5cee4c62e7da24": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef7f4c0e092e3b0f39f2c66eb": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78b701a7e43aed4cf05a9cbe": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        }
+      },
+      "gaps": [
+        {
+          "question": "非油产出扩张能否证明阿联酋已摆脱石油依赖？",
+          "missing": "补充同价基准的分行业GDP、油气财政收入占比及各酋长国资金流量。",
+          "priority": "high",
+          "supplement": "原始报告及官方统计",
+          "status": "open"
+        }
+      ],
+      "review": {
+        "method": "same_context",
+        "origin": "开发会话基于真实Word既有136条标注、摘要及原文摘录撰写；非独立盲测或目标宿主新生成",
+        "findings": [
+          "竞争假设不是互斥命题；不得把未知口径的占比直接与其他统计年份比较。"
+        ],
+        "corrections": [],
+        "unresolved": []
+      },
+      "limitations": [
+        "既有标注为测试夹具，模拟研究者确认，来源未独立核查。"
+      ]
+    }
+  },
+  {
+    "key": "market",
+    "task": {
+      "objective": "2027年国际石油市场变化将怎样影响阿联酋收入？",
+      "language": "zh-CN",
+      "scope_confirmation": "仅用于开发回归的冻结Word资料"
+    },
+    "contract": {
+      "question": "2027年国际石油市场变化将怎样影响阿联酋收入？",
+      "scope": "2027年条件情景；国际价格、阿联酋出口量与航运",
+      "purpose": "检验分析方法及可追溯研判",
+      "criteria": "区分事实、材料判断、条件预测和未证实机制",
+      "constraints": "不引入未检索外部事实；不得将测试夹具当正式研究成果"
+    },
+    "candidate": {
+      "methods": [
+        {
+          "id": "M001",
+          "family": "forecasting",
+          "name": "条件情景与敏感性分析",
+          "rationale": "围绕已聚焦的研究问题组织和检验材料",
+          "artifact": {
+            "format": "table",
+            "columns": [
+              "情景",
+              "关键条件",
+              "方向性影响"
+            ],
+            "rows": [
+              [
+                "恢复",
+                "出口通道恢复、产量增加",
+                "数量可能支撑收入，但价格仍不确定"
+              ],
+              [
+                "供给共振",
+                "其他产油国同步增产",
+                "价格下行可能抵消数量收益"
+              ],
+              [
+                "运输受阻",
+                "航运持续不稳定",
+                "有效出口量低于产能，收入恢复受限"
+              ]
+            ]
+          },
+          "limitations": [
+            "需要同频实现价格、出口量、运输成本与合约数据。"
+          ],
+          "evidence_ids": [
+            "Eb90f369c45a82e042f0761b5",
+            "E68ecbb59cab8f1e6470a33b6",
+            "E1b9e1eedf56bb20ec96931ae",
+            "Ed3a20c5b975a43395fb95cf2",
+            "Edb0571ae9dd445a9466088ab",
+            "Eb00bd039b405a4c819dad218",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Ec833a8fd2b8e737672efc5be",
+            "Ed9b25c55e0b6c3a59c8961f5"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "id": "H001",
+          "statement": "若2027年出口量回升且油价跌幅不足以抵消数量增幅，石油出口收入有恢复空间；若供应过剩或运输受阻则可能逆转。",
+          "supporting_evidence": [
+            "Eb90f369c45a82e042f0761b5",
+            "E68ecbb59cab8f1e6470a33b6",
+            "E1b9e1eedf56bb20ec96931ae",
+            "Ed3a20c5b975a43395fb95cf2",
+            "Edb0571ae9dd445a9466088ab",
+            "Eb00bd039b405a4c819dad218",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Ec833a8fd2b8e737672efc5be",
+            "Ed9b25c55e0b6c3a59c8961f5"
+          ],
+          "contradicting_evidence": [],
+          "assessment": "与部分材料相容；仍需原始独立数据核查"
+        }
+      ],
+      "judgments": [
+        {
+          "id": "J001",
+          "kind": "prediction",
+          "statement": "若2027年出口量回升且油价跌幅不足以抵消数量增幅，石油出口收入有恢复空间；若供应过剩或运输受阻则可能逆转。",
+          "method_ids": [
+            "M001"
+          ],
+          "hypothesis_ids": [
+            "H001"
+          ],
+          "supporting_evidence": [
+            "Eb90f369c45a82e042f0761b5",
+            "E68ecbb59cab8f1e6470a33b6",
+            "E1b9e1eedf56bb20ec96931ae",
+            "Ed3a20c5b975a43395fb95cf2",
+            "Edb0571ae9dd445a9466088ab",
+            "Eb00bd039b405a4c819dad218",
+            "Eb3fcca1d3fc770762ad6a592",
+            "Ec833a8fd2b8e737672efc5be",
+            "Ed9b25c55e0b6c3a59c8961f5"
+          ],
+          "contradicting_evidence": [],
+          "assumptions": [
+            "既有材料摘录忠实反映其所述来源；未独立核实"
+          ],
+          "rationale": "简化收入关系为实现价格×出口量；产量不等于出口量，2026年均价91美元与2027年底73美元也不能直接计算全年收入增幅。",
+          "alternatives": [
+            "其他机制或统计口径差异可能改变解释"
+          ],
+          "confidence": "low",
+          "confidence_basis": "来自同一份研究汇编的既有标注，缺少独立原始来源核查",
+          "limitations": [
+            "需要同频实现价格、出口量、运输成本与合约数据。"
+          ],
+          "revision_triggers": [
+            "获得可比官方数据或原始机构报告并重新检索"
+          ],
+          "time_horizon": "2027年",
+          "conditions": [
+            "实际出口量恢复",
+            "实现价格跌幅未抵消数量增幅"
+          ]
+        }
+      ],
+      "dispositions": {
+        "Eaec7d4e5a62dda7ea8c5366f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E13a1d997afd20d5960acc4b0": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E09614430b6c5135cf42baae4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0264aa1c2d887948185836a3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb90f369c45a82e042f0761b5": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E68ecbb59cab8f1e6470a33b6": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E51936e5e1aa80d0bf112275b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E81b6c70863cabdf93e711608": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4e1ebe713f1d2bc39a014ec9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1da736bd24896afc3675392d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edff555af3035abf2f4047a4d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec4f085e788eef0fd9ed560e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8f3913d1c2299dc9e148a6f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1aa0b0860919dc717139bf8f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d92964000bc6e266ffff339": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E101fb109c51b1d06fd1e5042": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae72ba654f39e2288942149": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E341b258be82a732a88310a73": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E115eaddd6efe2b23a3dcd207": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2130ecfdb5a21e6907b3f0d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c51d24976a4713bd155a4e5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4ec87ddb08f3767d375e9762": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efc01803ee30087091735aff3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E60d08dad23026f81328cea56": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eeee2e51e1eb2be3bfa9c1fe6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d04626535d3095292b4a7f4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eca55548963d6e2958e384956": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0e956afc2887612a6ede0153": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2ec4b345aef88a53389cd0fc": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecf0dbb706847c32380fa331c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec12f645de86c61f268ec12f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1b9e1eedf56bb20ec96931ae": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ea96bbba4633e4d390f036398": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed3a20c5b975a43395fb95cf2": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Edb0571ae9dd445a9466088ab": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E4a506c829169e51d44e6c8db": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E673b42f7c31a8474fd68058f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4eed3749262bcb17ce73bfe1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9282f449baf8ddc9d6a6a63b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eef2a537a9ca4fa11466aa726": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee53e01cb93e38abf57442439": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E077f34144cde5d1e799e98a4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d1e874e5f501bb195af8b1a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3d292b5f60b2609fe6e059f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E80301c4bfaf3c72d25130a46": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed4bafa687882943da8030e8a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec5ceac829e599d184cec4c87": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecdc259337838c36ddf54631e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3c99b563929e00a456005751": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec33554022ea678d6c7ca500c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E389bc022806754c9a5fee689": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8a7c93f7be53e27c527eec5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec685a6f91a08f1cf48a431b8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E16b3f8506b71051e5888755d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb00bd039b405a4c819dad218": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eb3fcca1d3fc770762ad6a592": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eb620a935e8fbe2a2747be667": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebea935037ecf9d6daf7d1681": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6b559a1ae1a4fe58c85f3224": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eed874acf5777ca4428259079": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efa22f8917ee484ee0dfb5d57": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4271fb2c1712da1a272d30e4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eba0bca28362aa1670973d109": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed98de5697dfbde7acfd0a5d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E187bb730661ef6c24822149c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E193515cd6c11e611529cc3a8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E013070db71ebb88eaa0e3073": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4c2ed82ec0aa389319f90927": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E733a108ffa6b0343866d2a00": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edcc65db82026d63e9ee75774": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E617203f6380d8aa67ecc4663": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7dab92a927889e1e08b86f06": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d72b31d824c77fa8da027d3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E74541d54fc0f6fae1bc82582": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5a0040bc4df19b48fd266f02": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c9f897ecf7b1aebdcbc3c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebd5d5827f2eefddf5406669c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E725e9e53366a9ddd5f063b99": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbbe0af2f4eebb0b53271f62": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E428fafed45301c2927e9d40b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E59c9abef7bea7a17bca9cbb2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbb7ef957a86825c8c7a65d1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83d46c12cf1b88367595640d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef93b651563217db06454110c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d9ea7d53ee523b03c8b6911": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec833a8fd2b8e737672efc5be": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E31d78ec243237a34885a3399": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0ca85bf7471c3f1e5d177653": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E54812e60d81c9e3067d3952f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efcd860bc34da679320259c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2adf8515cbd58b18d9c9d957": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec3a62946b6ae40ec795cdd33": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8f4bc1017e296d809b759d60": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed9b25c55e0b6c3a59c8961f5": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E92ef7ec6b900eb4abe00d29f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c28cee916fcd6f46ad30bbf": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0cc165775bbe46250bfcc984": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ece8e188137ef9f58abaf87e2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E71e4ce10b5097bf9358e4427": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed960d5604dcedd37e753bb3e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e7e95e4bc0791b77e82bdc5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e5df6427ac0b2398fc692d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E904ffe4151d6427c29c6a6e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8bbdf119e6ba09068bb55c3a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E39bb829c61b8e3c788b92949": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2232d7b3463f7aa3e702c514": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eee61479f94a2eff3b076e4d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea68e6ffae0d530314df68946": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d2592d7e855b3324fbe5446": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E40f35b38a2db74eb9bc4301f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee1d97eb1a9818dfae50f1801": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78bc3ebfb565d96b71db6602": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec953e7f6ed34d1107756fd9a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E42e3ca99c0aed2cf4ddfc96c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed362b45a2100448c7e0c3011": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E07f5f5a41f14677459d6b668": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1ddc3526c7aded3fc3a06652": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83573b18efa7594e71c2aa21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51ec51278c85c6c0c3d3476b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c12b5b7ac22f0df88f0d94c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed40415c07bd8993d5a04c1df": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E795968f37458213958fd9376": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ede9e6ceccce717e963f55389": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E294009a3cce3255693869b7f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E396fc9aa7fb3c634bd36c25e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9a511febcaa8861cf6603987": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E86381c0ba354ba265aae37b9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebab8dba3fa6bd40d51ace8d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edbd2350f37d778c41bb8b71c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E468d67a1eed9bc3b06c4e92a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3313b7e56d33de231c09df21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8a5df38d1ee891865e1bfd38": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E992590ea0c55f9fa995e5462": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae314f03d5cee4c62e7da24": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef7f4c0e092e3b0f39f2c66eb": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78b701a7e43aed4cf05a9cbe": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        }
+      },
+      "gaps": [
+        {
+          "question": "2027年国际石油市场变化将怎样影响阿联酋收入？",
+          "missing": "需要同频实现价格、出口量、运输成本与合约数据。",
+          "priority": "high",
+          "supplement": "原始报告及官方统计",
+          "status": "open"
+        }
+      ],
+      "review": {
+        "method": "same_context",
+        "origin": "开发会话基于真实Word既有136条标注、摘要及原文摘录撰写；非独立盲测或目标宿主新生成",
+        "findings": [
+          "不把预测当实际值，不使用不可比价格口径计算增长率，不给无依据概率。"
+        ],
+        "corrections": [],
+        "unresolved": []
+      },
+      "limitations": [
+        "既有标注为测试夹具，模拟研究者确认，来源未独立核查。"
+      ]
+    }
+  },
+  {
+    "key": "institutions",
+    "task": {
+      "objective": "不同机构对阿联酋复苏的判断为何存在差异？",
+      "language": "zh-CN",
+      "scope_confirmation": "仅用于开发回归的冻结Word资料"
+    },
+    "contract": {
+      "question": "不同机构对阿联酋复苏的判断为何存在差异？",
+      "scope": "2026及2027机构预测，优先比较相同指标与期间",
+      "purpose": "检验分析方法及可追溯研判",
+      "criteria": "区分事实、材料判断、条件预测和未证实机制",
+      "constraints": "不引入未检索外部事实；不得将测试夹具当正式研究成果"
+    },
+    "candidate": {
+      "methods": [
+        {
+          "id": "M001",
+          "family": "organization",
+          "name": "口径与假设对照",
+          "rationale": "围绕已聚焦的研究问题组织和检验材料",
+          "artifact": {
+            "format": "table",
+            "columns": [
+              "机构及指标",
+              "材料数值",
+              "可比性"
+            ],
+            "rows": [
+              [
+                "世界银行2027年GDP增速",
+                "9.5%",
+                "与ICAEW相差2.9个百分点，仍需核对发布日期及口径"
+              ],
+              [
+                "ICAEW 2027年GDP增速",
+                "6.6%",
+                "同年度GDP预测，假设可能不同"
+              ],
+              [
+                "2026年油气指标",
+                "ENBD 0.8%；Fitch 7%；Moody’s -23%",
+                "石油GDP、油气GDP、油气产出并非同一指标"
+              ],
+              [
+                "航运假设",
+                "Fitch一季度恢复；IMF三月起恢复",
+                "情景不同，不可假定为同一基准"
+              ]
+            ]
+          },
+          "limitations": [
+            "获取各机构原始报告、预测日期、统一指标定义及情景参数。"
+          ],
+          "evidence_ids": [
+            "E9d04626535d3095292b4a7f4",
+            "E725e9e53366a9ddd5f063b99",
+            "E59c9abef7bea7a17bca9cbb2",
+            "E7d1e874e5f501bb195af8b1a",
+            "E60d08dad23026f81328cea56",
+            "E83d46c12cf1b88367595640d",
+            "Ec3a62946b6ae40ec795cdd33",
+            "E8f4bc1017e296d809b759d60",
+            "Ea68e6ffae0d530314df68946",
+            "E7d2592d7e855b3324fbe5446"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "id": "H001",
+          "statement": "2027年总GDP预测存在明显分歧，但2026年油气相关数字混有不同指标；不能直接据此判断机构预测准确性或做简单平均。",
+          "supporting_evidence": [
+            "E9d04626535d3095292b4a7f4",
+            "E725e9e53366a9ddd5f063b99",
+            "E59c9abef7bea7a17bca9cbb2",
+            "E7d1e874e5f501bb195af8b1a",
+            "E60d08dad23026f81328cea56",
+            "E83d46c12cf1b88367595640d",
+            "Ec3a62946b6ae40ec795cdd33",
+            "E8f4bc1017e296d809b759d60",
+            "Ea68e6ffae0d530314df68946",
+            "E7d2592d7e855b3324fbe5446"
+          ],
+          "contradicting_evidence": [],
+          "assessment": "与部分材料相容；仍需原始独立数据核查"
+        }
+      ],
+      "judgments": [
+        {
+          "id": "J001",
+          "kind": "judgment",
+          "statement": "2027年总GDP预测存在明显分歧，但2026年油气相关数字混有不同指标；不能直接据此判断机构预测准确性或做简单平均。",
+          "method_ids": [
+            "M001"
+          ],
+          "hypothesis_ids": [
+            "H001"
+          ],
+          "supporting_evidence": [
+            "E9d04626535d3095292b4a7f4",
+            "E725e9e53366a9ddd5f063b99",
+            "E59c9abef7bea7a17bca9cbb2",
+            "E7d1e874e5f501bb195af8b1a",
+            "E60d08dad23026f81328cea56",
+            "E83d46c12cf1b88367595640d",
+            "Ec3a62946b6ae40ec795cdd33",
+            "E8f4bc1017e296d809b759d60",
+            "Ea68e6ffae0d530314df68946",
+            "E7d2592d7e855b3324fbe5446"
+          ],
+          "contradicting_evidence": [],
+          "assumptions": [
+            "既有材料摘录忠实反映其所述来源；未独立核实"
+          ],
+          "rationale": "比较先统一指标、年度及发布日期，再核对航运、产能利用和非油假设。2.9个百分点仅为两项预测的算术差。",
+          "alternatives": [
+            "其他机制或统计口径差异可能改变解释"
+          ],
+          "confidence": "low",
+          "confidence_basis": "来自同一份研究汇编的既有标注，缺少独立原始来源核查",
+          "limitations": [
+            "获取各机构原始报告、预测日期、统一指标定义及情景参数。"
+          ],
+          "revision_triggers": [
+            "获得可比官方数据或原始机构报告并重新检索"
+          ]
+        }
+      ],
+      "dispositions": {
+        "Eaec7d4e5a62dda7ea8c5366f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E13a1d997afd20d5960acc4b0": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E09614430b6c5135cf42baae4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0264aa1c2d887948185836a3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb90f369c45a82e042f0761b5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E68ecbb59cab8f1e6470a33b6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51936e5e1aa80d0bf112275b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E81b6c70863cabdf93e711608": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4e1ebe713f1d2bc39a014ec9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1da736bd24896afc3675392d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edff555af3035abf2f4047a4d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec4f085e788eef0fd9ed560e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8f3913d1c2299dc9e148a6f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1aa0b0860919dc717139bf8f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d92964000bc6e266ffff339": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E101fb109c51b1d06fd1e5042": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae72ba654f39e2288942149": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E341b258be82a732a88310a73": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E115eaddd6efe2b23a3dcd207": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2130ecfdb5a21e6907b3f0d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c51d24976a4713bd155a4e5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4ec87ddb08f3767d375e9762": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efc01803ee30087091735aff3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E60d08dad23026f81328cea56": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eeee2e51e1eb2be3bfa9c1fe6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d04626535d3095292b4a7f4": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Eca55548963d6e2958e384956": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0e956afc2887612a6ede0153": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2ec4b345aef88a53389cd0fc": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecf0dbb706847c32380fa331c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec12f645de86c61f268ec12f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1b9e1eedf56bb20ec96931ae": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea96bbba4633e4d390f036398": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed3a20c5b975a43395fb95cf2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edb0571ae9dd445a9466088ab": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4a506c829169e51d44e6c8db": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E673b42f7c31a8474fd68058f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4eed3749262bcb17ce73bfe1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9282f449baf8ddc9d6a6a63b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eef2a537a9ca4fa11466aa726": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee53e01cb93e38abf57442439": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E077f34144cde5d1e799e98a4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d1e874e5f501bb195af8b1a": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E3d292b5f60b2609fe6e059f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E80301c4bfaf3c72d25130a46": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed4bafa687882943da8030e8a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec5ceac829e599d184cec4c87": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecdc259337838c36ddf54631e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3c99b563929e00a456005751": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec33554022ea678d6c7ca500c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E389bc022806754c9a5fee689": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8a7c93f7be53e27c527eec5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec685a6f91a08f1cf48a431b8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E16b3f8506b71051e5888755d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb00bd039b405a4c819dad218": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb3fcca1d3fc770762ad6a592": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb620a935e8fbe2a2747be667": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebea935037ecf9d6daf7d1681": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6b559a1ae1a4fe58c85f3224": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eed874acf5777ca4428259079": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efa22f8917ee484ee0dfb5d57": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4271fb2c1712da1a272d30e4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eba0bca28362aa1670973d109": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed98de5697dfbde7acfd0a5d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E187bb730661ef6c24822149c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E193515cd6c11e611529cc3a8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E013070db71ebb88eaa0e3073": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4c2ed82ec0aa389319f90927": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E733a108ffa6b0343866d2a00": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edcc65db82026d63e9ee75774": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E617203f6380d8aa67ecc4663": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7dab92a927889e1e08b86f06": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d72b31d824c77fa8da027d3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E74541d54fc0f6fae1bc82582": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5a0040bc4df19b48fd266f02": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c9f897ecf7b1aebdcbc3c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebd5d5827f2eefddf5406669c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E725e9e53366a9ddd5f063b99": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Efbbe0af2f4eebb0b53271f62": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E428fafed45301c2927e9d40b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E59c9abef7bea7a17bca9cbb2": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Efbb7ef957a86825c8c7a65d1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83d46c12cf1b88367595640d": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ef93b651563217db06454110c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d9ea7d53ee523b03c8b6911": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec833a8fd2b8e737672efc5be": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E31d78ec243237a34885a3399": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0ca85bf7471c3f1e5d177653": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E54812e60d81c9e3067d3952f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efcd860bc34da679320259c6e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2adf8515cbd58b18d9c9d957": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec3a62946b6ae40ec795cdd33": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E8f4bc1017e296d809b759d60": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ed9b25c55e0b6c3a59c8961f5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E92ef7ec6b900eb4abe00d29f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c28cee916fcd6f46ad30bbf": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0cc165775bbe46250bfcc984": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ece8e188137ef9f58abaf87e2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E71e4ce10b5097bf9358e4427": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed960d5604dcedd37e753bb3e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e7e95e4bc0791b77e82bdc5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e5df6427ac0b2398fc692d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E904ffe4151d6427c29c6a6e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8bbdf119e6ba09068bb55c3a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E39bb829c61b8e3c788b92949": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2232d7b3463f7aa3e702c514": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eee61479f94a2eff3b076e4d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea68e6ffae0d530314df68946": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E7d2592d7e855b3324fbe5446": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E40f35b38a2db74eb9bc4301f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee1d97eb1a9818dfae50f1801": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78bc3ebfb565d96b71db6602": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec953e7f6ed34d1107756fd9a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E42e3ca99c0aed2cf4ddfc96c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed362b45a2100448c7e0c3011": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E07f5f5a41f14677459d6b668": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1ddc3526c7aded3fc3a06652": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83573b18efa7594e71c2aa21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51ec51278c85c6c0c3d3476b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c12b5b7ac22f0df88f0d94c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed40415c07bd8993d5a04c1df": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E795968f37458213958fd9376": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ede9e6ceccce717e963f55389": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E294009a3cce3255693869b7f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E396fc9aa7fb3c634bd36c25e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9a511febcaa8861cf6603987": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E86381c0ba354ba265aae37b9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebab8dba3fa6bd40d51ace8d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edbd2350f37d778c41bb8b71c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E468d67a1eed9bc3b06c4e92a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3313b7e56d33de231c09df21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8a5df38d1ee891865e1bfd38": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E992590ea0c55f9fa995e5462": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae314f03d5cee4c62e7da24": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef7f4c0e092e3b0f39f2c66eb": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78b701a7e43aed4cf05a9cbe": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        }
+      },
+      "gaps": [
+        {
+          "question": "不同机构对阿联酋复苏的判断为何存在差异？",
+          "missing": "获取各机构原始报告、预测日期、统一指标定义及情景参数。",
+          "priority": "high",
+          "supplement": "原始报告及官方统计",
+          "status": "open"
+        }
+      ],
+      "review": {
+        "method": "same_context",
+        "origin": "开发会话基于真实Word既有136条标注、摘要及原文摘录撰写；非独立盲测或目标宿主新生成",
+        "findings": [
+          "产能不等于实际产量；不同口径不等于矛盾。"
+        ],
+        "corrections": [],
+        "unresolved": []
+      },
+      "limitations": [
+        "既有标注为测试夹具，模拟研究者确认，来源未独立核查。"
+      ]
+    }
+  },
+  {
+    "key": "risk",
+    "task": {
+      "objective": "阿联酋石油经济面临哪些可监测的风险与政策取舍？",
+      "language": "zh-CN",
+      "scope_confirmation": "仅用于开发回归的冻结Word资料"
+    },
+    "contract": {
+      "question": "阿联酋石油经济面临哪些可监测的风险与政策取舍？",
+      "scope": "近期出口和财政风险及中长期结构性风险；不作主观概率量化",
+      "purpose": "检验分析方法及可追溯研判",
+      "criteria": "区分事实、材料判断、条件预测和未证实机制",
+      "constraints": "不引入未检索外部事实；不得将测试夹具当正式研究成果"
+    },
+    "candidate": {
+      "methods": [
+        {
+          "id": "M001",
+          "family": "strategic",
+          "name": "风险路径和预警矩阵",
+          "rationale": "围绕已聚焦的研究问题组织和检验材料",
+          "artifact": {
+            "format": "table",
+            "columns": [
+              "风险",
+              "传导路径",
+              "监测指标"
+            ],
+            "rows": [
+              [
+                "航运中断",
+                "通道受限→出口量下降→财政收入承压",
+                "通航、管道利用率、实际出口量"
+              ],
+              [
+                "油价下跌",
+                "实现价格下降→收入减少→财政与信用压力",
+                "实际出口价格、预算油价、财政平衡"
+              ],
+              [
+                "能源转型",
+                "长期需求结构变化→油气收入不确定",
+                "需求趋势、非油财政来源、低碳投资"
+              ],
+              [
+                "政策缓冲",
+                "替代通道及财政储备缓解冲击",
+                "新增管道进展、财政储备与债务"
+              ]
+            ]
+          },
+          "limitations": [
+            "缺少通道实际运力、财政压力测试与非油财政收入数据。"
+          ],
+          "evidence_ids": [
+            "E09614430b6c5135cf42baae4",
+            "E81b6c70863cabdf93e711608",
+            "E0e956afc2887612a6ede0153",
+            "E6c9f897ecf7b1aebdcbc3c6e",
+            "E9d9ea7d53ee523b03c8b6911",
+            "E0ca85bf7471c3f1e5d177653",
+            "Efcd860bc34da679320259c6e",
+            "E2adf8515cbd58b18d9c9d957",
+            "Ed9b25c55e0b6c3a59c8961f5",
+            "E5c28cee916fcd6f46ad30bbf",
+            "Ece8e188137ef9f58abaf87e2",
+            "E07f5f5a41f14677459d6b668",
+            "E1ddc3526c7aded3fc3a06652"
+          ]
+        }
+      ],
+      "hypotheses": [
+        {
+          "id": "H001",
+          "statement": "材料支持优先监测出口通道和价格冲击，同时将能源转型视为长期结构风险；替代管道和主权财富提供缓冲，但不能消除暴露。",
+          "supporting_evidence": [
+            "E09614430b6c5135cf42baae4",
+            "E81b6c70863cabdf93e711608",
+            "E0e956afc2887612a6ede0153",
+            "E6c9f897ecf7b1aebdcbc3c6e",
+            "E9d9ea7d53ee523b03c8b6911",
+            "E0ca85bf7471c3f1e5d177653",
+            "Efcd860bc34da679320259c6e",
+            "E2adf8515cbd58b18d9c9d957",
+            "Ed9b25c55e0b6c3a59c8961f5",
+            "E5c28cee916fcd6f46ad30bbf",
+            "Ece8e188137ef9f58abaf87e2",
+            "E07f5f5a41f14677459d6b668",
+            "E1ddc3526c7aded3fc3a06652"
+          ],
+          "contradicting_evidence": [],
+          "assessment": "与部分材料相容；仍需原始独立数据核查"
+        }
+      ],
+      "judgments": [
+        {
+          "id": "J001",
+          "kind": "judgment",
+          "statement": "材料支持优先监测出口通道和价格冲击，同时将能源转型视为长期结构风险；替代管道和主权财富提供缓冲，但不能消除暴露。",
+          "method_ids": [
+            "M001"
+          ],
+          "hypothesis_ids": [
+            "H001"
+          ],
+          "supporting_evidence": [
+            "E09614430b6c5135cf42baae4",
+            "E81b6c70863cabdf93e711608",
+            "E0e956afc2887612a6ede0153",
+            "E6c9f897ecf7b1aebdcbc3c6e",
+            "E9d9ea7d53ee523b03c8b6911",
+            "E0ca85bf7471c3f1e5d177653",
+            "Efcd860bc34da679320259c6e",
+            "E2adf8515cbd58b18d9c9d957",
+            "Ed9b25c55e0b6c3a59c8961f5",
+            "E5c28cee916fcd6f46ad30bbf",
+            "Ece8e188137ef9f58abaf87e2",
+            "E07f5f5a41f14677459d6b668",
+            "E1ddc3526c7aded3fc3a06652"
+          ],
+          "contradicting_evidence": [],
+          "assumptions": [
+            "既有材料摘录忠实反映其所述来源；未独立核实"
+          ],
+          "rationale": "根据可观察的风险传导路径识别指标；优先级来自潜在影响和材料相关性，非统计概率。",
+          "alternatives": [
+            "其他机制或统计口径差异可能改变解释"
+          ],
+          "confidence": "low",
+          "confidence_basis": "来自同一份研究汇编的既有标注，缺少独立原始来源核查",
+          "limitations": [
+            "缺少通道实际运力、财政压力测试与非油财政收入数据。"
+          ],
+          "revision_triggers": [
+            "获得可比官方数据或原始机构报告并重新检索"
+          ]
+        }
+      ],
+      "dispositions": {
+        "Eaec7d4e5a62dda7ea8c5366f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E13a1d997afd20d5960acc4b0": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E09614430b6c5135cf42baae4": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E0264aa1c2d887948185836a3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb90f369c45a82e042f0761b5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E68ecbb59cab8f1e6470a33b6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51936e5e1aa80d0bf112275b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E81b6c70863cabdf93e711608": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E4e1ebe713f1d2bc39a014ec9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1da736bd24896afc3675392d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edff555af3035abf2f4047a4d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec4f085e788eef0fd9ed560e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8f3913d1c2299dc9e148a6f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1aa0b0860919dc717139bf8f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d92964000bc6e266ffff339": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E101fb109c51b1d06fd1e5042": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae72ba654f39e2288942149": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E341b258be82a732a88310a73": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E115eaddd6efe2b23a3dcd207": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2130ecfdb5a21e6907b3f0d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c51d24976a4713bd155a4e5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4ec87ddb08f3767d375e9762": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efc01803ee30087091735aff3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E60d08dad23026f81328cea56": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eeee2e51e1eb2be3bfa9c1fe6": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d04626535d3095292b4a7f4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eca55548963d6e2958e384956": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0e956afc2887612a6ede0153": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E2ec4b345aef88a53389cd0fc": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecf0dbb706847c32380fa331c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec12f645de86c61f268ec12f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E1b9e1eedf56bb20ec96931ae": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea96bbba4633e4d390f036398": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed3a20c5b975a43395fb95cf2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edb0571ae9dd445a9466088ab": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4a506c829169e51d44e6c8db": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E673b42f7c31a8474fd68058f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4eed3749262bcb17ce73bfe1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9282f449baf8ddc9d6a6a63b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eef2a537a9ca4fa11466aa726": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee53e01cb93e38abf57442439": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E077f34144cde5d1e799e98a4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d1e874e5f501bb195af8b1a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3d292b5f60b2609fe6e059f8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E80301c4bfaf3c72d25130a46": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed4bafa687882943da8030e8a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec5ceac829e599d184cec4c87": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ecdc259337838c36ddf54631e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3c99b563929e00a456005751": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec33554022ea678d6c7ca500c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E389bc022806754c9a5fee689": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee8a7c93f7be53e27c527eec5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec685a6f91a08f1cf48a431b8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E16b3f8506b71051e5888755d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb00bd039b405a4c819dad218": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb3fcca1d3fc770762ad6a592": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eb620a935e8fbe2a2747be667": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebea935037ecf9d6daf7d1681": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6b559a1ae1a4fe58c85f3224": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eed874acf5777ca4428259079": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efa22f8917ee484ee0dfb5d57": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4271fb2c1712da1a272d30e4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eba0bca28362aa1670973d109": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed98de5697dfbde7acfd0a5d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E187bb730661ef6c24822149c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E193515cd6c11e611529cc3a8": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E013070db71ebb88eaa0e3073": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4c2ed82ec0aa389319f90927": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E733a108ffa6b0343866d2a00": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edcc65db82026d63e9ee75774": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E617203f6380d8aa67ecc4663": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7dab92a927889e1e08b86f06": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E4d72b31d824c77fa8da027d3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E74541d54fc0f6fae1bc82582": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5a0040bc4df19b48fd266f02": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E6c9f897ecf7b1aebdcbc3c6e": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ebd5d5827f2eefddf5406669c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E725e9e53366a9ddd5f063b99": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbbe0af2f4eebb0b53271f62": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E428fafed45301c2927e9d40b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E59c9abef7bea7a17bca9cbb2": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efbb7ef957a86825c8c7a65d1": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E83d46c12cf1b88367595640d": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef93b651563217db06454110c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9d9ea7d53ee523b03c8b6911": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ec833a8fd2b8e737672efc5be": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E31d78ec243237a34885a3399": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E0ca85bf7471c3f1e5d177653": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E54812e60d81c9e3067d3952f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Efcd860bc34da679320259c6e": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E2adf8515cbd58b18d9c9d957": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "Ec3a62946b6ae40ec795cdd33": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8f4bc1017e296d809b759d60": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed9b25c55e0b6c3a59c8961f5": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E92ef7ec6b900eb4abe00d29f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c28cee916fcd6f46ad30bbf": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E0cc165775bbe46250bfcc984": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ece8e188137ef9f58abaf87e2": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E71e4ce10b5097bf9358e4427": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed960d5604dcedd37e753bb3e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e7e95e4bc0791b77e82bdc5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9e5df6427ac0b2398fc692d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E904ffe4151d6427c29c6a6e3": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8bbdf119e6ba09068bb55c3a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E39bb829c61b8e3c788b92949": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E2232d7b3463f7aa3e702c514": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Eee61479f94a2eff3b076e4d4": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ea68e6ffae0d530314df68946": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E7d2592d7e855b3324fbe5446": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E40f35b38a2db74eb9bc4301f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ee1d97eb1a9818dfae50f1801": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78bc3ebfb565d96b71db6602": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ec953e7f6ed34d1107756fd9a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E42e3ca99c0aed2cf4ddfc96c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed362b45a2100448c7e0c3011": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E07f5f5a41f14677459d6b668": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E1ddc3526c7aded3fc3a06652": {
+          "status": "used",
+          "reason": "纳入方法、假设或研判的证据链"
+        },
+        "E83573b18efa7594e71c2aa21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E51ec51278c85c6c0c3d3476b": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E5c12b5b7ac22f0df88f0d94c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ed40415c07bd8993d5a04c1df": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E795968f37458213958fd9376": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ede9e6ceccce717e963f55389": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E294009a3cce3255693869b7f": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E396fc9aa7fb3c634bd36c25e": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9a511febcaa8861cf6603987": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E86381c0ba354ba265aae37b9": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ebab8dba3fa6bd40d51ace8d5": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Edbd2350f37d778c41bb8b71c": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E468d67a1eed9bc3b06c4e92a": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E3313b7e56d33de231c09df21": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E8a5df38d1ee891865e1bfd38": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E992590ea0c55f9fa995e5462": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E9ae314f03d5cee4c62e7da24": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "Ef7f4c0e092e3b0f39f2c66eb": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        },
+        "E78b701a7e43aed4cf05a9cbe": {
+          "status": "unused",
+          "reason": "未直接纳入本案例聚焦的论证；保留原始记录，扩大范围时重新审查"
+        }
+      },
+      "gaps": [
+        {
+          "question": "阿联酋石油经济面临哪些可监测的风险与政策取舍？",
+          "missing": "缺少通道实际运力、财政压力测试与非油财政收入数据。",
+          "priority": "high",
+          "supplement": "原始报告及官方统计",
+          "status": "open"
+        }
+      ],
+      "review": {
+        "method": "same_context",
+        "origin": "开发会话基于真实Word既有136条标注、摘要及原文摘录撰写；非独立盲测或目标宿主新生成",
+        "findings": [
+          "未将计划建成的管道或预计产能当作已投入运行的事实。"
+        ],
+        "corrections": [],
+        "unresolved": []
+      },
+      "limitations": [
+        "既有标注为测试夹具，模拟研究者确认，来源未独立核查。"
+      ]
+    }
+  }
+]

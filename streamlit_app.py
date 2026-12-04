@@ -3,7 +3,9 @@ from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 import html
 import io
+import os
 import re
+from secrets import token_urlsafe
 import sys
 from uuid import uuid4
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -15,7 +17,7 @@ from filelock import Timeout
 from research_app import chatgpt, host, transcription
 from research_app import workflow as app
 
-route = st.session_state.get("route", "welcome")
+route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
 in_project = bool(app.UUID.fullmatch(route.removeprefix("settings/")))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
@@ -132,8 +134,6 @@ WELCOME_STYLE = """
     border-bottom: 2px solid #3074b4;
 }
 .welcome-feature-grid p { margin: 0; line-height: 1.65; font-size: .94rem; }
-.st-key-welcome-actions { align-self: center; margin-top: .55rem; }
-.st-key-welcome-actions [data-testid="stHorizontalBlock"] { justify-content: center; }
 .welcome-art {
     display: block;
     width: min(100%, 32rem);
@@ -180,9 +180,16 @@ PHASES = {
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
     "published": "已交付",
+    "analysis_explore_queued": "正在发现分析方向",
+    "analysis_focus_queued": "正在收敛研究问题",
+    "analysis_review": "待确认研究问题",
+    "analysis_execute_queued": "正在分析及反向审查",
+    "analysis_published": "情报分析已交付",
+    "analysis_search_queued": "正在搜索公开资料",
+    "analysis_web_queued": "正在获取并验收网页",
     "blocked": "运行受阻",
 }
-WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "blocked"}
+WAITING = {"bibliography_review", "synthesis_setup", "draft_review", "analysis_review", "blocked"}
 WORKBENCH_ACTIONS = {
     "local_import_queued": "查看进度",
     "bibliography_queued": "查看进度",
@@ -194,6 +201,13 @@ WORKBENCH_ACTIONS = {
     "draft_review": "审阅稿件",
     "publish_queued": "查看进度",
     "published": "查看成果",
+    "analysis_explore_queued": "查看进度",
+    "analysis_focus_queued": "查看进度",
+    "analysis_review": "继续研究对话",
+    "analysis_execute_queued": "查看进度",
+    "analysis_published": "查看研判",
+    "analysis_search_queued": "查看进度",
+    "analysis_web_queued": "查看进度",
     "blocked": "处理问题",
 }
 WORKBENCH_STYLE = """
@@ -248,7 +262,7 @@ WORKBENCH_STYLE = """
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
-FEATURE_TABS = ("资料搜索", "信息综合", "主题研究", "文稿写作")
+FEATURE_TABS = ("资料搜索", "信息综合", "情报分析", "文稿写作")
 
 
 @st.cache_resource
@@ -268,15 +282,20 @@ def valid_key(key):
     return bool(key) and all(33 <= ord(char) <= 126 for char in key)
 
 
+def anonymous_workspace():
+    if "_workspace_token" not in st.session_state:
+        st.session_state["_workspace_token"] = token_urlsafe(32)
+    return st.session_state["_workspace_token"]
+
+
 def credential_secret():
-    if chatgpt.local_mode() and sys.platform == "win32":
+    if not chatgpt.local_mode():
+        return anonymous_workspace()
+    if sys.platform == "win32":
         return None
-    try:
-        secret = st.secrets["auth"]["cookie_secret"]
-    except (FileNotFoundError, KeyError):
-        raise ValueError("服务器尚未配置项目密钥保护，请联系管理员。") from None
-    if not isinstance(secret, str) or not secret.strip():
-        raise ValueError("服务器尚未配置项目密钥保护，请联系管理员。")
+    secret = os.environ.get("RESEARCH_LOCAL_KEY", "").strip()
+    if not secret:
+        raise ValueError("非 Windows 本地开发须设置 RESEARCH_LOCAL_KEY 以保护项目密钥。")
     return secret
 
 
@@ -332,16 +351,7 @@ def chatgpt_connection(location):
 
 
 def owner_identity():
-    if chatgpt.local_mode():
-        return "local-dev"
-    if not st.user.is_logged_in:
-        welcome_page(signed_out=True)
-        st.stop()
-    if not st.user.get("sub"):
-        st.error("登录服务未提供账号标识")
-        st.stop()
-    identity = f"{st.user.get('iss', 'configured-provider')}:{st.user['sub']}"
-    return identity
+    return "local-dev" if chatgpt.local_mode() else "anonymous:" + anonymous_workspace()
 
 
 def sidebar():
@@ -357,7 +367,7 @@ def sidebar():
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
                       width="stretch", on_click=lambda: st.session_state.update(route="new"))
         if not chatgpt.local_mode():
-            st.button("退出登录", type="tertiary", icon=":material/logout:", on_click=st.logout)
+            st.caption("免登录会话：项目仅在当前会话可访问。请及时下载成果，关闭或刷新页面可能无法恢复项目。")
 
 
 def transition(folder, state, phase, **changes):
@@ -498,18 +508,21 @@ def new_project(owner):
                 st.error(error)
             return
         key = project_key or None
-        if not allow_submission(provider, key):
-            return
         try:
+            if provider == "chatgpt":
+                chatgpt.check_login()
+            elif not key:
+                raise ValueError("请填写项目的 DeepSeek API Key。")
             secret = credential_secret() if key else None
-            ai_settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
-            folder = app.create(owner, name, [(file.name, file.getvalue()) for file in files],
-                                online=True, provider=provider, api_key=key, credential_secret=secret,
-                                ai_settings=ai_settings)
-        except (ValueError, OSError, Timeout) as exc:
-            st.error(str(exc))
+            with st.spinner("正在初始化项目并提取资料信息……"):
+                folder = app.initialize(owner, name, [(file.name, file.getvalue()) for file in files],
+                                        provider=provider, api_key=key, credential_secret=secret)
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
+            if key:
+                message = message.replace(key, "[密钥已隐藏]")
+            st.error(message or "初始化失败，请重试。")
             return
-        background_worker().submit(folder, key, revision=0)
         st.session_state["route"] = folder.name
         st.rerun()
 
@@ -1184,7 +1197,7 @@ def draft_view(folder, state, published=False):
         st.download_button("下载证据报告、附件与审计", archive.getvalue(), "retrieval.zip")
     objective = st.text_area("沿用已冻结证据发起综合", value=state["task"]["objective"],
                              key="reuse-objective-" + run)
-    if st.button("发起新综合", disabled=state["phase"] != "published" or not objective.strip()):
+    if st.button("发起新综合", disabled=state["phase"] not in {"published","analysis_published"} or not objective.strip()):
         transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
                    task=state["task"] | {"objective": objective.strip()}, feedback=[])
 
@@ -1225,6 +1238,146 @@ def project_job_status(folder, state):
                 project_key_dialog(folder)
 
 
+
+def analysis_web_controls(folder, state):
+    with st.expander("补充公开资料"):
+        if project_provider(state) == "chatgpt" and chatgpt.local_mode():
+            with st.form("public-search-"+folder.name):
+                query=st.text_input("公开搜索词（不得含私有材料或敏感信息）")
+                approved=st.checkbox("确认仅将以上公开搜索词发送给联网搜索")
+                if st.form_submit_button("搜索公开资料"):
+                    if approved and query.strip():
+                        transition(folder,state,"analysis_search_queued",analysis_web_query=query.strip(),analysis_return_phase=state["phase"])
+                    else:
+                        st.warning("请填写并确认公开搜索词。")
+        else:
+            st.caption("当前模型宿主没有通用搜索能力；可直接提供公开网页地址。")
+        rows=state.get("analysis_web_results",[])
+        for row in rows:
+            st.text(row["title"]+" | "+row["reason"])
+            st.text(row["url"])
+        with st.form("public-capture-"+folder.name):
+            url=st.text_input("公开网页 HTTPS 地址")
+            approved=st.checkbox("确认有权获取网页，并在导入后重新检索整个授权资料范围")
+            if st.form_submit_button("导入公开网页"):
+                if approved and url.strip():
+                    transition(folder,state,"analysis_web_queued",analysis_web_url=url.strip(),analysis_return_phase=state["phase"])
+                else:
+                    st.warning("请填写地址并确认。")
+
+
+def analysis_page(folder, state):
+    phase = state["phase"]
+    run = state.get("analysis_run")
+    if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
+        project_job_status(folder, state)
+        if phase == "blocked":
+            if st.button("继续情报分析", key="analysis-retry"):
+                transition(folder, state, state["retry"], error=None)
+            if state.get("retry") in {"analysis_search_queued","analysis_web_queued"} and st.button("返回补充前的研究状态"):
+                transition(folder,state,state["analysis_return_phase"],error=None)
+            return
+        if phase in app.JOBS:
+            return
+    st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页必须正式导入并重新检索。")
+    if phase in {"analysis_review","published","analysis_published","evidence_review","synthesis_setup"} and state["online"]:
+        analysis_web_controls(folder,state)
+    if phase == "analysis_review":
+        try:
+            request, research, evidence = app.analyze.context(folder, run)
+        except (OSError, ValueError, KeyError) as exc:
+            st.error(str(exc))
+            return
+        left, right = st.columns([2, 3])
+        with left:
+            st.subheader("研究契约")
+            if research["proposal"]:
+                for key, label in (("question","核心问题"),("scope","范围"),("purpose","目的"),("criteria","判断标准"),("constraints","限制")):
+                    st.text(label + "：" + research["proposal"][key])
+            if research["gaps"]:
+                st.text("信息缺口")
+                for gap in research["gaps"]:
+                    st.text(gap)
+        with right:
+            st.subheader("研究对话")
+            for direction in research["directions"]:
+                with st.expander(direction["question"]):
+                    for key in ("value","hypothesis","method","gap","limitation"):
+                        st.text(direction[key])
+                    for eid in direction["evidence_ids"]:
+                        e = evidence[eid]
+                        st.text(f"{eid} | {e['source']} | {e['location']}\n{e['quote']}")
+            st.text(research["recommendation"])
+            for decision in research["decisions"]:
+                with st.chat_message("assistant"):
+                    st.text(decision["question"])
+                with st.chat_message("user"):
+                    st.text(decision["answer"])
+            question = research["next_question"]
+            if question:
+                st.text(question["question"])
+                st.text("建议：" + question["recommendation"])
+            with st.form("analysis-dialogue-" + run + str(research["revision"])):
+                reply = st.text_area("研究意见或回答")
+                if st.form_submit_button("继续聚焦"):
+                    if reply.strip():
+                        transition(folder, state, "analysis_focus_queued",
+                                   analysis_revision=research["revision"], analysis_reply=reply.strip())
+                    else:
+                        st.warning("请填写研究意见。")
+            if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
+                transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
+        return
+    history = state.get("analysis_history", [])
+    if history:
+        selected = st.selectbox("已交付情报分析", history, index=len(history)-1,
+                                format_func=lambda row: row["objective"]+" · "+row["run"])
+        try:
+            checked = app.analyze.verify(folder, selected["run"])
+            final, _ = app.analyze.paths(folder, selected["run"])
+            body = app.common.unseal(app.read(final/"analysis.json"))
+        except (OSError, ValueError, KeyError) as exc:
+            st.error(str(exc))
+        else:
+            st.caption(f"验收 {checked['status']} · 来源未独立核查")
+            for judgment in body["candidate"]["judgments"]:
+                with st.expander(judgment["statement"], expanded=True):
+                    st.text("置信度："+judgment["confidence"]+"；"+judgment["confidence_basis"])
+                    st.text(judgment["rationale"])
+                    st.json(judgment)
+            with st.expander("分析方法、假设、证据缺口及审查"):
+                st.json(body["candidate"])
+            for name, mime in (("analysis.html","text/html"),("analysis.md","text/markdown"),("analysis.json","application/json")):
+                st.download_button("下载 "+name, (final/name).read_bytes(), name, mime=mime)
+    if phase not in {"published","analysis_published","evidence_review","synthesis_setup"}:
+        st.info("请先完成检索或综合。")
+        return
+    choices = [dict(row) for row in state["history"]]
+    current = state.get("retrieve_run")
+    if current and (folder/"output"/current/"audit.json").exists():
+        if not any(row["retrieve_run"] == current for row in choices):
+            choices.append(dict(retrieve_run=current,synth_run=None))
+    if not choices:
+        st.info("请先完成并交付检索成果。")
+        return
+    source = st.selectbox("使用已冻结检索或综合材料", choices, index=len(choices)-1,
+                          format_func=lambda row: row["synth_run"] or ("检索："+row["retrieve_run"]),
+                          key="analysis-input")
+    retrieval, synthesis = source["retrieve_run"], source["synth_run"]
+    with st.form("new-analysis"):
+        objective = st.text_area("研究主题或具体研究问题")
+        confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")
+        if st.form_submit_button("发现分析方向", type="primary"):
+            if not objective.strip() or not confirmed_scope:
+                st.warning("请填写主题并确认范围。")
+            else:
+                task = dict(objective=objective.strip(), language="zh-CN",
+                            scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
+                transition(folder, state, "analysis_explore_queued", analysis_run=uuid4().hex,
+                           analysis_request=dict(retrieve_run=retrieval,synthesis_run=synthesis,task=task),
+                           analysis_revision=0, analysis_reply=None)
+
+
 def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
@@ -1244,9 +1397,13 @@ def project_page(owner, folder):
     if (phase in {"synthesis_setup", "synthesis_queued", "draft_review", "publish_queued", "published"}
             or (phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"})):
         active = synthesis_tab
+    if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
+        active = FEATURE_TABS[2]
     tabs = st.tabs([*FEATURE_TABS, "文稿校对"], default=active,
                    key=f"tabs-{folder.name}-{phase}")
-    for index, message in ((2, "研究问题与资料线索"), (3, "正式文稿编写与导出"),
+    with tabs[2]:
+        analysis_page(folder, state)
+    for index, message in ((3, "正式文稿编写与导出"),
                            (4, "文稿文字校验与事实核查")):
         with tabs[index]:
             st.info(f"{message}尚未开放。")
@@ -1314,7 +1471,10 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
         legacy_keys = st.session_state.get("project_keys", {})
         legacy_keys.pop(project_id, None)
         if reset:
+            workspace_token = st.session_state.get("_workspace_token")
             st.session_state.clear()
+            if workspace_token:
+                st.session_state["_workspace_token"] = workspace_token
             if legacy_keys:
                 st.session_state["project_keys"] = legacy_keys
             st.session_state["route"] = "new"
@@ -1322,11 +1482,11 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
         st.rerun()
 
 
-def welcome_page(signed_out=False):
+def welcome_page():
     descriptions = (
         "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
         "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
-        "深入挖掘综合性材料，辅助发现新的研究方向并补充相关资料。",
+        "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
         "辅助生成最终文稿，并自动完成事实和文字校验。",
     )
     cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"
@@ -1338,9 +1498,6 @@ def welcome_page(signed_out=False):
         st.html('<div class="welcome-rule" aria-hidden="true"><span></span></div>'
                 '<section class="welcome-features" aria-label="功能介绍">'
                 f'<div class="welcome-feature-grid">{cards}</div></section>')
-        if signed_out:
-            with st.container(key="welcome-actions", horizontal=True, horizontal_alignment="center"):
-                st.button("登录", type="primary", on_click=st.login)
         st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心</p>'
                 f'<img class="welcome-art" src="{artwork}" alt="" width="1440" height="480">')
 
