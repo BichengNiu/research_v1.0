@@ -1,6 +1,6 @@
 {
   "parse_checksum": "sha256:c95d7aeac0ce861a5f88ab622515a2f3c410bfb48835d6ed528ea5e04f9b821d",
-  "retrieval_version": "retrieve-6",
+  "retrieval_version": "retrieve-7",
   "review_method": "same_context",
   "review_provenance": {
     "origin": "Engineering fixture transformed for storage and publication tests; no new semantic extraction."
@@ -5433,7 +5433,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5452,7 +5451,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5471,7 +5469,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5490,7 +5487,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5509,7 +5505,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5528,7 +5523,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5547,7 +5541,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5575,7 +5568,6 @@
         "Eb105020326b24115294bfb80"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5594,7 +5586,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5622,7 +5613,6 @@
         "E29f1498342e764de74b640cd"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5656,7 +5646,6 @@
           "token": "30%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5675,7 +5664,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5709,7 +5697,6 @@
           "token": "400%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5750,7 +5737,6 @@
           "token": "3.9%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5780,7 +5766,6 @@
         "Eaef4d59869e1f5f04d6ec937"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：保留收入恢复、供给价格风险，并补石油市场风险放大",
       "rejected_candidates": []
@@ -5805,7 +5790,6 @@
         "E0652b2f2b5ab5a53e34b7102"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5824,7 +5808,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -5878,7 +5861,6 @@
           "token": "5.815万亿迪拉姆"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留石油业恢复，补2027年油气与非油共同复苏判断；银行等一般数据排除",
       "rejected_candidates": []
@@ -5897,7 +5879,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6022,7 +6003,6 @@
           "token": "7.4%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留燃油、交通传导及CPI必要背景，补燃料及润滑油53.2%与交通同比趋势；食品住宿住房等排除",
       "rejected_candidates": []
@@ -6041,7 +6021,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6060,7 +6039,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6115,7 +6093,6 @@
           "token": "0.2%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6170,7 +6147,6 @@
           "token": "14%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6274,7 +6250,6 @@
           "token": "0.9%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6293,7 +6268,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6316,7 +6290,6 @@
         "E8c4dfd55a8d49ed0218e7c14"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：油气依赖对评级的影响",
       "rejected_candidates": []
@@ -6371,7 +6344,6 @@
           "token": "5%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留油气增长预测、替代出口通道及通航预测；其他宏观预测不作为独立油气指标",
       "rejected_candidates": []
@@ -6433,7 +6405,6 @@
           "token": "63%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6485,7 +6456,6 @@
           "token": "6.7%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留油气出口和油价相关评级风险；一般金融背景排除",
       "rejected_candidates": []
@@ -6510,7 +6480,6 @@
         "Eaa7bf5db99016ab7b769f890"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6529,7 +6498,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6554,7 +6522,6 @@
         "E9a18c2cd3d8dba0e0a0a76c0"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6573,7 +6540,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6613,7 +6579,6 @@
         "Ebbd7c758d684102e1daf7d15"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6726,7 +6691,6 @@
         "Ef600565dba27beb5d70a637a"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留产出、产量、贡献、油价、财政及传导；补经常账户和外部资产趋势及沙特财政传导；数值限定词校验：原文“均价为每桶91美元，年底约为100美元”，约仅修饰100美元，删除91美元的虚假限定。",
       "rejected_candidates": [
@@ -6757,7 +6721,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -6952,7 +6915,6 @@
           "token": "2.7%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留产量、产能、OPEC+、管线、财政作用；补2027整体GDP的显式石油贡献预测；2028超出主题窗口",
       "rejected_candidates": []
@@ -6971,7 +6933,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7044,7 +7005,6 @@
           "token": "3.3%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：保留油价、GCC油气GDP并补UAE 2027经济复苏的明示油气出口贡献量化预测",
       "rejected_candidates": []
@@ -7110,7 +7070,6 @@
           "token": "2.6%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留能源出口基础设施资源；排除旅游与一般劳动力/财政",
       "rejected_candidates": []
@@ -7144,7 +7103,6 @@
           "token": "2.1%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7163,7 +7121,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7226,7 +7183,6 @@
           "token": "8%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7267,7 +7223,6 @@
           "token": "4%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7296,7 +7251,6 @@
         "E08de76f4b957b86c12e352e1"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：保留增产与多元化，补油气依赖与低碳转型风险",
       "rejected_candidates": []
@@ -7321,7 +7275,6 @@
         "E0779c62c3f0b0059b0f57244"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：补替代能源出口通道和能源基础设施安全对信用/韧性的作用",
       "rejected_candidates": []
@@ -7340,7 +7293,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7398,7 +7350,6 @@
           "token": "1.8%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：保留油气日产量/产能、出口表现、海峡风险，补GCC能源出口与GDP增长的明示关联",
       "rejected_candidates": []
@@ -7417,7 +7368,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7455,7 +7405,6 @@
           "token": "5.1%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留输油管道安全与能源通道多元化；一般财政量排除",
       "rejected_candidates": []
@@ -7480,7 +7429,6 @@
         "E8927c1c39c158567a84db898"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7499,7 +7447,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7528,7 +7475,6 @@
         "E2f97e1cd892cdfe057ba62dc"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：将复合油价、天然气与航空燃油三个主张分别记录",
       "rejected_candidates": [
@@ -7618,7 +7564,6 @@
           "token": "6.6%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7659,7 +7604,6 @@
           "token": "11.5%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7688,7 +7632,6 @@
           "reason": "Engineering fixture disposition; simulated coverage only."
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：排除独立阿曼及沙特背景：未明示与UAE比较，不符合冻结的直接GCC对照范围",
       "rejected_candidates": [
@@ -7716,7 +7659,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7743,7 +7685,6 @@
           "token": "2925亿迪拉姆"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7777,7 +7718,6 @@
           "token": "901亿迪拉姆"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7839,7 +7779,6 @@
           "token": "25.5%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7858,7 +7797,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7877,7 +7815,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7896,7 +7833,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -7943,7 +7879,6 @@
           "token": "2.7%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：油气产量恢复及减缓经济冲击",
       "rejected_candidates": []
@@ -7995,7 +7930,6 @@
           "token": "13.4%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": " 本轮复查：补油气生产和出口恢复下2027实际GDP预测；其他宏观指标未作独立油气记录",
       "rejected_candidates": []
@@ -8014,7 +7948,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8072,7 +8005,6 @@
           "token": "7.7%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留能源冲击通胀、外部收支与通航假设；补2026经常账户及其比较基准",
       "rejected_candidates": []
@@ -8091,7 +8023,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8122,7 +8053,6 @@
           "token": "4%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：替代通道与石油增产减轻冲击",
       "rejected_candidates": []
@@ -8147,7 +8077,6 @@
         "E96a1cb68750b90b7f135fcef"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8179,7 +8108,6 @@
         "E2c219c2d1a120446be402d20"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": "源文复查新增旧原子库未单独登记的定性主张。 本轮复查：保留产能、管线、国家石油公司作用，补天然气投资方向",
       "rejected_candidates": []
@@ -8198,7 +8126,6 @@
       },
       "final_ids": [],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8484,7 +8411,6 @@
           "token": "1.5%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8588,7 +8514,6 @@
           "token": "-7.4%"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -8664,7 +8589,6 @@
         "E06bb81e1853840782fa4ff0c"
       ],
       "numeric_dispositions": [],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []
@@ -9251,7 +9175,6 @@
           "token": "2.9"
         }
       ],
-      "relevance_candidates": [],
       "unresolved": [],
       "resolution": null,
       "rejected_candidates": []

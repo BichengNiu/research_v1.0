@@ -37,7 +37,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                       for key in data["issues"]}}
             if prompt.startswith("COLLABORATION targeted"):
                 return {"checks": {key: {"status": "resolved", "reason": "Corrected selection"}
-                                   for key in data["issues"]}}
+                                   for key in data["issues"]}, "regressions": []}
             if "bibliographic" in prompt:
                 return {"fields": {}}
             if "Select evidence" in prompt:
@@ -139,7 +139,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     key: dict(status="accept", reason="Exact source claim added") for key in data["issues"]}}
             if prompt.startswith("COLLABORATION targeted"):
                 return {"checks": {key: dict(status="resolved", reason="Source claim added")
-                                   for key in data["issues"]}}
+                                   for key in data["issues"]}, "regressions": []}
             result = fixture.extraction(prompt, data)
             if "extraction pass" in prompt:
                 calls.append("extract")
@@ -171,7 +171,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("COLLABORATION main"):
                 return {"result": data["draft"], "decisions": {"A1": {"status": "accept", "reason": "Needs checking"}}}
             if prompt.startswith("COLLABORATION targeted"):
-                return {"checks": {"A1": {"status": "unresolved", "reason": "Recheck original block"}}}
+                return {"checks": {"A1": {"status": "unresolved", "reason": "Recheck original block"}}, "regressions": []}
             if "Review each source chunk" in prompt and data["validation_feedback"]:
                 observed.append(data["validation_feedback"]["collaboration"]["issues"]["A1"])
             return fixture.extraction(prompt, data)
@@ -206,7 +206,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         key: dict(status="accept", reason="Restored source year") for key in data["issues"]}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
-                                                reason="Source comparison") for key in data["issues"]}}
+                                                reason="Source comparison") for key in data["issues"]}, "regressions": []}
                 return {"candidate": candidate, "markdown": markdown.replace("2026", "2027")}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])

@@ -315,7 +315,7 @@ def append_sources(folder, revision, uploads):
                 common.atomic(Path(temporary) / Path(record["source"]).name, raw)
             Path(temporary).replace(stage)
 
-        for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "correct",
+        for field in ("task", "frozen_books", "retrieve_run", "synth_run", "correct",
                       "catalog_run", "synthesis_selection",
                       "progress", "parse_issues", "retry", "error", "web_discovery",
                       "analysis_run", "analysis_request", "analysis_revision", "analysis_reply",
@@ -414,7 +414,7 @@ def prepare_image_drafts(folder, state, source, document=None):
             initialization_progress(folder, state, source, "images", current=index, total=len(pictures))
             try:
                 entries[location] = {"media_hash": media_hash,
-                                     "text": chatgpt.transcribe_image(raw, **state.get("ai_settings", {}))}
+                                     "text": collaboration.bounded(chatgpt.transcribe_image)(raw, **state.get("ai_settings", {}))}
             except ValueError as exc:
                 entries[location] = {"media_hash": media_hash, "error": str(exc)}
     drafts[source] = entries
@@ -426,8 +426,6 @@ def bibliography(folder, state, generate):
     for item in state["sources"]:
         source = item["source"]
         if source in state["books"]:
-            if source in image_sources and prepare_image_drafts(folder, state, source):
-                save(folder / "state.json", state)
             continue
         initialization_progress(folder, state, source, "parse")
         document = parsed_upload(folder, source)
@@ -449,11 +447,11 @@ def bibliography(folder, state, generate):
                 "If unclear, omit source_type. For paired first and last pages, preserve their exact "
                 "combined printed range only when it occurs verbatim in a single block.",
                 {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": group},
-                stage="bibliography", checkpoint=folder / "checkpoints" / "bibliography")
+                stage="bibliography", expected={"fields": "dict"}, checkpoint=folder / "checkpoints" / "bibliography")
             kind = result.get("source_type")
             if suggested_type is None and kind in SOURCE_TYPES:
                 suggested_type = kind
-            extracted = result.get("fields", result)
+            extracted = result["fields"]
             if not isinstance(extracted, dict):
                 raise ValueError("AI 返回的书目字段格式错误，请重试。")
             by_id = {row["chunk_id"]: row for row in group}
@@ -644,7 +642,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 "first": list(candidates.values()),
                 "numeric_tokens": {index: row for index, row in numbered.items() if row["chunk_id"] in ids},
                 "human_feedback": feedback, "validation_feedback": errors,
-            }, stage="atom-review", checkpoint=checkpoint, attempt=attempt).get("reviews")
+            }, stage="atom-review", expected={"reviews": "dict"}, checkpoint=checkpoint, attempt=attempt).get("reviews")
         except collaboration.ReviewBlocked as exc:
             errors["collaboration"] = {"message": str(exc), "issues": exc.issues}
             continue
@@ -690,7 +688,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                                             candidates=list(final), reason=reason),
                            final_ids=list(final), resolution="\n".join([reason, *corrections]),
                            numeric_dispositions=numeric,
-                           relevance_candidates=[], unresolved=review.get("unresolved", []),
+                           unresolved=review.get("unresolved", []),
                            rejected_candidates=[{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
                                                 | dict(decision="exclude", reason=why) for eid, why in reject.items()
                                                 if eid not in added])
@@ -719,8 +717,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
 def retrieval_worker_count():
     try:
         workers = int(os.environ.get("RESEARCH_RETRIEVAL_WORKERS", MAX_RETRIEVAL_WORKERS))
-    except ValueError:
-        return MAX_RETRIEVAL_WORKERS
+    except ValueError as exc:
+        raise ValueError("RESEARCH_RETRIEVAL_WORKERS must be an integer") from exc
     return min(MAX_RETRIEVAL_WORKERS, max(1, workers))
 
 
@@ -764,7 +762,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
     batch_numbers = {offset: index for index, offset in enumerate(offsets, 1)}
     table_blocks = table_context(chunks)
     headings = {}
-    checkpoint = checkpoint / "atom-audit-v1"
+    checkpoint = checkpoint / ("atom-audit-" + str(collaboration.VERSION))
     heading = None
     for index, chunk in enumerate(chunks):
         if chunk["kind"] == "heading":
@@ -1071,7 +1069,7 @@ def prepare_selection(folder, request, generate):
                         "time, entities and scope. Check every exclusion for overlooked counterevidence. "
                         "Do not edit or invent any claims. Explain every decision.",
                         {"objective": request["objective"], "atoms": batch, "validation_feedback": error},
-                        stage="selection", checkpoint=checkpoint / "collaboration", attempt=attempt)
+                        stage="selection", expected={"decisions": "dict"}, checkpoint=checkpoint / "collaboration", attempt=attempt)
                     common.fields(response, ("decisions",), label="research selection response")
                     result = response["decisions"]
                     selection.validate_decisions(result, ids)
@@ -1106,9 +1104,9 @@ def synthesis_job(folder, state, generate):
                 "Candidate must match the Skill schema. Leave references empty; host supplies "
                 "the frozen bibliography. Check coverage, fidelity, logic, structure, style and reference support; "
                 "report review honestly.\n" + SYNTHESIS,
-                {"task": task, "scope": snapshot["topics"], "evidence": evidence,
+                {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                  "feedback": state["feedback"], "validation_feedback": error},
-                stage="synthesis", checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt)
+                stage="synthesis", expected={"candidate": "dict", "markdown": "str"}, checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt)
             candidate, markdown = revision["candidate"], revision["markdown"]
             candidate["review"]["method"] = "same_context"
             candidate["review"]["origin"] = "后台主 Agent 综合写作及双子 Agent 证据和逻辑审查"
@@ -1153,7 +1151,7 @@ def analysis_payload(folder, request, research, evidence):
     if source:
         final, _ = common.run_paths(folder, source["run"], "synthesize")
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
-    return dict(task=request["task"], scope=request["input"]["retrieve"]["topics"],
+    return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
                 web_search_available=False)
 
@@ -1187,7 +1185,7 @@ def analysis_dialogue_job(folder, state, generate):
                         "Respect prior user decisions; no fabricated browsing or user confirmation. "
                         "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action.",
                         analysis_payload(folder, request, research, evidence),
-                        stage="analysis-dialogue", checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}")
+                        stage="analysis-dialogue", expected={"directions": "list", "recommendation": "str", "gaps": "list"}, checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}")
     common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
     research.update(response, revision=expected+1)
     analyze.write_research(folder, run, research, expected)
@@ -1213,7 +1211,7 @@ def analysis_execute_job(folder, state, generate):
                 reviewed = collaboration.run(generate, analysis_prompt("contract", "methods") +
                     "\nReturn the complete candidate object exactly as specified. No external facts or invented review. "
                     "Challenge assumptions, alternatives, source dependence and uncertainty.",
-                    dict(payload, validation_feedback=error), stage="analysis",
+                    dict(payload, validation_feedback=error), stage="analysis", expected={"review": "dict"},
                     checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt)
                 review = reviewed["review"]
                 review["method"] = "same_context"
@@ -1242,11 +1240,11 @@ def analysis_search_job(folder, state, _generate):
     query = state["analysis_web_query"]
     if not isinstance(query,str) or not query.strip() or len(query)>1000:
         raise ValueError("公开检索词不能为空或超过 1000 字符")
-    result = chatgpt.generate(
+    result = collaboration.bounded(chatgpt.generate)(
         "Search the public web for the approved query. Prefer primary sources. "
         "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
         "Links are discovery leads, not accepted evidence.",
-        {"public_query":query}, public_search=True)
+        {"public_query":query}, public_search=True, **state.get("ai_settings", {}))
     common.fields(result, ("results",), label="public search")
     rows = common.sequence(result["results"], "public search results")
     if len(rows)>8:
@@ -1307,7 +1305,7 @@ def analysis_web_job(folder, state, _generate):
     state["books"][source]=dict(fields=fields,candidates=[],note="",issues=document["issues"],
                                  parse_status=document["parse_status"],confirmed=False,auto_confirmed=False,
                                  suggested_source_type="webpage")
-    for key in ("scope","task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
+    for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run","synthesis_selection",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
                 "analysis_web_url","analysis_web_results","analysis_return_phase","retry"):
@@ -1348,7 +1346,7 @@ def work_once(folder, api_key, expected_revision=None):
                         generate = partial(host.model, api_key=api_key, **settings)
                     else:
                         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-                    generate = collaboration.bounded(generate)
+                    generate = collaboration.bounded(generate, identity=[provider, settings])
                 else:
                     generate = None
                 JOBS[phase](folder, state, generate)

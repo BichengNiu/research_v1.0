@@ -8,7 +8,7 @@ from common import (VERSION, atomic, canonical, cli_result, decode, digest, ensu
                     fields, nonempty, publication_files, read_json, record_payload,
                     run_paths, save_record, seal, write_json, write_jsonl)
 
-VERSION_SELECTION = 'selection-1'
+VERSION_SELECTION = 'selection-2'
 ROLES = {'direct', 'indirect', 'necessary_context', 'exclude'}
 FILES = {'plan.json', 'evidence.jsonl', 'report.html'}
 
@@ -62,8 +62,7 @@ def selection_audit(plan, upstream, chosen, files):
     status = 'provisional'
     return dict(skill_version=VERSION, selection_version=VERSION_SELECTION, status=status,
                 source_truth='unverified', issues=[], documents=upstream['documents'],
-                topics=[dict(name='research', contract=dict(subject=plan['objective']),
-                             hash=digest(canonical(plan['objective'])))],
+                objective=plan['objective'],
                 profiles=upstream['profiles'], evidence_count=count,
                 selection=dict(method=plan['method'], reviewed=len(plan['decisions']),
                                included=count, excluded=len(plan['decisions']) - count,
@@ -121,7 +120,7 @@ def read_selection(project, run, final, audit, audit_bytes):
         raise ValueError('selection report differs from frozen evidence')
     if audit != selection_audit(snapshot, upstream, chosen, files):
         raise ValueError('selection audit differs from frozen input')
-    view = dict(plan, topics=audit['topics'], selection=snapshot)
+    view = dict(plan, selection=snapshot)
     return view, audit, chosen, digest(audit_bytes)
 
 

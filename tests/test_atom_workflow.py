@@ -84,7 +84,7 @@ class AtomWorkflow(unittest.TestCase):
         return {"evidence": atoms, "reasons": {chunk["chunk_id"]: "Reviewed" for chunk in payload["target"]}}
 
     def run_catalog(self, folder, state, run, generate):
-        state.update(retrieve_run=run, extraction_mode="atoms", feedback=[], correct=[])
+        state.update(retrieve_run=run, feedback=[], correct=[])
         app.retrieve_job(folder, state, generate)
         self.assertEqual(state["catalog_run"], run)
         self.assertEqual(state["phase"], "evidence_review")
@@ -128,7 +128,7 @@ class AtomWorkflow(unittest.TestCase):
             state = app.read_project(folder)
             extraction = Mock(side_effect=self.extraction)
             plan, audit, atoms, _ = self.run_catalog(folder, state, "catalog", extraction)
-            self.assertEqual(plan["topics"], [])
+            self.assertNotIn("topics", plan)
             self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 2, 4))
             self.assertFalse((folder / "library" / "topics.json").exists())
             self.assertTrue(all("relevance" not in atom for atom in atoms.values()))

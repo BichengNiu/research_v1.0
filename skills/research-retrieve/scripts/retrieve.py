@@ -117,7 +117,6 @@ def reusable(lib,j,doc,required,metrics):
 def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=False,correct=()):
     root,lib,final,out=roots(project,run_id)
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
-    scope = dict(topic='?????')
     provided=read_json(adapter_path) if adapter_path else {}
     ensure_available(project,run_id)
     entries=list(read_inventory(root))
@@ -132,12 +131,12 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
             for row,path in entries if row['source'] in provided}
     for row,source_file in entries:
         if source_file is None:
-            jobs.append(dict(row,**scope,action='blocked',reason=row['error']))
+            jobs.append(dict(row,action='blocked',reason=row['error']))
             continue
         metrics['files_hashed']+=1
         prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse)
         pk,doc,checksum=publish_parse(lib,prepared,metrics)
-        j=dict(row,**scope,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
+        j=dict(row,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
         j['key']=record_key(j)
         j['action']=reusable(lib,j,doc,required,metrics) if doc['parse_status']=='parsed' else 'blocked'
         if j['action']=='blocked': j['reason']='; '.join(doc['issues'])
@@ -149,7 +148,7 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
             j['action']='scan'
             j['correction']=True
             j.pop('validated_coverage',None)
-    p=dict(skill_version=VERSION,parse_versions={j['backend']:j['parse_version'] for j in jobs if 'backend' in j},retrieval_version=RETRIEVE_VERSION,taxonomy_version=TAXONOMY_VERSION,required_review=required,topics=[],atom_version=ATOM_VERSION,inventory=rows,web_captures=captures,jobs=jobs,metrics=metrics)
+    p=dict(skill_version=VERSION,parse_versions={j['backend']:j['parse_version'] for j in jobs if 'backend' in j},retrieval_version=RETRIEVE_VERSION,taxonomy_version=TAXONOMY_VERSION,required_review=required,atom_version=ATOM_VERSION,inventory=rows,web_captures=captures,jobs=jobs,metrics=metrics)
     out.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.plan-',dir=out.parent) as tmp:
         staged=Path(tmp)
@@ -164,9 +163,11 @@ def validate_plan(p):
     if p.get('atom_version') != ATOM_VERSION:
         raise ValueError('unsupported extraction plan: create a new atom run from the sources')
     fields(p, ('skill_version','parse_versions','retrieval_version','taxonomy_version','required_review',
-               'topics','inventory','web_captures','jobs','metrics','atom_version'), label='plan')
-    if p['topics'] or any('topic_hash' in job for job in p['jobs']):
-        raise ValueError('invalid atom extraction plan')
+               'inventory','web_captures','jobs','metrics','atom_version'), label='plan')
+    for j in p['jobs']:
+        fields(j, ('source','source_hash','size','action'),
+               ('error','reason','parse_key','parse_checksum','parse_status','backend','parse_version',
+                'key','record_checksum','validated_coverage','correction'), label='atom job')
     if p.get('skill_version')!=VERSION or any(PARSE_VERSIONS.get(k)!=v for k,v in p.get('parse_versions',{}).items()) or p.get('retrieval_version')!=RETRIEVE_VERSION or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
     if p['required_review'] not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     if any(j.get('action') not in ('reuse','scan','blocked') for j in p['jobs']): raise ValueError('invalid job action')
@@ -243,7 +244,7 @@ def finish(project,run_id,*,allow_partial=False):
     evidence={}
     issues=[]
     for j in p['jobs']:
-        profile=dict(source=j['source'],topic=j['topic'],action=j['action'])
+        profile=dict(source=j['source'],action=j['action'])
         profiles.append(profile)
         try:
             if 'parse_key' not in j: raise ValueError(j.get('reason','source unreadable'))
@@ -270,10 +271,10 @@ def finish(project,run_id,*,allow_partial=False):
             evidence.update((e['id'],e) for e in bundle['evidence'])
         except Exception as exc:
             profile.update(status='blocked',reason=str(exc))
-            issues.append(j['source']+' / '+j['topic']+': '+str(exc))
+            issues.append(j['source']+': '+str(exc))
     status='blocked' if issues else 'provisional' if any(x['status']=='provisional' for x in profiles) else 'passed'
     metrics=dict(p['metrics'],inventory_passes=2,files_hashed_at_finish=len(raw_assets),reused=sum(x['action']=='reuse' and x['status']!='blocked' for x in profiles),submitted=sum(x['action']=='scan' and x['status']!='blocked' for x in profiles))
-    audit=dict(skill_version=VERSION,status=status,issues=issues,documents=len(current),chunks=sum(len(d['chunks']) for d in docs.values()),evidence_count=len(evidence),metrics=metrics,profiles=profiles,topics=p['topics'],source_truth='unverified')
+    audit=dict(skill_version=VERSION,status=status,issues=issues,documents=len(current),chunks=sum(len(d['chunks']) for d in docs.values()),evidence_count=len(evidence),metrics=metrics,profiles=profiles,source_truth='unverified')
     audit['atom_version'] = ATOM_VERSION
     if status=='blocked' and (not allow_partial or p['required_review']=='independent_context'):
         # Do not finalize an unfinished run or spend time rendering a partial report.
@@ -323,7 +324,7 @@ def read_publication(project,run_id,*,allow_selection=True):
     if status not in ('passed','provisional','blocked') or report['report_status'] not in ('passed','blocked') or audit['source_truth']!='unverified': raise ValueError('invalid publication status')
     if status!=('blocked' if report['report_status']=='blocked' else report['retrieval_status']): raise ValueError('inconsistent upstream status')
     if plan['required_review']=='independent_context' and status!='passed': raise ValueError('strict publication is not passed')
-    if plan.get('atom_version') != audit.get('atom_version') or plan['topics']!=audit['topics']: raise ValueError('audit/plan topic mismatch')
+    if plan['atom_version'] != audit.get('atom_version'): raise ValueError('audit/plan atom version mismatch')
     evidence={}
     for line in captured['evidence.jsonl'].splitlines():
         e=decode(line); eid=e['id']

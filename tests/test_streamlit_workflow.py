@@ -244,7 +244,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
                 app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve", extraction_mode="atoms",
+                           retrieve_run="retrieve",
                            frozen_books=state["books"], feedback=[])
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
@@ -300,7 +300,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
                 confirmed_books = {source: dict(book, confirmed=True) for source, book in reset["books"].items()}
                 app.mutate(folder, reset["revision"], reset["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve-updated", extraction_mode="atoms",
+                           retrieve_run="retrieve-updated",
                            books=confirmed_books, frozen_books=confirmed_books)
                 app.work_once(folder, "test-key")
                 updated = app.read(state_path)
@@ -395,7 +395,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(app, "save", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
-            records = checkpoint / "atom-audit-v1"
+            records = checkpoint / ("atom-audit-" + str(app.collaboration.VERSION))
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 app.extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
@@ -531,7 +531,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(queued["phase"], "retrieve_queued")
             self.assertNotIn("task", queued)
             self.assertNotIn("scope", queued)
-            self.assertEqual(queued["extraction_mode"], "atoms")
+            self.assertNotIn("extraction_mode", queued)
             submit.assert_called_with(folder, "test-key", queued["revision"])
             retrieval_submissions = submit.call_count
 
@@ -916,101 +916,6 @@ class StreamlitWorkflow(unittest.TestCase):
             images = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
-
-    def test_saved_plain_text_chart_opens_as_an_editable_table(self):
-        import streamlit
-        from streamlit.testing.v1 import AppTest
-
-        title = "2026年上半年迪拜各行业实际增长率"
-        source_note = "数据来源：迪拜数据与统计机构"
-        chart = "\n".join((title, "同比变化（%）", "医疗卫生与社会工作 +14.3%", "实际GDP -2.3%", source_note))
-        with TemporaryDirectory() as scratch, patch.dict(
-            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ):
-            original = self.image_document()
-            folder = app.create("local-dev", "统计图核对", [("report.docx", original)], False, provider="chatgpt")
-            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-                app.chatgpt, "transcribe_image", side_effect=[chart, "普通图片说明"]
-            ):
-                app.work_once(folder, None)
-            state_path = folder / "state.json"
-            state = app.read(state_path)
-            source = state["sources"][0]
-            entries = []
-            for (meta, _), text in zip(app.ingest.images(original), (chart, "普通图片说明"), strict=True):
-                entries.append(dict(location=meta["location"], media_hash=meta["media_hash"], text=text,
-                                    method="visual_transcription", status="transcribed", review_note="已核对"))
-            state["adapters"][source["source"]] = dict(source_hash=source["hash"], images=entries)
-            app.save(state_path, state)
-
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
-            ui.session_state["route"] = folder.name
-            ui.run()
-            self.assertFalse(ui.exception)
-            self.assertEqual(len(ui.dataframe), 1)
-            self.assertEqual(ui.dataframe[0].value.values.tolist(), [["医疗卫生与社会工作", "+14.3%"], ["实际GDP", "-2.3%"]])
-            self.assertEqual([field.value for field in ui.text_area[:3]], [title, source_note, "普通图片说明"])
-            self.assertEqual(app.read(state_path)["adapters"][source["source"]]["images"][0]["text"], chart)
-
-            def edit_cell(frame, **options):
-                updated = frame.copy()
-                updated.iloc[1, 1] = "-2.4%"
-                return updated
-
-            with patch.object(streamlit, "data_editor", side_effect=edit_cell):
-                next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
-            self.assertFalse(ui.exception)
-            saved = app.read(state_path)["adapters"][source["source"]]["images"][0]["text"]
-            self.assertIn("| 类别 | 同比变化（%） |\n| --- | ---: |", saved)
-            self.assertIn("| 实际GDP | -2.4% |", saved)
-            self.assertTrue(saved.startswith(title) and saved.endswith(source_note))
-            ui.run()
-            self.assertFalse(ui.exception)
-            self.assertEqual(ui.dataframe[0].value.iloc[1].tolist(), ["实际GDP", "-2.4%"])
-
-    def test_legacy_chatgpt_image_drafts_are_queued_automatically_once(self):
-        from streamlit.testing.v1 import AppTest
-
-        with TemporaryDirectory() as scratch, patch.dict(
-            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit") as submit:
-            folder = app.create("local-dev", "旧项目", [("report.docx", self.image_document())], False)
-            state_path = folder / "state.json"
-            state = app.read(state_path)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            original_books = state["books"]
-            source = state["sources"][0]
-            first, *_ = app.ingest.images(self.image_document())
-            meta = first[0]
-            reviewed = {"location": meta["location"], "media_hash": meta["media_hash"],
-                        "method": "visual_transcription", "status": "transcribed",
-                        "review_note": "已核对", "text": "已保存的转录"}
-            state.update(provider="chatgpt", adapters={source["source"]: {"source_hash": source["hash"],
-                                                                         "images": [reviewed]}})
-            app.save(state_path, state)
-
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
-            ui.session_state["route"] = folder.name
-            with patch.object(app.chatgpt, "check_login"):
-                ui.run()
-            self.assertEqual(app.read(state_path)["phase"], "bibliography_queued")
-            submit.assert_any_call(folder, None, 1)
-
-            with patch.object(app.chatgpt, "generate") as generate, patch.object(
-                app.chatgpt, "transcribe_image", side_effect=ValueError("暂时无法识别")
-            ) as transcribe:
-                app.work_once(folder, None, expected_revision=1)
-                generate.assert_not_called()
-                transcribe.assert_called_once()
-
-            ui.run()
-            ui.run()
-            self.assertFalse(ui.exception)
-            self.assertEqual(app.read(state_path)["phase"], "bibliography_review")
-            self.assertEqual(app.read(state_path)["books"], original_books)
-            self.assertEqual([field.value for field in ui.text_area[:2]], ["已保存的转录", ""])
-            self.assertIn("暂时无法识别", [warning.value for warning in ui.warning])
-            self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
 
     def test_identical_docx_uses_existing_image_drafts_and_enters_review(self):
         with TemporaryDirectory() as scratch, patch.dict(

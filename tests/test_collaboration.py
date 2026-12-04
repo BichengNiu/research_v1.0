@@ -35,7 +35,7 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION main"):
                 return {"result": {"year": 2027}, "decisions": {key: dict(status="reject" if reject else "accept", reason="Source") for key in payload["issues"]}}
             if prompt.startswith("COLLABORATION targeted"):
-                return {"checks": {key: dict(status="unresolved" if unresolved else "resolved", reason="Source") for key in payload["issues"]}}
+                return {"checks": {key: dict(status="unresolved" if unresolved else "resolved", reason="Source") for key in payload["issues"]}, "regressions": []}
             return {"year": 2026}
         return model
 
@@ -79,7 +79,7 @@ class CollaborationTests(unittest.TestCase):
             c.run(self.model(), "produce", {}, **kwargs)
             path = next(Path(temp).rglob("draft.json"))
             path.write_text('{"payload":{},"checksum":"bad"}')
-            with self.assertRaises(c.ReviewBlocked):
+            with self.assertRaises(c.CheckpointCorrupt):
                 c.run(self.model(), "produce", {}, **kwargs)
 
     def test_interrupted_review_resumes_completed_peer_only(self):
@@ -121,7 +121,7 @@ class CollaborationTests(unittest.TestCase):
                     "B1": {"status": "reject", "reason": "User requested current wording"}}}
             if prompt.startswith("COLLABORATION targeted"):
                 self.assertEqual(set(payload["issues"]), {"A1"})
-                return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}}
+                return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}, "regressions": []}
             return {"year": 2026}
         self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})
         self.assertCountEqual(seen, ["A1", "B1"])
@@ -139,3 +139,33 @@ class CollaborationTests(unittest.TestCase):
             c.run(model, "produce", {}, **args, attempt=1)
             c.run(model, "produce", {}, **args, attempt=1)
             self.assertEqual(calls, ["produce", "produce"])
+
+    def test_model_identity_changes_checkpoint(self):
+        with TemporaryDirectory() as temp:
+            calls = []
+            def model(prompt, payload):
+                calls.append(prompt)
+                return {"issues": []} if prompt.startswith("COLLABORATION independent") else {"year": 2027}
+            options = dict(stage="test", checkpoint=Path(temp))
+            c.run(c.bounded(model, identity=["a", "low"]), "produce", {}, **options)
+            c.run(c.bounded(model, identity=["b", "high"]), "produce", {}, **options)
+            self.assertEqual(len(calls), 6)
+
+    def test_invalid_draft_never_calls_reviewers(self):
+        calls = []
+        def model(prompt, payload):
+            calls.append(prompt)
+            return {"bad": True}
+        with self.assertRaises(c.ReviewBlocked):
+            c.run(model, "produce", {}, stage="test", expected={"year": "str"})
+        self.assertEqual(calls, ["produce"])
+
+    def test_revision_regression_blocks(self):
+        original = self.model()
+        def model(prompt, payload):
+            result = original(prompt, payload)
+            if prompt.startswith("COLLABORATION targeted"):
+                result["regressions"] = [dict(ISSUE, problem="New unsupported claim")]
+            return result
+        with self.assertRaisesRegex(c.ReviewBlocked, "新的重大问题"):
+            c.run(model, "produce", {}, stage="test")

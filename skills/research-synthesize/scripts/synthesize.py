@@ -17,7 +17,7 @@ from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode
 from retrieve import read_publication
 
 VERSION = '0.5.1'
-SCHEMA = 'synthesis-8'
+SCHEMA = 'synthesis-9'
 METHODS = {'thematic', 'chronological', 'comparative', 'viewpoint', 'mechanism', 'theoretical'}
 EID = r'E[0-9a-f]{24}'
 CITE = re.compile(r'\[(' + EID + r')\]')
@@ -44,19 +44,18 @@ def upstream(project, run):
     plan,audit,evidence,audit_hash=read_publication(project,run)
     if not plan.get('selection'):
         raise ValueError('prepare a research selection from this atom catalog first')
-    files=audit['files']; status=audit['status']; report=audit['report']; topics=plan['topics']
+    files=audit['files']; status=audit['status']; report=audit['report']; selection=plan['selection']
     # Semantic input identity: exclude execution action, cache metrics and run ID.
-    identity={'inventory':plan['inventory'],'topics':topics,'evidence_hash':files['evidence.jsonl'],
+    identity={'inventory':plan['inventory'],'objective':selection['objective'],'evidence_hash':files['evidence.jsonl'],
               'jobs':[{k:j[k] for k in ('source','parse_checksum') if k in j} for j in plan['jobs']],
               'profiles':[{k:v for k,v in p.items() if k!='action'} for p in audit['profiles']],
               'status':status,'report_status':report['report_status'],'issues':audit['issues'],'report_issues':report['issues']}
-    if plan.get('selection'):
-        identity['selection'] = plan['selection']
+    identity['selection'] = selection
     snapshot={'retrieve_run':run,'retrieve_version':RETRIEVE_SKILL_VERSION,
               'plan_hash':files['plan.json'],'audit_hash':audit_hash,
               'evidence_hash':files['evidence.jsonl'],'evidence_count':len(evidence),'input_identity':digest(canonical(identity)),
               'retrieval_status':status,'report_status':report['report_status'],'source_truth':'unverified',
-              'topics':topics,'issues':audit['issues'],'report_issues':report['issues'],'web_captures':plan['web_captures']}
+              'objective':selection['objective'],'issues':audit['issues'],'report_issues':report['issues'],'web_captures':plan['web_captures']}
     return snapshot,evidence
 
 def task_config(task):
@@ -67,18 +66,13 @@ def task_config(task):
     return task
 
 
-def require_current_quality(record):
-    require(record['allow_partial'] is False and record['require_independent'] is False,
-            'unsupported quality mode for a research selection')
-
-
 def prepare(project, retrieve_run, run, task):
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
     task = task_config(task)
     snapshot, _ = upstream(project, retrieve_run)
     request = {'schema_version': SCHEMA, 'skill_version': VERSION, 'run': run,
-               'input': snapshot, 'task': task, 'allow_partial': False, 'require_independent': False}
+               'input': snapshot, 'task': task}
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -661,7 +655,6 @@ def finish(project, run):
     task = task_config(request['task'])
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
-    require_current_quality(request)
     candidate = decode(read_bytes(work / 'candidate.json'))
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
@@ -708,7 +701,7 @@ def reuse(project, retrieve_run, run, task):
     original = result['input']['retrieve_run']
     origin_snapshot,evidence=upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','allow_partial','require_independent','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), label='publication')
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
@@ -716,7 +709,6 @@ def reuse(project, retrieve_run, run, task):
     stage = 'passed' if review == 'independent_context' else 'provisional'
     status = min((origin_snapshot['retrieval_status'], stage), key=('blocked','provisional','passed').index)
     require(audit.get('status') == status and audit.get('synthesis_status') == stage and audit.get('structural_status') == 'passed' and audit.get('source_truth') == 'unverified', 'invalid published audit')
-    require_current_quality(result)
     for name, field in (('synthesis.md','markdown_hash'), ('synthesis.html','html_hash')):
         require(digest(read_bytes(folder / name)) == audit[field], 'published output hash mismatch: ' + name)
     task=task_config(task)

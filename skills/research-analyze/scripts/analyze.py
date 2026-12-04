@@ -14,7 +14,7 @@ import common
 import synthesize
 
 VERSION = '0.1.0'
-SCHEMA = 'analysis-1'
+SCHEMA = 'analysis-2'
 FAMILIES = set('organization divergence diagnostic causal strategic systems forecasting critical'.split())
 FILES = {'analysis.json', 'analysis.md', 'analysis.html'}
 QUALITY = ('blocked', 'provisional', 'passed')
@@ -67,11 +67,6 @@ def contract_config(contract):
     return contract
 
 
-def require_current_quality(record):
-    require(record['allow_partial'] is False and record['require_independent'] is False,
-            'unsupported quality mode for a research selection')
-
-
 def upstream(project, retrieve_run, synthesis_run=None):
     snapshot, evidence = synthesize.upstream(project, retrieve_run)
     result = {'retrieve': snapshot, 'synthesis': None, 'status': snapshot['retrieval_status']}
@@ -96,7 +91,7 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
     common.ensure_available(project, run)
     snapshot, _ = upstream(project, retrieve_run, synthesis_run)
     request = dict(schema_version=SCHEMA, skill_version=VERSION, run=run, input=snapshot,
-                   task=task_config(task), allow_partial=False, require_independent=False)
+                   task=task_config(task))
     work.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         stage = Path(tmp) / 'work'
@@ -110,13 +105,12 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
 
 
 def request_input(project, run, request):
-    common.fields(request, ('schema_version','skill_version','run','input','task','allow_partial','require_independent'), label='request')
+    common.fields(request, ('schema_version','skill_version','run','input','task'), label='request')
     require(request['schema_version'] == SCHEMA and request['skill_version'] == VERSION and request['run'] == run, 'invalid request identity')
     task_config(request['task'])
     s = request['input']['synthesis']
     current, evidence = upstream(project, request['input']['retrieve']['retrieve_run'], s['run'] if s else None)
     require(current == request['input'], 'frozen upstream changed')
-    require_current_quality(request)
     return evidence
 
 
@@ -333,7 +327,6 @@ def build(request, research, candidate, evidence):
     validate_candidate(candidate, evidence)
     stage = 'passed' if candidate['review']['method']=='independent_context' else 'provisional'
     status = min((stage, request['input']['status']), key=QUALITY.index)
-    require_current_quality(request)
     md, page = render(request, research, candidate, evidence, status)
     audit = dict(status=status, analysis_status=stage, structural_status='passed', source_truth='unverified',
                  semantic_review='host_reported', evidence_count=len(evidence), referenced_count=len(used_evidence(candidate)),

@@ -881,11 +881,11 @@ def extraction_form(folder, state):
             if pending_books:
                 st.session_state[notice_key] = True
             elif (blocked and state.get("retry") == "retrieve_queued"
-                  and state.get("extraction_mode") == "atoms" and state.get("retrieve_run")
+                  and state.get("retrieve_run")
                   and not state.get("parse_issues")):
                 transition(folder, state, "retrieve_queued", error=None)
             else:
-                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, extraction_mode="atoms",
+                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
                            parse_issues=[], error=None,
                            synthesis_selection=None)
@@ -984,7 +984,7 @@ def retrieval_results(folder, state):
                         if feedback:
                             note = {"evidence": selected, "source": row["source"], "note": feedback}
                             transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                                       extraction_mode="atoms",
+
                                        correct=[jobs[row["source"]]["key"]], feedback=[note],
                                        progress=None, parse_issues=[], synthesis_selection=None)
                         else:
@@ -1016,7 +1016,7 @@ def synthesis_setup_form(folder, state):
     catalog = state.get("catalog_run")
     with st.container(border=True):
         st.markdown("#### 综合设置")
-        st.caption("????????????????????????")
+        st.caption("从冻结原子资料库按研究问题逐项选证，再综合写作。")
         with st.form("synthesis-setup-" + folder.name, border=False):
             question = st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip()
             objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
@@ -1273,7 +1273,7 @@ def analysis_page(folder, state):
     if phase not in {"published","analysis_published","evidence_review"}:
         st.info("请先完成检索或综合。")
         return
-    choices = list(current_history(folder, state["history"]))
+    choices = list(state["history"])
     current = state.get("catalog_run")
     if current and (folder/"output"/current/"audit.json").exists():
         if not any(row["retrieve_run"] == current for row in choices):
@@ -1305,29 +1305,10 @@ def analysis_page(folder, state):
                            analysis_revision=0, analysis_reply=None)
 
 
-def current_history(folder, history):
-    for row in history:
-        final, _ = app.common.run_paths(folder, row["retrieve_run"], "retrieve")
-        audit = final / "audit.json"
-        if audit.is_file() and app.read(audit).get("selection_version") == app.selection.VERSION_SELECTION:
-            yield row
-
-
 def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
     st.title(state["name"])
-    if (state.get("retrieve_run") and not state.get("catalog_run")
-            and state.get("extraction_mode") != "atoms" and phase not in {"bibliography_review", "blocked"}):
-        st.info("\u8bf7\u4ece\u539f\u4ef6\u5efa\u7acb\u539f\u5b50\u8d44\u6599\u5e93\u3002")
-        bibliography_page(folder, state)
-        extraction_form(folder, state)
-        return
-    if phase == "bibliography_review" and (pending := app.pending_chatgpt_image_sources(state)):
-        if pending != state.get("image_backfill_sources"):
-            transition(folder, state, "bibliography_queued", image_backfill_sources=pending)
-        else:
-            st.warning("部分图片转录未生成，可以直接核对已有结果并填写空白转录。")
     st.html("""<style>
     [data-testid="stTabs"][class*="st-key-tabs-"] > div > [role="tablist"] > [role="tab"] p {
         font-size: 1.125rem;
@@ -1362,7 +1343,7 @@ def project_page(owner, folder):
             retrieval_results(folder, state)
         elif phase not in app.JOBS:
             st.caption("可在「信息综合」中通过引用查回原文。")
-    history_rows = list(current_history(folder, state["history"]))
+    history_rows = state["history"]
     with tabs[1]:
         if active == synthesis_tab:
             project_job_status(folder, state)

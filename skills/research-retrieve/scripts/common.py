@@ -4,7 +4,7 @@ from pathlib import Path
 VERSION = '0.9.1'
 PARSE_VERSIONS = {'text':'text-3','docx':'docx-4','web':'web-4','pdf-local':'pdf-local-2',
                   'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
-RETRIEVE_VERSION = 'retrieve-6'
+RETRIEVE_VERSION = 'retrieve-7'
 TAXONOMY_VERSION = 'taxonomy-1'
 
 def canonical(value):

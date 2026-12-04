@@ -80,7 +80,7 @@ def retrieval(root, run, objective='Fixture research question', *, partial=False
                 e=dict(source=doc['source'],source_hash=doc['source_hash'],chunk_id=ch['chunk_id'],location=ch['location'],quote=text,quote_start=0,summary=text,subjects=['石油经济'],geography='示例经济体',reference_period='2026' if pred else 'unknown',indicator='石油GDP增速' if pred else '增长动力',value=value,unit='%' if pred else None,value_literal=value+'%' if pred else None,value_start=text.index(value+'%') if pred else None,basis=None,qualifier=None,original_institution='机构A' if '机构A' in text else '机构B',publication_date=None,report_label=doc['source'],relation_anchors=[],status='unverified',information_type='预测/估计数据' if pred else '分析解释',information_subtype='预测数据' if pred else '原因解释',taxonomy_version='taxonomy-1',classification_reason='未来量化预测' if pred else '来源解释增长动力',attribute_tags=[])
                 e['id']=evidence_id(e); es.append(e); cs=[e['id']]
             decision='include' if cs else 'exclude'
-            rs.append(dict(chunk_id=ch['chunk_id'],first_pass=dict(decision=decision,candidates=cs,reason='合成夹具既定判断'),second_pass=dict(decision=decision,candidates=cs,reason='合成夹具模拟判断'),final_ids=cs,numeric_dispositions=[],relevance_candidates=[],unresolved=[]))
+            rs.append(dict(chunk_id=ch['chunk_id'],first_pass=dict(decision=decision,candidates=cs,reason='合成夹具既定判断'),second_pass=dict(decision=decision,candidates=cs,reason='合成夹具模拟判断'),final_ids=cs,numeric_dispositions=[],unresolved=[]))
         bundle=dict(atom_version=ATOM_VERSION,parse_checksum=checksum,retrieval_version=RETRIEVE_VERSION,review_method='same_context',review_provenance={'origin':'确定性合成测试模拟记录，非实际语义复查'},evidence=es,reviews=rs)
         commit(root,catalog_run,j['key'],bundle)
     audit = retrieve_finish(root,catalog_run,allow_partial=partial)
@@ -124,7 +124,7 @@ class Tests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls): cls.tmp.cleanup()
 
-    def newrun(self, root=None, retrieve='R', task=None, partial=False):
+    def newrun(self, root=None, retrieve='R', task=None):
         root=root or self.root
         Tests.counter+=1; run=f'S{Tests.counter:03}'
         s.prepare(root,retrieve,run,task or TASK)

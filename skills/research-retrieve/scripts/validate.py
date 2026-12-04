@@ -65,13 +65,11 @@ def bundle_fields(bundle):
             fields(anchor, ('chunk_id','quote','quote_start'), label='relation anchor')
     for r in sequence(bundle['reviews'],'reviews'):
         fields(r, ('chunk_id','first_pass','second_pass','final_ids','numeric_dispositions',
-                   'relevance_candidates','unresolved'), ('resolution','rejected_candidates'), 'review')
+                   'unresolved'), ('resolution','rejected_candidates'), 'review')
         for name in ('first_pass','second_pass'):
             fields(r[name], ('decision','candidates','reason'), label=name)
         for n in sequence(r['numeric_dispositions'],'numeric dispositions'):
             fields(n, ('start','end','token','decision','reason'), label='numeric disposition')
-        if r['relevance_candidates'] != []:
-            raise ValueError('atom reviews require an empty relevance_candidates field')
         for c in sequence(r.get('rejected_candidates',[]),'rejected candidates'):
             fields(c, ('id','summary','quote','quote_start','decision','reason'), ('replacement_ids',), 'rejected candidate')
             if 'replacement_ids' in c and c['decision']!='replace': raise ValueError('unexpected replacement IDs')

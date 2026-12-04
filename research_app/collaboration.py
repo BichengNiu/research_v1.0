@@ -1,5 +1,5 @@
 """Bounded producer/reviewer collaboration; never substitutes for a stage validator."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
 from functools import wraps
 from threading import BoundedSemaphore
@@ -8,13 +8,19 @@ from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
 
-VERSION = 1
+VERSION = 2
+_PROTOCOL = key(Path(__file__).read_text(encoding="utf-8"))
+_REVIEW_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="research-review")
 _SLOTS = BoundedSemaphore(4)
 ROLES = {
     "A": "Check source fidelity, numeric accuracy, attribution, missing evidence and coverage.",
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
 }
 MATERIAL = {"critical", "major"}
+
+
+class CheckpointCorrupt(RuntimeError):
+    """Damaged checkpoint: stop instead of retrying a different semantic task."""
 
 
 class ReviewBlocked(ValueError):
@@ -31,11 +37,12 @@ def feedback(exc):
     return detail[:12000]
 
 
-def bounded(generate):
+def bounded(generate, *, identity=None):
     @wraps(generate)
     def call(*args, **kwargs):
         with _SLOTS:
             return generate(*args, **kwargs)
+    call.execution_identity = identity
     return call
 
 
@@ -43,7 +50,7 @@ def _read(path):
     try:
         return load_record(path)
     except (ValueError, KeyError, TypeError) as exc:
-        raise ReviewBlocked("协作审查断点校验失败") from exc
+        raise CheckpointCorrupt("协作审查断点校验失败") from exc
 
 
 def _issues(response):
@@ -70,13 +77,24 @@ def _dispositions(response, ids, *, verification=False):
     return rows
 
 
-def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
+def _verification(response, material):
+    if not isinstance(response, dict) or set(response) != {"checks", "regressions"}:
+        raise ReviewBlocked("复核必须报告原问题和新问题")
+    checks = _dispositions({"checks": response["checks"]}, material, verification=True)
+    regressions = _issues({"issues": response["regressions"]})
+    if any(issue["severity"] not in MATERIAL for issue in regressions):
+        raise ReviewBlocked("新问题复核只登记重大缺陷")
+    return {"checks": checks, "regressions": regressions}
+
+
+def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
-    identity = key([VERSION, stage, instructions, payload, attempt])
+    identity = key([VERSION, _PROTOCOL, stage, instructions, payload, attempt,
+                    getattr(generate, "execution_identity", None), expected])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     def step(name, prompt, data, check):
@@ -90,15 +108,20 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
     def obj(response):
         if not isinstance(response, dict):
             raise ReviewBlocked("主 Agent 必须返回 JSON 对象")
+        if expected is not None:
+            for field, kind in expected.items():
+                types = {"dict": dict, "list": list, "str": str}
+                if not isinstance(response.get(field), types[kind]):
+                    raise ReviewBlocked("主 Agent 输出缺少有效字段：" + field)
         return response
 
     draft = step("draft", instructions, payload, obj)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
 
     def parallel(fn):
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = {role: pool.submit(fn, role) for role in ROLES}
-            return {role: future.result() for role, future in futures.items()}
+        futures = {role: _REVIEW_POOL.submit(fn, role) for role in ROLES}
+        wait(futures.values())
+        return {role: future.result() for role, future in futures.items()}
 
     def review(role):
         return step("review-" + role,
@@ -133,6 +156,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
                 or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(issues)):
             raise ReviewBlocked("主 Agent 未逐项裁决")
+        obj(response["result"])
         for key, row in response["decisions"].items():
             if (not isinstance(row, dict) or set(row) != {"status", "reason"}
                     or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
@@ -148,15 +172,21 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0):
                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
                    "Critical issues must be fully corrected. Do not invent evidence or hide disagreement.",
                    dict(context, issues=issues, debate=debate), decision)
-    if material:
+    if issues:
         def verify(role):
             return step("verify-" + role, "COLLABORATION targeted verification. " + ROLES[role] +
                         " Check every material issue against the revised result and source. A rejected issue is resolved "
                         "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                        'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}}}.',
+                        "Inspect the entire revised result for new material errors or omissions, not only the listed issues. "
+                        'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.',
                         dict(context, issues=material, verdict=verdict, debate=debate),
-                        lambda r: _dispositions(r, material, verification=True))
+                        lambda r: _verification(r, material))
         checks = parallel(verify)
+        regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
+                       for index, issue in enumerate(result["regressions"], 1)}
+        if regressions:
+            raise ReviewBlocked("修订引入新的重大问题", issues=regressions)
+        checks = {role: result["checks"] for role, result in checks.items()}
         unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
                       if row["status"] == "unresolved"]
         if unresolved:

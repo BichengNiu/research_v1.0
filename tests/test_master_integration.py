@@ -244,7 +244,7 @@ class MasterContracts(unittest.TestCase):
         for ch in doc['chunks']:
             decision=dict(decision='exclude',candidates=[],reason='夹具：仅天气，无主题信息')
             bundle['reviews'].append(dict(chunk_id=ch['chunk_id'],first_pass=decision,second_pass=decision,
-                                         final_ids=[],numeric_dispositions=[],relevance_candidates=[],unresolved=[]))
+                                         final_ids=[],numeric_dispositions=[],unresolved=[]))
         result = self.task.parent/'bundle.json'; write(result,bundle)
         self.retrieve('submit','--run','test-r','--key',job['key'],'--result',result)
         a = self.retrieve('finish','--run','test-r')
