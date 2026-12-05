@@ -45,7 +45,7 @@ ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-5"
+ATOM_CHECKPOINT_VERSION = "atom-direct-6"
 # Planning estimates; explicit output truncation still triggers local splitting.
 ATOM_INPUT_BYTES = 128000
 ATOM_OUTPUT_TOKENS = 14000
@@ -672,7 +672,7 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
                    accepted=None, save_partial=None):
     instructions = EXTRACT_PROMPT
-    by_chunk = {row["chunk_id"]: row for row in chunks}
+    visible = {row["chunk_id"]: row for row in context + chunks}
 
     def evaluate(pending, done, errors, attempt):
         ids = {row["chunk_id"] for row in pending}
@@ -698,7 +698,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             if not common.nonempty(reasons.get(cid)):
                 continue
             try:
-                candidates = attach_candidates(by_target[cid], document, by_chunk, context, report_label)
+                candidates = attach_candidates(by_target[cid], document, visible, report_label)
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
@@ -715,13 +715,12 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             {chunk["chunk_id"]: result[chunk["chunk_id"]][1] for chunk in chunks})
 
 
-def attach_candidates(raw_candidates, document, by_chunk, context, report_label):
+def attach_candidates(raw_candidates, document, visible, report_label):
     candidates = {}
     cells_by_chunk = {}
-    visible = {row["chunk_id"]: row for row in context} | by_chunk
     for raw in raw_candidates:
         item = dict(raw)
-        chunk = by_chunk[item["chunk_id"]]
+        chunk = visible[item["chunk_id"]]
         for field in ("original_institution", "publication_date", "reference_period",
                       "value", "unit", "basis", "qualifier"):
             item.setdefault(field, None)
@@ -849,8 +848,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
-                                          {cid: chunk}, [row for key, row in anchor_chunks.items() if key != cid],
-                                          report_label)
+                                          anchor_chunks, report_label)
                 if retained.keys() & added.keys():
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
                 final = retained | added
@@ -931,7 +929,7 @@ def table_context(chunks):
 
 def atom_output_estimate(chunk, number_count):
     # Conservative planning heuristic, not a tokenizer or a claim count.
-    return 32 + 180 * max(1, (len(chunk["text"]) + 199) // 200, number_count)
+    return 40 + 2 * len(chunk["text"]) + 120 * number_count
 
 
 def planned_batches(chunks, required, sizes, outputs):
@@ -1400,7 +1398,7 @@ SELECTION_PROMPT = (
     "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
     "indirect, necessary_context, or exclude. Include counterevidence, conflicting sources "
     "and context needed to interpret claims. Respect time, entities and scope. "
-    "Do not edit or invent claims. Explain every decision.")
+    "Do not edit or invent claims. Use the supplied short IDs as JSON keys. Give one concise, specific reason per decision.")
 SELECTION_REVIEW = (
     "Select evidence: directly review the first decisions against every supplied atom and the question. "
     "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
@@ -1408,7 +1406,7 @@ SELECTION_REVIEW = (
     "{reviewed_ids:[every supplied ID exactly once],changes:{id:{role,reason}}}. "
     "Only return changed decisions; unchanged first decisions remain valid. "
     "Use direct, indirect, necessary_context, or exclude. Give a reason for each change. "
-    "Do not invent or alter evidence.")
+    "Do not invent or alter evidence. Use the supplied short IDs.")
 
 
 def ordered_model_tasks(items, worker, generate):
@@ -1463,15 +1461,17 @@ def ordered_model_tasks(items, worker, generate):
     return results
 
 
-def selection_batches(rows, *, max_rows=24, max_bytes=24000):
-    """Bound atom count and serialized size without dropping atoms."""
-    start = size = 0
+def selection_batches(rows, *, max_bytes=None):
+    """Budget the actual model input and the expected first decisions, not a fixed row count."""
+    max_bytes = ATOM_INPUT_BYTES if max_bytes is None else max_bytes
+    start = size = output = 0
     for index, row in enumerate(rows):
-        length = len(common.canonical(row))
-        if index > start and (index - start >= max_rows or size + length > max_bytes):
+        length = len(common.canonical(row)) + 320
+        if index > start and (size + length > max_bytes or output + 80 > ATOM_OUTPUT_TOKENS):
             yield start, index
-            start, size = index, 0
+            start, size, output = index, 0, 0
         size += length
+        output += 80
     if start < len(rows):
         yield start, len(rows)
 
@@ -1491,38 +1491,52 @@ def prepare_selection(folder, request, generate):
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
-    rows = list(atoms.values())
-    identity = common.key(["selection-direct-3", SELECTION_PROMPT, SELECTION_REVIEW,
-                           getattr(generate, "execution_identity", None), request])
+    # Keep semantic fields and original source locations; discard storage fields and null values.
+    original_ids = list(atoms)
+    rows = [dict({key: value for key, value in atoms[eid].items()
+                  if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
+                                 "value_start", "report_label"} and value is not None}, id=str(index))
+            for index, eid in enumerate(original_ids)]
+    identity = common.key(["selection-direct-4", SELECTION_PROMPT, SELECTION_REVIEW,
+                           getattr(generate, "execution_identity", None), request, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
     checkpoint = folder / "checkpoints" / run / identity
 
-    def batch_selection(bounds, generate):
+    def batch_selection(bounds, generate, initial=None):
         start, end = bounds
         batch = rows[start:end]
         ids = {row["id"]: row for row in batch}
-        path = checkpoint / f"{start}.json"
-        first_path = checkpoint / f"{start}-first.json"
+        actual = {original_ids[int(index)]: atoms[original_ids[int(index)]] for index in ids}
+        path = checkpoint / f"{start}-{end}.json"
+        first_path = checkpoint / f"{start}-{end}-first.json"
+        if first_path.exists():
+            initial = common.load_record(first_path)
+        if initial is not None:
+            selection.validate_decisions(initial, ids)
+        def split():
+            middle = (start + end) // 2
+            return [item for lo, hi in ((start, middle), (middle, end))
+                    for item in batch_selection((lo, hi), generate,
+                        {str(i): initial[str(i)] for i in range(lo, hi)} if initial is not None else None)]
         if path.exists():
             previous = common.load_record(path)
             if previous["request"] != request:
                 raise ValueError("研究选证断点与冻结请求不一致")
+            if previous.get("split") is True:
+                return split()
             result, receipt = previous["decisions"], previous["receipt"]
-            selection.validate_decisions(result, ids)
+            selection.validate_decisions(result, actual)
             selection.validate_receipts([receipt], result)
-            return result, receipt
+            return [(result, receipt)]
 
-        # Keep substantive fields (including null value for qualitative atoms).
-        # Exclude only deterministic storage identities and character offsets.
-        payload = {"objective": request["objective"], "atoms": [
-            {key: value for key, value in atom.items() if key not in
-             {"source_hash", "status", "taxonomy_version", "quote_start", "value_start", "report_label"}}
-            for atom in batch]}
+        payload = {"objective": request["objective"], "atoms": batch}
 
         def decide(prompt, data, *, initial=None):
             error = ""
             for _ in range(3):
                 try:
                     response = generate(prompt, dict(data, validation_feedback=error))
+                except host.OutputTruncated:
+                    raise
                 except host.InvalidModelOutput as exc:
                     error = str(exc)
                     continue
@@ -1546,24 +1560,30 @@ def prepare_selection(folder, request, generate):
                     error = str(exc)
             raise ValueError("选证校验失败：" + error)
 
-        if first_path.exists():
-            initial = common.load_record(first_path)
-            selection.validate_decisions(initial, ids)
-        else:
-            initial = decide(SELECTION_PROMPT, payload)
-            common.save_record(first_path, initial)
-        result = decide(SELECTION_REVIEW, dict(payload, first=initial), initial=initial)
-        receipt = dict(ids=sorted(ids), receipt_hash=common.key(
+        try:
+            if initial is None:
+                initial = decide(SELECTION_PROMPT, payload)
+            if not first_path.exists():
+                common.save_record(first_path, initial)
+            result = decide(SELECTION_REVIEW, dict(payload, first=initial), initial=initial)
+        except host.OutputTruncated:
+            if end - start == 1:
+                raise
+            common.save_record(path, dict(request=request, split=True))
+            return split()
+        result = {original_ids[int(index)]: decision for index, decision in result.items()}
+        receipt = dict(ids=sorted(actual), receipt_hash=common.key(
             ["direct-review", request, initial, result]), result_hash=common.key({"decisions": result}))
         selection.validate_receipts([receipt], result)
         common.save_record(path, dict(request=request, decisions=result, receipt=receipt))
         first_path.unlink(missing_ok=True)
-        return result, receipt
+        return [(result, receipt)]
 
     decisions, receipts = {}, []
-    for result, receipt in ordered_model_tasks(selection_batches(rows), batch_selection, generate):
-        decisions.update(result)
-        receipts.append(receipt)
+    for batches in ordered_model_tasks(selection_batches(rows), batch_selection, generate):
+        for result, receipt in batches:
+            decisions.update(result)
+            receipts.append(receipt)
     verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
                       catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
                       return_publication=True)
@@ -1728,9 +1748,7 @@ def assemble_sections(outline, sections, task):
                                     for row in candidate["paragraphs"])
         merged["notes"].extend(dict(row, id=notes[row["id"]]) for row in candidate["notes"])
         mapping.update({new: dict(section=index, paragraph=local) for local, new in paragraphs.items()})
-        summaries.append(dict(title=outline["sections"][index]["title"], abstract=candidate["abstract"],
-                              claims=candidate["units"], markdown=markdown,
-                               review=candidate["review"]["origin"]))
+        summaries.append(dict(title=outline["sections"][index]["title"], markdown=markdown))
         if not document["blocks"]:
             continue
         count += 1
@@ -1882,6 +1900,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
 
         audit = {}
         issue_path = root / f"global-issues-{round_index}.json"
+        global_checkpoint = root / "global-review" / str(round_index)
         identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate)])
         if issue_path.is_file():
             record = common.load_record(issue_path)
@@ -1891,7 +1910,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         else:
             try:
                 result = collaboration.run(generate, global_prompt, global_payload, stage="synthesis",
-                    checkpoint=root / "global-review", expected={"abstract": "str", "issues": "list"},
+                    checkpoint=global_checkpoint, expected={"abstract": "str", "issues": "list"},
                     audit=audit, validate_result=check_global)
             except GlobalSectionIssues as exc:
                 issues = exc.issues
@@ -1914,6 +1933,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             common.save_record(issue_path, dict(identity=identity, issues=issues))
         repairs = group_issues(issues)
         if not repairs or round_index == 2:
+            # Earlier accepted repairs remain resumable; retry only the failed final audit.
+            issue_path.unlink(missing_ok=True)
+            if global_checkpoint.is_dir():
+                shutil.rmtree(global_checkpoint)
             raise ValueError("全局综合仍有未解决的实质问题：" + str(issues)[:3000])
         repair_round = round_index + 1
         indices = sorted(repairs)

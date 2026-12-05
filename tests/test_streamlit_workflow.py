@@ -420,7 +420,7 @@ class StreamlitWorkflow(unittest.TestCase):
             original_save(path, value, **options)
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
-                patch.object(app, "ATOM_OUTPUT_TOKENS", 4240), \
+                patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Publication credits"}, 0)), \
                 patch.object(app.common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
             records = app.atom_checkpoint(checkpoint, job, [], interrupted, "Report")
@@ -493,7 +493,7 @@ class StreamlitWorkflow(unittest.TestCase):
             return {"reviews": {r["chunk_id"]: {"reason": "Checked", "reject": {}, "add": [], "numbers": {}}
                                 for r in payload["chunks"]}}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
-                patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+                patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Publication credits"}, 0)):
             checkpoint = Path(scratch) / "checkpoints"
             records = app.atom_checkpoint(checkpoint, job, [], generate, "Report")
             with self.assertRaises(app.BatchReviewError):

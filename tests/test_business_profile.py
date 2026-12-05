@@ -211,7 +211,8 @@ class BusinessProfile(unittest.TestCase):
         def respond(prompt, data):
             self.assertIn("Select evidence", prompt)
             correct = expected if "first" in data else initial
-            decisions = {row["id"]: dict(role="direct" if row["id"] in correct else "exclude",
+            ids = list(atoms)
+            decisions = {row["id"]: dict(role="direct" if ids[int(row["id"])] in correct else "exclude",
                                          reason="Compared against the research question") for row in data["atoms"]}
             if "first" in data:
                 delta = {"reviewed_ids": list(decisions), "changes": {
@@ -457,7 +458,7 @@ class BusinessProfile(unittest.TestCase):
         document = app.ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
         chunks = document["chunks"]
         target = chunks[-1]["chunk_id"]
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 1400):
             group, adjacent = next((group, adjacent) for _, _, group, adjacent in app.batch_context(chunks)
                                    if any(row["chunk_id"] == target for row in group))
         visible = {row["chunk_id"] for row in group + adjacent}

@@ -352,6 +352,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 with lock:
                     active -= 1
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
+                patch.object(app, "ATOM_OUTPUT_TOKENS", 24 * 80), \
                 patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
                 patch.object(app.selection, "publish") as publish:
             request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
@@ -459,7 +460,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                                         for i in range(0, 70, 24)])
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
-                return {"abstract": data["sections"][0]["abstract"], "issues": []}
+                return {"abstract": next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}
             self.assertLessEqual(len(data["evidence"]), 24)
             with lock:
                 active += 1
@@ -501,7 +502,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                                                dict(title="第二组判断", items=[2, 3])])
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
-                    return {"abstract": payload["sections"][0]["abstract"], "issues": []}
+                    return {"abstract": next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -590,7 +591,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(set(payload["evidence"]), set(evidence))
                     if calls["global"] == 1:
                         return {"abstract": "", "issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
-                    return {"abstract": payload["sections"][0]["abstract"], "issues": []}
+                    return {"abstract": next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -622,7 +623,28 @@ class CollaborationWorkflow(unittest.TestCase):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
         self.assertEqual(list(app.selection_batches(rows, max_bytes=10000)),
                          [(i, i + 1) for i in range(6)])
-        self.assertEqual(list(app.selection_batches([{}] * 25)), [(0, 24), (24, 25)])
+        self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
+
+    def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
+        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
+        calls = []
+        def model(prompt, payload):
+            ids = [row["id"] for row in payload["atoms"]]
+            self.assertTrue(all(i.isdecimal() for i in ids))
+            reviewing = "first" in payload
+            calls.append((reviewing, len(ids)))
+            if reviewing and len(ids) > 2:
+                raise app.host.OutputTruncated("fixture limit")
+            if reviewing:
+                return {"reviewed_ids": ids, "changes": {}}
+            return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
+        with TemporaryDirectory() as temp, \
+                patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
+                patch.object(app.selection, "publish") as publish:
+            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+            app.prepare_selection(Path(temp), request, model)
+            self.assertEqual(calls, [(False, 4), (True, 4), (True, 2), (True, 2)])
+            self.assertEqual(set(publish.call_args.args[4]), set(atoms))
 
     def test_identical_selection_and_synthesis_reuse(self):
         with TemporaryDirectory() as temp:
@@ -674,7 +696,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 for i in range(65)]
         groups = list(app.batch_context(rows))
         self.assertEqual([(start, end) for start, end, _, _ in groups], [(0, 65)])
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Publication credits"}, 0)):
             rows[15]["kind"] = "heading"
             groups = list(app.batch_context(rows))
         self.assertEqual(groups[0][1], 15)
@@ -728,7 +750,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return peak, calls, round(elapsed, 3)
         short = measure([(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
                          for i, letter in enumerate("ABCD")])
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Oil output increased in region A."}, 0)):
             long = measure([("long.txt", "\n".join(
                 f"Oil output increased in region {chr(65 + i % 26)}." for i in range(80)).encode())])
         print("CONCURRENCY_PROFILE short_files=%s multi_batch=%s" % (short, long), flush=True)
