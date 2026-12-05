@@ -355,6 +355,25 @@ class StreamlitWorkflow(unittest.TestCase):
                                          report_label="Sales")
         self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
 
+    def test_retry_context_preserves_explicit_reference_without_unrelated_text(self):
+        document = app.ingest.parse_document(
+            ("图1：石油产量\n" + "\n".join(f"背景段落{i}" for i in range(30)) +
+             "\n具体趋势参见图1。").encode(), "sources/001.txt")
+        chunks = document["chunks"]
+        target = chunks[-1]["chunk_id"]
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload)
+            rows = payload["target"]
+            return {"evidence": [], "reasons": {r["chunk_id"]: "Reviewed" for r in rows
+                if len(calls) > 1 or r["chunk_id"] != target}}
+        app.candidate_pass(document, chunks, [], [], model, report_label="Report")
+        self.assertEqual(len(calls), 2)
+        visible = {row["chunk_id"] for row in calls[1]["adjacent"]}
+        self.assertIn(chunks[0]["chunk_id"], visible)
+        self.assertIn(chunks[-2]["chunk_id"], visible)
+        self.assertNotIn(chunks[15]["chunk_id"], visible)
+
     def test_candidate_pass_rechecks_only_chunks_missing_a_judgment(self):
         document = app.ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
         first, second = document["chunks"]

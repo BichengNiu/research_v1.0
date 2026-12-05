@@ -53,7 +53,7 @@ ATOM_FIELDS = ((SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="
                .split("## 模型提取字段\n\n", 1)[1].split("\n## 宿主记录", 1)[0].rstrip() + "\n")
 EXTRACT_PROMPT = (
     "Perform one extraction pass. Return JSON {reasons:{chunk_id:reason},evidence:[...]}. "
-    "Briefly justify each target block, including exclusions. Extract all substantive claims "
+    "Give one concise reason per target block, including exclusions; do not repeat extracted claims. Extract all substantive claims "
     "(including table values, competing estimates, assumptions, explanations, recommendations, negations). "
     "Adjacent blocks are context only. Apply human_feedback.\n" + ATOM_FIELDS + TAXONOMY)
 REVIEW_PROMPT = (
@@ -62,7 +62,7 @@ REVIEW_PROMPT = (
     "reject unsupported/duplicate atoms; add only new or corrected atoms. Return "
     "{reviews:{chunk_id:{reason:string,reject:{candidate_id:reason},add:[atom objects],"
     "numbers:{numeric_index:{decision:string,reason:string}},unresolved:[]}}}. "
-    "Justify each block. Address deterministic candidate_issues when supplied. "
+    "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
@@ -672,13 +672,15 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
                    accepted=None, save_partial=None):
     instructions = EXTRACT_PROMPT
-    visible = {row["chunk_id"]: row for row in context + chunks}
+    related = required_context(chunks)
 
     def evaluate(pending, done, errors, attempt):
         ids = {row["chunk_id"] for row in pending}
+        nearby = context + pending_context(chunks, related, ids)
+        request_visible = {row["chunk_id"]: row for row in nearby + pending}
         obj = generate(instructions, {
             "target": [model_block(row) for row in pending],
-            "adjacent": [model_block(row) for row in context + [row for row in chunks if row["chunk_id"] not in ids]],
+            "adjacent": [model_block(row) for row in nearby],
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
             "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
         })
@@ -698,7 +700,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             if not common.nonempty(reasons.get(cid)):
                 continue
             try:
-                candidates = attach_candidates(by_target[cid], document, visible, report_label)
+                candidates = attach_candidates(by_target[cid], document, request_visible, report_label)
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
@@ -791,6 +793,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
+    related = required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without
     # making another model call or treating the first pass as accepted.
     candidate_issues = {}
@@ -816,9 +819,12 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
     def evaluate(pending, done, errors, attempt):
         ids = {row["chunk_id"] for row in pending}
         candidates = [row for chunk in pending for row in first_by_chunk[chunk["chunk_id"]].values()]
+        linked = {anchor["chunk_id"] for row in candidates for anchor in row["relation_anchors"]}
+        nearby = adjacent + pending_context(group, related, ids, linked)
+        request_visible = {row["chunk_id"]: row for row in nearby + pending}
         response = generate(instructions, {
             "chunks": [model_block(row) for row in pending],
-            "adjacent": [model_block(row) for row in adjacent + [row for row in group if row["chunk_id"] not in ids]],
+            "adjacent": [model_block(row) for row in nearby],
             "first": [{key: value for key, value in row.items() if key not in
                        {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
                        and value is not None}
@@ -848,7 +854,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
-                                          anchor_chunks, report_label)
+                                          request_visible, report_label)
                 if retained.keys() & added.keys():
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
                 final = retained | added
@@ -988,7 +994,7 @@ def caption_context(chunks):
             for index, keys in references.items() if keys}
 
 
-def batch_context(chunks, *, spans=None):
+def required_context(chunks):
     tables = table_context(chunks)
     captions = caption_context(chunks)
     headings = {}
@@ -998,8 +1004,25 @@ def batch_context(chunks, *, spans=None):
             heading = index
         if heading is not None and chunk["kind"] != "visual_transcription":
             headings[index] = heading
-    required = [tables.get(index, set()) | captions.get(index, set()) |
-                ({headings[index]} if index in headings else set()) for index in range(len(chunks))]
+    return [tables.get(index, set()) | captions.get(index, set()) |
+            ({headings[index]} if index in headings else set()) for index in range(len(chunks))]
+
+
+def pending_context(chunks, required, ids, linked=()):
+    # On local retries keep nearby text, explicit relationships and first-pass anchors,
+    # not the entire completed portion of the batch.
+    nearby = set()
+    for index, row in enumerate(chunks):
+        if row["chunk_id"] in ids:
+            nearby.update(required[index])
+            nearby.update(range(max(0, index - 1), min(len(chunks), index + 2)))
+        elif row["chunk_id"] in linked:
+            nearby.add(index)
+    return [chunks[i] for i in sorted(nearby) if chunks[i]["chunk_id"] not in ids]
+
+
+def batch_context(chunks, *, spans=None):
+    required = required_context(chunks)
     sizes = [len(common.canonical(model_block(row))) for row in chunks]
     outputs = [atom_output_estimate(row, len(validate.numeric_spans(row) if spans is None
                                             else spans[row["chunk_id"]])) for row in chunks]
@@ -1491,11 +1514,11 @@ def prepare_selection(folder, request, generate):
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
-    # Keep semantic fields and original source locations; discard storage fields and null values.
+    # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
     rows = [dict({key: value for key, value in atoms[eid].items()
                   if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
-                                 "value_start", "report_label"} and value is not None}, id=str(index))
+                                 "value_start", "report_label"} and (value is not None or key == "value")}, id=str(index))
             for index, eid in enumerate(original_ids)]
     identity = common.key(["selection-direct-4", SELECTION_PROMPT, SELECTION_REVIEW,
                            getattr(generate, "execution_identity", None), request, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])

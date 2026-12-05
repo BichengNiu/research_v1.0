@@ -625,6 +625,40 @@ class CollaborationWorkflow(unittest.TestCase):
                          [(i, i + 1) for i in range(6)])
         self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
 
+    def test_terminal_global_audit_retry_keeps_completed_repairs(self):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            calls = Counter()
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("Plan one coherent"):
+                    calls["outline"] += 1
+                    return {"title": "研究材料", "sections": [
+                        {"title": "第一组", "items": [0, 1]}, {"title": "第二组", "items": [2, 3]}]}
+                if prompt.startswith("Synthesize global abstract"):
+                    calls["global"] += 1
+                    self.assertTrue(all(set(row) == {"title", "markdown", "section_index"} for row in payload["sections"]))
+                    if calls["global"] <= 3:
+                        return {"abstract": "", "issues": [{"sections": [0], "problem": "修正第一组"}]}
+                    return {"abstract": next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}
+                section = payload["section"]
+                calls[section] += 1
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return {"candidate": candidate, "markdown": markdown.replace("# 测试材料", "# " + section)}
+            with self.assertRaisesRegex(ValueError, "未解决"):
+                app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 3})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 4})
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
         calls = []
