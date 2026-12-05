@@ -36,6 +36,7 @@ class SimulatedModel:
         self.lock = Lock()
         self.calls = 0
         self.bytes = 0
+        self.output_bytes = 0
         self.active = 0
         self.peak = 0
 
@@ -48,13 +49,16 @@ class SimulatedModel:
             self.peak = max(self.peak, self.active)
         try:
             sleep(self.delay)
-            return self.respond(prompt, payload)
+            result = self.respond(prompt, payload)
+            with self.lock:
+                self.output_bytes += len(app.common.canonical(result))
+            return result
         finally:
             with self.lock:
                 self.active -= 1
 
     def metrics(self):
-        return dict(model_calls=self.calls, input_bytes=self.bytes, peak=self.peak)
+        return dict(model_calls=self.calls, input_bytes=self.bytes, output_bytes=self.output_bytes, peak=self.peak)
 
 
 def metric(name, elapsed, **fields):
@@ -210,8 +214,10 @@ class BusinessProfile(unittest.TestCase):
             decisions = {row["id"]: dict(role="direct" if row["id"] in correct else "exclude",
                                          reason="Compared against the research question") for row in data["atoms"]}
             if "first" in data:
-                return {"reviewed_ids": list(decisions), "changes": {
+                delta = {"reviewed_ids": list(decisions), "changes": {
                     eid: decision for eid, decision in decisions.items() if data["first"][eid] != decision}}
+                self.assertLess(len(app.common.canonical(delta)), len(app.common.canonical({"decisions": decisions})))
+                return delta
             return {"decisions": decisions}
         request = app.new_selection(folder, "catalog", "Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)

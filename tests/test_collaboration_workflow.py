@@ -412,6 +412,33 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertIn('"references": []', app.SYNTHESIS)
         self.assertNotIn("篇幅仅作审计统计", app.SYNTHESIS)
 
+    def test_synthesis_capacity_depends_on_evidence_density(self):
+        short = {"summary": "Oil growth", "quote": "Oil growth"}
+        long = {"summary": "Oil growth " * 1000, "quote": "Oil growth " * 1000}
+        self.assertTrue(app.synthesis_fits(app.synthesis_atom_cost(short) for _ in range(65)))
+        self.assertFalse(app.synthesis_fits(app.synthesis_atom_cost(long) for _ in range(2)))
+
+    def test_synthesis_review_scope_does_not_repeat_full_model_schema(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books={r["source"]: {"fields": {}} for r in evidence.values()},
+                         history=[])
+            reviewed = []
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    self.assertLess(len(payload["task"]), len(app.SYNTHESIS))
+                    self.assertEqual(payload["input"]["evidence"], evidence)
+                    reviewed.append(True)
+                    return {"issues": []}
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return {"candidate": candidate, "markdown": markdown}
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(len(reviewed), 2)
+            app.publish(folder, state, None)
+
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep
@@ -457,8 +484,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
 
     def test_partitioned_synthesis_and_targeted_revision(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_DIRECT_MAX_ATOMS", 2), \
-                patch.object(app, "SYNTHESIS_SECTION_MAX_ATOMS", 2):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
@@ -542,8 +568,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(state["phase"], "published")
 
     def test_global_synthesis_repairs_only_implicated_sections_and_resumes(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_DIRECT_MAX_ATOMS", 2), \
-                patch.object(app, "SYNTHESIS_SECTION_MAX_ATOMS", 2):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")

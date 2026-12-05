@@ -1608,7 +1608,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
                 checkpoint=checkpoint / "collaboration", attempt=attempt,
-                audit=review_audit, initial=initial, validate_result=check)
+                audit=review_audit, initial=initial, validate_result=check,
+                review_scope=("Check the research task, evidence coverage and exact source support, attribution, "
+                              "numeric comparability, omissions, counterevidence, uncertainty, coherent pyramid logic, "
+                              "readability and abstract support. Program has checked the candidate schema and citation mapping. "
+                              "Focus on substantive defects; do not repeat renderer or structural checks."))
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
@@ -1622,18 +1626,29 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     raise ValueError("候选稿未通过校验：" + error)
 
 
-SYNTHESIS_DIRECT_MAX_ATOMS = 64
-SYNTHESIS_DIRECT_MAX_BYTES = 120000
-SYNTHESIS_SECTION_MAX_ATOMS = 24
-SYNTHESIS_SECTION_MAX_BYTES = 60000
+# A single capacity policy for whole drafts and sections. Estimates, not provider guarantees.
+SYNTHESIS_OUTPUT_TOKENS = 14000
+SYNTHESIS_INPUT_BYTES = 160000
+
+
+def synthesis_atom_cost(row):
+    return len(common.canonical(row)), 140 + 2 * len(row["summary"])
+
+
+def synthesis_fits(costs):
+    size = output = 0
+    for row_bytes, row_output in costs:
+        size += row_bytes
+        output += row_output
+    return output <= SYNTHESIS_OUTPUT_TOKENS and size + 4 * output <= SYNTHESIS_INPUT_BYTES
 
 
 def synthesis_outline(evidence, payload, generate, path):
     """One global grouping pass on compact claims; every atom is assigned exactly once."""
     ids = list(evidence)
-    sizes = [len(common.canonical(evidence[eid])) for eid in ids]
-    max_items = min(SYNTHESIS_SECTION_MAX_ATOMS, max(1, len(ids) - 1))
-    compact = [dict(index=i, bytes=sizes[i], **{k: row[k] for k in
+    costs = [synthesis_atom_cost(evidence[eid]) for eid in ids]
+    max_items = max(1, len(ids) - 1)  # force an actual split after explicit output truncation
+    compact = [dict(index=i, bytes=costs[i][0], estimated_output_tokens=costs[i][1], **{k: row[k] for k in
                 ("summary", "source", "subjects", "indicator", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row})
                for i, row in enumerate(evidence.values())]
@@ -1653,7 +1668,7 @@ def synthesis_outline(evidence, payload, generate, path):
                     or any(type(i) is not int or not 0 <= i < len(ids) for i in items)
                     or len(set(items)) != len(items) or seen.intersection(items)
                     or len(items) > max_items
-                    or (len(items) > 1 and sum(sizes[i] for i in items) > SYNTHESIS_SECTION_MAX_BYTES)):
+                    or (len(items) > 1 and not synthesis_fits(costs[i] for i in items))):
                 raise ValueError("分节重复、超出预算或信息点索引无效")
             headings.add(section["title"])
             seen.update(items)
@@ -1669,10 +1684,14 @@ def synthesis_outline(evidence, payload, generate, path):
             result = generate(
                 "Plan one coherent pyramid-structured synthesis. Return {title:string,sections:[{title:string,items:[zero-based integer indices]}]}. "
                 "Every atom must occur exactly once; put related, duplicate and conflicting claims together. "
-                "Use substantive unnumbered conclusion titles, no evidence IDs in titles. Respect each section's item and byte budget. "
+                "Use substantive unnumbered conclusion titles, no evidence IDs in titles. "
+                "Keep related claims together and use as few coherent sections as capacity permits. "
+                "For each section, sum estimated_output_tokens within output_tokens and sum bytes plus four "
+                "times estimated_output_tokens within input_bytes. Respect max_items. "
                 "Do not select out evidence here; partition it for reviewed section writing.",
                 {"task": payload["task"], "scope": payload["scope"], "atoms": compact,
-                 "max_items": max_items, "max_bytes": SYNTHESIS_SECTION_MAX_BYTES,
+                 "max_items": max_items, "output_tokens": SYNTHESIS_OUTPUT_TOKENS,
+                 "input_bytes": SYNTHESIS_INPUT_BYTES,
                  "validation_feedback": error})
             outline = validate_outline(result)
         except (host.ModelTransportError, host.OutputTruncated):
@@ -2079,8 +2098,7 @@ def synthesis_job(folder, state, generate):
                          "update dependent logic and abstract only where needed.")
 
     checkpoint = folder / "checkpoints" / run
-    large = (len(evidence) > SYNTHESIS_DIRECT_MAX_ATOMS
-             or len(common.canonical(evidence)) > SYNTHESIS_DIRECT_MAX_BYTES)
+    large = not synthesis_fits(synthesis_atom_cost(row) for row in evidence.values())
     previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
                       if state["feedback"] and state["feedback"][-1].get("source_run") else None)
     previous_partitioned = bool(previous_large and (previous_large / "mapping.json").is_file())
