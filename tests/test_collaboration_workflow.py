@@ -22,9 +22,8 @@ class CollaborationWorkflow(unittest.TestCase):
             if "Select evidence" in prompt:
                 seen.append("selection")
                 if "first" in data:
-                    revised = data["first"].copy()
-                    revised[data["atoms"][0]["id"]] = {"role": "direct", "reason": "Relevant to the question"}
-                    return {"decisions": revised}
+                    return {"reviewed_ids": list(data["first"]), "changes": {
+                        data["atoms"][0]["id"]: {"role": "direct", "reason": "Relevant to the question"}}}
                 return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
                                       for row in data["atoms"]}}
             self.assertTrue("extraction pass" in prompt or "Review each source chunk" in prompt)
@@ -345,6 +344,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 peak = max(peak, active)
             try:
                 time.sleep(.03)
+                if "first" in payload:
+                    return {"reviewed_ids": list(payload["first"]), "changes": {}}
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Relevant"}
                                       for row in payload["atoms"]}}
             finally:
@@ -490,6 +491,53 @@ class CollaborationWorkflow(unittest.TestCase):
                 note="修订第一组", source_run="s")])
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "abstract": 2})
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
+    def test_direct_revision_output_limit_uses_single_paragraph_patch(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books={r["source"]: {"fields": {}} for r in evidence.values()},
+                         history=[])
+            calls = Counter()
+
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("Revise exactly one mapped paragraph"):
+                    calls["patch"] += 1
+                    previous = payload["previous_candidate"]
+                    old = previous["candidate"]
+                    parsed = app.synthesize.parse_document(previous["markdown"], zh=True)
+                    pid = payload["target_paragraph"]
+                    unit_ids = next(p["unit_ids"] for p in old["paragraphs"] if p["id"] == pid)
+                    body = "\n".join(app.synthesize.block_lines(parsed["blocks"][pid]))
+                    return {"body": body, "units": [{k: v for k, v in u.items() if k != "id"}
+                             for u in old["units"] if u["id"] in unit_ids],
+                            "notes": [], "abstract": old["abstract"], "omissions": {}}
+                if "previous_candidate" in payload:
+                    calls["truncated"] += 1
+                    raise app.host.OutputTruncated("fixture output limit")
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return {"candidate": candidate, "markdown": markdown}
+
+            app.synthesis_job(folder, state, model)
+            old_work = folder / "output/.synthesize-s"
+            old_md = (old_work / "candidate.md").read_text(encoding="utf-8")
+            old_candidate = app.read(old_work / "candidate.json")
+            pid = old_candidate["paragraphs"][0]["id"]
+            state.update(synth_run="rev", feedback=[dict(paragraph=pid, note="修订", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            new_work = folder / "output/.synthesize-rev"
+            new_md = (new_work / "candidate.md").read_text(encoding="utf-8")
+            self.assertEqual(app.synthesize.parse_document(old_md, zh=True)["blocks"],
+                             app.synthesize.parse_document(new_md, zh=True)["blocks"])
+            self.assertEqual(calls, {"truncated": 1, "patch": 1})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"truncated": 1, "patch": 1})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 

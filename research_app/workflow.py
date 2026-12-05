@@ -1404,9 +1404,11 @@ SELECTION_PROMPT = (
 SELECTION_REVIEW = (
     "Select evidence: directly review the first decisions against every supplied atom and the question. "
     "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
-    "correct both false inclusions and exclusions. Return the complete corrected "
-    "{decisions:{id:{role,reason}}}, using direct, indirect, necessary_context, or exclude. "
-    "Do not invent or alter evidence. Give a reason for each ID.")
+    "correct both false inclusions and exclusions. Return "
+    "{reviewed_ids:[every supplied ID exactly once],changes:{id:{role,reason}}}. "
+    "Only return changed decisions; unchanged first decisions remain valid. "
+    "Use direct, indirect, necessary_context, or exclude. Give a reason for each change. "
+    "Do not invent or alter evidence.")
 
 
 def ordered_model_tasks(items, worker, generate):
@@ -1490,7 +1492,7 @@ def prepare_selection(folder, request, generate):
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
     rows = list(atoms.values())
-    identity = common.key(["selection-direct-2", SELECTION_PROMPT, SELECTION_REVIEW,
+    identity = common.key(["selection-direct-3", SELECTION_PROMPT, SELECTION_REVIEW,
                            getattr(generate, "execution_identity", None), request])
     checkpoint = folder / "checkpoints" / run / identity
 
@@ -1516,7 +1518,7 @@ def prepare_selection(folder, request, generate):
              {"source_hash", "status", "taxonomy_version", "quote_start", "value_start", "report_label"}}
             for atom in batch]}
 
-        def decide(prompt, data):
+        def decide(prompt, data, *, initial=None):
             error = ""
             for _ in range(3):
                 try:
@@ -1525,8 +1527,19 @@ def prepare_selection(folder, request, generate):
                     error = str(exc)
                     continue
                 try:
-                    common.fields(response, ("decisions",), label="research selection response")
-                    result = response["decisions"]
+                    if initial is None:
+                        common.fields(response, ("decisions",), label="research selection response")
+                        result = response["decisions"]
+                    else:
+                        common.fields(response, ("reviewed_ids", "changes"), label="research selection review")
+                        reviewed, changes = response["reviewed_ids"], response["changes"]
+                        if (not isinstance(reviewed, list) or len(reviewed) != len(ids)
+                                or set(reviewed) != set(ids)):
+                            raise ValueError("selection review must cover every supplied atom exactly")
+                        if not isinstance(changes, dict) or not changes.keys() <= ids.keys():
+                            raise ValueError("selection review returned an unknown atom")
+                        selection.validate_decisions(changes, {eid: ids[eid] for eid in changes})
+                        result = initial | changes
                     selection.validate_decisions(result, ids)
                     return result
                 except (ValueError, KeyError, TypeError) as exc:
@@ -1539,7 +1552,7 @@ def prepare_selection(folder, request, generate):
         else:
             initial = decide(SELECTION_PROMPT, payload)
             common.save_record(first_path, initial)
-        result = decide(SELECTION_REVIEW, dict(payload, first=initial))
+        result = decide(SELECTION_REVIEW, dict(payload, first=initial), initial=initial)
         receipt = dict(ids=sorted(ids), receipt_hash=common.key(
             ["direct-review", request, initial, result]), result_hash=common.key({"decisions": result}))
         selection.validate_receipts([receipt], result)
@@ -1912,6 +1925,113 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     return candidate, markdown
 
 
+def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkpoint):
+    """Capacity-limited revision of one mapped paragraph, preserving the rest of the draft."""
+    prior = payload["previous_candidate"]
+    old, markdown = prior["candidate"], prior["markdown"]
+    zh = task["language"].lower().startswith("zh")
+    document = synthesize.parse_document(markdown, zh=zh)
+    synthesize.validate_candidate(old, document, evidence, task)
+    pid = payload["feedback"][-1]["paragraph"]
+    target = next((p for p in old["paragraphs"] if p["id"] == pid), None)
+    if target is None:
+        raise ValueError("待修订段落不存在于原稿")
+    lines = markdown.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == f"<!-- {pid} -->")
+    end = next((i for i in range(start + 1, len(lines))
+                if synthesize.MARKER.fullmatch(lines[i].rstrip("\r\n")) or re.match(r"^#{1,4} ", lines[i])), len(lines))
+    previous_notes = set(synthesize.NOTE.findall("".join(lines[start+1:end])))
+    other_units = {uid for p in old["paragraphs"] if p["id"] != pid for uid in p["unit_ids"]}
+    next_unit = max((int(u["id"][1:]) for u in old["units"]), default=0)
+    next_note = max((int(n["id"][1:]) for n in old["notes"]), default=0)
+    marker = checkpoint / "paragraph-revision-request.json"
+    identity = common.key([payload, books, collaboration.execution_key(generate)])
+    if marker.exists():
+        if common.load_record(marker)["identity"] != identity:
+            raise ValueError("段落修订断点与冻结稿件不一致")
+    else:
+        common.save_record(marker, {"identity": identity})
+
+    validated = None
+    def check(patch):
+        nonlocal validated
+        common.fields(patch, ("body", "units", "notes", "abstract", "omissions"), label="paragraph revision")
+        body = patch["body"].strip()
+        if not body or re.search(r"(?m)^#{1,6} |<!--", body):
+            raise ValueError("段落修订必须返回一个正文块，不得重写标题")
+        candidate = deepcopy(old)
+        candidate["units"] = [u for u in candidate["units"] if u["id"] in other_units]
+        new_ids = []
+        for index, unit in enumerate(patch["units"], next_unit + 1):
+            common.fields(unit, ("statement", "evidence_ids", "relation"), label="revised claim")
+            uid = f"S{index:03}"
+            new_ids.append(uid)
+            candidate["units"].append(dict(unit, id=uid))
+        for paragraph in candidate["paragraphs"]:
+            if paragraph["id"] == pid:
+                paragraph["unit_ids"] = new_ids
+        candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]
+        note_map = {}
+        for index, note in enumerate(patch["notes"], next_note + 1):
+            common.fields(note, ("id", "text"), label="revised note")
+            if note["id"] in note_map:
+                raise ValueError("重复的局部附注标识")
+            note_map[note["id"]] = f"N{index:03}"
+            candidate["notes"].append(dict(note, id=note_map[note["id"]]))
+        if set(synthesize.NOTE.findall(body)) != set(note_map):
+            raise ValueError("局部附注映射不一致")
+        body = synthesize.NOTE.sub(lambda m: "[!" + note_map[m[1]] + "]", body)
+        revised = "".join(lines[:start+1]) + body + "\n\n" + "".join(lines[end:])
+        used = defaultdict(list)
+        for unit in candidate["units"]:
+            for eid in unit["evidence_ids"]:
+                used[eid].append(len(unit["evidence_ids"]))
+        newly_omitted = {eid for eid, decision in old["dispositions"].items()
+                         if eid not in used and decision["status"] != "omitted"}
+        if set(patch["omissions"]) != newly_omitted:
+            raise ValueError("新遗漏证据必须逐项说明理由")
+        for eid, decision in candidate["dispositions"].items():
+            if eid in used:
+                status = "merged" if decision["status"] == "merged" and max(used[eid]) > 1 else "included"
+                candidate["dispositions"][eid] = dict(status=status, important=decision["important"])
+            elif eid in newly_omitted:
+                candidate["dispositions"][eid] = dict(status="omitted", important=decision["important"],
+                                                       reason=patch["omissions"][eid])
+        candidate["abstract"] = patch["abstract"]
+        candidate["review"] = dict(method="same_context", origin="后台局部段落修订",
+            coverage_note="保留未受影响段落并重新核对完整证据处置",
+            fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
+        candidate["references"] = reference_rows(candidate, evidence, books)
+        synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
+        validated = candidate, revised
+
+    instructions = (
+        "Revise exactly one mapped paragraph of the frozen previous candidate in response to the latest feedback. "
+        "Return {body:string,units:[{statement,evidence_ids,relation}],notes:[{id,text}],abstract:string,omissions:{evidence_id:reason}}. "
+        "Body must be one Markdown block without heading or paragraph marker. Use exact adjacent evidence citation "
+        "clusters per claim, units in the same order, and local [!N001] note markers when needed. "
+        "Omissions must explain every formerly included claim no longer cited anywhere in the whole document. "
+        "Preserve every other paragraph, heading, note and source condition. Abstract must be supported by the "
+        "entire revised body, with exact evidence citations. No new facts or unsupported claims. "
+        "If the requested change cannot fit one paragraph without damaging the document, do not hide the problem.")
+    error = ""
+    for attempt in range(3):
+        audit = {}
+        try:
+            collaboration.run(generate, instructions, dict(payload, target_paragraph=pid, validation_feedback=error),
+                stage="synthesis", checkpoint=checkpoint / "paragraph-review", attempt=attempt,
+                expected={"body": "str", "units": "list", "notes": "list", "abstract": "str", "omissions": "dict"},
+                audit=audit, validate_result=check)
+            candidate, revised = validated
+            candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
+            return candidate, revised
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            error = collaboration.feedback(exc)
+    raise ValueError("局部段落修订未通过验收：" + error)
+
+
 def synthesis_job(folder, state, generate):
     retrieval, run = state["retrieve_run"], state["synth_run"]
     if request := state.get("synthesis_selection"):
@@ -1963,16 +2083,26 @@ def synthesis_job(folder, state, generate):
              or len(common.canonical(evidence)) > SYNTHESIS_DIRECT_MAX_BYTES)
     previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
                       if state["feedback"] and state["feedback"][-1].get("source_run") else None)
-    if (checkpoint / "large" / "outline.json").is_file() or (previous_large and previous_large.is_dir()):
+    previous_partitioned = bool(previous_large and (previous_large / "mapping.json").is_file())
+    if (checkpoint / "large" / "outline.json").is_file() or previous_partitioned:
         large = True
-    if not large:
+    direct_revision = "previous_candidate" in payload and not previous_partitioned
+    if direct_revision and (large or (checkpoint / "paragraph-revision-request.json").is_file()):
+        candidate, markdown = reviewed_paragraph_revision(task, evidence, state["frozen_books"],
+            payload, generate, checkpoint)
+        large = False
+    elif not large:
         try:
             candidate, markdown = reviewed_synthesis(task, evidence, state["frozen_books"],
                 instructions, payload, generate, checkpoint)
         except host.OutputTruncated:
-            if len(evidence) < 2:
+            if direct_revision:
+                candidate, markdown = reviewed_paragraph_revision(task, evidence, state["frozen_books"],
+                    payload, generate, checkpoint)
+            elif len(evidence) < 2:
                 raise ValueError("单条证据综合已达到输出上限，无法安全拆分原子主张")
-            large = True
+            else:
+                large = True
     if large:
         candidate, markdown = large_synthesis(task, evidence, state["frozen_books"],
             instructions, payload, generate, checkpoint / "large", previous_large=previous_large)

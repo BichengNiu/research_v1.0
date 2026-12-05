@@ -237,6 +237,8 @@ class StreamlitWorkflow(unittest.TestCase):
                                                       "add": [], "numbers": {}}
                                     for row in data["chunks"]}}
             if "Select evidence" in system:
+                if "first" in data:
+                    return {"reviewed_ids": list(data["first"]), "changes": {}}
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
                                       for row in data["atoms"]}}
             eid = next(iter(data["evidence"]))

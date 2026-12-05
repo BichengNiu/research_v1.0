@@ -207,8 +207,12 @@ class BusinessProfile(unittest.TestCase):
         def respond(prompt, data):
             self.assertIn("Select evidence", prompt)
             correct = expected if "first" in data else initial
-            return {"decisions": {row["id"]: dict(role="direct" if row["id"] in correct else "exclude",
-                                                  reason="Compared against the research question") for row in data["atoms"]}}
+            decisions = {row["id"]: dict(role="direct" if row["id"] in correct else "exclude",
+                                         reason="Compared against the research question") for row in data["atoms"]}
+            if "first" in data:
+                return {"reviewed_ids": list(decisions), "changes": {
+                    eid: decision for eid, decision in decisions.items() if data["first"][eid] != decision}}
+            return {"decisions": decisions}
         request = app.new_selection(folder, "catalog", "Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)
         start = perf_counter()

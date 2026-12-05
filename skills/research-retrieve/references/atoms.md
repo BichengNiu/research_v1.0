@@ -16,6 +16,6 @@ Atom: chunk_id, exact quote, summary (one independent claim in source language),
 
 运行 `retrieve.py --project PROJECT plan --run R`。按计划提交，每个文档的 bundle 使用 `atom_version: "atom-1"`。原子缓存写入 `library/atoms/`。缓存键由文档解析身份、解析校验和、提取版本、分类版本及校验规则版本组成。相同资料供不同研究引用同一原子 ID。正式目录封存原文附件、信息点和覆盖审计。显式纠错通过新运行和 `--correct KEY` 执行。旧文档记录按校验和存入 `library/atom-revisions/`，发布审计以 `supersedes_record_checksum` 标记替代关系。
 
-研究选证逐项审查同项目冻结目录中的所有信息点。每个 ID 对应一个 `{role,reason}`，角色为 `direct`、`indirect`、`necessary_context` 或 `exclude`，理由应说明本次任务的范围判断及与研究问题的关系。保留相反证据、条件及必要解释。最终清单复制已验收信息点并附本次相关性，ID 保持一致。应用选证按批并行，首轮逐条判断，第二轮直接检查遗漏、误选和反证后修正。选证为常规质量 `provisional`，不能把原文提取复查视为对本研究选证的独立复查。
+研究选证逐项审查同项目冻结目录中的所有信息点。每个 ID 对应一个 `{role,reason}`，角色为 `direct`、`indirect`、`necessary_context` 或 `exclude`，理由应说明本次任务的范围判断及与研究问题的关系。保留相反证据、条件及必要解释。最终清单复制已验收信息点并附本次相关性，ID 保持一致。应用选证按批并行，首轮逐条判断，第二轮直接检查每条信息的遗漏、误选和反证，仅返回发生变更的处置及完整已复查 ID；程序合并后执行全量验收。选证为常规质量 `provisional`，不能把原文提取复查视为对本研究选证的独立复查。
 
 `selection.py --project PROJECT --run S --catalog-run R --catalog-audit-hash HASH --question QUESTION --decisions FILE` 原子发布研究选证。FILE 为从原子 ID 映射到处置对象的 JSON；HASH 为目录 `audit.json` 文件字节的 SHA-256，形如 `sha256:…`。正式输出为 `plan.json`、`audit.json`、`evidence.jsonl` 与 `report.html`。用 Retrieve `verify --run S` 验证。综合与分析使用此选证运行。

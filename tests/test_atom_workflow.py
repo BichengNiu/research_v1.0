@@ -155,6 +155,8 @@ class AtomWorkflow(unittest.TestCase):
 
             def choose(_, payload):
                 second = "tourism" in payload["objective"]
+                if "first" in payload:
+                    return {"reviewed_ids": list(payload["first"]), "changes": {}}
                 return {"decisions": {
                     row["id"]: dict(
                         role="direct" if row["value"] or (second and "tourism" in row["subjects"]) else "exclude",
