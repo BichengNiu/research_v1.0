@@ -1749,22 +1749,31 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             common.save_record(outline_path, common.load_record(previous_large / "outline.json"))
     outline = synthesis_outline(evidence, payload, generate, outline_path)
     def previous_section(index):
-        prior = common.load_record(previous_large / f"section-{index}.json")["result"]
+        name = previous_receipt["section_paths"][index]
+        if not re.fullmatch(rf"section-{index}(?:-repair-[12])?\.json", name):
+            raise ValueError("无效分节修订记录路径")
+        prior = common.load_record(previous_large / name)["result"]
         if common.key(prior) != previous_receipt["section_hashes"][index]:
             raise ValueError("原分节断点与已验收候选稿不一致")
         return prior
 
-    def build_section(item, generate):
+    def build_section(item, generate, *, repair_round=0, previous=None, findings=None, peers=None):
         index, section = item
         subset = {ids[i]: evidence[ids[i]] for i in section["items"]}
-        section_path = root / f"section-{index}.json"
+        suffix = f"-repair-{repair_round}" if repair_round else ""
+        section_path = root / f"section-{index}{suffix}.json"
         section_payload = {key: payload[key] for key in ("task", "scope")}
         section_payload.update(evidence=subset, feedback=[], section=section["title"],
                                outline=[row["title"] for row in outline["sections"]])
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
-        if affected == index:
+        if repair_round:
+            section_payload.update(previous_candidate=previous, feedback=findings, peer_sections=peers)
+            section_instructions += (
+                "\nRepair the stated cross-section defects using the peer text as context. "
+                "Preserve valid content and the exact evidence partition. Do not copy peer claims without source support.")
+        elif affected == index:
             section_payload["previous_candidate"] = previous_section(index)
             section_payload["feedback"] = [dict(payload["feedback"][-1],
                 paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
@@ -1776,11 +1785,11 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             if record["identity"] != identity:
                 raise ValueError("分节检查点与当前任务或执行身份不一致")
             result = record["result"]
-        elif affected is not None and affected != index:
+        elif not repair_round and affected is not None and affected != index:
             result = previous_section(index)
         else:
             candidate, markdown = reviewed_synthesis(task, subset, books, section_instructions,
-                section_payload, generate, root / f"review-{index}", section_title=section["title"])
+                section_payload, generate, root / f"review-{index}{suffix}", section_title=section["title"])
             result = dict(candidate=candidate, markdown=markdown)
         synthesize.validate_candidate(result["candidate"], synthesize.parse_document(result["markdown"],
             zh=task["language"].lower().startswith("zh")), subset, task)
@@ -1789,36 +1798,111 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         return result["candidate"], result["markdown"]
 
     # Independent section checkpoints; the main thread alone assembles/publishes.
+    section_paths = [f"section-{index}.json" for index in range(len(outline["sections"]))]
     sections = ordered_model_tasks(enumerate(outline["sections"]), build_section, generate)
-    candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
-    included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
-    global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
-        evidence={eid: {k: row[k] for k in ("summary", "quote", "source", "value", "unit",
-                  "reference_period", "qualifier", "information_type", "attribution", "relation_anchors") if k in row}
-                  for eid, row in evidence.items()},
-        omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
-                 for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
-    def check_global(result):
-        common.fields(result, ("abstract", "issues"), label="global synthesis")
-        if not isinstance(result["issues"], list) or result["issues"]:
-            raise ValueError("全局综合仍有未解决的实质问题：" + str(result["issues"])[:3000])
-        synthesize.validate_abstract(result["abstract"], included)
-    audit = {}
-    result = collaboration.run(generate,
-        "Synthesize global abstract and audit the actual reviewed section text and evidence for cross-section repetition, "
-        "contradictions, material omissions, logical coherence, and scope. Return {abstract:string,issues:[string]}. "
+
+    class GlobalSectionIssues(ValueError):
+        def __init__(self, issues):
+            self.issues = issues
+            super().__init__("全局综合存在待修订的分节问题")
+
+    def group_issues(issues):
+        if not isinstance(issues, list):
+            raise ValueError("无效全局审查问题列表")
+        grouped = defaultdict(list)
+        for issue in issues:
+            common.fields(issue, ("sections", "problem"), label="global section issue")
+            indices = issue["sections"]
+            if (not isinstance(indices, list) or not indices or
+                    any(type(i) is not int or not 0 <= i < len(sections) for i in indices)
+                    or len(set(indices)) != len(indices) or not common.nonempty(issue["problem"])):
+                raise ValueError("全局问题必须定位到有效分节")
+            for index in indices:
+                grouped[index].append(issue)
+        return grouped
+
+    global_prompt = (
+        "Synthesize global abstract and audit the actual reviewed section text and evidence for cross-section "
+        "repetition, contradictions, material omissions, logical coherence, and scope. "
+        "Return {abstract:string,issues:[{sections:[zero-based section indices],problem:string}]}. "
+        "When the body needs repair, identify all affected sections and explain the concrete defect; "
+        "do not claim the body is repaired by merely changing the abstract. "
         "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
-        "No invented facts, no new claims. Report real unresolved material issues with section and evidence IDs; "
-        "empty issues only if coherent. If nothing was included, use an empty abstract.",
-        global_payload, stage="synthesis", checkpoint=root / "global-review",
-        expected={"abstract": "str", "issues": "list"}, audit=audit, validate_result=check_global)
+        "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
+        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract.")
+    for round_index in range(3):
+        candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
+        for index, summary in enumerate(summaries):
+            summary["section_index"] = index
+        included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
+        global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
+            evidence={eid: {k: row[k] for k in ("summary", "quote", "source", "value", "unit",
+                      "reference_period", "qualifier", "information_type", "attribution", "relation_anchors") if k in row}
+                      for eid, row in evidence.items()},
+            omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
+                     for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
+
+        def check_global(result):
+            common.fields(result, ("abstract", "issues"), label="global synthesis")
+            if group_issues(result["issues"]):
+                raise GlobalSectionIssues(result["issues"])
+            synthesize.validate_abstract(result["abstract"], included)
+
+        audit = {}
+        issue_path = root / f"global-issues-{round_index}.json"
+        identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate)])
+        if issue_path.is_file():
+            record = common.load_record(issue_path)
+            if record["identity"] != identity:
+                raise ValueError("全局修订断点与当前分节不一致")
+            issues = record["issues"]
+        else:
+            try:
+                result = collaboration.run(generate, global_prompt, global_payload, stage="synthesis",
+                    checkpoint=root / "global-review", expected={"abstract": "str", "issues": "list"},
+                    audit=audit, validate_result=check_global)
+            except GlobalSectionIssues as exc:
+                issues = exc.issues
+            except collaboration.ReviewBlocked as exc:
+                if not exc.issues:
+                    raise
+                routed = generate(
+                    "Route unresolved global review findings to zero-based section indices. "
+                    "Return {issues:[{sections:[indices],problem:string}]}. Preserve every body defect "
+                    "with a concrete repair instruction. If no section repair can resolve the findings, return an empty list.",
+                    {"findings": exc.issues, "sections": summaries})
+                common.fields(routed, ("issues",), label="global issue routing")
+                issues = routed["issues"]
+                if not group_issues(issues):
+                    raise
+            else:
+                break
+            if not group_issues(issues):
+                raise ValueError("全局问题没有有效分节定位")
+            common.save_record(issue_path, dict(identity=identity, issues=issues))
+        repairs = group_issues(issues)
+        if not repairs or round_index == 2:
+            raise ValueError("全局综合仍有未解决的实质问题：" + str(issues)[:3000])
+        repair_round = round_index + 1
+        indices = sorted(repairs)
+
+        def repair_section(index, call):
+            peer_indices = {i for issue in repairs[index] for i in issue["sections"]} - {index}
+            return build_section((index, outline["sections"][index]), call, repair_round=repair_round,
+                previous=dict(candidate=sections[index][0], markdown=sections[index][1]),
+                findings=repairs[index], peers=[summaries[i] for i in sorted(peer_indices)])
+
+        repaired = ordered_model_tasks(indices, repair_section, generate)
+        for index, section in zip(indices, repaired):
+            sections[index] = section
+            section_paths[index] = f"section-{index}-repair-{repair_round}.json"
     candidate["abstract"] = result["abstract"]
     candidate["review"]["origin"] += "；全局审查凭据 " + audit["receipt_hash"]
     candidate["references"] = reference_rows(candidate, evidence, books)
     synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
         zh=task["language"].lower().startswith("zh")), evidence, task)
     receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
-                   section_hashes=[common.key(dict(candidate=c, markdown=md)) for c, md in sections])
+                   section_paths=section_paths, section_hashes=[common.key(dict(candidate=c, markdown=md)) for c, md in sections])
     receipt_path = root / "mapping.json"
     if receipt_path.exists():
         if common.load_record(receipt_path) != receipt:

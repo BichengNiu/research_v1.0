@@ -493,6 +493,58 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
+    def test_global_synthesis_repairs_only_implicated_sections_and_resumes(self):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_DIRECT_MAX_ATOMS", 2), \
+                patch.object(app, "SYNTHESIS_SECTION_MAX_ATOMS", 2):
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            calls = Counter()
+
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("Plan one coherent"):
+                    calls["outline"] += 1
+                    return dict(title="石油经济材料", sections=[dict(title="第一组判断", items=[0, 1]),
+                                                               dict(title="第二组判断", items=[2, 3])])
+                if prompt.startswith("Synthesize global abstract"):
+                    calls["global"] += 1
+                    self.assertTrue(all(row["markdown"] for row in payload["sections"]))
+                    self.assertEqual(set(payload["evidence"]), set(evidence))
+                    if calls["global"] == 1:
+                        return {"abstract": "", "issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
+                    return {"abstract": payload["sections"][0]["abstract"], "issues": []}
+                section = payload["section"]
+                calls[section] += 1
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                if payload.get("feedback"):
+                    self.assertEqual(section, "第一组判断")
+                    self.assertIn("previous_candidate", payload)
+                    if "peer_sections" in payload:
+                        self.assertEqual(payload["feedback"][0]["sections"], [0])
+                        candidate["limitations"].append("全局修订标记")
+                    else:
+                        self.assertIn("全局修订标记", payload["previous_candidate"]["candidate"]["limitations"])
+                return {"candidate": candidate, "markdown": markdown.replace("# 测试材料", "# " + section)}
+
+            app.synthesis_job(folder, state, model)
+            work = folder / "output/.synthesize-s"
+            first = app.read(work / "candidate.json")
+            self.assertIn("全局修订标记", first["limitations"])
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2})
+            state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
+                         note="再次修订第一组", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 3, "第二组判断": 1, "global": 3})
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
         self.assertEqual(list(app.selection_batches(rows, max_bytes=10000)),
