@@ -39,25 +39,16 @@ import analyze
 
 WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
 TAXONOMY = validate.TAXONOMY_PROMPT
-# Model instructions are the semantic/output sections of the authoritative contract.
-# Storage, reuse and renderer-owned references are enforced by Python, not the model.
-_synthesis_contract = (ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
-_model_contract = _synthesis_contract.split("| 方法 |", 1)[1].split("## 6.", 1)[0]
-_model_contract = "| 方法 |" + _model_contract
-_model_contract = re.sub(r'  "references": \[.*?\n  \],', '  "references": [],', _model_contract, flags=re.S)
-SYNTHESIS = "\n".join(line for line in _model_contract.splitlines()
-                      if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序",
-                                              "篇幅仅作审计统计", "中文正文自然段首行缩进")))
-del _model_contract
-del _synthesis_contract
+# The semantic contract is a standalone model-readable source.
+SYNTHESIS = (ROOT / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-4"
-RETRIEVAL_BATCH_SIZE = 20
-ATOM_BATCH_CHARS = 2500
-ATOM_BATCH_NUMBERS = 48
+ATOM_CHECKPOINT_VERSION = "atom-direct-5"
+# Planning estimates; explicit output truncation still triggers local splitting.
+ATOM_INPUT_BYTES = 128000
+ATOM_OUTPUT_TOKENS = 14000
 ATOM_FIELDS = ((SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
                .split("## 模型提取字段\n\n", 1)[1].split("\n## 宿主记录", 1)[0].rstrip() + "\n")
 EXTRACT_PROMPT = (
@@ -735,6 +726,7 @@ def attach_candidates(raw_candidates, document, by_chunk, context, report_label)
                       "value", "unit", "basis", "qualifier"):
             item.setdefault(field, None)
         item.setdefault("geography", "unknown")
+        item.setdefault("indicator", "unknown")
         item.setdefault("attribute_tags", [])
         item.setdefault("relation_anchors", [])
         if item.get("attribution") is None:
@@ -897,11 +889,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             else:
                 completed[cid] = result
                 errors.pop(cid, None)
-        if save_accepted and completed and len(done) + len(completed) < len(group):
-            save_accepted(done | completed)
         return completed
 
-    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted)
+    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted)
 
 
 def retrieval_worker_count():
@@ -939,29 +929,43 @@ def table_context(chunks):
     return supplementary
 
 
-def atom_batch_starts(chunks, *, spans=None):
-    start = size = numbers = 0
-    for index, chunk in enumerate(chunks):
-        length = len(chunk["text"])
-        visual = chunk["kind"] == "visual_transcription"
-        numeric = len(validate.numeric_spans(chunk) if spans is None else spans[chunk["chunk_id"]])
-        # Keep text and image contexts separate. Small adjacent images may share
-        # a request; large transcription segments remain isolated by the same budgets.
-        boundary = index > start and visual != (chunks[start]["kind"] == "visual_transcription")
-        if index > start and (boundary or size + length > ATOM_BATCH_CHARS
-                              or numbers + numeric > ATOM_BATCH_NUMBERS or index - start == RETRIEVAL_BATCH_SIZE):
-            yield start
-            start, size, numbers = index, 0, 0
-        size += length
-        numbers += numeric
-    if start < len(chunks):
-        yield start
+def atom_output_estimate(chunk, number_count):
+    # Conservative planning heuristic, not a tokenizer or a claim count.
+    return 32 + 180 * max(1, (len(chunk["text"]) + 199) // 200, number_count)
+
+
+def planned_batches(chunks, required, sizes, outputs):
+    """Keep whole documents when they fit; prefer headings only when splitting."""
+    start = 0
+    while start < len(chunks):
+        end = start
+        target_bytes = output = 0
+        context = set()
+        heading = None
+        while end < len(chunks):
+            next_context = context | required[end]
+            # Budget adjacent context as well as the first-pass candidate payload.
+            visible = next_context | {i for i in (start - 1, end + 1) if 0 <= i < len(chunks)}
+            next_output = output + outputs[end]
+            next_bytes = target_bytes + sizes[end] + sum(sizes[i] for i in visible if not start <= i <= end)
+            if end > start and (next_output > ATOM_OUTPUT_TOKENS or next_bytes + 4 * next_output > ATOM_INPUT_BYTES):
+                break
+            if end > start and chunks[end]["kind"] == "heading":
+                heading = end
+            target_bytes += sizes[end]
+            output = next_output
+            context = next_context
+            end += 1
+        if end < len(chunks) and heading is not None:
+            end = heading
+        yield start, end
+        start = end
 
 
 def atom_checkpoint(checkpoint, job, feedback, generate, report_label):
     identity = common.key([ATOM_CHECKPOINT_VERSION, common.RETRIEVE_VERSION, common.TAXONOMY_VERSION,
         EXTRACT_PROMPT, REVIEW_PROMPT, job["parse_checksum"], getattr(generate, "execution_identity", None),
-        report_label, feedback, RETRIEVAL_BATCH_SIZE, ATOM_BATCH_CHARS, ATOM_BATCH_NUMBERS])
+        report_label, feedback, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
     return checkpoint / identity
 
 
@@ -996,18 +1000,19 @@ def batch_context(chunks, *, spans=None):
             heading = index
         if heading is not None and chunk["kind"] != "visual_transcription":
             headings[index] = heading
-    offsets = list(atom_batch_starts(chunks, spans=spans))
-    for offset, end in zip(offsets, offsets[1:] + [len(chunks)]):
+    required = [tables.get(index, set()) | captions.get(index, set()) |
+                ({headings[index]} if index in headings else set()) for index in range(len(chunks))]
+    sizes = [len(common.canonical(model_block(row))) for row in chunks]
+    outputs = [atom_output_estimate(row, len(validate.numeric_spans(row) if spans is None
+                                            else spans[row["chunk_id"]])) for row in chunks]
+    for offset, end in planned_batches(chunks, required, sizes, outputs):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
             nearby.update(index for index in (offset - 1, end) if 0 <= index < len(chunks)
                           and chunks[index]["kind"] != "visual_transcription")
         for index in range(offset, end):
-            nearby.update(tables.get(index, ()))
-            nearby.update(captions.get(index, ()))
-            if index in headings:
-                nearby.add(headings[index])
+            nearby.update(required[index])
         yield offset, end, group, [chunks[index] for index in sorted(nearby) if not offset <= index < end]
 
 
@@ -1404,6 +1409,58 @@ SELECTION_REVIEW = (
     "Do not invent or alter evidence. Give a reason for each ID.")
 
 
+def ordered_model_tasks(items, worker, generate):
+    """Preserve result order, stop queued work on failure, retain completed checkpoints."""
+    items = list(items)
+    stopped = Event()
+    failures = []
+    failure_lock = Lock()
+
+    def fail(exc):
+        with failure_lock:
+            if not stopped.is_set():
+                failures.append(exc)
+                stopped.set()
+
+    def check_stop():
+        if stopped.is_set():
+            raise RuntimeError("并行模型任务已停止")
+
+    call = collaboration.bounded(generate, before_call=check_stop)
+
+    def guarded_model(*args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except host.ModelTransportError as exc:
+            fail(exc)
+            raise
+
+    guarded_model.execution_identity = call.execution_identity
+
+    def guarded(item):
+        try:
+            check_stop()
+            return worker(item, guarded_model)
+        except BaseException as exc:
+            fail(exc)
+            raise
+
+    results = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
+        tasks = {pool.submit(guarded, item): index for index, item in enumerate(items)}
+        try:
+            for future in as_completed(tasks):
+                results[tasks[future]] = future.result()
+        except BaseException:
+            stopped.set()
+            for future in tasks:
+                future.cancel()
+            if failures:
+                raise failures[0]
+            raise
+    return results
+
+
 def selection_batches(rows, *, max_rows=24, max_bytes=24000):
     """Bound atom count and serialized size without dropping atoms."""
     start = size = 0
@@ -1437,7 +1494,8 @@ def prepare_selection(folder, request, generate):
                            getattr(generate, "execution_identity", None), request])
     checkpoint = folder / "checkpoints" / run / identity
 
-    def batch_selection(start, end):
+    def batch_selection(bounds, generate):
+        start, end = bounds
         batch = rows[start:end]
         ids = {row["id"]: row for row in batch}
         path = checkpoint / f"{start}.json"
@@ -1489,19 +1547,8 @@ def prepare_selection(folder, request, generate):
         first_path.unlink(missing_ok=True)
         return result, receipt
 
-    decisions, receipts, completed = {}, [], {}
-    batches = list(selection_batches(rows))
-    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
-        tasks = {pool.submit(batch_selection, start, end): start for start, end in batches}
-        try:
-            for future in as_completed(tasks):
-                completed[tasks[future]] = future.result()
-        except BaseException:
-            for future in tasks:
-                future.cancel()
-            raise
-    for start, _ in batches:
-        result, receipt = completed[start]
+    decisions, receipts = {}, []
+    for result, receipt in ordered_model_tasks(selection_batches(rows), batch_selection, generate):
         decisions.update(result)
         receipts.append(receipt)
     verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
@@ -1650,7 +1697,8 @@ def assemble_sections(outline, sections, task):
         merged["notes"].extend(dict(row, id=notes[row["id"]]) for row in candidate["notes"])
         mapping.update({new: dict(section=index, paragraph=local) for local, new in paragraphs.items()})
         summaries.append(dict(title=outline["sections"][index]["title"], abstract=candidate["abstract"],
-                              claims=candidate["units"], review=candidate["review"]["origin"]))
+                              claims=candidate["units"], markdown=markdown,
+                               review=candidate["review"]["origin"]))
         if not document["blocks"]:
             continue
         count += 1
@@ -1706,7 +1754,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             raise ValueError("原分节断点与已验收候选稿不一致")
         return prior
 
-    def build_section(index, section):
+    def build_section(item, generate):
+        index, section = item
         subset = {ids[i]: evidence[ids[i]] for i in section["items"]}
         section_path = root / f"section-{index}.json"
         section_payload = {key: payload[key] for key in ("task", "scope")}
@@ -1739,18 +1788,14 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             common.save_record(section_path, dict(identity=identity, result=result))
         return result["candidate"], result["markdown"]
 
-    # Section checkpoints have disjoint paths; the main thread alone assembles/publishes.
-    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
-        futures = [pool.submit(build_section, i, section) for i, section in enumerate(outline["sections"])]
-        try:
-            sections = [future.result() for future in futures]
-        except BaseException:
-            for future in futures:
-                future.cancel()
-            raise
+    # Independent section checkpoints; the main thread alone assembles/publishes.
+    sections = ordered_model_tasks(enumerate(outline["sections"]), build_section, generate)
     candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
     included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
     global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
+        evidence={eid: {k: row[k] for k in ("summary", "quote", "source", "value", "unit",
+                  "reference_period", "qualifier", "information_type", "attribution", "relation_anchors") if k in row}
+                  for eid, row in evidence.items()},
         omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
                  for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
     def check_global(result):
@@ -1760,7 +1805,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         synthesize.validate_abstract(result["abstract"], included)
     audit = {}
     result = collaboration.run(generate,
-        "Synthesize global abstract and audit the reviewed sections for cross-section repetition, "
+        "Synthesize global abstract and audit the actual reviewed section text and evidence for cross-section repetition, "
         "contradictions, material omissions, logical coherence, and scope. Return {abstract:string,issues:[string]}. "
         "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
         "No invented facts, no new claims. Report real unresolved material issues with section and evidence IDs; "

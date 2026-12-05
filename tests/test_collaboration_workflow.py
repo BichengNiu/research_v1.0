@@ -404,10 +404,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertGreater(read.call_count, initial_reads)
 
     def test_synthesis_prompt_excludes_renderer_only_rules(self):
-        raw = (app.ROOT / "skills/research-synthesize/references/synthesis.md").read_text(encoding="utf-8")
-        original = "\n".join(line for line in raw.split("## 2.", 1)[1].split("## 6.", 1)[0].splitlines()
-                             if not line.startswith(("- `references` 是", "- `finish` 自动", "- 书目按作者排序")))
-        self.assertLess(len(app.SYNTHESIS.encode("utf-8")), len(original.encode("utf-8")))
+        model = app.ROOT / "skills/research-synthesize/references/model.md"
+        self.assertEqual(app.SYNTHESIS, model.read_text(encoding="utf-8"))
         for key in ("abstract", "units", "dispositions", "paragraphs", "review", "notes", "重要性"):
             self.assertIn(key, app.SYNTHESIS)
         self.assertIn('"references": []', app.SYNTHESIS)
@@ -546,6 +544,30 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_document_first_capacity_and_heading(self):
+        rows = [dict(chunk_id=str(i), kind="paragraph", text="Publication credits", location=str(i))
+                for i in range(65)]
+        groups = list(app.batch_context(rows))
+        self.assertEqual([(start, end) for start, end, _, _ in groups], [(0, 65)])
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+            rows[15]["kind"] = "heading"
+            groups = list(app.batch_context(rows))
+        self.assertEqual(groups[0][1], 15)
+        self.assertEqual([r["chunk_id"] for _, _, group, _ in groups for r in group],
+                         [r["chunk_id"] for r in rows])
+
+    def test_parallel_transport_failure_stops_new_requests(self):
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload)
+            raise app.host.ModelTransportError("offline")
+        def worker(item, generate):
+            return generate("test", item)
+        with patch.object(app, "retrieval_worker_count", return_value=1):
+            with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
+                app.ordered_model_tasks(range(12), worker, model)
+        self.assertEqual(calls, [0])
+
     def test_document_batch_concurrency_profile(self):
         import time
         from threading import Lock
@@ -581,8 +603,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 return peak, calls, round(elapsed, 3)
         short = measure([(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
                          for i, letter in enumerate("ABCD")])
-        long = measure([("long.txt", "\n".join(
-            f"Oil output increased in region {chr(65 + i % 26)}." for i in range(80)).encode())])
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+            long = measure([("long.txt", "\n".join(
+                f"Oil output increased in region {chr(65 + i % 26)}." for i in range(80)).encode())])
         print("CONCURRENCY_PROFILE short_files=%s multi_batch=%s" % (short, long), flush=True)
         self.assertEqual(short[:2], (4, 8))
         self.assertEqual(long[:2], (4, 8))

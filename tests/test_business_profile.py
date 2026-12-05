@@ -447,8 +447,9 @@ class BusinessProfile(unittest.TestCase):
         document = app.ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
         chunks = document["chunks"]
         target = chunks[-1]["chunk_id"]
-        group, adjacent = next((group, adjacent) for _, _, group, adjacent in app.batch_context(chunks)
-                               if any(row["chunk_id"] == target for row in group))
+        with patch.object(app, "ATOM_OUTPUT_TOKENS", 4240):
+            group, adjacent = next((group, adjacent) for _, _, group, adjacent in app.batch_context(chunks)
+                                   if any(row["chunk_id"] == target for row in group))
         visible = {row["chunk_id"] for row in group + adjacent}
         self.assertIn(chunks[0]["chunk_id"], visible)
         self.assertNotIn(chunks[20]["chunk_id"], visible)
@@ -503,9 +504,8 @@ class BusinessProfile(unittest.TestCase):
                     return {"reviews": result}
 
                 model = SimulatedModel(respond, delay=.1)
-                with patch.multiple(app, RETRIEVAL_BATCH_SIZE=limits[0], ATOM_BATCH_CHARS=limits[1],
-                                    ATOM_BATCH_NUMBERS=limits[2]):
-                    batches = len(list(app.atom_batch_starts(document["chunks"])))
+                with patch.multiple(app, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]):
+                    batches = len(list(app.batch_context(document["chunks"])))
                     start = perf_counter()
                     bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",
                         app.collaboration.bounded(model), report_label="Word fixture",
@@ -525,12 +525,8 @@ class BusinessProfile(unittest.TestCase):
                        **model.metrics(), **scores(set(gold), set(atoms)))
                 return batches, model.calls, model.bytes, elapsed
 
-        baseline = trial((8, 650, 10**9))
-        conservative = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, 24))
-        optimized = trial((app.RETRIEVAL_BATCH_SIZE, app.ATOM_BATCH_CHARS, app.ATOM_BATCH_NUMBERS))
-        self.assertLessEqual(baseline[0], 24)
-        self.assertLess(optimized[0], conservative[0])
-        self.assertLessEqual(optimized[0], 11)
+        baseline = trial((app.ATOM_INPUT_BYTES, 2200))
+        optimized = trial((app.ATOM_INPUT_BYTES, app.ATOM_OUTPUT_TOKENS))
         self.assertLess(optimized[0], baseline[0])
         self.assertLess(optimized[2], baseline[2])
         metric("word_replay_comparison", optimized[3], baseline_batches=baseline[0],
