@@ -1,4 +1,6 @@
 """Initialization boundary and real Word fixture with simulated AI transport."""
+from contextlib import redirect_stderr
+from io import StringIO
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +13,25 @@ from research_app import workflow as app
 
 
 class Initialization(unittest.TestCase):
+    def test_initialization_logs_stages_and_writes_only_final_state(self):
+        terminal = StringIO()
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(app.host, "model", return_value={"fields": {}}), \
+                patch.object(app, "save", wraps=app.save) as save, redirect_stderr(terminal):
+            folder = app.initialize("private-owner", "private-project", [("private-file.txt", b"private text")],
+                                    provider="deepseek", api_key="private-key", credential_secret="private-secret")
+            state = app.read_project(folder)
+        save.assert_called_once()
+        self.assertEqual(state["phase"], "bibliography_review")
+        self.assertEqual(state["revision"], 1)
+        log = terminal.getvalue()
+        for label in ("保存原件", "加密保存项目凭据", "准备 AI 连接", "扫描资料", "识别书目",
+                      "线程排队", "保存核对状态", "发布项目"):
+            self.assertIn(label, log)
+        self.assertIn(f"[项目初始化 {folder.name}]", log)
+        self.assertRegex(log, r"完成 \(\d+\.\d{3}s\)")
+        self.assertNotIn("private", log)
+
     def test_analysis_framework_real_word(self):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
         for provider, expected_images in (("deepseek", 0), ("chatgpt", 4)):
@@ -31,9 +52,17 @@ class Initialization(unittest.TestCase):
                     with lock:
                         events.append(("image", start, perf_counter()))
                     return "模拟图表转录"
+                def pair(*args, **kwargs):
+                    start = perf_counter()
+                    sleep(0.1)
+                    with lock:
+                        events.append(("pair", start, perf_counter()))
+                    return "第三张图", "第四张图"
                 with patch.object(app.chatgpt, "check_login") as login, patch.object(app.host, "model", side_effect=model), patch.object(
                     app.chatgpt, "generate", side_effect=model
                 ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
+                    app.chatgpt, "transcribe_image_pair", side_effect=pair
+                ), patch.object(
                     app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
                 ), patch.object(app.host, "lookup", side_effect=AssertionError("Unexpected lookup")), patch.object(
                     app.collaboration, "run", side_effect=AssertionError("Unexpected peer review")
@@ -51,9 +80,11 @@ class Initialization(unittest.TestCase):
                 self.assertFalse((folder / "library" / "parsed").exists())
                 self.assertEqual(len(state["books"][source]["images"]), 4)
                 self.assertEqual(sum(kind == "book" for kind, *_ in events), 1)
-                self.assertEqual(sum(kind == "image" for kind, *_ in events), expected_images)
+                self.assertEqual(sum(kind == "image" for kind, *_ in events), expected_images // 2)
+                self.assertEqual(sum(kind == "pair" for kind, *_ in events), int(bool(expected_images)))
                 if expected_images:
-                    self.assertEqual(sum(bool(row.get("draft")) for row in state["books"][source]["images"]), 4)
+                    self.assertEqual([row.get("draft") for row in state["books"][source]["images"]],
+                                     ["模拟图表转录", "模拟图表转录", "第三张图", "第四张图"])
                     book = next(event for event in events if event[0] == "book")
                     self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
                 print(f"INITIALIZATION {provider}: {len(events)} calls, {elapsed:.3f}s; no formal parse or lookup", flush=True)
@@ -271,21 +302,46 @@ class Initialization(unittest.TestCase):
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
             app.chatgpt, "transcribe_image", side_effect=ValueError("image failure")
+        ), patch.object(app.chatgpt, "transcribe_image_pair", side_effect=ValueError("image failure")
         ):
             with self.assertRaisesRegex(ValueError, "image failure"):
                 app.initialize("test", "Word", [("分析框架.docx", raw)], provider="chatgpt",
                                api_key=None, credential_secret=None)
             self.assertFalse(list(app.owner_folder("test").iterdir()))
 
+    def test_incomplete_image_pair_retries_each_original(self):
+        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(app.ingest.images(raw), 1)}
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+            app.chatgpt, "transcribe_image_pair", side_effect=app.host.InvalidModelOutput("incomplete")
+        ) as pair, patch.object(app.chatgpt, "transcribe_image", side_effect=lambda image, **_: expected[app.common.digest(image)]) as single:
+            folder = app.initialize("test", "Word", [("report.docx", raw)], provider="chatgpt",
+                                    api_key=None, credential_secret=None)
+            images = app.read_project(folder)["books"]["sources/001.docx"]["images"]
+        pair.assert_called_once()
+        self.assertEqual(single.call_count, 4)
+        self.assertEqual({row["media_hash"]: row["draft"] for row in images}, expected)
+
+    def test_image_pair_rejects_missing_or_empty_transcriptions(self):
+        for result in ({"first": "First"}, {"first": "First", "second": "  "}):
+            with self.subTest(result=result), patch.object(app.chatgpt, "generate", return_value=result):
+                with self.assertRaises(app.host.InvalidModelOutput):
+                    app.chatgpt.transcribe_image_pair(b"first", b"second")
+
     def test_login_failure_rolls_back_before_model_calls(self):
+        terminal = StringIO()
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.chatgpt, "check_login", side_effect=ValueError("请登录")) as login, patch.object(
             app.chatgpt, "generate"
-        ) as generate:
+        ) as generate, redirect_stderr(terminal):
             with self.assertRaisesRegex(ValueError, "请登录"):
                 app.initialize("test", "Login", [("test.txt", b"Report")], provider="chatgpt",
                                api_key=None, credential_secret=None)
             login.assert_called_once()
             generate.assert_not_called()
             self.assertFalse(list(app.owner_folder("test").iterdir()))
+        self.assertIn("准备 AI 连接 (chatgpt) | 失败 ValueError", terminal.getvalue())
+        self.assertNotIn("请登录", terminal.getvalue())

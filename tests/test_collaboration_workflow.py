@@ -285,6 +285,59 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            figures = {str(row["value"]): eid for eid, row in evidence.items() if row["value"] is not None}
+            first, second = figures["6.5"], figures["7.2"]
+            bad_abstract = f"两机构预计增长6.5%至7.2%[{first}][{second}]。"
+            fixed_abstract = f"机构A预计增长6.5%[{first}]；机构B预计增长7.2%[{second}]。"
+            calls = []
+
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION targeted verification"):
+                    calls.append("verify")
+                    result = data["verdict"]["result"]
+                    self.assertEqual(result["markdown"], markdown)
+                    self.assertEqual(result["candidate"]["abstract"], fixed_abstract)
+                    self.assertIn("预测口径不明。", result["candidate"]["limitations"])
+                    return {"checks": {key: {"status": "resolved", "reason": "已注明口径限制"}
+                                       for key in data["issues"]}, "regressions": []}
+                if prompt.startswith("COLLABORATION main adjudication"):
+                    calls.append("verdict")
+                    revised = dict(candidate, abstract=bad_abstract,
+                                   limitations=[*candidate["limitations"], "预测口径不明。"])
+                    return {"result": {"candidate": revised, "markdown": markdown},
+                            "decisions": {key: {"status": "accept", "reason": "已注明口径限制"}
+                                          for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertEqual(data["draft"]["markdown"], markdown)
+                    self.assertEqual(data["draft"]["candidate"], dict(candidate, abstract=fixed_abstract))
+                    self.assertEqual(data["input"]["validation_feedback"], "")
+                    return {"issues": [{"severity": "major", "target": "limitations", "problem": "口径不明",
+                                         "evidence": "材料未提供预测口径", "suggestion": "注明口径限制"}]}
+                if prompt.startswith("Repair only the abstract"):
+                    calls.append("repair")
+                    self.assertEqual(data["markdown"], markdown)
+                    self.assertEqual(data["abstract"], bad_abstract)
+                    self.assertIn(first, data["validation_feedback"])
+                    self.assertIn(second, data["validation_feedback"])
+                    return {"abstract": fixed_abstract}
+                calls.append("draft")
+                return {"candidate": dict(candidate, abstract=bad_abstract), "markdown": markdown}
+
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "repair", "review", "review", "verdict", "repair", "verify", "verify"])
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
     def test_explicit_output_limit_splits_and_checkpoints_only_pending_blocks(self):
         chunks = [{"chunk_id": str(i)} for i in range(4)]
         calls, snapshots = [], []

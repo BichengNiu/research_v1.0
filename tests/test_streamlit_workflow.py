@@ -427,8 +427,9 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.fail("Started another batch after the failure")
             return respond(instructions, payload)
 
-        def progress(_stage, *, active_batches, **_details):
+        def progress(_stage, *, active_batches, failed_batches, **_details):
             if [batch["batch"] for batch in active_batches] == [2]:
+                self.assertEqual(failed_batches, [1])
                 first_failed.set()
 
         original_save = app.common.save_record
@@ -476,6 +477,245 @@ class StreamlitWorkflow(unittest.TestCase):
         with self.assertRaises(app.BatchReviewError):
             app.complete_blocks([{"chunk_id": "one"}], evaluate, lambda *_: None, "failed")
         self.assertEqual(calls, [0])
+
+    def test_model_timeout_splits_once_and_keeps_other_batches_running(self):
+        raw = b"\n".join([b"Publication credits"] * 45)
+        document = app.ingest.parse_document(raw, "sources/001.txt")
+        ids = [row["chunk_id"] for row in document["chunks"]]
+        job = {"parse_checksum": "timeout-test"}
+        for failing_stage in ("extract", "review"):
+            with self.subTest(stage=failing_stage), TemporaryDirectory() as scratch, patch.dict(
+                os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "1"}
+            ), patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Publication credits"}, 0)):
+                checkpoint = Path(scratch)
+                progress, interrupted, resumed = [], [], []
+
+                def respond(prompt, payload, *, timeout=None, fail=True):
+                    stage = "extract" if "target" in payload else "review"
+                    group = [row["chunk_id"] for row in payload.get("target", payload.get("chunks"))]
+                    (interrupted if fail else resumed).append((stage, group, timeout))
+                    if fail and stage == failing_stage and group[0] == ids[0]:
+                        raise app.host.ModelTimeoutError("ChatGPT timed out")
+                    if stage == "extract":
+                        return dict(evidence=[], reasons=dict.fromkeys(group, "Out of scope"))
+                    return dict(reviews={cid: dict(reason="Checked", reject={}, add=[], numbers={}) for cid in group})
+
+                with self.assertRaisesRegex(app.BatchReviewError, "第 1 批.*ChatGPT timed out"):
+                    extract_bundle(document, job, [], checkpoint, respond, report_label="Report",
+                                   on_progress=lambda _stage, **detail: progress.append(detail))
+                self.assertEqual([(group, timeout) for stage, group, timeout in interrupted if stage == failing_stage],
+                                 [(ids[:20], None), (ids[:10], app.ATOM_TIMEOUT_RETRY_SECONDS),
+                                  (ids[10:20], app.ATOM_TIMEOUT_RETRY_SECONDS), (ids[20:40], None), (ids[40:], None)])
+                self.assertTrue(any(row["stage"] == f"{failing_stage}_timeout_split" and row["split_blocks"] == 20
+                                    for detail in progress for row in detail["active_batches"]))
+                self.assertEqual(progress[-1]["verified_batches"], [2, 3])
+                bundle = extract_bundle(document, job, [], checkpoint,
+                                        lambda p, d: respond(p, d, fail=False), report_label="Report", on_progress=Mock())
+                expected = [(failing_stage, ids[:10], None)]
+                if failing_stage == "extract":
+                    expected.append(("review", ids[:20], None))
+                self.assertEqual(resumed, expected)
+                self.assertEqual([row["chunk_id"] for row in bundle["reviews"]], ids)
+
+    def test_chatgpt_request_deadline_raises_distinct_timeout(self):
+        from subprocess import TimeoutExpired
+
+        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
+            app.chatgpt.subprocess, "run", side_effect=TimeoutExpired("codex", 90)
+        ) as run:
+            with self.assertRaisesRegex(app.host.ModelTimeoutError, "90 秒"):
+                app.chatgpt.generate("Return JSON.", {}, timeout=90)
+        self.assertEqual(run.call_args.kwargs["timeout"], 90)
+
+    def test_chatgpt_retrieval_expands_compact_atoms_before_validating(self):
+        doc = app.ingest.parse_document(b"The unemployment rate was 4%.", "sources/001.txt")
+        chunk, = doc["chunks"]
+        job = {"parse_checksum": "compact-test"}
+        state = dict(provider="chatgpt", phase="retrieve_queued",
+                     ai_settings=dict(model_name="gpt-6-luna", reasoning_effort="max"))
+        first = dict(reasons={"1": "Quantitative fact"}, evidence=[{
+            "block": "1", "quote": chunk["text"], "claim": "The unemployment rate was 4%.",
+            "subjects": ["unemployment"], "class": "水平数据", "why": "Observed level",
+            "number": "1", "details": [], "relation_anchors": [],
+        }])
+        revised = dict(first["evidence"][0], why="Observed source rate")
+        del revised["number"]
+        revised.update(value="4", unit="%", value_literal="4%")
+        second = dict(reviews={"1": dict(reason="Checked against source", reject=[], add=[revised],
+                                        numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
+                patch.object(app.chatgpt, "check_login"), \
+                patch.object(app.chatgpt, "generate", side_effect=[first, second]) as transport:
+            generate = app.job_generator(state, None)
+            bundle = extract_bundle(doc, job, [], Path(scratch), generate, report_label="Report", on_progress=Mock())
+        self.assertEqual(transport.call_count, 2)
+        for invocation in transport.call_args_list:
+            self.assertEqual(invocation.kwargs["model_name"], "gpt-6-luna")
+            self.assertEqual(invocation.kwargs["reasoning_effort"], "max")
+            self.assertEqual(list(invocation.args[1]["target"]), ["1"])
+        schema = transport.call_args_list[0].kwargs["output_schema"]
+        self.assertEqual(schema["properties"]["reasons"]["required"], ["1"])
+        review_schema = transport.call_args_list[1].kwargs["output_schema"]
+        self.assertEqual(review_schema["properties"]["reviews"]["required"], ["1"])
+        self.assertNotIn("numbers", transport.call_args_list[1].args[1])
+        self.assertEqual(state["ai_settings"]["reasoning_effort"], "max")
+        atom, = bundle["evidence"]
+        self.assertEqual((atom["chunk_id"], atom["information_type"], atom["quote_start"]),
+                         (chunk["chunk_id"], "事实数据", 0))
+        self.assertEqual((atom["value"], atom["reference_period"]), ("4", "unknown"))
+        self.assertEqual(atom["classification_reason"], "Observed source rate")
+        self.assertEqual(bundle["reviews"][0]["final_ids"], [atom["id"]])
+
+    def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):
+        passages = [
+            ("非石油PMI已回升至55.3", "55.3", "55.3", None, "unknown", None),
+            ("该指数本月读数为112.4", "112.4", "112.4", None, "unknown", None),
+            ("预计通胀为1.7%—1.8%", "1.7%—1.8%", "1.7—1.8", "%", "%", None),
+            ("赤字占GDP的0.7%", "0.7%", "0.7", "占GDP的%", "%", None),
+            ("相当于全国GDP的3%—4%", "3%—4%", "3—4", "全国GDP的百分比", "%", None),
+            ("石油日产能预计达到500万桶", "500万桶", "500", "万桶/日", "万桶/日", "日产能"),
+        ]
+        for passage, literal, value, unit, expected, anchor in passages:
+            with self.subTest(passage=passage):
+                doc = app.ingest.parse_document(passage.encode(), "sources/report.txt")
+                chunk, = doc["chunks"]
+                cid = chunk["chunk_id"]
+                raw = dict(chunk_id=cid, quote=passage, summary=passage, subjects=["指标"],
+                           information_subtype="水平数据", information_type="事实数据", classification_reason="原文数值",
+                           reference_period="unknown", value=value, unit=unit, value_literal=literal)
+                original = {cid: chunk}
+                if anchor:
+                    raw["relation_anchors"] = [dict(chunk_id=cid, quote=anchor)]
+                atom, = app.attach_candidates([raw], doc, original, "Report").values()
+                self.assertEqual(atom["unit"], expected)
+                self.assertEqual([row["quote"] for row in atom["relation_anchors"]], [anchor] if anchor else [])
+                self.assertEqual(app.validate.atom_issues(doc, atom, chunk, original), [])
+                if expected == "unknown":
+                    self.assertTrue(app.validate.atom_issues(doc, dict(atom, unit="美元"), chunk, original))
+                if "—" in literal:
+                    self.assertEqual([item[2] for item in app.validate.numeric_spans(chunk)], [literal])
+                    partial = dict(atom, value_literal="1.7%", value="1.7")
+                    self.assertTrue(app.validate.atom_issues(doc, partial, chunk, original))
+
+    def test_compact_word_visuals_preserve_original_rows_and_same_column_units(self):
+        root = Path(__file__).resolve().parents[1]
+        source = next((root / "project" / "sources").glob("*.docx"))
+        key = f"sources/{source.name}"
+        adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
+        raw = source.read_bytes()
+        original = app.ingest.parse_document(raw, key, adapter)
+        compact = app.ingest.parse_document(raw, key, adapter, compact_visuals=True)
+        self.assertEqual(original["source_hash"], compact["source_hash"])
+        self.assertEqual(compact["parse_version"], "docx-5")
+        app.validate.validate_parse(compact)
+
+        def figures(document):
+            grouped = {}
+            for chunk in document["chunks"]:
+                if chunk["kind"] == "visual_transcription":
+                    location = app.common.visual_location(chunk["location"])
+                    grouped[location] = grouped.get(location, "") + chunk["text"]
+            return grouped
+
+        self.assertEqual(figures(original), figures(compact))
+        old_counts = [len(app.validate.numeric_spans(row)) for row in original["chunks"]
+                      if row["kind"] == "visual_transcription"]
+        compact_counts = [len(app.validate.numeric_spans(row)) for row in compact["chunks"]
+                          if row["kind"] == "visual_transcription"]
+        self.assertGreater(max(old_counts), 18)
+        self.assertLessEqual(max(compact_counts), 18)
+
+        location = "word/document.xml/image 1/word/media/image.png"
+        header_text = "| 年份 | 实际增加值（亿迪拉姆） | 备注 |\n| --- | --- | --- |\n"
+        row_text = "| 2026 | 4730 | 12 |"
+        header = dict(chunk_id="header", kind="visual_transcription", text=header_text,
+                      location=f"{location}/chars 1-{len(header_text)}")
+        data = dict(chunk_id="data", kind="visual_transcription", text=row_text,
+                    location=f"{location}/chars {len(header_text)+1}-{len(header_text)+len(row_text)}")
+        visible = {"header": header, "data": data}
+        unit, anchor = app.validate.visual_column_unit(data, row_text.index("4730"),
+                                                      row_text.index("4730") + 4, visible)
+        self.assertEqual(unit, "亿迪拉姆")
+        self.assertEqual(header_text[anchor["quote_start"]:][:len(unit)], unit)
+        self.assertIsNone(app.validate.visual_column_unit(data, row_text.index("12"),
+                                                         row_text.index("12") + 2, visible))
+        repeated_text = "| 率 | 12 | 12 |"
+        repeated = dict(data, text=repeated_text)
+        visible = {"data": repeated}
+        document = dict(source="sources/report.docx", source_hash="fixture", chunks=[repeated])
+        last_cell = repeated_text.rindex("12")
+        raw = dict(chunk_id="data", quote="12", summary="该期数值为12", subjects=["指标"],
+                   information_subtype="水平数据", information_type="事实数据", classification_reason="原图数值",
+                   reference_period="unknown", value="12", value_literal="12", value_start=last_cell)
+        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        self.assertEqual((atom["quote_start"], atom["value_start"], atom["unit"]),
+                         (last_cell, last_cell, "unknown"))
+        self.assertEqual(app.validate.atom_issues(document, atom, repeated, visible), [])
+
+    def test_compact_numeric_repair_keeps_reviewed_evidence_and_requests_only_missing_number(self):
+        doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
+        job = {"parse_checksum": "numeric-repair-test"}
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        atoms = [dict(block="1", quote=f"{subject} was {rate}%", claim=f"{subject} was {rate}%.",
+                      subjects=[subject], number=str(index), why="Observed rate", **{"class": "水平数据"})
+                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6)), 1)]
+
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return {"reasons": {"1": "Two rates"}, "evidence": atoms}
+            if "numeric_only" not in payload:
+                self.assertNotIn("numbers", payload)
+                old = next(row for row in payload["first"] if row["value"] == "6")
+                return {"reviews": {"1": dict(reason="B needs revision", reject={old["id"]: "Revise B"},
+                                               add=[], numbers={})}}
+            self.assertEqual(payload["numeric_only"], ["1"])
+            self.assertEqual(payload["first"], [])
+            self.assertEqual(list(payload["numbers"]), ["2"])
+            corrected = dict(atoms[1], claim="B's reported rate was 6%.")
+            return {"reviews": {"1": dict(reason="Restored reported B rate", reject={}, add=[corrected], numbers={})}}
+
+        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
+                patch.object(app.chatgpt, "check_login"), \
+                patch.object(app.chatgpt, "generate", side_effect=transport) as model:
+            bundle = extract_bundle(doc, job, [], Path(scratch), app.job_generator(state, None),
+                                    report_label="Report", on_progress=Mock())
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual({atom["summary"] for atom in bundle["evidence"]},
+                         {"A was 4%.", "B's reported rate was 6%."})
+
+    def test_chatgpt_passes_output_schema_to_cli(self):
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}},
+                  "required": ["answer"], "additionalProperties": False}
+        def run(args, **options):
+            path = Path(options["cwd"]) / args[args.index("--output-schema") + 1]
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), schema)
+            events = [{"type": "item.completed", "item": {"type": "agent_message", "text": '{"answer":"ok"}'}},
+                      {"type": "turn.completed"}]
+            return Mock(returncode=0, stdout="\n".join(map(json.dumps, events)))
+        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
+            app.chatgpt.subprocess, "run", side_effect=run
+        ):
+            self.assertEqual(app.chatgpt.generate("Return JSON.", {}, output_schema=schema), {"answer": "ok"})
+
+    def test_compact_review_cannot_discard_every_anchored_figure_as_context(self):
+        doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
+        job = {"parse_checksum": "compact-numbers-test"}
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "Two reported rates"}, evidence=[{
+                    "block": 1, "quote": f"{subject} was {number}%", "claim": f"{subject} was {number}%.",
+                    "subjects": [subject], "class": "水平数据", "why": "Observed rate",
+                    "value": number, "unit": "%", "value_literal": f"{number}%",
+                } for subject, number in (("A", 4), ("B", 6))])
+            return dict(reviews={"1": dict(reason="Discard the rates", add=[],
+                reject={row["id"]: "Context only" for row in payload["first"]},
+                numbers={key: ["context_only", "Context only"] for key in payload.get("numbers", {})})})
+        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
+                patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
+            with self.assertRaisesRegex(app.BatchReviewError, "移除了本块所有已定位的数值证据"):
+                extract_bundle(doc, job, [], Path(scratch), app.job_generator(state, None),
+                               report_label="Report", on_progress=Mock())
 
     def test_first_pass_validation_is_supplied_before_review(self):
         document = app.ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")
@@ -537,6 +777,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"reviews":{row["chunk_id"]:{"reason":"Checked","reject":{},"add":[],"numbers":{}} for row in payload["chunks"]}}
             app.retrieve_job(folder,state,model)
             self.assertEqual(observed,["first_pass"])
+            document = app.read_project(folder)["progress"]["documents"]["sources/001.txt"]
+            self.assertEqual(document["stage"], "done")
+            self.assertEqual(document["verified_batches"], [1])
+            self.assertEqual(document["batch_ranges"], [{"batch": 1, "block_start": 1, "block_end": 1}])
 
     def test_retrieval_progress_shows_each_source_and_current_review_step(self):
         from streamlit.testing.v1 import AppTest
@@ -574,6 +818,75 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue(any(item.proto.text == "已校验 1 / 3 批" for item in ui.get("progress")))
             lines = [text.value for text in ui.text]
             self.assertIn("second.txt · 第 3 / 3 批 · 原文块 17–20 / 20 · 校验引文、数值及出处", lines)
+
+            state["progress"]["documents"]["sources/002.txt"].update(
+                blocks=20, batch_ranges=[dict(batch=1, block_start=1, block_end=8),
+                                        dict(batch=2, block_start=9, block_end=16),
+                                        dict(batch=3, block_start=17, block_end=20)],
+                verified_batches=[1], failed_batches=[])
+            app.save(folder / "state.json", state)
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("second.txt", [row.label for row in ui.expander])
+            self.assertEqual([row.proto.text for row in ui.get("progress")],
+                             ["已验收 1 / 2 份资料", "已校验 1 / 3 批"])
+
+    def test_extraction_page_tracks_all_batches_and_hides_unavailable_actions(self):
+        from bs4 import BeautifulSoup
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit"):
+            folder = app.create("local-dev", "Progress", [("report.txt", b"Report")], False, provider="chatgpt")
+            state = app.read_project(folder)
+            document = dict(stage="batches", blocks=6, batches=3, completed_batches=1,
+                            batch_ranges=[dict(batch=n, block_start=2*n-1, block_end=2*n) for n in (1, 2, 3)],
+                            verified_batches=[2], failed_batches=[],
+                            active_batches=[dict(batch=1, stage="second_missing", missing=1, attempt=2)])
+            state.update(phase="retrieve_queued", progress=dict(stage="scan", done=0, total=1,
+                         documents={"sources/001.txt": document}))
+            path = folder / "state.json"
+            app.save(path, state)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertNotIn("返回项目设置", [button.label for button in ui.button])
+            self.assertFalse(any("项目资料" in row.value for row in ui.markdown))
+            self.assertEqual([row.proto.text for row in ui.get("progress")], ["已校验 1 / 3 批"])
+            self.assertIn("共 6 个原文块 · 分 3 批处理 · 1 批处理中 · 1 批排队", [row.value for row in ui.caption])
+
+            def batch_rows():
+                page = BeautifulSoup("".join(row.proto.body for row in ui.get("html")), "html.parser")
+                return [[cell.get_text(strip=True) for cell in row.select("th, td")]
+                        for row in page.select(".retrieval-batches tbody tr")]
+
+            self.assertEqual(batch_rows(), [["第 1 批", "1–2", "第二轮补查遗漏的原文块 · 1 块待补查（第 2 次）"],
+                                           ["第 2 批", "3–4", "已校验"], ["第 3 批", "5–6", "等待处理"]])
+
+            document.update(active_batches=[dict(batch=1, stage="review_timeout_split", split_blocks=2, split_part=2)])
+            app.save(path, state)
+            ui.run()
+            self.assertEqual(batch_rows()[0][2], "原文复查超时，分段补跑 · 2 个原文块，正在处理第 2 / 2 组")
+
+            state["progress"].update(stage="finish", done=1)
+            document.update(stage="done", completed_batches=3, verified_batches=[1, 2, 3], active_batches=[])
+            app.save(path, state)
+            ui.run()
+            self.assertIn("正在验收证据并生成报告", [row.value for row in ui.info])
+            self.assertEqual([row[2] for row in batch_rows()], ["已校验"] * 3)
+
+            state.update(phase="blocked", retry="retrieve_queued", error="模拟连接中断")
+            state["progress"].update(stage="scan", done=0)
+            document.update(stage="batches", completed_batches=1, verified_batches=[2], failed_batches=[1])
+            app.save(path, state)
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("模拟连接中断" in row.value for row in ui.warning))
+            self.assertIn("开始提取", [button.label for button in ui.button])
+            self.assertIn("返回项目设置", [button.label for button in ui.button])
+            self.assertEqual([row[2] for row in batch_rows()], ["提取未通过", "已校验", "待继续"])
 
     def test_document_extraction_precedes_research_selection_and_synthesis(self):
         from streamlit.testing.v1 import AppTest

@@ -33,6 +33,8 @@ JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为
 
 `parsed/<parse-key>.json` payload: `source`（sources/相对路径）、`source_hash`、`size`、`backend`、`parse_version`、`adapter_hash`、`parse_status`（parsed/partial/failed）、`issues`、`chunks`、`visuals`、可选 `web`。每个 chunk: `chunk_id, location, kind, text, text_hash`。解析阶段识别结构标题；超长文本优先按临近句界切分，无法找到句界时保留连续字符位置，宿主需结合相邻块阅读。PDF chunk 另有 `page`（1基）及 `bbox`（解析器坐标）。位置和 ID 来自程序；DOCX 图表由宿主视觉转录；PDF 文字层之外内容、复杂表格、对象无法核验时阻塞。原始 DOCX/PDF 文档保持只读，`visuals` 仅存原图位置、哈希及处置元数据。解析记录只保存一份转录正文，并保留图表 method、review_note、status、resolved；完整状态不得含未解决图表。DOCX 单元格段落保留换行，原生线性数学文字保留；无法可靠表达的结构化公式标不完整。CSV/TSV 保留原始行及单元格边界。显式视觉适配改变时更新当前解析记录。原始文件的解析能力受宿主、PyMuPDF 与格式限制。
 
+ChatGPT 本地应用采用 `docx-5`。此版本按完整行缩小图表转录块，同一原图的转录文本和字符位置连续保留。在 CLI 中用 `plan --compact-visuals` 选择相同解析版本，包括修订由该版本建立的目录。原有 `docx-4` 冻结目录保留其分段和数字处置范围。
+
 DOCX 补充适配器（输入文件，不需复制进缓存）：
 
 ```json

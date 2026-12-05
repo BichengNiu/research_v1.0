@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from time import monotonic
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from io import BytesIO
 import json
@@ -49,6 +50,7 @@ ATOM_CHECKPOINT_VERSION = "atom-direct-6"
 # Planning estimates; explicit output truncation still triggers local splitting.
 ATOM_INPUT_BYTES = 128000
 ATOM_OUTPUT_TOKENS = 14000
+ATOM_TIMEOUT_RETRY_SECONDS = 90
 ATOM_FIELDS = ((SCRIPTS.parent / "references" / "atoms.md").read_text(encoding="utf-8")
                .split("## 模型提取字段\n\n", 1)[1].split("\n## 宿主记录", 1)[0].rstrip() + "\n")
 EXTRACT_PROMPT = (
@@ -65,6 +67,29 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
+COMPACT_ATOM_PROTOCOL = "compact-atoms-2"
+COMPACT_ATOM_OUTPUT_LIMIT = 2600
+ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
+COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
+                        "geography", "original_institution", "publication_date", "basis", "qualifier")
+COMPACT_ATOM_FIELDS = (
+    'An atom is {"block":"key","quote":"verbatim text","claim":"one claim in source language",'
+    '"subjects":["entity"],"class":"subtype","why":"short classification reason"}. '
+    "Preserve attribution, direction, conditions and uncertainty. For a number listed under numbers, give its "
+    'key as "number" and give reference_period (unknown if absent); quote text containing the whole token. '
+    "For a bare table cell, use the explicit unit in its row or column heading and quote that heading as "
+    "an anchor. If no unit is printed, use unknown and preserve the bare number in the claim, even for a "
+    "growth or ratio row. Use unknown when prose also leaves the unit unstated. "
+    "Keep compound units only when a verbatim same-clause phrase or source heading supports them. "
+    "For unlisted numbers give value, unit, reference_period "
+    "and value_literal as JSON strings. "
+    "Use the printed sign only; express verbally stated direction in the claim. "
+    "Use one atom per independent value and never calculate. Keep optional attribution, indicator, "
+    "geography, original_institution, publication_date, basis, qualifier and relation_anchors "
+    "only when supported. Use the number key to identify repeated numeric values and a longer quote "
+    "to identify repeated phrases. A relation anchor uses {chunk_id,quote} with a visible block key. "
+    "Allowed subtypes: " + ", ".join(ATOM_PRIMARY_TYPES) + ". "
+)
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -230,40 +255,77 @@ def create(owner, name, uploads, online, *, provider='deepseek', api_key=None,
 
 
 def create_at(folder, name, uploads, online, *, provider, api_key, credential_secret, ai_settings=None):
-    settings = resolve_ai_settings(provider, ai_settings)
-    inventory = upload_inventory(uploads, "sources")
-    (folder / "sources").mkdir(parents=True)
-    for record, (_, raw) in zip(inventory, uploads, strict=True):
-        common.atomic(folder / record["source"], raw)
-    if provider == "deepseek" and api_key:
-        save_project_key(folder, api_key, credential_secret)
-    state = dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
-                 revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
-                 ai_settings=settings)
+    state = stage_project(folder, name, uploads, online, provider=provider, api_key=api_key,
+                          credential_secret=credential_secret, ai_settings=ai_settings)
     save(folder / "state.json", state)
     return folder
 
 
+def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
+                  ai_settings=None, stage=nullcontext):
+    with stage("核验 AI 设置和上传资料"):
+        settings = resolve_ai_settings(provider, ai_settings)
+        inventory = upload_inventory(uploads, "sources")
+    with stage("创建资料目录"):
+        (folder / "sources").mkdir(parents=True)
+    for record, (_, raw) in zip(inventory, uploads, strict=True):
+        with stage(f"保存原件 {record['source']} ({len(raw)} 字节)"):
+            common.atomic(folder / record["source"], raw)
+    if provider == "deepseek" and api_key:
+        with stage("加密保存项目凭据"):
+            save_project_key(folder, api_key, credential_secret)
+    return dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
+                revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
+                ai_settings=settings)
+
+
+@contextmanager
+def initialization_stage(project_id, label):
+    prefix = f"[项目初始化 {project_id}] {label}"
+
+    def emit(message):
+        sys.stderr.write(f"{prefix} | {message}\n")
+        sys.stderr.flush()
+
+    start = monotonic()
+    emit("开始")
+    try:
+        yield
+    except BaseException as exc:
+        emit(f"失败 {type(exc).__name__} ({monotonic() - start:.3f}s)")
+        raise
+    else:
+        emit(f"完成 ({monotonic() - start:.3f}s)")
+
+
 def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai_settings=None):
     """Publish a new project only after its initial bibliography job succeeds."""
-    errors = project_input_errors(name, uploads)
-    if errors:
-        raise ValueError("\n".join(errors))
-    if provider == "deepseek" and not api_key:
-        raise ValueError("请填写项目的 DeepSeek API Key。")
-    workspace = owner_folder(owner)
-    workspace.mkdir(parents=True, exist_ok=True)
-    destination = workspace / uuid4().hex
-    with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
-        # The same owner and project basenames preserve the encryption context after rename.
-        folder = Path(temporary) / workspace.name / destination.name
-        create_at(folder, name, uploads, True, provider=provider, api_key=api_key,
-                  credential_secret=credential_secret, ai_settings=ai_settings)
-        state = read_project(folder)
-        bibliography(folder, state, job_generator(state, api_key))
-        state["revision"] += 1
-        save(folder / "state.json", state)
-        folder.rename(destination)
+    project_id = uuid4().hex
+    stage = partial(initialization_stage, project_id)
+    with stage(f"初始化项目 ({len(uploads)} 份资料)"):
+        with stage("检查必填项并准备工作区"):
+            errors = project_input_errors(name, uploads)
+            if errors:
+                raise ValueError("\n".join(errors))
+            if provider == "deepseek" and not api_key:
+                raise ValueError("请填写项目的 DeepSeek API Key。")
+            workspace = owner_folder(owner)
+            workspace.mkdir(parents=True, exist_ok=True)
+            destination = workspace / project_id
+        with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
+            # The same owner and project basenames preserve the encryption context after rename.
+            folder = Path(temporary) / workspace.name / destination.name
+            state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
+                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage)
+            with stage(f"准备 AI 连接 ({state['provider']})"):
+                generate = job_generator(state, api_key)
+            with stage("识别书目与图表"):
+                bibliography(folder, state, generate, stage=stage)
+            with stage("保存核对状态"):
+                state["revision"] += 1
+                save(folder / "state.json", state)
+            with stage("发布项目"):
+                folder.rename(destination)
     return destination
 
 
@@ -536,7 +598,7 @@ def metadata_confirmed(fields, source_type):
     return True
 
 
-def bibliography(folder, state, generate):
+def bibliography(folder, state, generate, *, stage=nullcontext):
     pending = [item for item in state["sources"] if item["source"] not in state["books"]]
     if not pending:
         state["phase"] = "bibliography_review"
@@ -553,10 +615,11 @@ def bibliography(folder, state, generate):
         if stopped.is_set():
             raise RuntimeError("资料初始化已停止")
 
-    def guarded(function, *args, **kwargs):
+    def guarded(label, queued_at, function, *args, **kwargs):
         try:
             check_stop()
-            return function(*args, **kwargs)
+            with stage(f"{label} (线程排队 {monotonic() - queued_at:.3f}s)"):
+                return function(*args, **kwargs)
         except Exception as exc:
             with failure_lock:
                 if not stopped.is_set():
@@ -566,6 +629,18 @@ def bibliography(folder, state, generate):
 
     generate = collaboration.bounded(generate, before_call=check_stop)
     transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if automatic else None
+    transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if automatic else None
+
+    def transcribe_with_fallback(source, first, second):
+        first_index, _, first_raw = first
+        second_index, _, second_raw = second
+        try:
+            return transcribe_pair(first_raw, second_raw, **state["ai_settings"])
+        except host.InvalidModelOutput:
+            with stage(f"双图输出不完整，改为逐图转录 {source} #{first_index}、#{second_index}"):
+                return (transcribe(first_raw, **state["ai_settings"]),
+                        transcribe(second_raw, **state["ai_settings"]))
+
     pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
     tasks = {}
     submitted_images = set(drafts)
@@ -574,34 +649,60 @@ def bibliography(folder, state, generate):
         for item in pending:
             check_stop()
             source = item["source"]
-            blocks, pictures = initial_scan(folder, source, include_images=automatic)
+            with stage(f"扫描资料 {source}"):
+                blocks, pictures = initial_scan(folder, source, include_images=automatic)
             scans[source] = (blocks, [meta for meta, _ in pictures])
             check_stop()
-            tasks[pool.submit(guarded, extract_bibliography, blocks, generate)] = ("book", source)
-            if automatic:
-                for meta, raw in pictures:
-                    digest = meta["media_hash"]
-                    if digest not in submitted_images:
-                        submitted_images.add(digest)
-                        tasks[pool.submit(guarded, transcribe, raw, **state["ai_settings"])] = ("image", digest)
+            with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):
+                book_stage = "识别书目" if blocks else "跳过书目识别（无线索）"
+                future = pool.submit(guarded, f"{book_stage} {source}", monotonic(),
+                                     extract_bibliography, blocks, generate)
+                tasks[future] = ("book", source)
+                if automatic:
+                    unique = []
+                    for index, (meta, raw) in enumerate(pictures, 1):
+                        digest = meta["media_hash"]
+                        if digest not in submitted_images:
+                            submitted_images.add(digest)
+                            unique.append((index, digest, raw))
+                    # Pair only overflow images, keeping the remaining first-wave slots independent.
+                    available = collaboration.MAX_MODEL_CALLS - bool(blocks)
+                    pairs = min(len(unique) // 2, max(0, len(unique) - available))
+                    singles = len(unique) - 2 * pairs
+                    for index, digest, raw in unique[:singles]:
+                        future = pool.submit(guarded, f"转录图片 {source} #{index}", monotonic(),
+                                             transcribe, raw, **state["ai_settings"])
+                        tasks[future] = ("image", digest)
+                    for offset in range(singles, len(unique), 2):
+                        first, second = unique[offset:offset + 2]
+                        label = f"合批转录图片 {source} #{first[0]}、#{second[0]}"
+                        future = pool.submit(guarded, label, monotonic(), transcribe_with_fallback,
+                                             source, first, second)
+                        tasks[future] = ("image_pair", (first[1], second[1]))
+                    del unique
             del pictures
         metadata = {}
-        for future in as_completed(tasks):
-            kind, key = tasks[future]
-            if kind == "book":
-                metadata[key] = future.result()
-            else:
-                drafts[key] = future.result()
-            for source in list(metadata):
-                blocks, inventory = scans[source]
-                if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
-                    continue
-                fields, source_type = metadata.pop(source)
-                confirmed = metadata_confirmed(fields, source_type)
-                state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
-                    images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
-                            for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
-                    source_type=source_type or "other")
+        image_jobs = sum(kind != "book" for kind, _ in tasks.values())
+        with stage(f"汇总识别结果 ({image_jobs} 个新图片任务)"):
+            for future in as_completed(tasks):
+                kind, key = tasks[future]
+                if kind == "book":
+                    metadata[key] = future.result()
+                elif kind == "image_pair":
+                    drafts.update(zip(key, future.result(), strict=True))
+                else:
+                    drafts[key] = future.result()
+                for source in list(metadata):
+                    blocks, inventory = scans[source]
+                    if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
+                        continue
+                    with stage(f"核对并合并资料 {source}"):
+                        fields, source_type = metadata.pop(source)
+                        confirmed = metadata_confirmed(fields, source_type)
+                        state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
+                            images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
+                                    for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
+                            source_type=source_type or "other")
     except BaseException:
         stopped.set()
         pool.shutdown(wait=False, cancel_futures=True)
@@ -636,19 +737,45 @@ class BatchReviewError(ValueError):
     """Local semantic failure; other independent batches may still complete."""
 
 
-def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None):
-    """Repair only pending blocks; split only on an explicit provider output limit."""
+def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
+                    on_timeout_split=None):
+    """Repair pending blocks, with at most one split for a timed-out request per stage."""
     done, errors = dict(accepted or {}), {}
+    deferred = set()
+    timeout_split_used = False
 
-    def evaluate_pending(pending, attempt):
+    def evaluate_pending(pending, attempt, *, timeout=None):
+        nonlocal timeout_split_used
         try:
-            result = evaluate(pending, done, errors, attempt)
+            result = evaluate(pending, done, errors, attempt, **({"timeout": timeout} if timeout else {}))
+        except host.ModelTimeoutError as exc:
+            if len(pending) > 1 and not timeout_split_used:
+                timeout_split_used = True
+                middle = len(pending) // 2
+                for part, group in enumerate((pending[:middle], pending[middle:]), 1):
+                    if on_timeout_split:
+                        on_timeout_split(len(pending), part)
+                    evaluate_pending(group, attempt, timeout=ATOM_TIMEOUT_RETRY_SECONDS)
+                for row in pending:
+                    cid = row["chunk_id"]
+                    if cid not in done:
+                        deferred.add(cid)
+                        errors.setdefault(cid, "超时拆分后仍缺少可校验的结果")
+            else:
+                for row in pending:
+                    cid = row["chunk_id"]
+                    deferred.add(cid)
+                    errors[cid] = str(exc)
         except host.OutputTruncated as exc:
+            if timeout is not None:
+                for row in pending:
+                    errors[row["chunk_id"]] = str(exc)
+                return
             if len(pending) == 1:
                 raise BatchReviewError("单个原文块超出模型输出上限，请检查原文块大小") from exc
             middle = len(pending) // 2
-            evaluate_pending(pending[:middle], attempt)
-            evaluate_pending(pending[middle:], attempt)
+            evaluate_pending(pending[:middle], attempt, timeout=timeout)
+            evaluate_pending(pending[middle:], attempt, timeout=timeout)
         except host.InvalidModelOutput as exc:
             for row in pending:
                 errors[row["chunk_id"]] = str(exc)
@@ -658,9 +785,9 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
                 save_partial(done)
 
     for attempt in range(3):
-        pending = [row for row in chunks if row["chunk_id"] not in done]
+        pending = [row for row in chunks if row["chunk_id"] not in done and row["chunk_id"] not in deferred]
         if not pending:
-            return done
+            break
         on_attempt(attempt, pending)
         evaluate_pending(pending, attempt)
     pending = [row for row in chunks if row["chunk_id"] not in done]
@@ -669,12 +796,176 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     return done
 
 
+def compact_extraction_schema(target_keys, number_keys, *, review=False):
+    string = {"type": "string"}
+
+    def closed(properties):
+        return {"type": "object", "properties": properties, "required": list(properties),
+                "additionalProperties": False}
+
+    number = {"type": "null"}
+    if number_keys:
+        number = {"anyOf": [{"type": "string", "enum": list(number_keys)}, number]}
+    atom = closed({
+        "block": {"type": "string", "enum": list(target_keys)},
+        "quote": string, "claim": string, "subjects": {"type": "array", "items": string},
+        "class": {"type": "string", "enum": list(ATOM_PRIMARY_TYPES)}, "why": string, "number": number,
+        "details": {"type": "array", "items": closed({
+            "field": {"type": "string", "enum": list(COMPACT_ATOM_DETAILS)}, "value": string})},
+        "relation_anchors": {"type": "array", "items": closed({"chunk_id": string, "quote": string})},
+    })
+    if review:
+        row = closed({
+            "reason": string,
+            "reject": {"type": "array", "items": closed({"id": string, "reason": string})},
+            "add": {"type": "array", "items": atom},
+            "numbers": {"type": "array", "items": closed({
+                "id": string, "decision": {"type": "string", "enum": ["metadata", "context_only"]},
+                "reason": string})},
+            "unresolved": {"type": "array", "items": string},
+        })
+        return closed({"reviews": closed(dict.fromkeys(target_keys, row))})
+    return closed({"reasons": closed(dict.fromkeys(target_keys, string)),
+                   "evidence": {"type": "array", "items": atom}})
+
+
+def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **options):
+    extracting = instructions == EXTRACT_PROMPT
+    target_key = "target" if extracting else "chunks"
+    blocks = payload[target_key] + payload["adjacent"]
+    short_ids = {row["chunk_id"]: str(index) for index, row in enumerate(blocks, 1)}
+    original_ids = {key: cid for cid, key in short_ids.items()}
+
+    def compact_blocks(rows):
+        return {short_ids[row["chunk_id"]]: {"text": row["text"], "kind": row["kind"]} for row in rows}
+
+    compact = dict(target=compact_blocks(payload[target_key]), context=compact_blocks(payload["adjacent"]))
+    if payload["human_feedback"]:
+        compact["feedback"] = payload["human_feedback"]
+    if payload["validation_feedback"]:
+        compact["fix"] = {short_ids[cid]: error for cid, error in payload["validation_feedback"].items()}
+    if extracting:
+        tokens = [dict(chunk_id=row["chunk_id"], start=start, token=token)
+                  for row in payload[target_key] for start, _, token in validate.numeric_spans(row)]
+        numeric_tokens = {str(index): token for index, token in enumerate(tokens, 1)}
+        prompt = (
+            'Extract all distinct substantive facts, forecasts, judgments and explanations from target, using context '
+            'only for attribution and meaning. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
+            'Give every target a reason, including headings and blocks with no claims. '
+            'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
+            'Use a longer unique verbatim quote when a phrase repeats. '
+        )
+        options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens)
+    else:
+        numeric_tokens = payload["numeric_tokens"]
+        prompt = (
+            'Directly recheck each target against first, repairing mistakes and adding omissions. Return '
+            '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
+            '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
+            '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
+            'Return one review per target. Keep supported candidates by leaving them out of reject. '
+            'Do not repeat a retained candidate in add. Put an old candidate ID in reject when correcting it. '
+            'Resolve every candidate_issues entry. If a candidate assigns a number to wording such as 加倍 '
+            'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
+            'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
+            'For every number in numbers that has no final atom, either add an atom or record a supported '
+            'metadata/context_only disposition. Published levels, percentages, changes, price thresholds '
+            'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
+            'numeric atoms or replace them with corrected numeric atoms. Metadata includes dates, IDs and labels. '
+        )
+        compact["first"] = [dict(row, chunk_id=short_ids[row["chunk_id"]], relation_anchors=[
+            dict(anchor, chunk_id=short_ids[anchor["chunk_id"]]) for anchor in row.get("relation_anchors", [])
+        ]) for row in payload["first"]]
+        if payload.get("candidate_issues"):
+            compact["candidate_issues"] = payload["candidate_issues"]
+        if payload.get("numeric_only"):
+            compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
+            prompt += ('For numeric_only blocks, the semantic review is already recorded. Address only the '
+                       'listed numbers with additions or dispositions; return empty reject. ')
+    if numeric_tokens:
+        compact["numbers"] = {key: dict(token, chunk_id=short_ids[token["chunk_id"]])
+                              for key, token in numeric_tokens.items()}
+    if not extracting:
+        options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens, review=True)
+    response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
+                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
+
+    def expand_atom(row, block=None):
+        atom = dict(row)
+        cid = original_ids[str(atom.pop("block", block))]
+        subtype = atom.pop("class")
+        for detail in atom.pop("details", []):
+            field = detail["field"]
+            if field not in COMPACT_ATOM_DETAILS or field in atom:
+                raise ValueError("invalid or duplicate atom detail")
+            atom[field] = detail["value"]
+        atom.update(chunk_id=cid, information_type=ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
+                    summary=atom.pop("claim"), classification_reason=atom.pop("why"))
+        number = atom.pop("number", None)
+        if number is not None:
+            token = numeric_tokens[str(number)]
+            if token["chunk_id"] != cid:
+                raise ValueError("numeric token belongs to a different block")
+            literal = token["token"]
+            atom.update(value_literal=literal, value_start=token["start"])
+            if literal in validate.FRACTIONS:
+                atom.update(value=validate.FRACTIONS[literal], unit="比例")
+            else:
+                value, unit = validate.printed_value(literal)
+                if value is None:
+                    raise ValueError("unsupported numeric token")
+                atom["value"] = value
+                if unit in validate.UNITS:
+                    atom.setdefault("unit", unit)
+        if type(atom.get("value")) in (int, float):
+            atom["value"] = str(atom["value"])
+        if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
+            year = atom.get("reference_period")
+            atom["reference_period"] = str(year) if type(year) is int else "unknown"
+        if "relation_anchors" in atom:
+            atom["relation_anchors"] = [dict(anchor, chunk_id=original_ids[anchor["chunk_id"]])
+                                        for anchor in atom["relation_anchors"]]
+        return atom
+
+    try:
+        if extracting:
+            return dict(reasons={original_ids[key]: reason for key, reason in response["reasons"].items()},
+                        evidence=[expand_atom(row) for row in response["evidence"]])
+        reviews = {}
+        for key, row in response["reviews"].items():
+            numbers = row["numbers"]
+            if isinstance(numbers, list):
+                indexed = {item["id"]: dict(decision=item["decision"], reason=item["reason"]) for item in numbers}
+                if len(indexed) != len(numbers):
+                    raise ValueError("duplicate numeric dispositions")
+            else:
+                indexed = {number: dict(decision=decision, reason=reason)
+                           for number, (decision, reason) in numbers.items()}
+            reject = row["reject"]
+            if isinstance(reject, list):
+                by_id = {item["id"]: item["reason"] for item in reject}
+                if len(by_id) != len(reject):
+                    raise ValueError("duplicate rejected candidates")
+                reject = by_id
+            reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in row["add"]],
+                                              numbers=indexed, reject=reject)
+        return {"reviews": reviews}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise host.InvalidModelOutput("AI 返回的精简提取记录格式不正确。") from None
+
+
+def uses_compact_atom_protocol(generate):
+    identity = getattr(generate, "execution_identity", None)
+    return isinstance(identity, list) and identity[-1:] == [COMPACT_ATOM_PROTOCOL]
+
+
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
-                   accepted=None, save_partial=None):
+                   accepted=None, save_partial=None, on_timeout_split=None):
     instructions = EXTRACT_PROMPT
     related = required_context(chunks)
+    compact = uses_compact_atom_protocol(generate)
 
-    def evaluate(pending, done, errors, attempt):
+    def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
         nearby = context + pending_context(chunks, related, ids)
         request_visible = {row["chunk_id"]: row for row in nearby + pending}
@@ -683,7 +974,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             "adjacent": [model_block(row) for row in nearby],
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
             "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
-        })
+        }, **request_options)
         if not isinstance(obj, dict):
             return {}
         reasons, evidence = obj.get("reasons"), obj.get("evidence")
@@ -697,14 +988,28 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         accepted = {}
         for chunk in pending:
             cid = chunk["chunk_id"]
-            if not common.nonempty(reasons.get(cid)):
+            reason = reasons.get(cid)
+            if not common.nonempty(reason):
                 continue
             try:
-                candidates = attach_candidates(by_target[cid], document, request_visible, report_label)
+                if compact and by_target[cid]:
+                    candidates = {}
+                    rejected = 0
+                    for row in by_target[cid]:
+                        try:
+                            candidates.update(attach_candidates([row], document, request_visible, report_label))
+                        except (KeyError, TypeError, ValueError):
+                            rejected += 1
+                    if not candidates:
+                        raise ValueError("候选引文均无法定位，请从原文逐字截取。")
+                    if rejected:
+                        reason += f"；{rejected} 条候选引文无法定位，交原文复查补录。"
+                else:
+                    candidates = attach_candidates(by_target[cid], document, request_visible, report_label)
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
-                accepted[cid] = (candidates, reasons[cid])
+                accepted[cid] = (candidates, reason)
                 errors.pop(cid, None)
         return accepted
 
@@ -712,7 +1017,8 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         if attempt and on_missing:
             on_missing(missing=len(pending), attempt=attempt)
 
-    result = complete_blocks(chunks, evaluate, stage, "首轮提取仍有", accepted, save_partial)
+    result = complete_blocks(chunks, evaluate, stage, "首轮提取仍有", accepted, save_partial,
+                             on_timeout_split=on_timeout_split)
     return ({eid: item for chunk in chunks for eid, item in result[chunk["chunk_id"]][0].items()},
             {chunk["chunk_id"]: result[chunk["chunk_id"]][1] for chunk in chunks})
 
@@ -720,6 +1026,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
 def attach_candidates(raw_candidates, document, visible, report_label):
     candidates = {}
     cells_by_chunk = {}
+    document_blocks = {row["chunk_id"]: row for row in document["chunks"]}
     for raw in raw_candidates:
         item = dict(raw)
         chunk = visible[item["chunk_id"]]
@@ -745,15 +1052,24 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                                   ("url", "title", "publisher", "publication_date", "capture_kind")}
         # The display label is host-owned, not an untrusted model field.
         item["report_label"] = report_label
-        item["quote_start"] = exact_offset(chunk["text"], item.get("quote"), item.get("quote_start"))
         literal = item.get("value_literal")
+        item["quote_start"] = exact_offset(chunk["text"], item.get("quote"), item.get("quote_start"),
+                                           value_start=item.get("value_start"), value_literal=literal)
         if isinstance(literal, str) and literal and item["quote"].count(literal) == 1:
             item["value_start"] = item["quote_start"] + item["quote"].index(literal)
-        if isinstance(literal, str):
-            percentage = re.fullmatch(rf"({validate.NUM})\s*([%％])", literal)
-            if percentage and item["value"] in (literal, percentage[1]) and item["unit"] in (
-                    "%", "％", "百分比", "占比", "比重", "比例"):
-                item["value"], item["unit"] = percentage.groups()
+        start = item.get("value_start")
+        if item.get("value") is not None and isinstance(literal, str) and type(start) is int:
+            value, printed_unit = validate.printed_value(literal)
+            column = validate.visual_column_unit(chunk, start, start + len(literal),
+                                                  document_blocks) if not printed_unit else None
+            if column and item.get("unit") in (None, "unknown", column[0]) and column[1]["chunk_id"] in visible:
+                item["unit"], anchor = column
+                if anchor not in item["relation_anchors"]:
+                    item["relation_anchors"].append(anchor)
+            if printed_unit in ("%", "％") and item["value"] in (literal, value):
+                item["value"], item["unit"] = value, "%"
+            if not printed_unit and item["unit"] is None:
+                item["unit"] = "unknown"
         start = item.get("value_start")
         if (item.get("value") is not None and common.nonempty(literal) and type(start) is int
                 and item["quote_start"] <= start <= item["quote_start"] + len(item["quote"]) - len(literal)
@@ -772,11 +1088,18 @@ def attach_candidates(raw_candidates, document, visible, report_label):
     return candidates
 
 
-def exact_offset(text, quote, offset):
+def exact_offset(text, quote, offset, *, value_start=None, value_literal=None):
     try:
         return validate.locate(text, quote, offset)[0]
     except ValueError:
         if common.nonempty(quote):
+            if (type(value_start) is int and value_start >= 0 and common.nonempty(value_literal)
+                    and text.startswith(value_literal, value_start)):
+                lo = max(0, value_start + len(value_literal) - len(quote))
+                hi = value_start + len(quote)
+                start = text.find(quote, lo, hi)
+                if start >= 0 and text.find(quote, start + 1, hi) < 0:
+                    return start
             start = text.find(quote)
             if start >= 0 and text.find(quote, start + 1) == -1:
                 return start
@@ -786,6 +1109,7 @@ def exact_offset(text, quote, offset):
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
                  *, report_label, show_stage, accepted=None, save_accepted=None, spans=None):
     instructions = REVIEW_PROMPT
+    compact = uses_compact_atom_protocol(generate)
     first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
     for eid, row in first.items():
         first_by_chunk[row["chunk_id"]][eid] = row
@@ -797,6 +1121,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
     # Flag machine-detectable problems before the reviewer responds, without
     # making another model call or treating the first pass as accepted.
     candidate_issues = {}
+    numeric_repairs = {}
     cells_by_chunk = {}
     for eid, item in first.items():
         cid = item["chunk_id"]
@@ -816,12 +1141,24 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         show_stage("second_missing" if attempt else "second_pass",
                    **({"missing": len(pending), "attempt": attempt} if attempt else {}))
 
-    def evaluate(pending, done, errors, attempt):
+    def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
-        candidates = [row for chunk in pending for row in first_by_chunk[chunk["chunk_id"]].values()]
-        linked = {anchor["chunk_id"] for row in candidates for anchor in row["relation_anchors"]}
+        candidates = [row for chunk in pending if chunk["chunk_id"] not in numeric_repairs
+                      for row in first_by_chunk[chunk["chunk_id"]].values()]
+        visible_atoms = candidates + [atom for cid in ids if cid in numeric_repairs
+                                      for atom in numeric_repairs[cid][0].values()]
+        linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
         nearby = adjacent + pending_context(group, related, ids, linked)
         request_visible = {row["chunk_id"]: row for row in nearby + pending}
+        number_ids = {}
+        for chunk in pending:
+            cid = chunk["chunk_id"]
+            if cid in numeric_repairs:
+                number_ids[cid] = numeric_repairs[cid][4]
+            else:
+                number_ids[cid] = [index for index, token in tokens_by_chunk[cid].items()
+                                   if not compact or attempt or not any(
+                                       eid not in candidate_issues for eid in token["evidence_ids"])]
         response = generate(instructions, {
             "chunks": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in nearby],
@@ -829,12 +1166,14 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
                        and value is not None}
                       for row in candidates],
-            "numeric_tokens": {index: token for cid in ids for index, token in tokens_by_chunk[cid].items()},
+            "numeric_tokens": {index: tokens_by_chunk[cid][index] for cid in number_ids for index in number_ids[cid]},
+            **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
+               if ids & numeric_repairs.keys() else {}),
             **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
                                      if row["id"] in candidate_issues}}
                if any(row["id"] in candidate_issues for row in candidates) else {}),
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
-        })
+        }, **request_options)
         if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
             return {}
         response = response["reviews"]
@@ -850,17 +1189,48 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
                         or not isinstance(additions, list) or not isinstance(dispositions, dict)):
                     raise ValueError("invalid review decisions")
-                retained = {eid: item for eid, item in current.items() if eid not in reject}
+                draft = numeric_repairs.pop(cid, None)
+                if draft:
+                    if reject or review.get("unresolved") or not set(dispositions) <= set(number_ids[cid]):
+                        raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
+                    kept, previous_reason, reject, earlier_dispositions, _ = draft
+                    retained = dict(kept)
+                    reason = previous_reason + "\n" + reason
+                    dispositions = earlier_dispositions | dispositions
+                else:
+                    retained = {eid: item for eid, item in current.items() if eid not in reject}
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
                                           request_visible, report_label)
-                if retained.keys() & added.keys():
+                overlap = retained.keys() & added.keys()
+                if draft and any(retained[eid] != added[eid] for eid in overlap):
+                    raise ValueError("数值补查改动了已有证据；本块需重新复查。")
+                if draft:
+                    target_positions = {tokens_by_chunk[cid][index]["start"] for index in number_ids[cid]}
+                    if any(atom.get("value_start") not in target_positions for eid, atom in added.items()
+                           if eid not in overlap):
+                        raise ValueError("数值补查新增了指定范围外的证据；本块需重新复查。")
+                if overlap and not compact:
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
+                if overlap:
+                    # The same ID binds the same quote and claim. Normalize compact review duplicates or revisions.
+                    reject = dict(reject)
+                    for eid in sorted(overlap):
+                        if retained[eid] == added[eid]:
+                            del added[eid]
+                        else:
+                            reject[eid] = reason
+                            del retained[eid]
                 final = retained | added
                 spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
                 numbers = validate.number_candidates([chunk], list(final.values()), spans={cid: spans})
                 unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
+                if compact:
+                    covered = {(token["start"], token["end"]) for token in tokens_by_chunk[cid].values()
+                               if any(eid not in candidate_issues for eid in token["evidence_ids"])}
+                    if len(covered) > 1 and len(unmapped) == len(numbers):
+                        raise ValueError("复查移除了本块所有已定位的数值证据。请保留或修正原文明示的量化结果。")
                 numeric = []
                 for index, decision in dispositions.items():
                     token = tokens_by_chunk[cid][index]
@@ -886,6 +1256,13 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                                           checked_numbers=numbers)
                 if audit["status"] == "blocked":
                     omitted = [token for token in numbers if not token["evidence_ids"]]
+                    missing = [index for index, token in tokens_by_chunk[cid].items()
+                               if (token["start"], token["end"]) in unmapped and index not in dispositions]
+                    if (compact and missing and audit["issues"] == [
+                        f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
+                    ]):
+                        numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
+                        omitted = [tokens_by_chunk[cid][index] for index in missing]
                     raise ValueError(json.dumps({"issues": audit["issues"], "unmapped": omitted,
                                                  "unresolved": row["unresolved"]}, ensure_ascii=False))
             except (KeyError, TypeError, ValueError) as exc:
@@ -895,7 +1272,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 errors.pop(cid, None)
         return completed
 
-    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted)
+    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
+                           on_timeout_split=lambda count, part: show_stage(
+                               "review_timeout_split", split_blocks=count, split_part=part))
 
 
 def retrieval_worker_count():
@@ -938,8 +1317,9 @@ def atom_output_estimate(chunk, number_count):
     return 40 + 2 * len(chunk["text"]) + 120 * number_count
 
 
-def planned_batches(chunks, required, sizes, outputs):
+def planned_batches(chunks, required, sizes, outputs, *, output_limit=None):
     """Keep whole documents when they fit; prefer headings only when splitting."""
+    output_limit = ATOM_OUTPUT_TOKENS if output_limit is None else output_limit
     start = 0
     while start < len(chunks):
         end = start
@@ -952,7 +1332,7 @@ def planned_batches(chunks, required, sizes, outputs):
             visible = next_context | {i for i in (start - 1, end + 1) if 0 <= i < len(chunks)}
             next_output = output + outputs[end]
             next_bytes = target_bytes + sizes[end] + sum(sizes[i] for i in visible if not start <= i <= end)
-            if end > start and (next_output > ATOM_OUTPUT_TOKENS or next_bytes + 4 * next_output > ATOM_INPUT_BYTES):
+            if end > start and (next_output > output_limit or next_bytes + 4 * next_output > ATOM_INPUT_BYTES):
                 break
             if end > start and chunks[end]["kind"] == "heading":
                 heading = end
@@ -1021,12 +1401,12 @@ def pending_context(chunks, required, ids, linked=()):
     return [chunks[i] for i in sorted(nearby) if chunks[i]["chunk_id"] not in ids]
 
 
-def batch_context(chunks, *, spans=None):
+def batch_context(chunks, *, spans=None, output_limit=None):
     required = required_context(chunks)
     sizes = [len(common.canonical(model_block(row))) for row in chunks]
     outputs = [atom_output_estimate(row, len(validate.numeric_spans(row) if spans is None
                                             else spans[row["chunk_id"]])) for row in chunks]
-    for offset, end in planned_batches(chunks, required, sizes, outputs):
+    for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
@@ -1073,8 +1453,10 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 retained[cid] = dict(evidence=evidence[cid], reviews=[row])
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
-    spans = {row["chunk_id"]: validate.numeric_spans(row) for row in document["chunks"]}
-    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans):
+    spans = {row["chunk_id"]: validate.numeric_spans(row, merge_ranges=document["parse_version"] != "docx-4")
+             for row in document["chunks"]}
+    output_limit = COMPACT_ATOM_OUTPUT_LIMIT if uses_compact_atom_protocol(generate) else None
+    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans, output_limit=output_limit):
         if affected is not None:
             targets = [row for row in group if row["chunk_id"] in affected]
             if not targets:
@@ -1094,7 +1476,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
         tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path,
                           record=record, spans={cid: spans[cid] for cid in ids}))
     return dict(document=document, job=job, feedback=feedback, report_label=report_label,
-                bundle=bundle, tasks=tasks, retained=retained, active={},
+                bundle=bundle, tasks=tasks, retained=retained, active={}, failed_batches=set(),
                 completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in tasks))
 
 
@@ -1124,7 +1506,13 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     def report(work):
         on_progress(work["job"], "batches",
             completed_batches=work["completed_batches"],
-            batches=len(work["tasks"]), active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
+            batches=len(work["tasks"]), blocks=len(work["document"]["chunks"]),
+            batch_ranges=[dict(batch=task["number"], block_start=task["offset"] + 1, block_end=task["end"])
+                          for task in work["tasks"]],
+            verified_batches=[task["number"] for task in work["tasks"]
+                              if len(task["record"]["accepted"]) == len(task["group"])],
+            failed_batches=sorted(work["failed_batches"]),
+            active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
 
     def finish(work):
         if work.get("done") or work["active"] or work["completed_batches"] != len(work["tasks"]):
@@ -1136,6 +1524,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             result = blocks[row["chunk_id"]]
             work["bundle"]["evidence"].extend(result["evidence"])
             work["bundle"]["reviews"].extend(result["reviews"])
+        report(work)
         on_done(work["job"], work["bundle"])
         work["done"] = True
 
@@ -1153,6 +1542,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 stage("first_pass")
                 candidates, reasons = candidate_pass(work["document"], group, adjacent, work["feedback"], call,
                     report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
+                    on_timeout_split=lambda count, part: stage(
+                        "extract_timeout_split", split_blocks=count, split_part=part),
                     accepted=record.get("first_partial"),
                     save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
                 first = dict(candidates=candidates, reasons=reasons)
@@ -1214,7 +1605,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             if event == "stage":
                 detail = work["active"][task["offset"]]
                 detail.update(value)
-                for field in ("missing", "attempt"):
+                for field in ("missing", "attempt", "split_blocks", "split_part"):
                     if field not in value:
                         detail.pop(field, None)
             else:
@@ -1226,8 +1617,10 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 except DispatchStopped:
                     pass
                 except BatchReviewError as exc:
+                    work["failed_batches"].add(task["number"])
                     batch_failures.append(f"{work['job'].get('source', work['report_label'])}: {exc}")
                 except Exception as exc:
+                    work["failed_batches"].add(task["number"])
                     stopped.set()
                     if failure is None:
                         failure = exc
@@ -1262,14 +1655,25 @@ def retrieve_job(folder, state, generate):
         state["catalog_run"] = run
         state["phase"] = "evidence_review"
         return
+    compact_visuals = uses_compact_atom_protocol(generate)
+    if compact_visuals and state.get("correct") and state.get("catalog_run"):
+        catalog, _, _, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+        compact_visuals = catalog["parse_versions"].get("docx") == common.COMPACT_DOCX_VERSION
+    plan = retrieve.load_plan(work) if work.exists() else None
+    if (compact_visuals and plan and not state.get("correct")
+            and plan["parse_versions"].get("docx") == "docx-4"):
+        run = uuid4().hex
+        state["retrieve_run"] = run
+        _, lib, _, work = retrieve.roots(folder, run)
+        plan = None
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
     save(folder / "state.json", state)
     adapter = folder / "adapters.json"
     if not work.exists():
         save(adapter, state["adapters"])
-    plan = (retrieve.load_plan(work) if work.exists()
-            else retrieve.plan(folder, run, adapter_path=adapter,
-                               correct=state.get("correct", [])))
+    if plan is None:
+        options = {"compact_visuals": True} if compact_visuals else {}
+        plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []), **options)
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
                              for job in plan["jobs"] if job["action"] == "blocked"]
     state["progress"] = {"done": 0, "total": len(plan["jobs"]), "stage": "scan",
@@ -1311,7 +1715,8 @@ def retrieve_job(folder, state, generate):
         nonlocal last_progress, dirty
         retrieve.commit(folder, run, job["key"], bundle, _plan=plan)
         state["progress"]["done"] += 1
-        state["progress"]["documents"][job["source"]] = {"stage": "done"}
+        documents = state["progress"]["documents"]
+        documents[job["source"]] = dict(documents[job["source"]], stage="done")
         save(folder / "state.json", state)
         last_progress, dirty = monotonic(), False
 
@@ -1614,8 +2019,30 @@ def prepare_selection(folder, request, generate):
     return verified
 
 
+ABSTRACT_CITATION_RULE = (
+    " In the abstract, write each distinct figure as a separate clause with its own attribution and exact "
+    "body citation cluster. Place a period or semicolon after each cluster before the next claim. "
+    "For example: A forecasts 6.5%[A]; B forecasts 7.2%[B]. Replace [A] and [B] with real body citations. "
+    "Show disagreement through these separately cited clauses. Do not add a recap with both citations "
+    "in one cluster, even if the recap contains no numbers. Do not combine differing values into a range. "
+    "Keep any source qualification within its cited clause. Every sentence must end in its citation and punctuation."
+)
+
+
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
-    error, latest, validated = "", None, None
+    instructions += (
+        " In each Markdown body block, end every claim with its exact evidence citation cluster followed "
+        "only by punctuation or a note marker. The final sentence of a block also needs a citation. "
+        "For each cluster, include exactly the same evidence IDs in the corresponding candidate unit. "
+        "Two different quantitative claims may not share a cluster, even in a sentence summarizing their "
+        "disagreement. Express the comparison with separately cited clauses. Record general source or "
+        "scope limitations in candidate.limitations instead of appending an uncited conclusion to a body block."
+        " Explicitly attribute unverified forecasts and explanations to their individual sources, including in "
+        "the abstract. A heading may introduce the forecasts or explanations without asserting that they "
+        "are comparable, complementary, or independently confirmed."
+        + ABSTRACT_CITATION_RULE
+    )
+    failure, latest, validated = None, None, None
     def check(revision):
         nonlocal latest, validated
         latest = revision
@@ -1633,29 +2060,57 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         synthesize.validate_candidate(candidate, document, evidence, task)
         validated = (candidate, markdown)
 
+    def repair(previous, error, repair_stage):
+        feedback = collaboration.feedback(error)
+        abstract_only = isinstance(error, synthesize.InvalidAbstract)
+        if abstract_only:
+            repair_prompt = (
+                'Repair only the abstract. Return {"abstract": "<one paragraph>"} in the supplied language. '
+                'Use only claims and citations from the supplied Markdown body. Keep the supported claims in '
+                'the previous abstract and preserve attribution, values, and qualifiers.' + ABSTRACT_CITATION_RULE
+            )
+            repair_payload = dict(language=task["language"], markdown=previous["markdown"],
+                                  abstract=previous["candidate"]["abstract"], validation_feedback=feedback)
+        else:
+            repair_prompt = instructions + (
+                "\nRepair only the reported defects in previous_candidate. In the reported paragraph, "
+                "match the citation clusters in Markdown, from left to right, to the paragraph's unit_ids. "
+                "Each unit must have exactly the evidence IDs in its own cluster. If a redundant "
+                "comparison sentence groups forecasts already stated in separate clauses, remove that "
+                "sentence and its unit, keeping the individual forecasts and their exact citations. "
+                "Keep one required <!-- P001 --> style marker on its own line before each body block. "
+                "Those markers are the only permitted Markdown comments. "
+                "Preserve valid text and evidence mappings elsewhere."
+            )
+            repair_payload = dict(payload, previous_candidate=previous, validation_feedback=feedback)
+        repair_key = common.key([attempt, repair_stage, collaboration.execution_key(generate), repair_prompt, repair_payload])
+        repair_path = checkpoint / "repairs" / (repair_key + ".json")
+        if repair_path.is_file():
+            repaired = common.load_record(repair_path)
+        else:
+            repaired = generate(repair_prompt, repair_payload)
+            common.save_record(repair_path, repaired)
+        if abstract_only:
+            common.fields(repaired, ("abstract",), label="abstract repair")
+            return dict(previous, candidate=dict(previous["candidate"], abstract=repaired["abstract"]))
+        return repaired
+
     for attempt in range(3):
         review_audit = {}
         try:
             # A structural failure is repaired before paying for semantic reviews.
-            initial = None
-            if latest is not None and error:
-                repair_prompt = instructions + "\nRepair only the reported defects in previous_candidate. Preserve valid text and evidence mappings."
-                repair_payload = dict(payload, previous_candidate=latest, validation_feedback=error)
-                repair_key = common.key([collaboration.execution_key(generate), repair_prompt, repair_payload])
-                repair_path = checkpoint / "repairs" / (repair_key + ".json")
-                if repair_path.is_file():
-                    initial = common.load_record(repair_path)
-                else:
-                    initial = generate(repair_prompt, repair_payload)
-                    common.save_record(repair_path, initial)
+            initial = repair(latest, failure, "draft") if latest is not None and failure is not None else None
+            error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
                 checkpoint=checkpoint / "collaboration", attempt=attempt,
                 audit=review_audit, initial=initial, validate_result=check,
+                repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the research task, evidence coverage and exact source support, attribution, "
                               "numeric comparability, omissions, counterevidence, uncertainty, coherent pyramid logic, "
-                              "readability and abstract support. Program has checked the candidate schema and citation mapping. "
-                              "Focus on substantive defects; do not repeat renderer or structural checks."))
+                              "readability and abstract support. The program has accepted the current draft's "
+                              "paragraph markers, citation syntax and mapping. Evaluate only the current draft's "
+                              "substantive claims and ignore any earlier structural correction feedback."))
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
@@ -1663,10 +2118,10 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except (ValueError, KeyError, TypeError) as exc:
-            error = collaboration.feedback(exc)
+            failure = exc
             continue
         return candidate, markdown
-    raise ValueError("候选稿未通过校验：" + error)
+    raise ValueError("候选稿未通过校验：" + collaboration.feedback(failure))
 
 
 # A single capacity policy for whole drafts and sections. Estimates, not provider guarantees.
@@ -1902,7 +2357,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         "do not claim the body is repaired by merely changing the abstract. "
         "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
         "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
-        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract.")
+        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract."
+        + ABSTRACT_CITATION_RULE)
     for round_index in range(3):
         candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
         for index, summary in enumerate(summaries):
@@ -1919,7 +2375,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
                 raise GlobalSectionIssues(result["issues"])
-            synthesize.validate_abstract(result["abstract"], included)
+            synthesize.validate_abstract(result["abstract"], included, evidence)
 
         audit = {}
         issue_path = root / f"global-issues-{round_index}.json"
@@ -2078,7 +2534,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
         "Omissions must explain every formerly included claim no longer cited anywhere in the whole document. "
         "Preserve every other paragraph, heading, note and source condition. Abstract must be supported by the "
         "entire revised body, with exact evidence citations. No new facts or unsupported claims. "
-        "If the requested change cannot fit one paragraph without damaging the document, do not hide the problem.")
+        "If the requested change cannot fit one paragraph without damaging the document, do not hide the problem."
+        + ABSTRACT_CITATION_RULE)
     error = ""
     for attempt in range(3):
         audit = {}
@@ -2379,6 +2836,10 @@ def job_generator(state, api_key):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
         chatgpt.check_login()
+        if state.get("phase") == "retrieve_queued":
+            return collaboration.bounded(partial(compact_atom_call, **settings),
+                                         identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
+                                                   COMPACT_ATOM_PROTOCOL])
         generate = partial(chatgpt.generate, **settings)
     elif provider == "deepseek" and api_key:
         generate = partial(host.model, api_key=api_key, **settings)

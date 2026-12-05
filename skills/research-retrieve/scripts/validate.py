@@ -3,8 +3,8 @@ import re, unicodedata, math
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
-from common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
-                    canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location)
+from common import (COMPACT_DOCX_VERSION, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
+                    canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location, supported_parse_version)
 
 # The same normative table supplies both the model's rules and the allowed classes.
 TAXONOMY_PROMPT = ((Path(__file__).resolve().parents[1] / 'references' / 'taxonomy.md')
@@ -32,8 +32,21 @@ NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
 NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
+PERCENT_RANGE = re.compile(rf'({NUM})\s*[%％]\s*[-—–]\s*({NUM})\s*[%％]')
 UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
-PAT = re.compile(rf'(?<![\d.．+−-])(?<!\d[,，]){NUMBER}\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')')
+_BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
+_UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')'
+LEGACY_PAT = re.compile(_BOUNDARY+_UNIT_NUMBER)
+PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER})')
+
+
+def printed_value(literal):
+    """Return the source magnitude or range and its printed suffix."""
+    percent = PERCENT_RANGE.fullmatch(literal)
+    if percent:
+        return '—'.join(percent.groups()), '%'
+    match = VALUE.search(literal)
+    return (match.group(), literal[match.end():].strip()) if match else (None, '')
 FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四分之三':'3/4','二分之一':'1/2'}
 
 def normalize_number(value):
@@ -100,7 +113,7 @@ def validate_parse(doc):
         if visual['resolved'] and (visual.get('status') not in ('transcribed','no_research_text') or visual.get('method') not in ('visual_transcription','ocr_reviewed') or not nonempty(visual.get('review_note'))): raise ValueError('missing visual review')
         if doc['parse_status']=='parsed' and not visual['resolved']: raise ValueError('unresolved visual in complete parse')
     if len({v['location'] for v in doc['visuals']})!=len(doc['visuals']): raise ValueError('duplicate visual location')
-    if doc.get('backend') not in PARSE_VERSIONS or doc.get('parse_version')!=PARSE_VERSIONS[doc['backend']]: raise ValueError('parse version mismatch')
+    if not supported_parse_version(doc.get('backend'),doc.get('parse_version')): raise ValueError('parse version mismatch')
     if not nonempty(doc.get('source')) or not re.fullmatch(r'sha256:[0-9a-f]{64}',str(doc.get('source_hash'))) or not re.fullmatch(r'[0-9a-f]{64}',str(doc.get('adapter_hash'))): raise ValueError('missing document identity')
     if doc['backend']!=parser_backend(doc['source']): raise ValueError('backend/source mismatch')
     if doc.get('parse_status') not in ('parsed','partial','failed'): raise ValueError('invalid parse status')
@@ -127,7 +140,7 @@ def validate_parse(doc):
     for c in chunks:
         if c['kind']=='visual_transcription':
             visual_groups[visual_location(c['location'])].append(c)
-            if len(list(visual_segments(c['text'])))!=1:
+            if len(list(visual_segments(c['text'], compact=doc['parse_version']==COMPACT_DOCX_VERSION)))!=1:
                 raise ValueError('oversized visual transcription must be split')
     if set(visual_groups)!={v['location'] for v in doc['visuals'] if v['resolved'] and v.get('status')=='transcribed'}:
         raise ValueError('visual transcription/record mismatch')
@@ -168,13 +181,13 @@ def numeric_cells(text,kind):
         cells=[(0,text)]
     return cells
 
-def numeric_spans(chunk):
+def numeric_spans(chunk, *, merge_ranges=True):
     text=chunk['text']; kind=chunk['kind']
     cells=numeric_cells(text,kind)
     bare=kind in ('csv_row','tsv_row','table_row','visual_text','visual_transcription')
     matches=[]
     for offset,value in cells:
-        found=[(m.start(),m.end(),m.group()) for m in PAT.finditer(value)]
+        found=[(m.start(),m.end(),m.group()) for m in (PAT if merge_ranges else LEGACY_PAT).finditer(value)]
         if bare:
             m=re.fullmatch(rf'\s*({NUMBER})\s*',value)
             if m and not found: found.append((m.start(1),m.end(1),m.group(1)))
@@ -182,12 +195,14 @@ def numeric_spans(chunk):
     return sorted(matches)
 
 
-def visual_segments(text):
+def visual_segments(text, *, compact=False):
     """Split oversized charts on row boundaries without duplicating or altering source text."""
     start = size = count = 0
     for line in text.splitlines(keepends=True):
-        numbers = len(numeric_spans(dict(text=line, kind="visual_transcription")))
-        if size and line.strip() and text[start:start+size].strip() and (size+len(line)>2500 or count+numbers>96):
+        numbers = len(numeric_spans(dict(text=line, kind="visual_transcription"),merge_ranges=compact))
+        if size and line.strip() and text[start:start+size].strip() and (
+            size+len(line)>2500 or count+numbers>(18 if compact else 96)
+        ):
             yield start,text[start:start+size]
             start += size
             size = count = 0
@@ -197,7 +212,48 @@ def visual_segments(text):
         yield start,text[start:start+size]
 
 
-def number_candidates(chunks,evidence,*,spans=None):
+def visual_column_unit(chunk, start, end, visible):
+    """Find an explicit parenthesized unit in the same Markdown column."""
+    if chunk['kind'] != 'visual_transcription':
+        return None
+    text=chunk['text']
+    offset=text.rfind('\n',0,start)+1
+    row=text[offset:text.find('\n',end) if '\n' in text[end:] else len(text)]
+    if not row.lstrip().startswith('|') or '|' not in row[end-offset:]:
+        return None
+    column=row[:start-offset].count('|')
+    cells=len(row.strip().strip('|').split('|'))
+    location=visual_location(chunk['location'])
+    target_segment=re.search(r'/chars (\d+)-\d+$',chunk['location'])
+    matches=[]
+    for source in visible.values():
+        if source['kind']!='visual_transcription' or visual_location(source['location'])!=location:
+            continue
+        if source['chunk_id']!=chunk['chunk_id']:
+            source_segment=re.search(r'/chars (\d+)-\d+$',source['location'])
+            if not source_segment or not target_segment or int(source_segment[1])>=int(target_segment[1]):
+                continue
+        lines=source['text'].splitlines(keepends=True)
+        line_offset=0
+        for line, divider in zip(lines,lines[1:]):
+            header=line.strip().split('|')
+            separator=divider.strip().strip('|').split('|')
+            if (len(header)==cells+2 and len(separator)==cells and 0<column<len(header)-1
+                    and all(re.fullmatch(r':?-{3,}:?', cell.strip()) for cell in separator)):
+                match=re.search(r'[（(]([^（）()]+)[）)]\s*$',header[column].strip())
+                if (match and match[1] in UNITS
+                        and (source['chunk_id']!=chunk['chunk_id'] or line_offset<offset)):
+                    unit=match[1]
+                    position=line_offset+sum(len(cell)+1 for cell in header[:column])+header[column].index(unit)
+                    matches.append((unit,dict(chunk_id=source['chunk_id'],quote=unit,
+                                              quote_start=position+len(line)-len(line.lstrip()))))
+                else:
+                    matches.append(None)
+            line_offset+=len(line)
+    return matches[0] if len(matches)==1 else None
+
+
+def number_candidates(chunks,evidence,*,spans=None,merge_ranges=True):
     """Enumerate unit-bearing numbers and exact bare cell spans."""
     by=defaultdict(list)
     for e in evidence:
@@ -207,7 +263,7 @@ def number_candidates(chunks,evidence,*,spans=None):
     rows=[]
     for c in chunks:
         cid=c['chunk_id']
-        for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
+        for a,b,token in (numeric_spans(c,merge_ranges=merge_ranges) if spans is None else spans[cid]):
             mapped=[eid for start,end,eid in by[cid] if start<=a and b<=end]
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
@@ -217,7 +273,7 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
                  if offset<=start and end<=offset+len(value)),None)
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False,cells=None):
+def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -242,17 +298,17 @@ def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False,cells=None
     if not match or not VALUE.fullmatch(val):
         bad('unsupported or nonnumeric value; retain as qualitative claim for review')
         return
-    raw=match.group()
-    suffix=lit[match.end():].strip()
+    raw,suffix=printed_value(lit)
+    percent_range=PERCENT_RANGE.fullmatch(lit)
     # Require the full source number, not a suffix or a truncated grouped value.
     number_start=start+match.start()
-    number_end=start+match.end()
+    number_end=start+(percent_range.end(2) if percent_range else match.end())
     before=text[max(lo,number_start-1):number_start]
     after_number=text[number_end:min(hi,number_end+2)]
     if re.search(r'\d(?:\s*[%％])?\s*[-—–]\s*$',text[lo:number_start]) or re.match(r'\s*[-—–]\s*[+−-]?\d',text[start+len(literal):hi]): bad('partial numeric range')
     if (before and (before.isdigit() or before in '.．+-−' or before in ',，' and number_start>=lo+2 and text[number_start-2].isdigit())) or re.match(r'[,，.．]\d|\d',after_number): bad('partial numeric token')
     # Reject unrelated additional digits and unsupported range syntaxes instead of guessing.
-    if re.search(r'\d',lit[:match.start()]+suffix): bad('ambiguous numeric literal')
+    if not percent_range and re.search(r'\d',lit[:match.start()]+suffix): bad('ambiguous numeric literal')
     vals=lambda x:[Decimal(normalize_number(z)) for z in NUMBER_PARTS.fullmatch(x).groups() if z is not None]
     expected=vals(raw)
     actual=vals(val)
@@ -285,8 +341,7 @@ def check_numeric(e,text,a,b,bad,kind=None,*,allow_unknown_unit=False,cells=None
         english={'家':r'\b(?:firms|businesses|companies|enterprises)\b','份':r'\bapplications\b','次':r'\b(?:resubmissions|times)\b','个百分点':r'\bpercentage points?\b','%':r'\bpercent\b','美元':r'\bUSD\b','天':r'\bdays?\b'}
         for u,pattern in english.items():
             if re.search(pattern,context,re.I): permitted.add(u)
-    unknown_unit = (allow_unknown_unit and unit == 'unknown' and not permitted
-                    and not literal_unit and text[lo:hi].strip() == literal)
+    unknown_unit = unit == 'unknown' and not literal_unit and not permitted
     if unit not in permitted and not unknown_unit: bad('unit not supported by literal/quoted unit context')
     attached=PAT.match(text[lo:hi],number_start-lo)
     if attached and lo+attached.end()>start+len(literal):
@@ -360,9 +415,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                check_numeric(e,ch['text'],a,b,bad,ch['kind'],
-                              allow_unknown_unit= ch['kind'] in
-                              ('table_row','csv_row','tsv_row','visual_transcription','visual_text'),cells=cells)
+                check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')
@@ -498,7 +551,8 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
             disposed[ident]=n
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
-    numbers=checked_numbers if checked_numbers is not None else number_candidates(list(chunks.values()),es)
+    numbers=(checked_numbers if checked_numbers is not None else
+             number_candidates(list(chunks.values()),es,merge_ranges=doc.get('parse_version')!='docx-4'))
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
     if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
     status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')

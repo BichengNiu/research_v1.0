@@ -26,6 +26,10 @@ class ModelTransportError(ValueError):
     """Provider/network failure: preserve completed work and stop automatic semantic retries."""
 
 
+class ModelTimeoutError(ModelTransportError):
+    """A model request reached its deadline without a complete response."""
+
+
 class InvalidModelOutput(ValueError):
     """The model completed but did not return a valid JSON object."""
 

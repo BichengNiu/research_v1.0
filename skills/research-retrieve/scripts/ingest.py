@@ -3,7 +3,7 @@ import argparse, csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, pos
 import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
+from common import (safe_path, decode, VERSION, PARSE_VERSIONS, COMPACT_DOCX_VERSION, atomic, canonical, digest, key,
                     nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
 W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
@@ -493,12 +493,13 @@ def text_segments(text):
         yield start,text[start:end]
         start=end
 
-def parse_document(raw, source, adapter=None):
+def parse_document(raw, source, adapter=None, *, compact_visuals=False):
     """Parse once. Visual supplements may add units, never replace native text."""
     h=digest(raw)
     suffix=Path(source).suffix.lower()
     backend=parser_backend(source)
-    rec=dict(source=source,source_hash=h,size=len(raw),backend=backend,parse_version=PARSE_VERSIONS[backend],parse_status='failed',issues=[],chunks=[],adapter_hash=key(adapter),visuals=[])
+    version=COMPACT_DOCX_VERSION if compact_visuals and backend=='docx' else PARSE_VERSIONS[backend]
+    rec=dict(source=source,source_hash=h,size=len(raw),backend=backend,parse_version=version,parse_status='failed',issues=[],chunks=[],adapter_hash=key(adapter),visuals=[])
     try:
         if adapter is not None: validate_adapter(adapter,h)
         if suffix=='.docx':
@@ -516,7 +517,7 @@ def parse_document(raw, source, adapter=None):
             seen.add(loc)
             if kind=='visual_transcription':
                 from validate import visual_segments
-                segments=visual_segments(text)
+                segments=visual_segments(text,compact=version==COMPACT_DOCX_VERSION)
             elif kind in ('table_row','csv_row','tsv_row','visual_text'):
                 segments=[(0,text)]
             else:

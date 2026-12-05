@@ -51,18 +51,19 @@ class AtomWorkflow(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
 
-    def test_unit_unknown_is_limited_to_bare_atom_table_values(self):
+    def test_unit_unknown_is_allowed_when_original_number_has_no_unit(self):
         for text, literal, kind, allowed in (
             ("GDP | 4.3", "4.3", "table_row", True),
             ("GDP | 4.3%", "4.3%", "table_row", False),
-            ("GDP 4.3", "4.3", "paragraph", False),
+            ("GDP 4.3", "4.3", "paragraph", True),
+            ("GDP 4.3%", "4.3", "paragraph", False),
         ):
             with self.subTest(text=text, kind=kind):
                 issues = []
                 app.validate.check_numeric(
                     {"value": "4.3", "unit": "unknown", "value_literal": literal,
                      "value_start": text.index(literal), "qualifier": None},
-                    text, 0, len(text), issues.append, kind, allow_unknown_unit=(kind == "table_row"))
+                    text, 0, len(text), issues.append, kind)
                 self.assertEqual(not issues, allowed, issues)
 
     def extraction(self, instructions, payload):

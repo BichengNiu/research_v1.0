@@ -372,6 +372,83 @@ def active_project(folder):
     return state
 
 
+RETRIEVAL_STEPS = {
+    "pending": "等待提取", "blocked": "资料解析待处理", "load": "读取已解析原文",
+    "first_pass": "首轮信息提取", "first_reused": "恢复本批已完成的首轮结果",
+    "first_missing": "首轮补查遗漏的原文块", "second_pass": "原文复查及修正",
+    "extract_timeout_split": "首轮提取超时，分段补跑", "review_timeout_split": "原文复查超时，分段补跑",
+    "second_missing": "第二轮补查遗漏的原文块", "validate_batch": "校验引文、数值及出处",
+    "submit": "验收本份资料证据", "reused": "已复用通过校验的证据", "done": "本次证据校验完成",
+}
+
+
+def retrieval_batch_status(progress):
+    label = RETRIEVAL_STEPS.get(progress["stage"], "处理中")
+    if progress.get("missing"):
+        label += f" · {progress['missing']} 块待补查（第 {progress['attempt']} 次）"
+    if progress.get("split_blocks"):
+        label += f" · {progress['split_blocks']} 个原文块，正在处理第 {progress['split_part']} / 2 组"
+    return label
+
+
+def retrieval_batch_table(document, *, paused):
+    verified = set(document["verified_batches"])
+    failed = set(document["failed_batches"])
+    settled = verified | failed
+    active = {row["batch"]: row for row in document["active_batches"] if row["batch"] not in settled}
+    queued = len(document["batch_ranges"]) - len(active) - len(settled)
+    parts = []
+    if active:
+        parts.append(f"{len(active)} 批{'已暂停' if paused else '处理中'}")
+    if queued:
+        parts.append(f"{queued} 批{'待继续' if paused else '排队'}")
+    if failed:
+        parts.append(f"{len(failed)} 批需处理")
+    st.caption(f"共 {document['blocks']} 个原文块 · " + " · ".join(
+        [f"分 {document['batches']} 批处理", *parts]))
+    completed, total = document["completed_batches"], document["batches"]
+    st.progress(completed / total, text=f"已校验 {completed} / {total} 批")
+    rows = []
+    for row in document["batch_ranges"]:
+        number = row["batch"]
+        if number in failed:
+            step = "提取未通过"
+        elif number in active:
+            step = retrieval_batch_status(active[number])
+            if paused:
+                step = "暂停于" + step
+        elif number in verified:
+            step = "已校验"
+        else:
+            step = "待继续" if paused else "等待处理"
+        rows.append(f'<tr><th scope="row">第 {number} 批</th>'
+                    f'<td>{row["block_start"]}–{row["block_end"]}</td><td>{html.escape(step)}</td></tr>')
+    st.html('<div class="retrieval-batches"><table aria-label="提取批次">'
+            '<thead><tr><th scope="col">批次</th><th scope="col">原文块</th>'
+            '<th scope="col">当前步骤</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>')
+
+
+def retrieval_document_progress(name, document, *, paused):
+    if "batch_ranges" in document:
+        if document["stage"] == "done":
+            st.caption(RETRIEVAL_STEPS["done"])
+        if document["batches"]:
+            retrieval_batch_table(document, paused=paused)
+        return
+
+    # Older in-progress snapshots only record the identities of active batches.
+    if document["stage"] == "batches":
+        completed, total = document["completed_batches"], document["batches"]
+        st.progress(completed / total if total else 1.0, text=f"已校验 {completed} / {total} 批")
+    for progress in document.get("active_batches", [document]):
+        detail = [name]
+        if "batch" in progress:
+            detail.append(f"第 {progress['batch']} / {progress['batches']} 批")
+            detail.append(f"原文块 {progress['block_start']}–{progress['block_end']} / {progress['blocks']}")
+        detail.append(retrieval_batch_status(progress))
+        st.text(" · ".join(detail))
+
+
 def retrieval_progress(state):
     counts = state.get("progress") or {}
     stage = counts.get("stage")
@@ -381,33 +458,35 @@ def retrieval_progress(state):
     if stage == "plan":
         st.caption("正在检查资料是否可读取，并查找可复用的检索结果。")
     elif stage == "finish":
-        st.caption("正在核对整次检索的证据和出处，并生成报告。")
-    if counts.get("total"):
+        if state["phase"] == "blocked":
+            st.caption("证据验收未完成。")
+    if counts.get("total", 0) > 1:
         st.progress(counts["done"] / counts["total"],
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
     names = {row["source"]: row["label"] for row in state["sources"]}
-    labels = {"pending": "等待检索", "blocked": "资料解析待处理", "load": "读取已解析原文",
-              "first_pass": "首轮全量信息提取", "first_reused": "恢复本批已完成的首轮结果",
-              "first_missing": "首轮补查遗漏的原文块", "second_pass": "原文复查及直接修正",
-              "second_missing": "第二轮补查遗漏的原文块",
-              "validate_batch": "校验引文、数值及出处", "submit": "验收本份资料证据",
-              "reused": "已复用通过校验的证据", "done": "本次证据校验完成"}
+    st.html("""<style>
+    .retrieval-batches { overflow-x: auto; }
+    .retrieval-batches table { width: 100%; margin: 0; border-collapse: collapse; }
+    .retrieval-batches th, .retrieval-batches td {
+        padding: .48rem .7rem; text-align: left; border: 0;
+        border-bottom: 1px solid rgba(128, 128, 128, .25);
+    }
+    .retrieval-batches thead { background: rgba(128, 128, 128, .08); }
+    .retrieval-batches th:first-child, .retrieval-batches td:nth-child(2) { white-space: nowrap; }
+    </style>""")
+    multi = len(names) > 1
     for source, document in counts.get("documents", {}).items():
         name = names.get(source, source)
-        if document["stage"] == "batches":
-            completed, total = document["completed_batches"], document["batches"]
-            st.progress(completed / total if total else 1.0,
-                        text=f"已校验 {completed} / {total} 批")
-        for progress in document.get("active_batches", [document]):
-            detail = [name]
-            if "batch" in progress:
-                detail.append(f"第 {progress['batch']} / {progress['batches']} 批")
-                detail.append(f"原文块 {progress['block_start']}–{progress['block_end']} / {progress['blocks']}")
-            detail.append(labels.get(progress["stage"], "处理中"))
-            if progress.get("missing"):
-                detail.append(f"{progress['missing']} 块待补查（第 {progress['attempt']} 次）")
-            # Source titles are user input, so render them as literal text.
-            st.text(" · ".join(detail))
+        paused = state["phase"] == "blocked"
+        if multi and "batch_ranges" in document:
+            with st.expander(name, expanded=document["stage"] == "batches"):
+                retrieval_document_progress(name, document, paused=paused)
+        else:
+            if "batch_ranges" in document:
+                st.text(name)
+            retrieval_document_progress(name, document, paused=paused)
+    if not counts.get("documents") and len(names) == 1:
+        st.text(next(iter(names.values())))
 
 
 @st.fragment(run_every=3)
@@ -416,7 +495,8 @@ def live_status(folder, key):
     if state["phase"] not in app.JOBS:
         st.rerun()
     background_worker().submit(folder, key, state["revision"])
-    st.info(PHASES[state["phase"]])
+    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
+    st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued"}:
         done, total = len(state["books"]), len(state["sources"])
         if total:
@@ -804,7 +884,6 @@ def inline_parse_warnings(folder, state):
             visuals(folder, state, source, inline=True)
     for issue in state.get("parse_issues", []):
         st.warning(f"{labels.get(issue['source'], issue['source'])} 解析未完成。{issue['reason']}")
-    return bool(pending or state.get("parse_issues"))
 
 
 def extraction_form(folder, state):
@@ -814,9 +893,12 @@ def extraction_form(folder, state):
         st.session_state.pop(notice_key, None)
     blocked = state["phase"] == "blocked"
     initialization_failed = blocked and state.get("retry") in {"bibliography_queued"}
+    show_pause = blocked and not (initialization_failed or pending_images or state.get("parse_issues"))
     with st.container(border=True, key="information-extraction"):
         st.markdown("#### 信息提取")
         st.caption("逐份提取授权原件中的事实、数据、观点和分析，供多个研究问题复用。")
+        if show_pause:
+            st.warning(f"提取暂停。{state.get('error') or '请继续提取。'}")
         if st.button("开始提取", type="primary", disabled=initialization_failed):
             if pending_books:
                 st.session_state[notice_key] = True
@@ -831,13 +913,12 @@ def extraction_form(folder, state):
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
                            parse_issues=[], error=None,
                            synthesis_selection=None)
-        issues_shown = inline_parse_warnings(folder, state)
+        inline_parse_warnings(folder, state)
         if initialization_failed:
             st.warning(f"资料初始化遇到问题。{state.get('error') or '请重试资料解析。'}")
             if st.button("重试资料解析"):
                 transition(folder, state, state["retry"], error=None)
-        elif blocked and not issues_shown:
-            st.warning(f"提取暂停。{state.get('error') or '请继续提取。'}")
+        elif show_pause:
             retrieval_progress(state)
     if pending_books and notice_key in st.session_state:
         with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
@@ -1257,6 +1338,8 @@ def analysis_page(folder, state):
 def project_page(owner, folder):
     state = active_project(folder)
     phase = state["phase"]
+    extracting = phase == "retrieve_queued"
+    extraction_blocked = phase == "blocked" and state.get("retry") == "retrieve_queued"
     st.title(state["name"])
     st.html("""<style>
     [data-testid="stTabs"][class*="st-key-tabs-"] > div > [role="tablist"] > [role="tab"] p {
@@ -1282,20 +1365,22 @@ def project_page(owner, folder):
         with tabs[0]:
             if active == search_tab:
                 project_job_status(folder, state)
-            if phase != "bibliography_review":
+            if extraction_blocked:
+                extraction_form(folder, state)
+            if phase != "bibliography_review" and not extracting:
                 project_materials(folder, state)
             if phase == "bibliography_review":
                 bibliography_page(folder, state)
                 extraction_form(folder, state)
             elif phase in {"evidence_review"}:
                 retrieval_results(folder, state)
-            elif phase == "blocked" and active == search_tab:
+            elif phase == "blocked" and active == search_tab and not extraction_blocked:
                 extraction_form(folder, state)
-            elif (material_run := state.get("catalog_run")) and (
+            elif not extracting and not extraction_blocked and (material_run := state.get("catalog_run")) and (
                 folder / "output" / material_run
             ).is_dir():
                 retrieval_results(folder, state)
-            elif phase not in app.JOBS:
+            elif phase not in app.JOBS and not extraction_blocked:
                 st.caption("可在「信息综合」中通过引用查回原文。")
     history_rows = state["history"]
     if tabs[1].open:
@@ -1325,8 +1410,8 @@ def project_page(owner, folder):
                     draft_view(folder, historical_view, published=True)
 
     busy = phase in app.JOBS
-    if st.button("返回项目设置", key="settings-" + folder.name, disabled=busy,
-                 help="任务结束后可以返回项目设置。" if busy else None) and not busy:
+    if not extracting and st.button("返回项目设置", key="settings-" + folder.name, disabled=busy,
+                                    help="任务结束后可以返回项目设置。" if busy else None) and not busy:
         delete_project_dialog(owner, folder.name, state["name"], reset=True)
 
 

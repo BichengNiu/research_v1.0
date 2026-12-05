@@ -290,12 +290,12 @@ def block_claim_groups(block,label):
     return [group for row in rows for group in claim_groups(row,label)]
 
 
-def validate_abstract(text, included):
+def validate_abstract(text, included, evidence):
     """Abstract repeats body-supported claims; never contributes to body coverage."""
     require(isinstance(text, str), 'abstract must be a string')
     if not included:
         require(text == '', 'empty body requires empty abstract')
-        return []
+        return
     require(nonempty(text) and text == text.strip() and '\n' not in text and '\r' not in text,
             'abstract must be one nonempty paragraph')
     require(not re.search(r'<!--|-->|<[^>]*>|\]\s*\(|\[\^|\[!N|^#', text),
@@ -306,7 +306,8 @@ def validate_abstract(text, included):
     require(substantive(plain) and not re.search(r'\[E[^\]\n]*\]', plain), 'invalid abstract text/citation')
     reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
-    return claim_groups(text,'abstract')
+    for cited in claim_groups(text,'abstract'):
+        check_claim_group(cited,evidence,'abstract')
 
 
 def render_logic_tree(nodes, zh):
@@ -341,9 +342,14 @@ def validate_review(review):
     require(sequence(review['unresolved'], 'unresolved') == [], 'unresolved semantic review issues; revise before finish')
 
 
+class InvalidAbstract(ValueError):
+    """The candidate's abstract failed structural or citation validation."""
+
+
 def check_claim_group(cited,evidence,label):
     quantitative={tuple(evidence[e].get(k) for k in ('indicator','geography','reference_period','value','unit','basis','qualifier','information_type','information_subtype')) for e in cited if evidence[e].get('value') is not None}
-    require(len(quantitative)<=1, 'citation cluster combines distinct quantitative claims: '+label)
+    require(len(quantitative)<=1, 'citation cluster combines distinct quantitative claims: ' + label
+            + ' (' + ', '.join(cited) + ')')
 
 
 def validate_candidate(candidate, document, evidence, task):
@@ -384,7 +390,8 @@ def validate_candidate(candidate, document, evidence, task):
         text = '\n'.join(block_lines(blocks[pid]))
         reject_manual_citations(CITE.sub('', text), pid)
         groups=block_claim_groups(blocks[pid],pid)
-        require(len(groups)==len(p['unit_ids']), 'one citation cluster required per claim unit: '+pid)
+        require(len(groups)==len(p['unit_ids']), 'one citation cluster required per claim unit: '+pid
+                + f" ({len(groups)} clusters, {len(p['unit_ids'])} units)")
         for uid,cited in zip(p['unit_ids'],groups):
             require(set(cited)==units[uid], 'citation cluster/claim mismatch: '+pid)
             check_claim_group(cited,evidence,pid)
@@ -399,8 +406,10 @@ def validate_candidate(candidate, document, evidence, task):
     validate_review(review)
     strings(candidate['limitations'], 'limitations', allow_empty=True)
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}
-    for cited in validate_abstract(candidate['abstract'], included):
-        check_claim_group(cited,evidence,'abstract')
+    try:
+        validate_abstract(candidate['abstract'], included, evidence)
+    except ValueError as exc:
+        raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}
     require(not important or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     tree = document['tree']

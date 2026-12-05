@@ -105,14 +105,15 @@ def _verification(response, material):
 
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
-        audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None):
+        audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
+        repair_verdict=None):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
-                    initial, list(required_issues), review_scope])
+                    initial, list(required_issues), review_scope, repair_verdict is not None])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -204,7 +205,6 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(issues)):
             raise ReviewBlocked("主 Agent 未逐项裁决")
-        obj(response["result"])
         for key, row in response["decisions"].items():
             if (not isinstance(row, dict) or set(row) != {"status", "reason"}
                     or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
@@ -212,6 +212,13 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
                 raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key,
                                     issues={key: issues[key]})
+        try:
+            obj(response["result"])
+        except (ValueError, KeyError, TypeError) as exc:
+            if repair_verdict is None:
+                raise
+            response["result"] = repair_verdict(response["result"], exc)
+            obj(response["result"])
         return response
 
     verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task and its exact output schema. "
