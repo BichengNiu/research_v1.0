@@ -26,12 +26,18 @@ class SharedCatalogUI(unittest.TestCase):
                 db.execute("INSERT INTO increments VALUES (?,?)",
                            (version, storage.encode({"relation": "new", "increment": "增长"})))
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
-            ui.button(key="nav-shared-search").click().run()
+            ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")
             self.assertEqual(ui.dataframe[0].value.iloc[0]["增量关系"], "全新信息")
+            self.assertEqual(ui.button(key="nav-shared-library").proto.type, "primary")
+            self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
+            ui.radio(key="library-view").set_value("资料管理").run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.selectbox[0].options, ["石油报告"])
+            ui.radio(key="library-view").set_value("信息检索").run()
             next(w for w in ui.selectbox if w.label == "增量关系").set_value("update").run()
             self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
@@ -40,25 +46,45 @@ class SharedCatalogUI(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(ui.file_uploader)
             self.assertFalse(any(w.label == "项目名称" for w in ui.text_input))
-            next(b for b in ui.button if b.label == "初始化入库批次").click().run()
+            next(b for b in ui.button if b.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(any("API Key" in e.value for e in ui.error))
             with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
 
+    def test_project_can_add_material_and_return_without_reselecting(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            root = Path(scratch) / "unified"
+            pid = library_projects.create(root, "研究", "能源")
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="shared-open-"+pid).click().run()
+            ui.button(key="project-add-material").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.file_uploader)
+            next(b for b in ui.button if b.label == "返回共享资料库").click().run()
+            next(b for b in ui.button if b.label == "返回原研究项目").click().run()
+            self.assertEqual(ui.session_state["route"], "shared-project/"+pid)
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                state = library_projects.read_state(db, pid)
+                self.assertEqual(state["phase"], "new")
+                self.assertNotIn("catalog_run", state)
+
     def test_cloud_session_cannot_open_shared_local_library(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"))
-            ui.session_state["route"] = "shared-search"
+            ui.session_state["route"] = "shared-library"
             ui.run()
             self.assertFalse(ui.exception)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
-            self.assertFalse(any(b.key == "nav-shared-search" for b in ui.button))
+            self.assertFalse(any(b.key == "nav-shared-library" for b in ui.button))
 
 
     def test_intake_uses_existing_review_and_publishes_to_shared_library(self):
@@ -72,8 +98,9 @@ class SharedCatalogUI(unittest.TestCase):
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            next(b for b in ui.button if b.label == "继续入库批次").click().run()
+            next(b for b in ui.button if b.label == "继续处理资料").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(any(b.label == "开始提取" for b in ui.button))
             self.assertFalse(any(b.label == "添加资料" for b in ui.button))
@@ -91,6 +118,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.current_atoms(db)), 1)
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             self.assertEqual(ui.session_state["route"], "shared-library")
+            self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
             self.assertFalse(folder.exists())
             self.assertFalse((root / "sources").exists())
             self.assertFalse(any(b.label == "下载原件" for b in ui.button))
@@ -129,12 +157,16 @@ class SharedCatalogUI(unittest.TestCase):
                         {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
             next(w for w in ui.checkbox if w.label == "确认研究范围").check()
             with patch.object(app, "job_generator", return_value=model):
-                next(b for b in ui.button if b.label == "开始选证").click().run()
+                next(b for b in ui.button if b.label == "开始查找相关信息").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
                 state = library_projects.read_state(db, pid)
                 self.assertEqual(state["phase"], "evidence_review")
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
+                plan, _, _, _ = library_projects.read_selection(root, pid, state["catalog_run"])
+                self.assertEqual(plan["scope"], {})
+            self.assertTrue(any(b.label == "信息综合" for b in ui.button))
+            self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
             from test_synthesize import candidate
@@ -208,14 +240,16 @@ class SharedCatalogUI(unittest.TestCase):
                 state = app.read_project(folder)
                 state.update(phase="evidence_review", catalog_run="fixture-catalog")
                 app.save(folder/"state.json", state)
+                ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
-                next(b for b in ui.button if b.label == "继续入库批次").click().run()
+                next(b for b in ui.button if b.label == "继续处理资料").click().run()
                 with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
                     eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                     for eid in x["targets"]}}):
                     next(b for b in ui.button if b.label == "确认入库").click().run()
                 self.assertFalse(ui.exception)
                 self.assertTrue(folder.exists())
+                self.assertFalse(any("资料已成功入库" in x.value for x in ui.success))
                 pending = client.incoming()
                 self.assertIsNotNone(pending)
                 self.assertEqual(git(remote, "rev-parse", "main"), base)
@@ -227,6 +261,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 self.assertEqual(ui.session_state["route"], "shared-library")
+                self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
                 self.assertFalse(folder.exists())
                 self.assertFalse((local/"sources").exists())
                 self.assertFalse(any(b.label == "下载原件" for b in ui.button))
@@ -277,8 +312,9 @@ class SharedCatalogUI(unittest.TestCase):
                 # without any separate hosted access password.
                 pid = ui.session_state["route"].split("/")[-1]
                 folder = library_projects.folder_for(root/"first"/"unified", pid)
-                next(w for w in ui.checkbox if w.label == "确认研究范围").check()
-                next(b for b in ui.button if b.label == "开始选证").click().run()
+                self.assertTrue(any("暂无有效信息" in x.value for x in ui.info))
+                self.assertFalse(any(b.label == "开始查找相关信息" for b in ui.button))
+                next(b for b in ui.button if b.label == "配置 AI 连接").click().run()
                 next(w for w in ui.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
                 next(b for b in ui.button if b.label == "保存密钥").click().run()
                 self.assertFalse(ui.exception)

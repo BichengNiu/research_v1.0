@@ -16,13 +16,12 @@ from filelock import Timeout
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app import workflow as app
 
-route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
+route = st.session_state.get("route", "home")
 in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
 
 BRAND_IMAGE = app.ROOT / "assets" / "jinxuan-brand.webp"
-WELCOME_IMAGE = app.ROOT / "assets" / "welcome-ink.webp"
 
 SIDEBAR_STYLE = """
 <style>
@@ -65,90 +64,6 @@ SIDEBAR_STYLE = """
 </style>
 """
 
-WELCOME_STYLE = """
-<style>
-.st-key-welcome {
-    max-width: 1120px;
-    margin-inline: auto;
-    padding: clamp(2rem, 3.3vw, 3.5rem) clamp(1.1rem, 5vw, 4rem) 1.2rem;
-}
-.st-key-welcome h1, .welcome-features h3 {
-    color: #1a5284;
-}
-.st-key-welcome h1 {
-    font-size: clamp(1.95rem, 4.7vw, 3.65rem);
-    line-height: 1.22;
-    letter-spacing: .055em;
-    text-align: center;
-    margin: .1em 0 .28em;
-    padding: 0;
-    text-wrap: balance;
-}
-.welcome-rule {
-    display: flex;
-    align-items: center;
-    gap: .85rem;
-    width: min(55%, 29rem);
-    margin: 0 auto clamp(2rem, 4vw, 3.25rem);
-}
-.welcome-rule::before, .welcome-rule::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, #3074b4);
-}
-.welcome-rule::after { transform: rotate(180deg); }
-.welcome-rule span {
-    display: grid;
-    place-items: center;
-    width: 1rem;
-    height: 1rem;
-    color: #1a5284;
-    border: 1px solid currentColor;
-}
-.welcome-rule span::after {
-    content: "";
-    width: .45rem;
-    height: .45rem;
-    border: 1px solid currentColor;
-}
-.welcome-developers {
-    margin: clamp(2.75rem, 5vw, 4.5rem) auto 0;
-    text-align: center;
-    color: #626b73;
-    font-size: clamp(1rem, 1.65vw, 1.2rem);
-    font-weight: 600;
-    line-height: 1.55;
-}
-.welcome-feature-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1rem clamp(1.75rem, 5vw, 4rem);
-}
-.welcome-feature-grid h3 {
-    font-size: clamp(1.12rem, 2.25vw, 1.42rem);
-    width: fit-content;
-    padding: 0 0 .4rem;
-    margin: 0 0 .45rem;
-    border-bottom: 2px solid #3074b4;
-}
-.welcome-feature-grid p { margin: 0; line-height: 1.65; font-size: .94rem; }
-.welcome-art {
-    display: block;
-    width: min(100%, 32rem);
-    height: auto;
-    margin: .35rem auto 0;
-    pointer-events: none;
-}
-@media (max-width: 740px) {
-    .welcome-feature-grid { grid-template-columns: minmax(0, 1fr); gap: .95rem; }
-    .st-key-welcome { padding-top: 2rem; }
-    .st-key-welcome h1 { font-size: clamp(1.15rem, 6vw, 1.9rem); letter-spacing: .01em; }
-    .welcome-rule { width: 72%; }
-}
-</style>
-"""
-
 LABELS = {"author": "作者 / 机构", "date": "发布日期", "title": "标题", "publisher": "发布方",
           "container": "期刊 / 容器", "doi": "DOI", "url": "原始网址", "volume": "卷",
           "issue": "期", "pages": "页码", "report_number": "报告编号", "version": "版本",
@@ -172,7 +87,8 @@ PHASES = {
     "bibliography_queued": "AI 正在提取资料信息",
     "bibliography_review": "信息核对",
     "retrieve_queued": "正在提取并校验证据",
-    "evidence_review": "原子信息已就绪",
+    "new": "待查找相关信息",
+    "evidence_review": "相关信息已就绪",
     "synthesis_queued": "正在生成并校验综合稿",
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
@@ -260,14 +176,12 @@ def sidebar():
                 f'<img class="jinxuan-brand" src="data:image/webp;base64,{brand}" alt="金轩写作">'
                 '<hr class="jinxuan-brand-divider">')
         with st.container(key="jinxuan-nav"):
-            for label, page, key in (("工作台", "home", "nav-home"), ("新建项目", "new", "nav-new"),
-                    ("资料库", "shared-library", "nav-shared-library"),
-                    ("信息检索", "shared-search", "nav-shared-search"),
-                    ("资料入库", "shared-intake", "nav-shared-intake")):
-                st.button(label, key=key, width="stretch", type="primary" if page=="new" else "secondary",
+            library = route == "shared-library" or route == "shared-intake" or route.startswith("intake/")
+            for label, page, key, active in (
+                    ("研究项目", "home", "nav-home", not library),
+                    ("共享资料库", "shared-library", "nav-shared-library", library)):
+                st.button(label, key=key, width="stretch", type="primary" if active else "secondary",
                           on_click=st.session_state.update, kwargs={"route": page})
-        if shared_online():
-            st.caption("在线统一资料库 · GitHub LFS")
 
 
 def transition(folder, state, phase, **changes):
@@ -449,7 +363,9 @@ def upload_materials(key, label="上传资料"):
 
 
 def new_intake():
-    st.header("资料入库")
+    st.header("添加资料")
+    st.caption("第 1 步：添加资料 → 核对资料 → 信息提取 → 确认入库")
+    st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
     with st.container(border=True, key="new-project"):
         name = "资料入库"
         files = upload_materials("project")
@@ -471,8 +387,7 @@ def new_intake():
                     st.write(lead["title"], lead["url"], lead["reason"])
         url = st.text_input("或输入公开 HTTPS 网页地址")
         approved_url = st.checkbox("确认获取该公开网页")
-        with st.container(key="new-project-ai", border=True):
-            st.markdown("#### AI 相关设置")
+        with st.expander("AI 服务及模型设置", expanded=not (shared_online() and config_value("RESEARCH_DEEPSEEK_API_KEY"))):
             provider = "deepseek"
             if chatgpt.local_mode():
                 provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
@@ -495,7 +410,9 @@ def new_intake():
                     key=f"new-ai-{provider}-effort")
                 if provider == "deepseek":
                     project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
-                initialize = st.form_submit_button("初始化入库批次", type="primary")
+                    if not project_key and shared_online():
+                        project_key = config_value("RESEARCH_DEEPSEEK_API_KEY")
+                initialize = st.form_submit_button("开始处理资料", type="primary")
     if initialize:
         errors = app.project_input_errors(name, files or ([url] if url else []))
         if url and (files or not approved_url):
@@ -899,7 +816,7 @@ def synthesis_setup_form(folder, state):
         st.caption("使用已冻结研究证据进行综合写作。")
         with st.form("synthesis-setup-" + folder.name, border=False):
             question = state["objective"]
-            objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
+            objective = st.text_area("综合目标与用途", value=previous.get("objective", question)).strip()
             language_column, method_column = st.columns(2)
             with language_column:
                 language = st.selectbox("输出语言", list(languages), index=int(previous.get("language") == "en"),
@@ -1138,7 +1055,7 @@ def analysis_page(folder, state):
                           key="analysis-input")
     retrieval, synthesis = source["retrieve_run"], source["synth_run"]
     with st.form("new-analysis"):
-        objective = st.text_area("研究主题或具体研究问题")
+        objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
         confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")
         if st.form_submit_button("发现分析方向", type="primary"):
             if not objective.strip() or not confirmed_scope:
@@ -1151,26 +1068,6 @@ def analysis_page(folder, state):
                            analysis_request=dict(retrieve_run=retrieval, synthesis_run=synthesis,
                                                  task=task, selection=selection),
                            analysis_revision=0, analysis_reply=None)
-
-
-def welcome_page():
-    descriptions = (
-        "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
-        "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
-        "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
-    )
-    cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"
-                    for title, description in zip(("信息提取", "信息综合", "情报分析"), descriptions, strict=True))
-    artwork = "data:image/webp;base64," + b64encode(WELCOME_IMAGE.read_bytes()).decode("ascii")
-    with st.container(key="welcome"):
-        st.html(WELCOME_STYLE)
-        st.title("欢迎使用金轩写作系统", anchor=False)
-        st.html('<div class="welcome-rule" aria-hidden="true"><span></span></div>'
-                '<section class="welcome-features" aria-label="功能介绍">'
-                f'<div class="welcome-feature-grid">{cards}</div></section>')
-        st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心</p>'
-                f'<img class="welcome-art" src="{artwork}" alt="" width="1440" height="480">')
-
 
 
 def config_value(name):
@@ -1209,8 +1106,9 @@ def shared_root():
 
 def clean_committed_intakes(root):
     cleaned = library_ingest.finish_committed_batches(root)
-    if st.session_state.get("route", "").removeprefix("intake/") in cleaned:
-        st.session_state["route"] = "shared-library"
+    current = st.session_state.get("route", "").removeprefix("intake/")
+    if current in cleaned:
+        st.session_state.update(route="shared-library", completed_intake=current)
 
 
 def publication_pending():
@@ -1287,10 +1185,16 @@ def shared_intake_page():
     batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
                if app.UUID.fullmatch(p.parent.name)]
     if batches:
-        st.title("资料入库")
+        st.title("继续处理资料")
+        st.info("当前还有未完成的资料处理任务。完成后可继续添加新资料。")
+        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
         for folder in batches:
-            st.button("继续入库批次", key="resume-"+folder.name,
-                      on_click=st.session_state.update, kwargs={"route": "intake/"+folder.name})
+            state = app.read_project(folder)
+            with st.container(border=True):
+                st.write("、".join(row["label"] for row in state["sources"]))
+                st.caption(PHASES.get(state["phase"], "等待处理"))
+                st.button("继续处理资料", key="resume-" + folder.name, type="primary",
+                          on_click=st.session_state.update, kwargs={"route": "intake/" + folder.name})
         return
     new_intake()
 
@@ -1309,7 +1213,12 @@ def result_archive(directory, audit):
 def intake_batch_page(folder):
     state = active_project(folder)
     phase = state["phase"]
-    st.title("资料入库")
+    st.title("添加资料")
+    step = ("确认入库" if phase in {"evidence_review", "library_committed"} else
+            "信息提取" if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else "核对资料")
+    st.caption(f"当前步骤：{step} · 添加资料 → 核对资料 → 信息提取 → 确认入库")
+    if phase not in app.JOBS:
+        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
     if phase == "library_committed":
         if ensure_synced():
             st.session_state["route"] = "shared-library"
@@ -1317,6 +1226,7 @@ def intake_batch_page(folder):
         return
     if phase == "evidence_review":
         _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+        st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
         st.dataframe([{"信息": a["summary"], "来源": a["source"], "原文": a["quote"]}
                       for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
@@ -1344,18 +1254,23 @@ def intake_batch_page(folder):
 
 def shared_projects_page(*, create=False):
     root = shared_root()
-    st.title("新建项目" if create else "工作台")
+    st.title("新建研究项目" if create else "研究项目")
     if create:
-        st.caption("项目仅引用统一资料库，不再上传或复制资料。")
-        provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
-                                format_func=AI_LABELS.get, key="shared-project-provider")
-        service = app.AI_PROVIDERS[provider]
-        with st.form("shared-new-project"):
-            name = st.text_input("项目名称", max_chars=120)
-            objective = st.text_area("研究问题")
-            model = st.selectbox("AI 模型", service.MODELS)
+        st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
+        st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
+        with st.expander("AI 服务及模型设置"):
+            provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
+                                    format_func=AI_LABELS.get, key="shared-project-provider")
+            service = app.AI_PROVIDERS[provider]
+            model = st.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
+                                 key="shared-project-model-" + provider)
             effort = st.selectbox("推理强度", service.REASONING_EFFORTS,
-                                  index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT))
+                                  index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
+                                  key="shared-project-effort-" + provider)
+        with st.form("shared-new-project"):
+            name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
+            objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
+            st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
             if st.form_submit_button("创建研究项目", type="primary"):
                 try:
                     pid = library_projects.create(root, name, objective, provider=provider,
@@ -1365,20 +1280,32 @@ def shared_projects_page(*, create=False):
                 else:
                     sync_and_rerun("shared-project/" + pid)
         return
+    st.caption("围绕研究问题，利用共享资料开展信息综合与情报分析。")
+    st.button("新建项目", key="nav-new", type="primary", on_click=st.session_state.update,
+              kwargs={"route": "new"})
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
-            st.info("尚无研究项目。")
-        for row in projects:
-            state = library_projects.read_state(db, row["id"])
-            with st.container(border=True):
-                st.subheader(row["name"])
-                st.text(row["objective"])
-                st.caption(PHASES.get(state["phase"], "待选证"))
-                st.button("打开研究项目", key="shared-open-" + row["id"],
-                          on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
-                if st.button("删除研究项目", key="shared-delete-" + row["id"]):
-                    delete_shared_project(row["id"], state)
+            st.info("还没有研究项目。点击「新建项目」开始研究，或前往共享资料库积累资料。")
+            st.button("前往共享资料库", on_click=st.session_state.update,
+                      kwargs={"route": "shared-library"})
+        else:
+            term = st.text_input("搜索项目", placeholder="项目名称或研究问题").strip().casefold()
+            matched = [row for row in projects if term in (row["name"] + " " + row["objective"]).casefold()]
+            if not matched:
+                st.info("没有匹配的研究项目。")
+            for row in matched:
+                state = library_projects.read_state(db, row["id"])
+                with st.container(border=True):
+                    st.subheader(row["name"])
+                    st.text(row["objective"])
+                    st.caption(PHASES.get(state["phase"], "待查找相关信息"))
+                    st.button("查看成果" if state["phase"] in {"published", "analysis_published"} else "继续研究",
+                              key="shared-open-" + row["id"], type="primary",
+                              on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
+                    with st.expander("项目管理"):
+                        if st.button("删除研究项目", key="shared-delete-" + row["id"]):
+                            delete_shared_project(row["id"], state)
     if chatgpt.local_mode():
         archived = sorted(app.owner_folder("local-dev").glob("*/state.json"))
         if archived:
@@ -1414,46 +1341,82 @@ def shared_project_page(pid):
     except (ValueError, OSError, Timeout) as exc:
         st.error(str(exc))
         return
+    st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
     st.title(state["name"])
+    st.caption("研究问题")
     st.text(state["objective"])
+    if state["provider"] == "deepseek" and not credential("deepseek", folder):
+        if st.button("配置 AI 连接"):
+            project_key_dialog(folder)
     if state["provider"] == "chatgpt":
         chatgpt_connection("shared-" + pid)
     phase = state["phase"]
-    tabs = ("研究选证", "信息综合", "情报分析")
+    tabs = ("相关信息", "信息综合", "情报分析")
     default = tabs[2] if phase.startswith("analysis_") or (state.get("retry") or "").startswith("analysis_") else (
         tabs[1] if phase in {"draft_review", "published"} or state.get("retry") in {"synthesis_queued", "publish_queued"} else tabs[0])
-    views = st.tabs(tabs, default=default, on_change="rerun", key="shared-tabs-" + pid + "-" + phase)
+    tabs_key = "shared-tabs-" + pid + "-" + phase
+    views = st.tabs(tabs, default=default, on_change="rerun", key=tabs_key)
     if views[0].open:
         with views[0]:
-            query = st.text_input("研究范围关键词", help="留空表示全部已启用信息，AI 逐项选证。")
-            confirmed = st.checkbox("确认研究范围")
-            if st.button("开始选证", type="primary"):
-                if not confirmed:
-                    st.warning("请先确认研究范围。")
-                else:
-                    key = credential(state["provider"], folder)
-                    if state["provider"] == "deepseek" and not key:
-                        project_key_dialog(folder)
+            st.subheader("查找与研究问题相关的信息")
+            st.caption("默认由 AI 逐项审查全部有效信息；研究项目只保存冻结证据，不重复提取原件。")
+            with closing(storage.open_library(root / "research.db")) as db:
+                total = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
+                sources = db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),s.path) "
+                                     "FROM source_versions s JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
+            st.caption(f"当前资料库有 {total} 条有效信息。")
+            if not total:
+                st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。")
+            if st.button("补充研究资料", key="project-add-material"):
+                st.session_state.update(route="shared-intake", library_return_project=pid)
+                st.rerun()
+            if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
+                with st.expander("高级范围设置"):
+                    query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
+                    names = dict(sources)
+                    source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
+                    category = st.text_input("限定信息分类")
+                    period = st.text_input("限定数据期间")
+                confirmed = st.checkbox("确认研究范围")
+                label = "更新相关信息" if state.get("catalog_run") else "开始查找相关信息"
+                if st.button(label, type="primary"):
+                    if not confirmed:
+                        st.warning("请先确认研究范围。")
                     else:
-                        try:
-                            with st.spinner("正在逐项审查共享证据……"):
-                                library_projects.select(root, pid, {"query": query}, "研究者确认范围",
-                                    app.job_generator(state, key, compact=False))
-                        except (ValueError, OSError, Timeout) as exc:
-                            st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                        key = credential(state["provider"], folder)
+                        if state["provider"] == "deepseek" and not key:
+                            project_key_dialog(folder)
                         else:
-                            sync_and_rerun()
+                            scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
+                            try:
+                                with st.spinner("正在逐项审查共享证据……"):
+                                    library_projects.select(root, pid, scope, "研究者确认范围",
+                                        app.job_generator(state, key, compact=False))
+                            except (ValueError, OSError, Timeout) as exc:
+                                st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                            else:
+                                sync_and_rerun()
             if run := state.get("catalog_run"):
                 _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
-                st.caption(f"已选入 {len(atoms)} 条冻结证据")
-                st.dataframe([{"信息": a["summary"], "原文": a["quote"], "来源": a["source"]}
-                              for a in atoms.values()], hide_index=True, width="stretch")
-                report = folder / "output" / run / "report.html"
-                st.download_button("下载选证报告", report.read_bytes, file_name="selection.html", mime="text/html")
+                st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
+                term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
+                rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
+                         "原文": a["quote"], "来源": a["source"]} for a in atoms.values()
+                        if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
+                st.dataframe(rows, hide_index=True, width="stretch")
+                download, synthesis, analysis = st.columns(3)
+                download.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                                         "selection.zip", mime="application/zip", type="primary")
+                synthesis.button("信息综合", type="primary", on_click=st.session_state.update,
+                                 kwargs={tabs_key: "信息综合"})
+                analysis.button("情报分析", type="primary", on_click=st.session_state.update,
+                                kwargs={tabs_key: "情报分析"})
     if views[1].open:
         with views[1]:
             if not state.get("catalog_run"):
-                st.info("请先完成研究选证。")
+                st.info("请先查找并确认相关信息。")
+                st.button("前往相关信息", key="synthesis-select-first", on_click=st.session_state.update,
+                          kwargs={tabs_key: "相关信息"})
             elif phase == "draft_review":
                 draft_view(folder, state)
             elif phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"}:
@@ -1470,23 +1433,60 @@ def shared_project_page(pid):
                 draft_view(folder, dict(state, **historical), published=True)
     if views[2].open:
         with views[2]:
-            analysis_page(folder, state)
+            if not state.get("catalog_run"):
+                st.info("请先查找并确认相关信息，无需先完成信息综合。")
+                st.button("前往相关信息", key="analysis-select-first", on_click=st.session_state.update,
+                          kwargs={tabs_key: "相关信息"})
+            else:
+                analysis_page(folder, state)
 
 
-def shared_catalog_page(page):
+def shared_catalog_page():
     root = shared_root()
+    st.title("共享资料库")
+    st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
+    if batch := st.session_state.get("completed_intake"):
+        with closing(storage.open_library(root / "research.db")) as db:
+            prefix = f"sources/{batch}/%"
+            count = db.execute("SELECT count(*) FROM source_versions WHERE path LIKE ?", (prefix,)).fetchone()[0]
+            groups = db.execute(
+                "SELECT coalesce(json_extract(i.payload,'$.relation'),'pending'),count(*) "
+                "FROM atom_versions v JOIN source_versions s ON s.hash=v.source_hash "
+                "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)).fetchall()
+        st.success(f"资料已成功入库：{count} 份资料，{sum(n for _, n in groups)} 条已评估信息。")
+        st.caption("；".join(f"{app.increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
+        st.button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
+    if project := st.session_state.get("library_return_project"):
+        if st.button("返回原研究项目", type="primary"):
+            st.session_state.pop("library_return_project", None)
+            st.session_state.pop("completed_intake", None)
+            st.session_state["route"] = "shared-project/" + project
+            st.rerun()
+    pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+    st.button("继续处理资料" if pending else "添加资料", key="nav-shared-intake", type="primary",
+              on_click=st.session_state.update, kwargs={"route": "shared-intake"})
     with closing(storage.open_library(root / "research.db")) as db:
-        st.title("资料库" if page == "shared-library" else "信息检索")
+        source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
+        atom_count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
+        first, second = st.columns(2)
+        first.metric("已启用资料", source_count)
+        second.metric("有效信息", atom_count)
+        manage = st.radio("查看方式", ("信息检索", "资料管理"), horizontal=True,
+                          key="library-view", label_visibility="collapsed") == "资料管理"
         sql = ("SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
                "nullif(json_extract(s.metadata,'$.label'),''),s.path),d.current_hash=s.hash "
                "FROM source_versions s JOIN sources d ON d.id=s.source_id")
-        if page == "shared-search":
+        if not manage:
             sql += " WHERE d.current_hash=s.hash"
         sources = db.execute(sql + " ORDER BY s.path").fetchall()
-        if page == "shared-library":
+        if manage:
             if not sources:
-                st.info("尚无已验收资料。")
+                st.info("资料库尚无资料。请点击上方「添加资料」开始。")
                 return
+            counts = dict(db.execute("SELECT source_hash,count(*) FROM atom_versions GROUP BY source_hash"))
+            st.dataframe([{"资料名称": title, "信息版本数": counts.get(digest, 0),
+                           "状态": "已启用" if active else "已停用"}
+                          for digest, _, title, active in sources], hide_index=True, width="stretch")
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
             source_id, _, metadata = library_admin.source_version(db, digest)
@@ -1524,7 +1524,7 @@ def shared_catalog_page(page):
         rows = search.query_library(db, query=query, source=source, category=category or "全部",
                                     relation=relation, limit=100, offset=(page_number-1)*100)
         if not rows:
-            st.info("没有匹配的信息。")
+            st.info("没有匹配的信息，请调整搜索条件。" if atom_count else "资料库尚无有效信息。请点击上方「添加资料」。")
             return
         deltas = {v: json.loads(payload) for v, payload in db.execute(
             "SELECT target_hash,payload FROM increments WHERE target_hash IN (" +
@@ -1590,16 +1590,14 @@ if in_project and st.session_state.get("last_route") != route:
     """, unsafe_allow_javascript=True)
 st.session_state["last_route"] = route
 
-if route == "welcome":
-    welcome_page()
-elif route == "shared-intake":
+if route == "shared-intake":
     shared_intake_page()
 elif route.startswith("intake/") and app.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
 elif route.startswith("shared-project/") and app.UUID.fullmatch(route[15:]):
     shared_project_page(route[15:])
-elif route in {"shared-library", "shared-search"}:
-    shared_catalog_page(route)
+elif route == "shared-library":
+    shared_catalog_page()
 elif route == "new":
     shared_projects_page(create=True)
 else:
