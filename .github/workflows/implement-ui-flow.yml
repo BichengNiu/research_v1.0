@@ -110,7 +110,7 @@ jobs:
                       ui.radio(key="library-view").set_value("信息检索").run()''')
           
           elif stage == "projects":
-              edit(ui, '    "draft_review": "待复核综合稿",', '    "new": "待查找相关信息",\n    "evidence_review": "相关信息已就绪",\n    "draft_review": "待复核综合稿",')
+              edit(ui, '    "evidence_review": "原子信息已就绪",', '    "new": "待查找相关信息",\n    "evidence_review": "相关信息已就绪",')
               replace_between(ui, '    if create:\n        st.caption("项目仅引用统一资料库', '    if chatgpt.local_mode():\n        archived', '''    if create:
                   st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
                   st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
@@ -324,6 +324,7 @@ jobs:
                                      "状态": "已启用" if active else "已停用"}
                                     for digest, _, title, active in sources], hide_index=True, width="stretch")
                       digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])''')
+              edit(tests[1], 'self.assertIn("#### AI 相关设置", [heading.value for heading in ui.markdown])', 'self.assertTrue(any(panel.label == "AI 服务及模型设置" for panel in ui.expander))')
               test_replace('"初始化入库批次"', '"开始处理资料"')
               test_replace('"继续入库批次"', '"继续处理资料"')
           
@@ -354,11 +355,7 @@ jobs:
                       st.session_state["route"] = "shared-project/" + project
                       st.rerun()
               pending =''')
-              edit(ui, '''        kwargs={"route": "shared-intake"})
-              with closing(storage.open_library(root / "research.db")) as db:
-                  source_count''', '''        kwargs={"route": "shared-intake"})
-              with closing(storage.open_library(root / "research.db")) as db:
-                  source_count''') if False else None
+
               # New intake can be reached from a project; leave the frozen run unchanged.
               edit(tests[0], '            self.assertEqual(ui.session_state["route"], "shared-library")\n            self.assertFalse(folder.exists())', '''            self.assertEqual(ui.session_state["route"], "shared-library")
                       self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
@@ -415,7 +412,7 @@ jobs:
         run: |
           python /tmp/jinxuan-ui.py navigation
           git diff --check
-          ruff check --select F401,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
+          ruff check --select F401,F601,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
           python tests/run_related.py --test test_shared_catalog_ui --test test_streamlit_workflow.StreamlitWorkflow.test_workbench_and_module_tabs_render
           git add streamlit_app.py tests SHA256SUMS.txt
           git commit -m 'Organize navigation around research and shared library'
@@ -423,7 +420,7 @@ jobs:
         run: |
           python /tmp/jinxuan-ui.py projects
           git diff --check
-          ruff check --select F401,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
+          ruff check --select F401,F601,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
           python tests/run_related.py --test test_shared_catalog_ui --test test_library_projects
           git add streamlit_app.py tests SHA256SUMS.txt
           git commit -m 'Guide research from question to frozen related evidence'
@@ -431,7 +428,7 @@ jobs:
         run: |
           python /tmp/jinxuan-ui.py intake
           git diff --check
-          ruff check --select F401,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
+          ruff check --select F401,F601,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
           python tests/run_related.py --test test_shared_catalog_ui --test test_library_ingest --test test_streamlit_workflow
           git add streamlit_app.py tests SHA256SUMS.txt
           git commit -m 'Guide material intake with explicit stages'
@@ -439,7 +436,7 @@ jobs:
         run: |
           python /tmp/jinxuan-ui.py handoff
           git diff --check
-          ruff check --select F401,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
+          ruff check --select F401,F601,F811,F821,F841,PLE streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py
           python tests/run_related.py --test test_shared_catalog_ui --test test_library_projects --test test_library_sync
           git add streamlit_app.py tests docs/streamlit.md SHA256SUMS.txt
           git commit -m 'Show durable intake result and return to research'
@@ -448,7 +445,7 @@ jobs:
           git rm .github/workflows/implement-ui-flow.yml
           sha256sum -c SHA256SUMS.txt
           git diff --check origin/main
-          ruff check --select F401,F811,F821,F822,F823,F841,F842,PLE,PLW0127 research_app skills tests streamlit_app.py
+          ruff check --select F401,F601,F811,F821,F822,F823,F841,F842,PLE,PLW0127 research_app skills tests streamlit_app.py
           python -m compileall -q research_app skills tests streamlit_app.py
           if git grep -n -E 'WELCOME_STYLE|WELCOME_IMAGE|welcome_page|nav-shared-search|route == "welcome"|route == "shared-search"' -- streamlit_app.py tests; then exit 1; fi
           python tests/run_related.py streamlit_app.py tests/test_shared_catalog_ui.py tests/test_streamlit_workflow.py --test test_library_projects --test test_library_ingest --test test_library_sync
