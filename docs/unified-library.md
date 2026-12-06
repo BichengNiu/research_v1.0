@@ -3,7 +3,7 @@
 The approved target separates a single private data library from research
 projects. Existing projects remain untouched and archived separately; there
 is no implicit migration. This stage adds a SQLite storage contract, transaction-level change capture
-and focused deterministic tests only. It is not yet wired into the application.
+and focused deterministic tests. The Git/LFS adapter is not yet wired into the application.
 
 The online deployment will use a separate private GitHub LFS data repository,
 not the public code repository. SQLite runs locally on the app server.
@@ -20,5 +20,30 @@ private repository credentials in Streamlit secrets.
 
 Next stages: integrate accepted Retrieve records, replace project-bound
 catalog access, add cross-library search/increment/verification, connect
-frozen selection and UI, implement LFS publication and recovery, then run
+frozen selection and UI, integrate LFS publication and recovery into the host, then run
 related integration and real-data tests. No partial stage is a release.
+
+## Incremental remote repository
+
+Create a separate **private**, initialized GitHub repository with a main branch.
+Install Git and Git LFS on the deployment host and clone that repository into a
+dedicated checkout (skip LFS smudge on initial clone if desired). Configure a
+repository-scoped token in the deployment secret store, never in the code
+repository or library records. Use `github_library(checkout, "owner/repo", token)`;
+the adapter checks repository privacy and both fetch/push URLs before every
+operation. The runtime needs an authorized single-writer deployment.
+
+- `initialize(db, asset_root)`: one LFS base and its immutable source objects.
+- `publish(db, asset_root)`: append only unpublished transaction JSONL files,
+  new content-verified source objects, and the small manifest. The base is
+  unchanged. No changes means no commit. Only a successful fast-forward push
+  counts as durable; retries reconcile against the current remote manifest.
+- `restore(new_directory)`: verify the LFS base, replay the contiguous change
+  chain, check SQLite integrity and every referenced source file, then publish
+  the restored directory. Refuse to overwrite any existing library.
+
+The dedicated checkout contains only Git metadata and transient worktrees;
+failed publications never rewrite the running SQLite database. Source paths
+must be immutable and source hashes must be actual SHA-256 values. Research
+output persistence and explicit base compaction will be integrated once their
+storage contracts exist. No actual private repository is provisioned by tests.

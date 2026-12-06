@@ -21,8 +21,9 @@ UPSTREAM = (
 ROUTES = {
     "tests/run_related.py": ("test_related_runner",),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
-    "research_app/storage.py": ("test_shared_library", "test_library_changes"),
-    "research_app/library_changes.py": ("test_shared_library", "test_library_changes"),
+    "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_sync"),
+    "research_app/library_changes.py": ("test_shared_library", "test_library_changes", "test_library_sync"),
+    "research_app/library_sync.py": ("test_library_sync",),
     "research_app/collaboration.py": COLLAB,
     "research_app/workflow.py": COLLAB + ATOM + UI + ("test_initialization", "test_business_profile", "test_information_verification"),
     "research_app/search.py": UI + ("test_information_search", "test_information_increments"),
