@@ -16,7 +16,7 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析
 
 ## 数据契约
 
-Retrieve 使用 retrieve-7、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-9）和 Analyze（analysis-2）从同包 Retrieve 的 selection-2 选证 Run 读取证据。选证质量为 provisional。
+Retrieve 使用 retrieve-8、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-9）和 Analyze（analysis-2）从同包 Retrieve 的 selection-2 选证 Run 读取证据。选证质量为 provisional。
 
 ## 目录
 

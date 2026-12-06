@@ -6,7 +6,6 @@ import json
 TABLES = {
     "sources": (("id",), ("id", "current_hash")),
     "source_versions": (("hash",), ("hash", "source_id", "path", "metadata")),
-    "chunks": (("source_hash", "chunk_id"), ("source_hash", "chunk_id", "payload")),
     "atom_versions": (("hash",), ("hash", "claim_id", "source_hash", "payload")),
     "atoms": (("claim_id",), ("claim_id", "version_hash")),
     "increments": (("target_hash",), ("target_hash", "payload")),
@@ -19,6 +18,7 @@ TABLES = {
     "selection_runs": (("project_id", "run_id"), ("project_id", "run_id", "audit_hash", "review_key")),
     "selections": (("project_id", "run_id", "version_hash"), ("project_id", "run_id", "version_hash")),
 }
+SCHEMA_VERSION = 2
 GENESIS = "0" * 64
 
 
@@ -85,7 +85,7 @@ def finish(db):
     ]
     if rows:
         seq, prev = head(db)
-        body = {"schema": 1, "seq": seq + 1, "previous": prev, "changes": rows}
+        body = {"schema": SCHEMA_VERSION, "seq": seq + 1, "previous": prev, "changes": rows}
         batch = dict(body, hash=digest(body))
         db.execute("INSERT INTO sync_batches VALUES (?,?,?)",
                    (batch["seq"], batch["hash"], encode(batch)))
@@ -103,7 +103,7 @@ def batches_after(db, seq):
 def validate(batch):
     if not isinstance(batch, dict) or set(batch) != {"schema", "seq", "previous", "changes", "hash"}:
         raise ValueError("invalid batch fields")
-    if type(batch["schema"]) is not int or batch["schema"] != 1 or type(batch["seq"]) is not int or batch["seq"] < 1:
+    if type(batch["schema"]) is not int or batch["schema"] != SCHEMA_VERSION or type(batch["seq"]) is not int or batch["seq"] < 1:
         raise ValueError("invalid batch version")
     for field in ("previous", "hash"):
         v = batch[field]

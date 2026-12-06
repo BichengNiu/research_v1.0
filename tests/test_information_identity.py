@@ -88,20 +88,18 @@ class InformationIdentity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonexclusive"):
             information.identify({"evidence": [new, old]}, prior, {new["id"]: old["id"]})
 
-    def test_one_time_migration_never_rewrites_frozen_outputs(self):
+    def test_missing_identity_cache_is_not_migrated(self):
         bundle = common.load_record(self.path)
         bare = dict(bundle, evidence=[{k: v for k, v in e.items() if k not in information.IDENTITY_FIELDS}
-                                      for e in bundle["evidence"]])
+                                     for e in bundle["evidence"]])
         common.save_record(self.path, bare, overwrite=True)
-        checksum = common.read_record(self.path)[1]
         frozen = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
-        self.assertEqual(retrieve.migrate_identities(self.root), {"migrated": 1})
-        self.assertEqual(common.load_record(self.path), bundle)
-        archive = self.lib / "atom-revisions" / (checksum[7:] + ".json")
-        self.assertEqual(common.load_record(archive), bare)
-        self.assertEqual(retrieve.migrate_identities(self.root), {"migrated": 0})
+        (self.lib / "sources.json").unlink()
+        plan = retrieve.plan(self.root, "new-scan")
+        self.assertEqual(plan["jobs"][0]["action"], "scan")
+        self.assertEqual(plan["metrics"]["quarantined"], 1)
+        self.assertFalse(self.path.exists())
         self.assertEqual(common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0], frozen)
-        self.assertTrue(all(j["action"] == "reuse" for j in retrieve.plan(self.root, "reuse")["jobs"]))
 
 
 if __name__ == "__main__":

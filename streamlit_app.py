@@ -1240,6 +1240,9 @@ def ensure_synced():
 def sync_and_rerun(page=None):
     if page:
         st.session_state["route"] = page
+    # Hosted publication runs at the top level of the next render, outside forms.
+    if shared_online():
+        st.rerun()
     if ensure_synced():
         st.rerun()
 

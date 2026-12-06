@@ -33,6 +33,9 @@ class Deployment(unittest.TestCase):
 
     def test_remote_bootstrap_increment_and_cold_recovery(self):
         host = library_host.LibraryHost(self.root/"first",self.store)
+        with self.assertRaises(library_sync.PublicationPending):
+            host.open()
+        library_sync.promote(self.store, self.store.incoming())
         root = host.open()
         first = git(self.remote,"rev-parse","main")
         self.assertFalse(host.pending())
@@ -49,6 +52,9 @@ class Deployment(unittest.TestCase):
             db.close()
         self.assertTrue(host.pending())
         self.assertTrue(host.has_local_changes())
+        with self.assertRaises(library_sync.PublicationPending):
+            host.sync()
+        library_sync.promote(self.store, self.store.incoming())
         host.sync()
         self.assertFalse(host.pending())
         self.assertFalse(host.has_local_changes())
@@ -65,6 +71,9 @@ class Deployment(unittest.TestCase):
                 db.execute("INSERT INTO projects VALUES ('Q','second','question')")
         finally:
             db.close()
+        with self.assertRaises(library_sync.PublicationPending):
+            host.sync()
+        library_sync.promote(self.store, self.store.incoming())
         host.sync()
         with self.assertRaises(library_sync.SyncError):
             restored.open()

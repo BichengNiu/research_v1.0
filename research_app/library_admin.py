@@ -84,80 +84,29 @@ def revision(db, previous, current, reason):
                (uuid4().hex, previous, current, reason.strip(), datetime.now(timezone.utc).isoformat()))
 
 
-def validate_manual(db, digest, candidate, previous=None):
-    sid, _, metadata = source_version(db, digest)
-    # After intake, corrections may use accepted evidence, not discarded source text.
-    # No new quotation, value, or original-source context can be asserted here.
-    retained = {k: v for k, v in candidate.items() if k not in information.IDENTITY_FIELDS | {"id", "summary"}}
-    if previous is not None:
-        references = [previous]
-    else:
-        references = (json.loads(payload) for (payload,) in db.execute(
-            "SELECT payload FROM atom_versions WHERE source_hash=?", (digest,)))
-    if not any(retained == {k: v for k, v in reference.items()
-                            if k not in information.IDENTITY_FIELDS | {"id", "summary"}}
-               for reference in references):
-        raise ValueError("原件已不保留；只能基于已验收引文修订摘要，新增证据须重新提供原件")
-    if not common.nonempty(candidate.get("summary")):
-        raise ValueError("信息摘要不能为空")
-    bare = {k: v for k, v in candidate.items() if k not in information.IDENTITY_FIELDS}
-    bare["id"] = validate.evidence_id(bare)
-    links = {}
-    if previous is not None and bare["id"] != previous["id"] and (
-            information.semantic_content(bare, include_summary=False) ==
-            information.semantic_content(previous, include_summary=False)):
-        links[bare["id"]] = previous["id"]
-    atom, = information.identify({"evidence": [bare]},
-                                  {"evidence": [previous]} if previous else None, links)["evidence"]
-    if atom["source_id"] != sid:
-        raise ValueError("evidence belongs to another source")
-    return atom
-
-
 def pending_increment(db, version, atom):
     db.execute("INSERT INTO increments VALUES (?,?) ON CONFLICT(target_hash) DO NOTHING",
                (version, storage.encode({"evidence_hash": information.evidence_version(atom),
                 "relation": "pending", "related_ids": [], "increment": "",
-                "reason": "人工补录或修订，需重新评估增量关系", "compared": 0, "eligible": 0, "method": "human"})))
-
-
-def add_atom(db, digest, candidate, reason):
-    """Supplement a retained source with explicitly anchored evidence."""
-    require_reason(reason)
-    with storage.transaction(db):
-        sid, _, _ = source_version(db, digest)
-        if db.execute("SELECT current_hash FROM sources WHERE id=?", (sid,)).fetchone() != (digest,):
-            raise ValueError("source version is not active")
-        atom = validate_manual(db, digest, candidate)
-        if db.execute("SELECT 1 FROM atom_versions WHERE claim_id=?", (atom["claim_id"],)).fetchone():
-            raise ValueError("claim already exists; revise or restore it")
-        version = storage.put_atom(db, digest, atom)
-        revision(db, None, version, reason)
-        pending_increment(db, version, atom)
-        return version
+                "reason": "人工修订，需重新评估增量关系", "compared": 0, "eligible": 0, "method": "human"})))
 
 
 def revise_atom(db, version, changes, reason):
-    """Preserve the original and only allow source-anchored human corrections."""
+    """Only revise the summary of retained, accepted evidence."""
     require_reason(reason)
-    immutable = {"id", "source", "source_hash", "source_id", "claim_id", "origin_id", "chunk_id", "location", "status", "web_source"}
-    if not isinstance(changes, dict) or immutable.intersection(changes):
-        raise ValueError("cannot edit evidence identity or source location")
+    if (not isinstance(changes, dict) or set(changes) != {"summary"}
+            or not common.nonempty(changes["summary"])):
+        raise ValueError("原件不保留；仅允许修订已验收信息摘要")
     with storage.transaction(db):
         old = active_atom(db, version)
-        corrected = validate_manual(db, old["source_hash"], dict(old, **changes), old)
-        new = storage.atom_version(old["source_hash"], corrected)
-        if new == version:
+        if old["summary"] == changes["summary"]:
             return version
-        if corrected["claim_id"] != old["claim_id"] and db.execute(
-                "SELECT 1 FROM atoms WHERE claim_id=?", (corrected["claim_id"],)).fetchone():
-            raise ValueError("correction would overwrite another active claim")
-        storage.put_atom(db, old["source_hash"], corrected)
-        if corrected["claim_id"] != old["claim_id"]:
-            db.execute("DELETE FROM atoms WHERE claim_id=?", (old["claim_id"],))
+        bare = {k: v for k, v in dict(old, **changes).items() if k not in information.IDENTITY_FIELDS}
+        bare["id"] = validate.evidence_id(bare)
+        corrected, = information.identify({"evidence": [bare]}, {"evidence": [old]},
+                                          {bare["id"]: old["id"]})["evidence"]
+        new = storage.put_atom(db, old["source_hash"], corrected)
         revision(db, version, new, reason)
-        # A human correction is not a new publication. Do not silently inherit
-        # a possibly obsolete semantic increment decision.
         pending_increment(db, new, corrected)
         return new
 

@@ -105,6 +105,8 @@ def reusable(lib,j,doc,required,metrics):
     if not path.exists(): return 'scan'
     try:
         bundle,checksum=read_record(path)
+        if any(not information.IDENTITY_FIELDS <= e.keys() for e in bundle['evidence']):
+            raise ValueError('missing accepted evidence identity')
         full=validate(doc,bundle,parsed_checksum=j['parse_checksum'])
         if full['status']=='blocked':
             raise ValueError(str(full['issues']))
@@ -123,8 +125,6 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     provided=read_json(adapter_path) if adapter_path else {}
     ensure_available(project,run_id)
-    if not (lib/'sources.json').exists() and (lib/'atoms').is_dir():
-        migrate_identities(project)
     entries=list(read_inventory(root))
     rows=[row for row,_ in entries]
     if not rows: raise ValueError('empty corpus')
@@ -169,7 +169,7 @@ class RetrieveRulesChanged(ValueError):
     pass
 
 
-def validate_plan(p, *, frozen=False):
+def validate_plan(p):
     if p.get('atom_version') != ATOM_VERSION:
         raise ValueError('unsupported extraction plan: create a new atom run from the sources')
     fields(p, ('skill_version','parse_versions','retrieval_version','taxonomy_version','required_review',
@@ -179,7 +179,7 @@ def validate_plan(p, *, frozen=False):
                ('error','reason','parse_key','parse_checksum','parse_status','backend','parse_version',
                 'key','record_checksum','validated_coverage','correction'), label='atom job')
     if p.get('skill_version')!=VERSION or any(not supported_parse_version(k,v) for k,v in p.get('parse_versions',{}).items()) or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
-    if p.get('retrieval_version') != RETRIEVE_VERSION and not (frozen and p.get('retrieval_version') == 'retrieve-7'):
+    if p.get('retrieval_version') != RETRIEVE_VERSION:
         raise RetrieveRulesChanged('rules changed during run; new plan required')
     if p['required_review'] not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     if any(j.get('action') not in ('reuse','scan','blocked') for j in p['jobs']): raise ValueError('invalid job action')
@@ -337,7 +337,7 @@ def read_publication(project,run_id,*,allow_selection=True):
     if any(n not in ('plan.json','evidence.jsonl','report.html') and not re.fullmatch(r'attachments/[a-f0-9]{20}(?:\.[a-z0-9]{1,12})?',n) for n in files): raise ValueError('invalid publication path')
     captured={'plan.json':None,'evidence.jsonl':None}
     if files!=publication_files(final,captured=captured): raise ValueError('published file hash mismatch')
-    plan=validate_plan(record_payload(decode(captured['plan.json'])), frozen=True)
+    plan=validate_plan(record_payload(decode(captured['plan.json'])))
     report=audit['report']; status=audit['status']
     if status not in ('passed','provisional','blocked') or report['report_status'] not in ('passed','blocked') or audit['source_truth']!='unverified': raise ValueError('invalid publication status')
     if status!=('blocked' if report['report_status']=='blocked' else report['retrieval_status']): raise ValueError('inconsistent upstream status')
@@ -346,6 +346,7 @@ def read_publication(project,run_id,*,allow_selection=True):
     evidence={}
     for line in captured['evidence.jsonl'].splitlines():
         e=decode(line); eid=e['id']
+        if not information.IDENTITY_FIELDS <= e.keys(): raise ValueError('missing accepted evidence identity')
         if not re.fullmatch(r'E[0-9a-f]{24}',eid) or eid in evidence: raise ValueError('invalid/duplicate evidence ID')
         evidence[eid]=e
     if type(audit['evidence_count']) is not int or type(report['evidence_count']) is not int or len(evidence)!=audit['evidence_count'] or len(evidence)!=report['evidence_count']: raise ValueError('evidence count mismatch')
@@ -355,42 +356,10 @@ def verify_run(project,run_id):
     return read_publication(project,run_id)[1]
 
 
-def migrate_identities(project):
-    """Explicit one-time, restartable migration of accepted caches; never rewrite publications."""
-    lib=project_root(project)/'library'
-    pending=[]
-    for path in sorted((lib/'atoms').glob('*.json')):
-        bundle,checksum=read_record(path)
-        if any(not information.IDENTITY_FIELDS <= e.keys() for e in bundle['evidence']):
-            pending.append((path,bundle,checksum))
-    if not pending:
-        return {'migrated':0}
-    if any((project_root(project)/'output').glob('.retrieve-*/plan.json')):
-        raise ValueError('finish or resolve pending retrieval runs before identity migration')
-    parsed={}
-    for path in sorted((lib/'parsed').glob('*.json')):
-        doc,checksum=read_record(path)
-        parsed[checksum]=doc
-    for path,bundle,checksum in pending:
-        doc=parsed.get(bundle['parse_checksum'])
-        if doc is None or validate(doc,bundle)['status']=='blocked':
-            raise ValueError('cannot migrate unvalidated atom record: '+path.name)
-        updated=information.identify(bundle,bundle)
-        if validate(doc,updated)['status']=='blocked':
-            raise ValueError('migrated atom validation failed: '+path.name)
-        archive=lib/'atom-revisions'/(checksum.removeprefix('sha256:')+'.json')
-        if archive.exists():
-            if read_record(archive)[1]!=checksum: raise ValueError('archived atom revision checksum mismatch')
-        else:
-            save_record(archive,bundle)
-        save_record(path,updated,overwrite=True)
-    return {'migrated':len(pending)}
-
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--project',required=True)
     sub=p.add_subparsers(dest='cmd',required=True)
-    sub.add_parser('migrate-identities')
     a=sub.add_parser('plan')
     a.add_argument('--run',required=True)
     a.add_argument('--adapter')
@@ -410,7 +379,6 @@ def main():
     a=p.parse_args()
     def operation():
         if a.cmd=='plan': r=plan(a.project,a.run,adapter_path=a.adapter,required='independent_context' if a.require_independent else 'same_context',retry_parse=a.retry_parse,correct=a.correct,compact_visuals=a.compact_visuals)
-        elif a.cmd=='migrate-identities': r=migrate_identities(a.project)
         elif a.cmd=='submit': r=commit(a.project,a.run,a.key,read_json(a.result),claim_links=read_json(a.claim_links) if a.claim_links else None)
         elif a.cmd=='numbers':
             _,lib,_,out=roots(a.project,a.run)

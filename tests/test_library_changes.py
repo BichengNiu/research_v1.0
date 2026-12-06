@@ -20,7 +20,7 @@ class IncrementalLibrary(unittest.TestCase):
     def populate(self):
         with storage.transaction(self.db):
             storage.add_source(self.db, "D1", "sha256:one", "sources/one.txt",
-                               {"title": "Energy"}, [{"chunk_id": "B1", "text": "Energy and trade"}])
+                               {"title": "Energy"})
             version = storage.put_atom(self.db, "sha256:one",
                                        {"source_id": "D1", "claim_id": "C1", "summary": "Energy"})
             self.db.execute("INSERT INTO projects VALUES ('P1','Project','Research')")
@@ -62,12 +62,21 @@ class IncrementalLibrary(unittest.TestCase):
                 self.db.execute("DELETE FROM projects")
                 raise RuntimeError("interrupted")
         with storage.transaction(self.db):
-            self.assertFalse(storage.add_source(self.db, "D2", "sha256:one", "sources/duplicate.txt", {}, [])[1])
+            self.assertFalse(storage.add_source(self.db, "D2", "sha256:one", "sources/duplicate.txt", {})[1])
             self.db.execute("UPDATE projects SET name=name")
         self.assertEqual(changes.head(self.db), before)
         self.assertEqual(self.db.execute("SELECT count(*) FROM projects").fetchone(), (2,))
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("DELETE FROM projects")
+
+    def test_reject_legacy_transaction_even_with_valid_checksum(self):
+        self.populate()
+        batch = self.batches()[0]
+        batch["schema"] = 1
+        batch["hash"] = changes.digest({k: v for k, v in batch.items() if k != "hash"})
+        with self.assertRaisesRegex(ValueError, "invalid batch version"):
+            changes.apply(self.restored, batch)
+        self.assertEqual(changes.head(self.restored), (0, changes.GENESIS))
 
     def test_reject_tampering_gaps_and_divergence(self):
         self.populate()

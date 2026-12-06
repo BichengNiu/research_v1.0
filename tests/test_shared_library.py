@@ -16,7 +16,7 @@ class SharedLibrary(unittest.TestCase):
 
     def add(self, source="D1", digest="sha256:first"):
         return storage.add_source(self.db, source, digest, "sources/" + digest.split(":")[-1] + ".docx",
-                                  {"title": "Example"}, [{"chunk_id": "B1", "text": "Energy and trade"}])
+                                  {"title": "Example"})
 
     def atom(self, summary="Energy exports grew"):
         return {"source_id": "D1", "claim_id": "C1", "summary": summary,
@@ -29,9 +29,21 @@ class SharedLibrary(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             with storage.transaction(self.db):
                 self.add("D2", "sha256:second")
-                self.db.execute("INSERT INTO chunks VALUES (?,?,?)",
-                                ("sha256:second", "B1", "{}"))
+                self.db.execute("INSERT INTO sources(id) VALUES ('D2')")
         self.assertEqual(self.db.execute("SELECT count(*) FROM sources").fetchone(), (1,))
+
+    def test_old_schema_is_rejected_without_migration(self):
+        old = self.root / "old.db"
+        with sqlite3.connect(old) as db:
+            db.execute("CREATE TABLE chunks(payload TEXT)")
+            db.execute("INSERT INTO chunks VALUES ('historical content')")
+            db.execute("PRAGMA user_version = 1")
+        with self.assertRaisesRegex(ValueError, "unsupported library schema"):
+            storage.open_library(old)
+        with sqlite3.connect(old) as db:
+            self.assertEqual(db.execute("SELECT payload FROM chunks").fetchone(), ("historical content",))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+        self.assertIsNone(self.db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
 
     def test_projects_share_frozen_versions_and_delete_independently(self):
         with storage.transaction(self.db):

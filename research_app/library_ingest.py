@@ -121,7 +121,6 @@ def publish_batch(root, folder, generate):
                 if common.digest(raw) != digest:
                     raise ValueError("accepted source file changed")
                 metadata = dict(version, label=next(row["label"] for row in state["sources"] if row["source"] == source),
-                                retention="atoms_only",
                                 acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
                                             "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
                 chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
@@ -141,7 +140,7 @@ def publish_batch(root, folder, generate):
                     if library_changes.head(db) != head:
                         raise ValueError("library changed during assessment; retry intake")
                     for sid, digest, source, metadata in prepared:
-                        storage.add_source(db, sid, digest, source, metadata, [])
+                        storage.add_source(db, sid, digest, source, metadata)
                         for atom in by_source[source]:
                             storage.put_atom(db, digest, atom)
                     library_increments.save(db, assessments)
@@ -165,7 +164,7 @@ def finish_batch(root, folder):
             raise ValueError("only committed intake can be cleaned")
         with closing(storage.open_library(root / "research.db")) as db:
             for source in state["sources"]:
-                row = db.execute("SELECT path,metadata FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
+                row = db.execute("SELECT path FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
                 if not row or row[0] != source["source"]:
                     raise ValueError("accepted source metadata missing; preserve intake")
             _, _, atoms, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
