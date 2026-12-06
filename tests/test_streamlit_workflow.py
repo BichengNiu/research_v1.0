@@ -1710,7 +1710,8 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-intake").click().run()
-            self.assertFalse(ui.checkbox)
+            self.assertEqual({w.label for w in ui.checkbox}, {"确认仅发送上述公开搜索词", "确认获取该公开网页"})
+            self.assertFalse(any(w.value for w in ui.checkbox))
             ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
             next(button for button in ui.button if button.label == "初始化入库批次").click().run()
             self.assertEqual(ui.error[0].value, "请填写 DeepSeek API Key。")
