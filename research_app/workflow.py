@@ -2004,8 +2004,16 @@ def clear_run_checkpoints(folder, run):
         shutil.rmtree(path)
 
 
+def increment_baseline(folder, state):
+    base = state.get("increment_base")
+    previous = state.get("catalog_run")
+    if not base and previous and previous != state.get("retrieve_run") and increments.path_for(folder, previous).exists():
+        base = previous
+    return base
+
+
 def finish_catalog(folder, state, run, generate):
-    if base := state.get("increment_base"):
+    if base := increment_baseline(folder, state):
         state["progress"] = dict(state.get("progress", {}), stage="increment")
         save(folder / "state.json", state)
         increments.assess(folder, base, run, generate, related_candidates)
@@ -3311,7 +3319,7 @@ def work_once(folder, api_key, expected_revision=None):
             try:
                 activate_upload(folder, state)
                 generate = job_generator(state, api_key) if phase in AI_JOBS else None
-                if phase == "retrieve_queued" and state.get("increment_base"):
+                if phase == "retrieve_queued" and increment_baseline(folder, state):
                     retrieve_job(folder, state, generate, compare=job_generator(state, api_key, compact=False))
                 else:
                     JOBS[phase](folder, state, generate)

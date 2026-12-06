@@ -1,8 +1,9 @@
 """Version-bound, advisory incremental information assessment; no atom mutation."""
 from datetime import datetime, timezone
 from collections import Counter
+import re
 from common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
-from information import evidence_version, verification_context
+from information import evidence_version, verification_context, source_id
 from selection import catalog
 
 LABELS = {"new": "全新信息", "supplement": "补充信息", "update": "更新信息",
@@ -42,8 +43,13 @@ def path_for(project, run):
 
 
 def changed(old, current):
-    return {eid: atom for eid, atom in current.items()
-            if eid not in old or evidence_version(old[eid]) != evidence_version(atom)}
+    rows = [(eid, atom) for eid, atom in current.items()
+            if eid not in old or evidence_version(old[eid]) != evidence_version(atom)]
+    def order(item):
+        eid, atom = item
+        date = atom.get("publication_date") or ""
+        return (date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else "9999", atom["source"], eid)
+    return dict(sorted(rows, key=order))
 
 
 def ref(run, atom):
@@ -71,7 +77,7 @@ def source_details(project):
 
 
 def version_details(entries, atom):
-    return entries.get(atom.get("source_id"), {}).get("versions", {}).get(atom["source_hash"], {})
+    return entries.get(atom.get("source_id") or source_id(atom["source"]), {}).get("versions", {}).get(atom["source_hash"], {})
 
 
 def same_body(entries, first, second):
@@ -80,7 +86,7 @@ def same_body(entries, first, second):
 
 
 def same_origin(first, second, origins):
-    a, b = (origins.get(row["id"], {}).get("origin_id") for row in (first, second))
+    a, b = (origins.get((row["id"], row["source_hash"]), {}).get("origin_id") for row in (first, second))
     return first["source"] == second["source"] or bool(a and a == b)
 
 
@@ -122,9 +128,16 @@ def assess(project, base_run, run, generate, rank, *, current=None):
     additions = changed(old, current_atoms)
     entries = source_details(project)
     # Existing, explicit same-origin records only; model judgements never mutate the ledger.
-    origins = verification_context(project, old | current_atoms).get("origins", {})
-    identity = key([RULE, PROMPT, base_hash, current_hash, getattr(generate, "execution_identity", None),
-                    origins, {sid: {h: v.get("body_hash") for h, v in row["versions"].items()}
+    origins = {}
+    for atoms in (old, current_atoms):
+        if atoms is old or any(eid not in old or old[eid] != row for eid, row in atoms.items()):
+            for eid, row in verification_context(project, atoms).get("origins", {}).items():
+                origins[eid, atoms[eid]["source_hash"]] = row
+    previous = read_assessment(project, base_run)
+    previous_hash = key(previous) if previous else None
+    identity = key([RULE, PROMPT, base_hash, current_hash, previous_hash, getattr(generate, "execution_identity", None),
+                    sorted((eid, version, row) for (eid, version), row in origins.items()),
+                    {sid: {h: v.get("body_hash") for h, v in row["versions"].items()}
                               for sid, row in entries.items()}])
     checkpoint = project_root(project) / "checkpoints" / run / "increments" / identity
     results = {}
@@ -169,9 +182,13 @@ def assess(project, base_run, run, generate, rank, *, current=None):
             return rows
         if batch_path.exists():
             response = load_record(batch_path)
-            rows = check(response)
+            rows = check(response["response"])
+            calls += response["metrics"]["calls"]
+            input_bytes += response["metrics"]["input_bytes"]
+            output_bytes += response["metrics"]["output_bytes"]
         else:
             error = ""
+            before = (calls, input_bytes, output_bytes)
             for _ in range(2):
                 response = generate(PROMPT, dict(payload, validation_feedback=error))
                 calls += 1
@@ -185,13 +202,15 @@ def assess(project, base_run, run, generate, rank, *, current=None):
                     break
             else:
                 raise ValueError("增量评估响应未通过校验：" + error)
-            save_record(batch_path, response)
+            save_record(batch_path, {"response": response, "metrics": dict(calls=calls-before[0],
+                        input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})
         for eid, atom, candidates, count in pending:
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model")
         pending.clear()
 
     # Index exact signatures once. A matching body alone does not establish a shared origin.
     signatures = {}
+    rank_cache = {}
     for eid, atom in old.items():
         signatures.setdefault(comparable_signature(atom), []).append("b:" + eid)
     for eid, atom, eligible in eligible_atoms(old, additions, base_run, run):
@@ -208,7 +227,7 @@ def assess(project, base_run, run, generate, rank, *, current=None):
             store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact")
             continue
-        ordered = rank(atom, {k: other for k, (_, other) in eligible.items()})
+        ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
         candidates = {}
         size = len(canonical(compact(atom)))
         for k in ordered[:MAX_CANDIDATES]:
@@ -230,7 +249,8 @@ def assess(project, base_run, run, generate, rank, *, current=None):
         pending.append((eid, atom, candidates, len(eligible)))
     flush()
     result = dict(rule=RULE, base_run=base_run, base_hash=base_hash, run=run, catalog_hash=current_hash,
-                  identity=identity, assessed_at=datetime.now(timezone.utc).isoformat(),
+                  identity=identity, previous_assessment_hash=previous_hash,
+                  assessed_at=datetime.now(timezone.utc).isoformat(),
                   decisions={eid: results[eid] for eid in additions},
                   metrics=dict(model_calls=calls, input_bytes=input_bytes, output_bytes=output_bytes,
                                counts=dict(Counter(row["relation"] for row in results.values()))))
@@ -262,6 +282,8 @@ def _validate(record, old, current, base_hash, current_hash):
                  eligible, row["compared"] == row["eligible"])
         if len(ids) > row["compared"]:
             raise ValueError("increment references exceed comparison coverage")
+    if record["metrics"]["counts"] != dict(Counter(row["relation"] for row in record["decisions"].values())):
+        raise ValueError("increment assessment counts differ from decisions")
     return record
 
 
@@ -272,6 +294,10 @@ def read_assessment(project, run, *, current=None):
     record = load_record(path)
     if record["run"] != run or record["base_run"] == run:
         raise ValueError("invalid increment assessment identity")
+    if record["previous_assessment_hash"] is not None:
+        previous = load_record(path_for(project, record["base_run"]))
+        if key(previous) != record["previous_assessment_hash"]:
+            raise ValueError("previous increment assessment changed")
     _, _, old, base_hash = catalog(project, record["base_run"])
     _, _, atoms, current_hash = current if current is not None else catalog(project, run)
     return _validate(record, old, atoms, base_hash, current_hash)
@@ -285,9 +311,20 @@ def context(project, run, evidence):
     if not path_for(project, catalog_run).exists():
         return {}
     record = read_assessment(project, catalog_run)
-    rows = {eid: row for eid, row in record["decisions"].items()
-            if eid in evidence and row["evidence_hash"] == evidence_version(evidence[eid])}
-    return {"catalog_run": catalog_run, "assessment_hash": key(record), "decisions": rows} if rows else {}
+    assessment_hash = key(record)
+    versions = {eid: evidence_version(atom) for eid, atom in evidence.items()}
+    rows, seen = {}, set()
+    while record:
+        if record["run"] in seen:
+            raise ValueError("cyclic increment history")
+        seen.add(record["run"])
+        for eid, row in record["decisions"].items():
+            if eid not in rows and versions.get(eid) == row["evidence_hash"]:
+                rows[eid] = row
+        if not record["previous_assessment_hash"]:
+            break
+        record = read_assessment(project, record["base_run"])
+    return {"catalog_run": catalog_run, "assessment_hash": assessment_hash, "decisions": rows} if rows else {}
 
 
 def restrict_context(value, evidence):

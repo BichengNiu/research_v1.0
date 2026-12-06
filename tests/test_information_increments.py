@@ -36,7 +36,9 @@ class InformationIncrements(TestCase):
         expected = increments.changed(self.old, self.current)
         self.assertEqual(set(result["decisions"]), set(expected))
         self.assertTrue(calls)
-        self.assertEqual(set().union(*(set(p["targets"]) for p in calls)), set(expected))
+        model_targets = {eid for eid, row in result["decisions"].items() if row["method"] == "model"}
+        self.assertEqual(set().union(*(set(p["targets"]) for p in calls)), model_targets)
+        self.assertTrue(any(row["relation"] == "duplicate" and row["method"] == "exact" for row in result["decisions"].values()))
         previous = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
         self.assertEqual(increments.assess(self.root, "old-catalog", "new-catalog",
                          lambda *_: self.fail("repeated model call"), related_candidates), result)
@@ -66,6 +68,25 @@ class InformationIncrements(TestCase):
         rows = {"a":{"summary":"Oil output in United Arab Emirates","subjects":["UAE"]},
                 "b":{"summary":"Weather in Canada","subjects":["Canada"]}}
         self.assertEqual(related_candidates({"summary":"阿联酋石油", "subjects":["阿联酋"]}, rows), ["a","b"])
+
+    def test_downstream_and_history_across_unchanged_catalog(self):
+        model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
+        first = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
+        retrieval(self.root, "unchanged")
+        second = increments.assess(self.root, "new-catalog", "unchanged-catalog",
+                                   lambda *_: self.fail("unchanged catalog must not call AI"), related_candidates)
+        self.assertEqual(second["decisions"], {})
+        self.assertEqual(increments.context(self.root, "unchanged", self.current)["decisions"], first["decisions"])
+        app.synthesize.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
+                               scope_confirmation="Confirmed", methods=["thematic"]))
+        app.analyze.prepare(self.root, "unchanged", None, "a", dict(objective="Oil", language="en",
+                            scope_confirmation="Confirmed"))
+        synth = common.load_record(self.root/"output/.synthesize-s/request.json")
+        request, research, evidence = app.analyze.context(self.root, "a")
+        self.assertEqual(synth["increments"], request["increments"])
+        self.assertEqual(app.analysis_payload(self.root, request, research, evidence)["increments"], request["increments"])
+        self.assertEqual(app.information.verification_context(self.root, evidence), {})
+        self.assertEqual(increments.restrict_context(request["increments"], {}), {})
 
     def test_tampered_record_and_wrong_baseline(self):
         model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
