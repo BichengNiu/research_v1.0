@@ -78,6 +78,26 @@ class SharedIntake(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone(), (0,))
             self.assertEqual(library_changes.head(db)[0], 0)
 
+    def test_assessment_failure_and_concurrent_write_do_not_publish(self):
+        folder, _ = self.initialize([("first.txt",
+            "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode())])
+        self.accepted(folder)
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder, lambda *_: {"invalid": True})
+        self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
+        def concurrent(prompt, payload):
+            with closing(storage.open_library(self.root / "research.db")) as db:
+                with storage.transaction(db):
+                    db.execute("INSERT INTO projects VALUES ('concurrent','Project','Question')")
+            return self.compare(prompt, payload)
+        with self.assertRaisesRegex(ValueError, "library changed"):
+            library_ingest.publish_batch(self.root, folder, concurrent)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(storage.current_atoms(db), [])
+            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (1,))
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
+
     def test_unaccepted_and_tampered_source_never_publishes(self):
         folder, _ = self.initialize([("first.txt", "机构A认为石油增产是增长动力。".encode())])
         with self.assertRaises(ValueError):

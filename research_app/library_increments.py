@@ -5,8 +5,6 @@ import re
 from research_app import search, storage, workflow
 
 increments = workflow.increments
-common = workflow.common
-information = workflow.information
 POOL = 4 * increments.MAX_CANDIDATES
 
 
@@ -26,28 +24,32 @@ def terms(atom):
     return list(dict.fromkeys(words))[:48]
 
 
-def recall(db, atom, count, body_hash):
-    projection = "SELECT v.hash,v.payload,s.metadata " + search.CURRENT
-    if count <= POOL:
-        rows = db.execute(projection + " ORDER BY a.claim_id").fetchall()
-    else:
-        # Exact signatures necessarily share their summary. Do not lose an exact
-        # same-origin/body duplicate just because a lexical result was truncated.
-        rows = db.execute(projection + " WHERE json_extract(v.payload,'$.summary')=? AND "
-                          "(d.id=? OR json_extract(s.metadata,'$.body_hash')=?)",
-                          (atom["summary"], atom["source_id"], body_hash)).fetchall()
-        phrases = terms(atom)
-        long = [p for p in phrases if len(p) >= 3]
-        short = [p for p in phrases if len(p) < 3]
-        if long:
-            rows.extend(db.execute(projection + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                        "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
-                        (" OR ".join(search.fts_phrase(p) for p in long), POOL)).fetchall())
-        if short:
-            where = " OR ".join("instr(atom_search.text,?)>0" for _ in short)
-            rows.extend(db.execute(projection + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                        "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL)).fetchall())
-    return {version: (json.loads(payload), json.loads(metadata)) for version, payload, metadata in rows}
+PROJECTION = "SELECT v.hash,v.payload,json_extract(s.metadata,'$.body_hash') " + search.CURRENT
+
+
+def candidate_rows(rows):
+    return {version: (json.loads(payload), {"body_hash": body_hash})
+            for version, payload, body_hash in rows}
+
+
+def recall(db, atom, body_hash):
+    # Exact signatures necessarily share their summary. Do not lose an exact
+    # same-origin/body duplicate just because a lexical result was truncated.
+    rows = db.execute(PROJECTION + " WHERE json_extract(v.payload,'$.summary')=? AND "
+                      "(d.id=? OR json_extract(s.metadata,'$.body_hash')=?)",
+                      (atom["summary"], atom["source_id"], body_hash)).fetchall()
+    phrases = terms(atom)
+    long = [p for p in phrases if len(p) >= 3]
+    short = [p for p in phrases if len(p) < 3]
+    if long:
+        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                    "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
+                    (" OR ".join(search.fts_phrase(p) for p in long), POOL)).fetchall())
+    if short:
+        where = " OR ".join("instr(atom_search.text,?)>0" for _ in short)
+        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                    "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL)).fetchall())
+    return candidate_rows(rows)
 
 
 def assess(db, atoms, entries, generate, checkpoint):
@@ -56,19 +58,22 @@ def assess(db, atoms, entries, generate, checkpoint):
     ordered = increments.changed({}, atoms)
     origins = {}  # Explicit origin ledger will populate this shared context.
     earlier = {}
+    small = candidate_rows(db.execute(PROJECTION + " ORDER BY a.claim_id")) if count <= POOL and ordered else None
 
     def candidates():
         for eid, atom in ordered.items():
             body_hash = increments.version_details(entries, atom).get("body_hash")
             eligible = {}
-            for version, (old, metadata) in recall(db, atom, count, body_hash).items():
+            recalled = small if small is not None else recall(db, atom, body_hash)
+            for version, (old, metadata) in recalled.items():
                 entries.setdefault(old["source_id"], {"versions": {}})["versions"][old["source_hash"]] = metadata
                 eligible[version] = (version, old)
             eligible.update(earlier)
+            signature = increments.comparable_signature(atom)
             exact = next((k for k, (_, other) in eligible.items()
-                          if increments.comparable_signature(atom) == increments.comparable_signature(other)
-                          and (increments.same_origin(atom, other, origins)
-                               or increments.same_body(entries, atom, other))), None)
+                          if (increments.same_origin(atom, other, origins)
+                              or increments.same_body(entries, atom, other))
+                          and signature == increments.comparable_signature(other)), None)
             yield eid, atom, eligible, count + len(earlier), exact
             version = storage.atom_version(atom["source_hash"], atom)
             earlier[version] = (version, atom)

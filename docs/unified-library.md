@@ -90,3 +90,8 @@ Bind decisions to immutable SQLite atom versions. Evaluate before taking the
 writer transaction, then check the library revision and commit accepted
 sources, atoms and assessments together. Prior explicit origin records will
 be wired into this path when the common verification ledger is integrated.
+
+Increment assessment audit: cache a small baseline once per intake, fetch only
+candidate body hashes instead of complete source metadata, and compare
+signatures only when origin/body rules can establish an exact duplicate.
+Model failure and concurrent library revision changes cannot publish intake.
