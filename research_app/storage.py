@@ -96,8 +96,14 @@ def transaction(db):
         raise
 
 
+def require_transaction(db):
+    if not db.in_transaction:
+        raise ValueError("library writes require an explicit transaction")
+
+
 def add_source(db, source_id, source_hash, path, metadata, chunks):
     """Insert an immutable source version; duplicate bytes do not create a new source."""
+    require_transaction(db)
     existing = db.execute(
         "SELECT source_id FROM source_versions WHERE hash=?", (source_hash,)
     ).fetchone()
@@ -114,13 +120,14 @@ def add_source(db, source_id, source_hash, path, metadata, chunks):
 
 def put_atom(db, source_hash, atom):
     """Publish an accepted atom version without replacing its historical record."""
+    require_transaction(db)
     source = db.execute(
         "SELECT source_id FROM source_versions WHERE hash=?", (source_hash,)
     ).fetchone()
     if source is None or source[0] != atom["source_id"]:
         raise ValueError("atom source does not match accepted source version")
     payload = encode(atom)
-    version = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    version = hashlib.sha256(encode([source_hash, atom]).encode("utf-8")).hexdigest()
     claim = atom["claim_id"]
     db.execute("INSERT INTO atom_versions VALUES (?,?,?,?) ON CONFLICT(hash) DO NOTHING",
                (version, claim, source_hash, payload))
@@ -144,6 +151,7 @@ def current_atoms(db):
 
 def freeze_selection(db, project_id, run_id, versions):
     """Publish a frozen selection once; never silently change a run's evidence."""
+    require_transaction(db)
     if not versions or len(set(versions)) != len(versions):
         raise ValueError("selection must contain distinct evidence versions")
     if db.execute("SELECT 1 FROM selections WHERE project_id=? AND run_id=?",
@@ -163,6 +171,8 @@ def selected_atoms(db, project_id, run_id):
 
 def backup_library(db, target):
     """Produce a consistent standalone SQLite snapshot, not a copy of a live WAL file."""
+    if db.in_transaction:
+        raise ValueError("cannot back up an uncommitted library transaction")
     target = Path(target)
     if target.exists():
         raise FileExistsError(target)

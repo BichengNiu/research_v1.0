@@ -59,6 +59,24 @@ class SharedLibrary(unittest.TestCase):
         self.assertEqual(storage.current_atoms(self.db), [])
         self.assertEqual(storage.selected_atoms(self.db, "P1", "R1"), [self.atom()])
 
+    def test_same_claim_in_new_source_version_has_distinct_version(self):
+        with storage.transaction(self.db):
+            self.add()
+            old = storage.put_atom(self.db, "sha256:first", self.atom())
+            self.add("D1", "sha256:second")
+            new = storage.put_atom(self.db, "sha256:second", self.atom())
+        self.assertNotEqual(old, new)
+        self.assertEqual(storage.current_atoms(self.db), [self.atom()])
+
+    def test_uncommitted_writes_and_backup_rejected(self):
+        with self.assertRaises(ValueError):
+            self.add()
+        with storage.transaction(self.db):
+            self.add()
+            with self.assertRaises(ValueError):
+                storage.backup_library(self.db, self.root / "pending.db")
+        self.assertFalse((self.root / "pending.db").exists())
+
     def test_invalid_source_and_selection_rejected(self):
         with storage.transaction(self.db):
             self.add()
