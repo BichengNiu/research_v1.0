@@ -33,14 +33,6 @@ class FinalReview(unittest.TestCase):
         (work / 'candidate.md').write_text(md)
         return s.finish(self.root, run)
 
-    def strict_upstream(self):
-        p = r.plan(self.root, 'RI', required='independent_context')
-        for j in p['jobs']:
-            b = common.load_record(self.root / 'library/atoms' / (j['key'] + '.json'))
-            b.update(review_method='independent_context', review_provenance={'origin':'simulated state test only','first_context':'A','second_context':'B'})
-            r.commit(self.root, 'RI', j['key'], b)
-        self.assertEqual(r.finish(self.root, 'RI')['status'], 'passed')
-
     def host(self, **changes):
         d = dict(schema=ingest.SCHEMA, url='https://example.com/article', title='Example', publisher=None,
                  publication_date=None, language=None, canonical_hint=None, capture_kind='host_rendered',

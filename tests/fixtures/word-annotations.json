@@ -1,5 +1,5 @@
 {
-  "parse_checksum": "sha256:c95d7aeac0ce861a5f88ab622515a2f3c410bfb48835d6ed528ea5e04f9b821d",
+  "parse_checksum": "sha256:bcaa793b744f96d933e4b405df385a9eb141e2b94467577b5ac0dfc946e1b818",
   "retrieval_version": "retrieve-8",
   "review_method": "same_context",
   "review_provenance": {
@@ -7210,17 +7210,10 @@
         },
         {
           "decision": "context_only",
-          "end": 73,
-          "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 71,
-          "token": "3%"
-        },
-        {
-          "decision": "context_only",
           "end": 76,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 74,
-          "token": "4%"
+          "start": 71,
+          "token": "3%—4%"
         }
       ],
       "unresolved": [],
@@ -7337,17 +7330,10 @@
         },
         {
           "decision": "context_only",
-          "end": 387,
-          "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 383,
-          "token": "1.7%"
-        },
-        {
-          "decision": "context_only",
           "end": 392,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 388,
-          "token": "1.8%"
+          "start": 383,
+          "token": "1.7%—1.8%"
         }
       ],
       "unresolved": [],
@@ -7604,11 +7590,11 @@
           "token": "11.5%"
         },
         {
-          "start": 101,
-          "end": 105,
-          "token": "四分之三",
           "decision": "context_only",
-          "reason": "工程回放仅测试冻结目录和选证；此段的出口构成比例不在模拟证据范围内。"
+          "end": 105,
+          "reason": "工程回放仅测试冻结目录和选证；此段的出口构成比例不在模拟证据范围内。",
+          "start": 101,
+          "token": "四分之三"
         }
       ],
       "unresolved": [],
@@ -7632,11 +7618,11 @@
       "final_ids": [],
       "numeric_dispositions": [
         {
-          "start": 91,
-          "end": 96,
-          "token": "72.6%",
           "decision": "context_only",
-          "reason": "Engineering fixture disposition; simulated coverage only."
+          "end": 96,
+          "reason": "Engineering fixture disposition; simulated coverage only.",
+          "start": 91,
+          "token": "72.6%"
         }
       ],
       "unresolved": [],
@@ -8138,7 +8124,7 @@
       "rejected_candidates": []
     },
     {
-      "chunk_id": "CH5eef1d6c43beb5ddc955e965",
+      "chunk_id": "CHbaf584b12756a23d431043d1",
       "first_pass": {
         "decision": "exclude",
         "reason": "按新门控重新审查旧候选；未找到纳入项",
@@ -8262,159 +8248,197 @@
           "reason": "Engineering fixture disposition; simulated coverage only.",
           "start": 173,
           "token": "11.8%"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CH66b2fbc75e8fa316c7d3e972",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图1：迪拜总体及各行业数据，不是油气指标"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 195,
+          "end": 16,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 190,
+          "start": 11,
           "token": "-7.4%"
         },
         {
           "decision": "context_only",
-          "end": 205,
+          "end": 26,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 202,
+          "start": 23,
           "token": "506"
         },
         {
           "decision": "context_only",
-          "end": 213,
+          "end": 34,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 208,
+          "start": 29,
           "token": "10.7%"
         },
         {
           "decision": "context_only",
-          "end": 224,
+          "end": 45,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 220,
+          "start": 41,
           "token": "2.4%"
         },
         {
           "decision": "context_only",
-          "end": 231,
+          "end": 52,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 227,
+          "start": 48,
           "token": "8.6%"
         },
         {
           "decision": "context_only",
-          "end": 237,
+          "end": 58,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 234,
+          "start": 55,
           "token": "332"
         },
         {
           "decision": "context_only",
-          "end": 255,
+          "end": 76,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 251,
+          "start": 72,
           "token": "2.7%"
         },
         {
           "decision": "context_only",
-          "end": 262,
+          "end": 83,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 258,
+          "start": 79,
           "token": "1.6%"
         },
         {
           "decision": "context_only",
-          "end": 268,
+          "end": 89,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 265,
+          "start": 86,
           "token": "247"
         },
         {
           "decision": "context_only",
-          "end": 284,
+          "end": 105,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 279,
+          "start": 100,
           "token": "-0.9%"
         },
         {
           "decision": "context_only",
-          "end": 291,
+          "end": 112,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 287,
+          "start": 108,
           "token": "0.5%"
         },
         {
           "decision": "context_only",
-          "end": 297,
+          "end": 118,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 294,
+          "start": 115,
           "token": "237"
         },
         {
           "decision": "context_only",
-          "end": 323,
+          "end": 144,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 319,
+          "start": 140,
           "token": "5.4%"
         },
         {
           "decision": "context_only",
-          "end": 330,
+          "end": 151,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 326,
+          "start": 147,
           "token": "7.4%"
         },
         {
           "decision": "context_only",
-          "end": 336,
+          "end": 157,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 333,
+          "start": 154,
           "token": "102"
         },
         {
           "decision": "context_only",
-          "end": 358,
+          "end": 179,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 353,
+          "start": 174,
           "token": "14.3%"
         },
         {
           "decision": "context_only",
-          "end": 366,
+          "end": 187,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 361,
+          "start": 182,
           "token": "16.7%"
         },
         {
           "decision": "context_only",
-          "end": 371,
+          "end": 192,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 369,
+          "start": 190,
           "token": "62"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CHf6ae35718c814d765eed1069",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图1：迪拜总体及各行业数据，不是油气指标"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 388,
+          "end": 12,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 384,
+          "start": 8,
           "token": "2.9%"
         },
         {
           "decision": "context_only",
-          "end": 395,
+          "end": 19,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 391,
+          "start": 15,
           "token": "5.7%"
         },
         {
           "decision": "context_only",
-          "end": 414,
+          "end": 38,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 410,
+          "start": 34,
           "token": "1.2%"
         },
         {
           "decision": "context_only",
-          "end": 421,
+          "end": 45,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 417,
+          "start": 41,
           "token": "1.5%"
         }
       ],
@@ -8601,7 +8625,7 @@
       "rejected_candidates": []
     },
     {
-      "chunk_id": "CH9ee8b771f5ea11851065fd14",
+      "chunk_id": "CHac90770db44fa07d550b7a0e",
       "first_pass": {
         "decision": "exclude",
         "reason": "按新门控重新审查旧候选；未找到纳入项",
@@ -8718,467 +8742,543 @@
           "reason": "Engineering fixture disposition; simulated coverage only.",
           "start": 160,
           "token": "7.1"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CHeb6cb787211e095e0045d643",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图4：宏观历史预测表无石油专门指标；不单独纳入未明示联系的表值"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 174,
+          "end": 10,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 171,
+          "start": 7,
           "token": "1.2"
         },
         {
           "decision": "context_only",
-          "end": 180,
+          "end": 16,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 177,
+          "start": 13,
           "token": "3.5"
         },
         {
           "decision": "context_only",
-          "end": 187,
+          "end": 23,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 183,
+          "start": 19,
           "token": "-0.5"
         },
         {
           "decision": "context_only",
-          "end": 193,
+          "end": 29,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 190,
+          "start": 26,
           "token": "3.2"
         },
         {
           "decision": "context_only",
-          "end": 199,
+          "end": 35,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 196,
+          "start": 32,
           "token": "2.7"
         },
         {
           "decision": "context_only",
-          "end": 205,
+          "end": 41,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 202,
+          "start": 38,
           "token": "2.7"
         },
         {
           "decision": "context_only",
-          "end": 216,
+          "end": 52,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 213,
+          "start": 49,
           "token": "0.9"
         },
         {
           "decision": "context_only",
-          "end": 222,
+          "end": 58,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 219,
+          "start": 55,
           "token": "4.8"
         },
         {
           "decision": "context_only",
-          "end": 228,
+          "end": 64,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 225,
+          "start": 61,
           "token": "5.5"
         },
         {
           "decision": "context_only",
-          "end": 234,
+          "end": 70,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 231,
+          "start": 67,
           "token": "2.0"
         },
         {
           "decision": "context_only",
-          "end": 241,
+          "end": 77,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 237,
+          "start": 73,
           "token": "13.8"
         },
         {
           "decision": "context_only",
-          "end": 247,
+          "end": 83,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 244,
+          "start": 80,
           "token": "9.8"
         },
         {
           "decision": "context_only",
-          "end": 259,
+          "end": 95,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 256,
+          "start": 92,
           "token": "7.5"
         },
         {
           "decision": "context_only",
-          "end": 265,
+          "end": 101,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 262,
+          "start": 98,
           "token": "8.2"
         },
         {
           "decision": "context_only",
-          "end": 271,
+          "end": 107,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 268,
+          "start": 104,
           "token": "7.0"
         },
         {
           "decision": "context_only",
-          "end": 278,
+          "end": 114,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 274,
+          "start": 110,
           "token": "-4.7"
         },
         {
           "decision": "context_only",
-          "end": 284,
+          "end": 120,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 281,
+          "start": 117,
           "token": "5.7"
         },
         {
           "decision": "context_only",
-          "end": 290,
+          "end": 126,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 287,
+          "start": 123,
           "token": "4.6"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CH2c5c64ada273cb510513f9c2",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图4：宏观历史预测表无石油专门指标；不单独纳入未明示联系的表值"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 311,
+          "end": 20,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 307,
+          "start": 16,
           "token": "76.7"
         },
         {
           "decision": "context_only",
-          "end": 318,
+          "end": 27,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 314,
+          "start": 23,
           "token": "76.8"
         },
         {
           "decision": "context_only",
-          "end": 325,
+          "end": 34,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 321,
+          "start": 30,
           "token": "76.9"
         },
         {
           "decision": "context_only",
-          "end": 332,
+          "end": 41,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 328,
+          "start": 37,
           "token": "76.8"
         },
         {
           "decision": "context_only",
-          "end": 339,
+          "end": 48,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 335,
+          "start": 44,
           "token": "77.3"
         },
         {
           "decision": "context_only",
-          "end": 346,
+          "end": 55,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 342,
+          "start": 51,
           "token": "77.5"
         },
         {
           "decision": "context_only",
-          "end": 359,
+          "end": 68,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 356,
+          "start": 65,
           "token": "1.6"
         },
         {
           "decision": "context_only",
-          "end": 365,
+          "end": 74,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 362,
+          "start": 71,
           "token": "1.7"
         },
         {
           "decision": "context_only",
-          "end": 371,
+          "end": 80,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 368,
+          "start": 77,
           "token": "1.3"
         },
         {
           "decision": "context_only",
-          "end": 377,
+          "end": 86,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 374,
+          "start": 83,
           "token": "2.7"
         },
         {
           "decision": "context_only",
-          "end": 383,
+          "end": 92,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 380,
+          "start": 89,
           "token": "1.8"
         },
         {
           "decision": "context_only",
-          "end": 389,
+          "end": 98,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 386,
+          "start": 95,
           "token": "1.3"
         },
         {
           "decision": "context_only",
-          "end": 407,
+          "end": 116,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 403,
+          "start": 112,
           "token": "13.9"
         },
         {
           "decision": "context_only",
-          "end": 414,
+          "end": 123,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 410,
+          "start": 119,
           "token": "15.0"
         },
         {
           "decision": "context_only",
-          "end": 421,
+          "end": 130,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 417,
+          "start": 126,
           "token": "13.3"
         },
         {
           "decision": "context_only",
-          "end": 427,
+          "end": 136,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 424,
+          "start": 133,
           "token": "8.2"
         },
         {
           "decision": "context_only",
-          "end": 434,
+          "end": 143,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 430,
+          "start": 139,
           "token": "13.4"
         },
         {
           "decision": "context_only",
-          "end": 441,
+          "end": 150,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 437,
+          "start": 146,
           "token": "15.1"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CH1be8b218c365bdf8fd5abc53",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图4：宏观历史预测表无石油专门指标；不单独纳入未明示联系的表值"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 456,
+          "end": 14,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 453,
+          "start": 11,
           "token": "5.8"
         },
         {
           "decision": "context_only",
-          "end": 462,
+          "end": 20,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 459,
+          "start": 17,
           "token": "6.2"
         },
         {
           "decision": "context_only",
-          "end": 468,
+          "end": 26,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 465,
+          "start": 23,
           "token": "3.7"
         },
         {
           "decision": "context_only",
-          "end": 474,
+          "end": 32,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 471,
+          "start": 29,
           "token": "4.2"
         },
         {
           "decision": "context_only",
-          "end": 480,
+          "end": 38,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 477,
+          "start": 35,
           "token": "5.0"
         },
         {
           "decision": "context_only",
-          "end": 486,
+          "end": 44,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 483,
+          "start": 41,
           "token": "5.7"
         },
         {
           "decision": "context_only",
-          "end": 502,
+          "end": 60,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 498,
+          "start": 56,
           "token": "28.5"
         },
         {
           "decision": "context_only",
-          "end": 509,
+          "end": 67,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 505,
+          "start": 63,
           "token": "26.4"
         },
         {
           "decision": "context_only",
-          "end": 516,
+          "end": 74,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 512,
+          "start": 70,
           "token": "25.0"
         },
         {
           "decision": "context_only",
-          "end": 523,
+          "end": 81,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 519,
+          "start": 77,
           "token": "27.8"
         },
         {
           "decision": "context_only",
-          "end": 530,
+          "end": 88,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 526,
+          "start": 84,
           "token": "29.1"
         },
         {
           "decision": "context_only",
-          "end": 537,
+          "end": 95,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 533,
+          "start": 91,
           "token": "29.7"
         },
         {
           "decision": "context_only",
-          "end": 553,
+          "end": 111,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 549,
+          "start": 107,
           "token": "31.9"
         },
         {
           "decision": "context_only",
-          "end": 560,
+          "end": 118,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 556,
+          "start": 114,
           "token": "29.7"
         },
         {
           "decision": "context_only",
-          "end": 567,
+          "end": 125,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 563,
+          "start": 121,
           "token": "29.3"
         },
         {
           "decision": "context_only",
-          "end": 574,
+          "end": 132,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 570,
+          "start": 128,
           "token": "28.4"
         },
         {
           "decision": "context_only",
-          "end": 581,
+          "end": 139,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 577,
+          "start": 135,
           "token": "25.6"
         },
         {
           "decision": "context_only",
-          "end": 588,
+          "end": 146,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 584,
+          "start": 142,
           "token": "23.1"
-        },
+        }
+      ],
+      "unresolved": [],
+      "resolution": null,
+      "rejected_candidates": []
+    },
+    {
+      "chunk_id": "CH0866573a8027b20a0fec72a1",
+      "first_pass": {
+        "decision": "exclude",
+        "reason": "按新门控重新审查旧候选；未找到纳入项",
+        "candidates": []
+      },
+      "second_pass": {
+        "decision": "exclude",
+        "candidates": [],
+        "reason": "目视复核图4：宏观历史预测表无石油专门指标；不单独纳入未明示联系的表值"
+      },
+      "final_ids": [],
+      "numeric_dispositions": [
         {
           "decision": "context_only",
-          "end": 605,
+          "end": 16,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 602,
+          "start": 13,
           "token": "6.5"
         },
         {
           "decision": "context_only",
-          "end": 611,
+          "end": 22,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 608,
+          "start": 19,
           "token": "6.6"
         },
         {
           "decision": "context_only",
-          "end": 617,
+          "end": 28,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 614,
+          "start": 25,
           "token": "4.4"
         },
         {
           "decision": "context_only",
-          "end": 623,
+          "end": 34,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 620,
+          "start": 31,
           "token": "4.9"
         },
         {
           "decision": "context_only",
-          "end": 629,
+          "end": 40,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 626,
+          "start": 37,
           "token": "5.7"
         },
         {
           "decision": "context_only",
-          "end": 635,
+          "end": 46,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 632,
+          "start": 43,
           "token": "6.4"
         },
         {
           "decision": "context_only",
-          "end": 651,
+          "end": 62,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 648,
+          "start": 59,
           "token": "4.4"
         },
         {
           "decision": "context_only",
-          "end": 657,
+          "end": 68,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 654,
+          "start": 65,
           "token": "2.9"
         },
         {
           "decision": "context_only",
-          "end": 663,
+          "end": 74,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 660,
+          "start": 71,
           "token": "1.7"
         },
         {
           "decision": "context_only",
-          "end": 670,
+          "end": 81,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 666,
+          "start": 77,
           "token": "-2.6"
         },
         {
           "decision": "context_only",
-          "end": 676,
+          "end": 87,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 673,
+          "start": 84,
           "token": "2.8"
         },
         {
           "decision": "context_only",
-          "end": 682,
+          "end": 93,
           "reason": "Engineering fixture disposition; simulated coverage only.",
-          "start": 679,
+          "start": 90,
           "token": "2.9"
         }
       ],

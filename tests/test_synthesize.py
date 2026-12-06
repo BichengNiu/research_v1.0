@@ -4,7 +4,6 @@ Usage: python -m unittest discover -s tests -v
 """
 import copy
 from contextlib import contextmanager
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -231,7 +230,6 @@ class Tests(unittest.TestCase):
 
     def test_removed_review_mode_rejected(self):
         from common import read_record
-        from validate import validate
         p=plan(self.root,'review-mode'); j=p['jobs'][0]
         doc,checksum=read_record(self.root/'library/parsed'/(j['parse_key']+'.json'))
         bundle,_=read_record(self.root/'library/atoms'/(j['key']+'.json'))

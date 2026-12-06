@@ -5,7 +5,7 @@ from html import escape
 import tempfile
 import re
 
-from common import (VERSION, atomic, canonical, cli_result, decode, digest, ensure_available,
+from common import (VERSION, atomic, cli_result, decode, digest, ensure_available,
                     fields, key, nonempty, publication_files, read_json, record_payload, file_digest,
                     run_paths, save_record, seal, write_json, write_jsonl)
 

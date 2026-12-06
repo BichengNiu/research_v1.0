@@ -193,6 +193,7 @@ AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
 
 @st.cache_resource
 def cached_background_worker(workflow_version):
+    # Streamlit hashes this argument to invalidate the cached worker on version changes.
     return app.BackgroundWorker()
 
 

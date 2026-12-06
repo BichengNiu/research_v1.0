@@ -1813,7 +1813,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 retained[cid] = dict(evidence=evidence[cid], reviews=[row])
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
-    spans = {row["chunk_id"]: validate.numeric_spans(row, merge_ranges=document["parse_version"] != "docx-4")
+    spans = {row["chunk_id"]: validate.numeric_spans(row)
              for row in document["chunks"]}
     compact = uses_compact_atom_protocol(generate)
     output_limit = COMPACT_ATOM_OUTPUT_LIMIT if compact else None
@@ -2039,25 +2039,14 @@ def retrieve_job(folder, state, generate, *, compare=None):
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
         finish_catalog(folder, state, run, compare or generate)
         return
-    compact_visuals = uses_compact_atom_protocol(generate)
-    if compact_visuals and state.get("correct") and state.get("catalog_run"):
-        catalog, _, _, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
-        compact_visuals = catalog["parse_versions"].get("docx") == common.COMPACT_DOCX_VERSION
     plan = retrieve.load_plan(work) if work.exists() else None
-    if (compact_visuals and plan and not state.get("correct")
-            and plan["parse_versions"].get("docx") == "docx-4"):
-        run = uuid4().hex
-        state["retrieve_run"] = run
-        _, lib, _, work = retrieve.roots(folder, run)
-        plan = None
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
     save(folder / "state.json", state)
     adapter = folder / "adapters.json"
     if not work.exists():
         save(adapter, state["adapters"])
     if plan is None:
-        options = {"compact_visuals": True} if compact_visuals else {}
-        plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []), **options)
+        plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []))
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
                              for job in plan["jobs"] if job["action"] == "blocked"]
     state["progress"] = {"done": 0, "total": len(plan["jobs"]), "stage": "scan",
