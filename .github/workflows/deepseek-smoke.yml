@@ -1,0 +1,57 @@
+name: DeepSeek API smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deepseek-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify configured DeepSeek API
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.error
+          key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+          if not key:
+              raise SystemExit("FAIL: DEEPSEEK_API_KEY missing or empty")
+          print("Secret configured: yes", flush=True)
+          payload = {
+              "model": "deepseek-flash",
+              "thinking": {"type": "disabled"},
+              "response_format": {"type": "json_object"},
+              "messages": [{"role": "user", "content": "Return only JSON: {\"ok\":true}"}],
+              "max_tokens": 32,
+          }
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          request = urllib.request.Request(
+              "https://api.deepseek.com/chat/completions",
+              data=json.dumps(payload).encode(),
+              headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+              method="POST",
+          )
+          start = time.monotonic()
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
+                  status = response.status
+                  result = json.load(response)
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"FAIL: HTTP {exc.code}") from None
+          except (OSError, ValueError):
+              raise SystemExit("FAIL: network or response format error") from None
+          choice = result["choices"][0]
+          if choice["finish_reason"] != "stop" or json.loads(choice["message"]["content"]) != {"ok": True}:
+              raise SystemExit("FAIL: unexpected model output")
+          print(f"PASS: HTTP {status}; model=deepseek-flash; elapsed={time.monotonic()-start:.3f}s")
+          usage = result.get("usage", {})
+          print("Token usage:", {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")})
+          PY
