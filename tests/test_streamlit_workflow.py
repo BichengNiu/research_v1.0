@@ -807,7 +807,7 @@ class StreamlitWorkflow(unittest.TestCase):
         chunk, = doc["chunks"]
         cid = chunk["chunk_id"]
         raw = dict(chunk_id=cid, quote="产量小幅增长。", summary="产量小幅增长。",
-                   subjects=["产量"], information_type="事实数据", information_subtype="客观状态",
+                   subjects=["产量"], information_type=app.ATOM_PRIMARY_TYPES["客观状态"], information_subtype="客观状态",
                    classification_reason="原文定性描述", unit="%")
         visible = {cid: chunk}
         atom, = app.attach_candidates([raw], doc, visible, "Report").values()
