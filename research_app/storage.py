@@ -1,0 +1,183 @@
+"""Versioned shared-library storage, independent of research projects.
+
+The caller supplies accepted source and evidence records from Retrieve. No AI
+calls, credential storage, or legacy project migration belong in this module.
+"""
+from contextlib import contextmanager
+from pathlib import Path
+import hashlib
+import json
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY,
+    current_hash TEXT,
+    FOREIGN KEY (id, current_hash) REFERENCES source_versions(source_id, hash)
+);
+CREATE TABLE IF NOT EXISTS source_versions (
+    hash TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id),
+    path TEXT NOT NULL,
+    metadata TEXT NOT NULL,
+    UNIQUE (source_id, hash)
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    source_hash TEXT NOT NULL REFERENCES source_versions(hash),
+    chunk_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (source_hash, chunk_id)
+);
+CREATE TABLE IF NOT EXISTS atom_versions (
+    hash TEXT PRIMARY KEY,
+    claim_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL REFERENCES source_versions(hash),
+    payload TEXT NOT NULL,
+    UNIQUE (claim_id, hash)
+);
+CREATE TABLE IF NOT EXISTS atoms (
+    claim_id TEXT PRIMARY KEY,
+    version_hash TEXT NOT NULL,
+    FOREIGN KEY (claim_id, version_hash) REFERENCES atom_versions(claim_id, hash)
+);
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    objective TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS selections (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    version_hash TEXT NOT NULL REFERENCES atom_versions(hash),
+    PRIMARY KEY (project_id, run_id, version_hash)
+);
+CREATE INDEX IF NOT EXISTS atoms_by_source ON atom_versions(source_hash);
+CREATE INDEX IF NOT EXISTS selections_by_version ON selections(version_hash);
+"""
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False)
+
+
+def open_library(path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=10, isolation_level=None)
+    try:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA busy_timeout = 10000")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            existing = db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchone()
+            if existing:
+                raise ValueError("refusing to initialize an unrelated database")
+            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA +
+                             "\nPRAGMA user_version = 1;\nCOMMIT;")
+        elif version != 1:
+            raise ValueError("unsupported library schema version")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+@contextmanager
+def transaction(db):
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def add_source(db, source_id, source_hash, path, metadata, chunks):
+    """Insert an immutable source version; duplicate bytes do not create a new source."""
+    existing = db.execute(
+        "SELECT source_id FROM source_versions WHERE hash=?", (source_hash,)
+    ).fetchone()
+    if existing:
+        return existing[0], False
+    db.execute("INSERT INTO sources(id) VALUES (?) ON CONFLICT(id) DO NOTHING", (source_id,))
+    db.execute("INSERT INTO source_versions VALUES (?,?,?,?)",
+               (source_hash, source_id, str(path), encode(metadata)))
+    db.executemany("INSERT INTO chunks VALUES (?,?,?)",
+                   [(source_hash, chunk["id"], encode(chunk)) for chunk in chunks])
+    db.execute("UPDATE sources SET current_hash=? WHERE id=?", (source_hash, source_id))
+    return source_id, True
+
+
+def put_atom(db, source_hash, atom):
+    """Publish an accepted atom version without replacing its historical record."""
+    source = db.execute(
+        "SELECT source_id FROM source_versions WHERE hash=?", (source_hash,)
+    ).fetchone()
+    if source is None or source[0] != atom["source_id"]:
+        raise ValueError("atom source does not match accepted source version")
+    payload = encode(atom)
+    version = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    claim = atom["claim_id"]
+    db.execute("INSERT INTO atom_versions VALUES (?,?,?,?) ON CONFLICT(hash) DO NOTHING",
+               (version, claim, source_hash, payload))
+    existing = db.execute("SELECT source_hash, payload FROM atom_versions WHERE hash=?",
+                          (version,)).fetchone()
+    if existing != (source_hash, payload):
+        raise ValueError("atom version collision")
+    db.execute("INSERT INTO atoms VALUES (?,?) ON CONFLICT(claim_id) "
+               "DO UPDATE SET version_hash=excluded.version_hash", (claim, version))
+    return version
+
+
+def current_atoms(db):
+    rows = db.execute(
+        "SELECT v.payload FROM atoms a JOIN atom_versions v ON a.version_hash=v.hash "
+        "JOIN source_versions s ON v.source_hash=s.hash "
+        "JOIN sources d ON s.source_id=d.id AND d.current_hash=s.hash ORDER BY a.claim_id"
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def freeze_selection(db, project_id, run_id, versions):
+    """Publish a frozen selection once; never silently change a run's evidence."""
+    if not versions or len(set(versions)) != len(versions):
+        raise ValueError("selection must contain distinct evidence versions")
+    if db.execute("SELECT 1 FROM selections WHERE project_id=? AND run_id=?",
+                  (project_id, run_id)).fetchone():
+        raise ValueError("selection run already exists")
+    db.executemany("INSERT INTO selections VALUES (?,?,?)",
+                   [(project_id, run_id, version) for version in versions])
+
+
+def selected_atoms(db, project_id, run_id):
+    rows = db.execute(
+        "SELECT v.payload FROM selections s JOIN atom_versions v ON s.version_hash=v.hash "
+        "WHERE s.project_id=? AND s.run_id=? ORDER BY v.claim_id", (project_id, run_id)
+    )
+    return [json.loads(row[0]) for row in rows]
+
+
+def backup_library(db, target):
+    """Produce a consistent standalone SQLite snapshot, not a copy of a live WAL file."""
+    target = Path(target)
+    if target.exists():
+        raise FileExistsError(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copy = sqlite3.connect(target)
+    try:
+        db.backup(copy)
+        if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+            raise ValueError("database backup failed integrity check")
+        if copy.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise ValueError("database backup contains broken references")
+    except BaseException:
+        copy.close()
+        target.unlink(missing_ok=True)
+        raise
+    else:
+        copy.close()
+    return target
