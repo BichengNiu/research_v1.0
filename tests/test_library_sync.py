@@ -153,6 +153,54 @@ class GitLfsLibrary(unittest.TestCase):
             self.store.publish(self.db, self.assets)
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
 
+    def test_actions_promotes_only_verified_candidates_and_cleans_ref(self):
+        client = sync.ActionsLibrary(self.checkout)
+        initial = git(self.remote, "rev-parse", "main")
+        with self.assertRaises(sync.PublicationPending):
+            client.initialize(self.db, self.assets)
+        pending = client.incoming()
+        self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
+        with self.assertRaises(sync.PublicationPending):
+            client.initialize(self.db, self.assets)
+        self.assertEqual(client.incoming(), pending)
+        self.assertEqual(sync.promote(client, pending), pending)
+        self.assertIsNone(client.incoming())
+        self.assertEqual(sync.promote(client, pending), pending)
+        self.source("new.txt", b"Energy growth")
+        with self.assertRaises(sync.PublicationPending):
+            client.publish(self.db, self.assets)
+        second = client.incoming()
+        self.assertEqual(git(self.remote, "rev-parse", "main"), pending)
+        sync.promote(client, second)
+        self.assertEqual(git(self.remote, "rev-parse", "main"), second)
+        self.assertIsNone(client.incoming())
+        self.assertEqual(client.publish(self.db, self.assets), second)
+        self.assertEqual(set(git(self.remote, "diff", "--name-only", pending, second).splitlines()),
+                         {"manifest.json", "changes/000000000001.jsonl"})
+        restored = client.restore(self.root / "actions-restored")
+        with storage.open_library(restored) as db:
+            self.assertEqual(storage.current_atoms(db), storage.current_atoms(self.db))
+            self.assertEqual(changes.head(db), changes.head(self.db))
+
+    def test_actions_rejects_candidate_with_unrelated_file(self):
+        self.store.initialize(self.db, self.assets)
+        initial = git(self.remote, "rev-parse", "main")
+        client = sync.ActionsLibrary(self.checkout)
+        self.source("new.txt", b"Energy growth")
+        with self.assertRaises(sync.PublicationPending):
+            client.publish(self.db, self.assets)
+        pending = client.incoming()
+        with client._tree(sync.INCOMING) as (root, _):
+            (root / "unexpected.txt").write_text("not a data transaction", encoding="utf-8")
+            git(root, "add", "unexpected.txt")
+            git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Unexpected")
+            git(root, "push", "origin", "HEAD:" + sync.INCOMING)
+        with self.assertRaises(sync.SyncError):
+            sync.promote(client, pending)
+        with self.assertRaisesRegex(sync.SyncError, "unauthorized path"):
+            sync.promote(client, client.incoming())
+        self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
+
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):

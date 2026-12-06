@@ -90,9 +90,10 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(root/"research.db")) as db:
                 self.assertEqual(len(storage.current_atoms(db)), 1)
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
-            next(b for b in ui.button if b.label == "返回资料库").click().run()
-            self.assertFalse(ui.exception)
+            self.assertEqual(ui.session_state["route"], "shared-library")
             self.assertFalse(folder.exists())
+            self.assertFalse((root / "sources").exists())
+            self.assertFalse(any(b.label == "下载原件" for b in ui.button))
 
 
     def test_shared_project_creation_and_selection_need_no_project_upload(self):

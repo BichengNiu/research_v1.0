@@ -22,11 +22,16 @@ from research_app import library_changes as changes, storage
 
 BASE = "base/research.db"
 MANIFEST = "manifest.json"
+INCOMING = "refs/heads/library-incoming"
 LFS_HEADER = "version https://git-lfs.github.com/spec/v1"
 
 
 class SyncError(RuntimeError):
     pass
+
+
+class PublicationPending(SyncError):
+    """A candidate exists but Actions has not yet published it to main."""
 
 
 def file_hash(path):
@@ -45,9 +50,9 @@ def asset_path(value):
     if not isinstance(value, str) or "\\" in value:
         raise SyncError("invalid source path")
     path = PurePosixPath(value)
-    if path.as_posix() != value or len(path.parts) < 2 or path.parts[0] not in {"sources","artifacts"} or any(
+    if path.as_posix() != value or len(path.parts) < 2 or path.parts[0] != "artifacts" or any(
             part in {".", "..", ".git"} for part in path.parts):
-        raise SyncError("asset path must be relative to sources/ or artifacts/")
+        raise SyncError("asset path must be relative to artifacts/")
     if path.parts[0] == "artifacts" and (len(path.parts) != 2 or not hex_hash(path.parts[1])):
         raise SyncError("invalid content-addressed artifact")
     return value
@@ -133,15 +138,22 @@ class GitLibrary:
         elif not (origin == push and (origin.startswith("file://") or Path(origin).is_absolute())):
             raise SyncError("network data repositories require private GitHub verification")
 
-    def _fetch_head(self):
+    def _fetch_head(self, ref="refs/heads/main"):
+        if ref not in {"refs/heads/main", INCOMING}:
+            raise SyncError("invalid data publication ref")
         self._check_remote()
-        self._git(self.checkout,"fetch","origin","refs/heads/main")
+        self._git(self.checkout,"fetch","origin",ref)
         return self._git(self.checkout,"rev-parse","FETCH_HEAD")
 
+    def incoming(self):
+        self._check_remote()
+        value = self._git(self.checkout, "ls-remote", "--heads", "origin", INCOMING)
+        return value.split()[0] if value else None
+
     @contextmanager
-    def _tree(self):
+    def _tree(self, ref="refs/heads/main"):
         with self.lock:
-            head = self._fetch_head()
+            head = self._fetch_head(ref)
             self._git(self.checkout, "lfs", "install", "--local")
             with TemporaryDirectory(prefix="library-publish-") as temp:
                 root = Path(temp) / "tree"
@@ -177,7 +189,10 @@ class GitLibrary:
         self._git(root, "-c", "user.name=Jinxuan library", "-c",
                   "user.email=library@users.noreply.github.com", "commit", "-m", message)
         commit = self._git(root, "rev-parse", "HEAD")
-        # No force or merge: a competing writer is rejected.
+        return self._submit_commit(root, commit)
+
+    def _submit_commit(self, root, commit):
+        # Direct publication is used by isolated local test remotes only.
         self._git(root, "push", "origin", "HEAD:refs/heads/main")
         return commit
 
@@ -264,13 +279,15 @@ class GitLibrary:
             return self._push(root, paths + list(objects), list(objects.items()),
                               f"Publish library transactions {pending[0]['seq']}-{seq}")
 
-    def restore(self, destination):
+    def restore(self, destination, *, ref="refs/heads/main", expected_commit=None):
         """Cold recovery to a NEW directory; never overwrite a working library."""
         destination = Path(destination).absolute()
         if destination.exists():
             raise FileExistsError(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with self._tree() as (root, _):
+        with self._tree(ref) as (root, head):
+            if expected_commit is not None and head != expected_commit:
+                raise SyncError("candidate changed during verification")
             manifest = read_manifest(root)
             self._git(root, "lfs", "pull", "origin", "--include=base/*.db,artifacts/**", "--exclude=", smudge=True)
             if file_hash(root / BASE) != manifest["base_hash"]:
@@ -297,7 +314,7 @@ class GitLibrary:
                         relative = asset_path(relative)
                         original = safe_file(root, relative)
                         if file_hash(original) != digest_from_source(digest):
-                            raise SyncError("restored source checksum mismatch")
+                            raise SyncError("restored result checksum mismatch")
                         dest = staged / relative
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(original, dest)
@@ -307,6 +324,91 @@ class GitLibrary:
                     raise FileExistsError(destination)
                 staged.rename(destination)
         return destination / "research.db"
+
+
+
+class ActionsLibrary(GitLibrary):
+    """The hosted app submits candidates, never pushes the published main ref."""
+
+    def _require_no_incoming(self):
+        if self.incoming():
+            raise PublicationPending("GitHub Actions publication is pending; check its run")
+
+    def manifest(self):
+        self._require_no_incoming()
+        return super().manifest()
+
+    def initialize(self, db, asset_root):
+        self._require_no_incoming()
+        return super().initialize(db, asset_root)
+
+    def publish(self, db, asset_root):
+        self._require_no_incoming()
+        return super().publish(db, asset_root)
+
+    def _submit_commit(self, root, commit):
+        self._require_no_incoming()
+        if self._fetch_head() != self._git(root, "rev-parse", commit + "^"):
+            raise SyncError("published head changed before submission")
+        # A second concurrent non-fast-forward submission is rejected by Git.
+        self._git(root, "push", "origin", "HEAD:" + INCOMING)
+        raise PublicationPending("candidate submitted to GitHub Actions")
+
+
+def verify_candidate(store, main, candidate):
+    """Only append transactions and immutable artifacts to an existing base."""
+    proposed = validate_manifest(json.loads(store._git(store.checkout, "show", candidate + ":" + MANIFEST)))
+    previous = None
+    if store._git(store.checkout, "ls-tree", "--name-only", main, "--", MANIFEST):
+        previous = validate_manifest(json.loads(store._git(store.checkout, "show", main + ":" + MANIFEST)))
+    if previous:
+        if any(proposed[k] != previous[k] for k in ("schema", "base_hash", "base_seq", "base_head")) or proposed["seq"] <= previous["seq"]:
+            raise SyncError("publication must extend the existing base and transaction history")
+        required = {MANIFEST: "M", **{batch_path(n): "A" for n in range(previous["seq"] + 1, proposed["seq"] + 1)}}
+    else:
+        if proposed["seq"] != proposed["base_seq"]:
+            raise SyncError("first publication must be a consistent base")
+        required = {MANIFEST: "A", BASE: "A"}
+    for row in store._git(store.checkout, "diff", "--name-status", "--no-renames", main, candidate).splitlines():
+        status, path = row.split("\t", 1)
+        if path in required:
+            if status != required.pop(path):
+                raise SyncError("invalid publication change")
+        elif not previous and path == ".gitattributes" and status in {"A", "M"}:
+            continue
+        elif status == "A" and re.fullmatch(r"artifacts/[0-9a-f]{64}", path):
+            continue
+        else:
+            raise SyncError("candidate modifies a non-incremental or unauthorized path")
+    if required:
+        raise SyncError("candidate is missing required publication files")
+    with TemporaryDirectory(prefix="library-verify-") as temp:
+        store.restore(Path(temp) / "verified", ref=INCOMING, expected_commit=candidate)
+
+
+def promote(store, candidate):
+    """Actions-only final publication; verify first, then fast-forward main."""
+    if not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise SyncError("invalid candidate commit")
+    with store.lock:
+        main = store._fetch_head()
+        incoming = store.incoming()
+        if incoming is None and main == candidate:
+            return main  # successful workflow rerun
+        if incoming != candidate or store._fetch_head(INCOMING) != candidate:
+            raise SyncError("candidate ref changed; refusing to publish")
+        if main != candidate:
+            if store._git(store.checkout, "merge-base", main, candidate) != main:
+                raise SyncError("candidate no longer extends published main")
+            verify_candidate(store, main, candidate)
+            if store.incoming() != candidate:
+                raise SyncError("candidate changed after verification")
+            # No force update of main; any competing publication is rejected.
+            store._git(store.checkout, "push", "origin", candidate + ":refs/heads/main")
+        # Compare-and-delete only the published staging ref, never a newer submission.
+        store._git(store.checkout, "push", "--force-with-lease=" + INCOMING + ":" + candidate,
+                   "origin", ":" + INCOMING)
+        return candidate
 
 
 def github_library(checkout, repository, token):
@@ -331,7 +433,7 @@ def github_library(checkout, repository, token):
             raise SyncError("data repository must be private")
 
     auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
-    return GitLibrary(checkout, private_check=verify, env={
+    return ActionsLibrary(checkout, private_check=verify, env={
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
         "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,

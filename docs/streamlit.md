@@ -41,7 +41,7 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 
 ## Streamlit 云端部署
 
-云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置，安装 Git 和 Git LFS，按 [统一资料库部署说明](unified-library.md) 配置独立私有数据仓库和仓库令牌。应用不设额外登录或访问密码，请使用 Streamlit 私有应用权限限制访问；缺少仓库配置时不会建立临时匿名数据库。在线暂存的 DeepSeek 密钥仍使用现有加密机制保护，仓库令牌轮换或从旧访问密码升级后如有需要重新输入。首次初始化发布 SQLite 基库，此后只追加事务日志及新增 LFS 对象，支持冷启动恢复。实际部署凭据由仓库所有者配置，不提交代码仓库。
+云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置，安装 Git 和 Git LFS，按 [统一资料库部署说明](unified-library.md) 配置独立私有数据仓库和仓库令牌。应用不设额外登录或访问密码，请使用 Streamlit 私有应用权限限制访问；缺少仓库配置时不会建立临时匿名数据库。在线暂存的 DeepSeek 密钥仍使用现有加密机制保护，仓库令牌轮换或从旧访问密码升级后如有需要重新输入。首次初始化发布 SQLite 基库，此后只追加事务日志及新增成果 LFS 对象。Streamlit 提交临时候选，GitHub Actions 验证并发布 main 后清理临时分支。配置数据仓库工作流见统一资料库部署说明；候选未发布时保留本地暂存。实际部署凭据由仓库所有者配置，不提交代码仓库。
 
 非 Windows 本地开发若使用 `RESEARCH_LOCAL_DEV=1`，设置独立的随机 `RESEARCH_LOCAL_KEY` 保护本地项目密钥；Windows 正式本地版仍使用系统保护，不需要配置。
 

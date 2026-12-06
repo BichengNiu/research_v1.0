@@ -175,3 +175,14 @@ def finish_batch(root, folder):
                               (version, storage.encode(atom))).fetchone() is None:
                     raise ValueError("accepted atom missing or changed; preserve intake")
         shutil.rmtree(folder)
+
+
+def finish_committed_batches(root):
+    """The caller has established durability; dispose of accepted staging."""
+    cleaned = []
+    for path in sorted((Path(root) / ".intake").glob("*/state.json")):
+        folder = path.parent
+        if workflow.UUID.fullmatch(folder.name) and workflow.read(path)["phase"] == "library_committed":
+            finish_batch(root, folder)
+            cleaned.append(folder.name)
+    return cleaned

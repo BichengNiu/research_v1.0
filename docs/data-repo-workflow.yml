@@ -1,0 +1,10 @@
+# Copy to .github/workflows/publish-library.yml in the PRIVATE data repository.
+name: Publish research library
+on:
+  push:
+    branches: [library-incoming]
+permissions:
+  contents: write
+jobs:
+  publish:
+    uses: BichengNiu/research_v1.0/.github/workflows/library-publish.yml@main
