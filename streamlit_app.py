@@ -1106,8 +1106,9 @@ def shared_root():
 
 def clean_committed_intakes(root):
     cleaned = library_ingest.finish_committed_batches(root)
-    if st.session_state.get("route", "").removeprefix("intake/") in cleaned:
-        st.session_state["route"] = "shared-library"
+    current = st.session_state.get("route", "").removeprefix("intake/")
+    if current in cleaned:
+        st.session_state.update(route="shared-library", completed_intake=current)
 
 
 def publication_pending():
@@ -1444,6 +1445,23 @@ def shared_catalog_page():
     root = shared_root()
     st.title("共享资料库")
     st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
+    if batch := st.session_state.get("completed_intake"):
+        with closing(storage.open_library(root / "research.db")) as db:
+            prefix = f"sources/{batch}/%"
+            count = db.execute("SELECT count(*) FROM source_versions WHERE path LIKE ?", (prefix,)).fetchone()[0]
+            groups = db.execute(
+                "SELECT coalesce(json_extract(i.payload,'$.relation'),'pending'),count(*) "
+                "FROM atom_versions v JOIN source_versions s ON s.hash=v.source_hash "
+                "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)).fetchall()
+        st.success(f"资料已成功入库：{count} 份资料，{sum(n for _, n in groups)} 条已评估信息。")
+        st.caption("；".join(f"{app.increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
+        st.button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
+    if project := st.session_state.get("library_return_project"):
+        if st.button("返回原研究项目", type="primary"):
+            st.session_state.pop("library_return_project", None)
+            st.session_state.pop("completed_intake", None)
+            st.session_state["route"] = "shared-project/" + project
+            st.rerun()
     pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
     st.button("继续处理资料" if pending else "添加资料", key="nav-shared-intake", type="primary",
               on_click=st.session_state.update, kwargs={"route": "shared-intake"})

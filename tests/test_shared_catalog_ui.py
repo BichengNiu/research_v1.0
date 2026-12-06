@@ -57,6 +57,25 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
 
+    def test_project_can_add_material_and_return_without_reselecting(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            root = Path(scratch) / "unified"
+            pid = library_projects.create(root, "研究", "能源")
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="shared-open-"+pid).click().run()
+            ui.button(key="project-add-material").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.file_uploader)
+            next(b for b in ui.button if b.label == "返回共享资料库").click().run()
+            next(b for b in ui.button if b.label == "返回原研究项目").click().run()
+            self.assertEqual(ui.session_state["route"], "shared-project/"+pid)
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                state = library_projects.read_state(db, pid)
+                self.assertEqual(state["phase"], "new")
+                self.assertNotIn("catalog_run", state)
+
     def test_cloud_session_cannot_open_shared_local_library(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):
@@ -99,6 +118,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.current_atoms(db)), 1)
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             self.assertEqual(ui.session_state["route"], "shared-library")
+            self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
             self.assertFalse(folder.exists())
             self.assertFalse((root / "sources").exists())
             self.assertFalse(any(b.label == "下载原件" for b in ui.button))
@@ -229,6 +249,7 @@ class SharedCatalogUI(unittest.TestCase):
                     next(b for b in ui.button if b.label == "确认入库").click().run()
                 self.assertFalse(ui.exception)
                 self.assertTrue(folder.exists())
+                self.assertFalse(any("资料已成功入库" in x.value for x in ui.success))
                 pending = client.incoming()
                 self.assertIsNotNone(pending)
                 self.assertEqual(git(remote, "rev-parse", "main"), base)
@@ -240,6 +261,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 self.assertEqual(ui.session_state["route"], "shared-library")
+                self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
                 self.assertFalse(folder.exists())
                 self.assertFalse((local/"sources").exists())
                 self.assertFalse(any(b.label == "下载原件" for b in ui.button))
