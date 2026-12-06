@@ -34,7 +34,7 @@ ROUTES = {
     "research_app/workflow.py": COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest"),
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments") + UPSTREAM,
-    "streamlit_app.py": UI,
+    "streamlit_app.py": UI + ("test_shared_catalog_ui",),
     "research_app/transcription.py": UI,
     "research_app/chatgpt.py": UI + COLLAB,
     "research_app/host.py": UI + COLLAB,

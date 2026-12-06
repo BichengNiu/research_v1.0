@@ -1,5 +1,7 @@
 """金轩写作的 Streamlit 界面。"""
 from base64 import b64encode
+from contextlib import closing
+import json
 from datetime import datetime, timedelta, timezone
 import html
 import io
@@ -14,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription
+from research_app import chatgpt, host, transcription, library_admin, library_host, search, storage
 from research_app.search import filter_information, institutions, publication_date
 from research_app import workflow as app
 
@@ -344,6 +346,10 @@ def sidebar():
                       on_click=lambda: st.session_state.update(route="home"))
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
                       width="stretch", on_click=lambda: st.session_state.update(route="new"))
+        if chatgpt.local_mode():
+            for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search")):
+                st.button(label, key="nav-"+page, width="stretch",
+                          on_click=st.session_state.update, kwargs={"route": page})
         if not chatgpt.local_mode():
             st.caption("免登录会话：项目仅在当前会话可访问。请及时下载成果，关闭或刷新页面可能无法恢复项目。")
 
@@ -1684,6 +1690,51 @@ def workbench(owner, project_paths):
                         delete_project_dialog(owner, project_id, state["name"])
 
 
+def library_title(row):
+    meta = row["metadata"]
+    return meta.get("bibliography", {}).get("title", {}).get("value") or meta.get("label") or row["path"]
+
+
+def shared_catalog_page(page):
+    root = library_host.LibraryHost(app.data_root()).open()
+    with closing(storage.open_library(root / "research.db")) as db:
+        st.title("资料库" if page == "shared-library" else "信息检索")
+        sources = library_admin.sources(db, include_inactive=page == "shared-library")
+        if page == "shared-library":
+            if not sources:
+                st.info("尚无已验收资料。")
+                return
+            selected = st.selectbox("资料版本", sources, format_func=library_title)
+            st.caption("已启用" if selected["active"] else "已停用")
+            path = app.common.safe_path(root / selected["path"])
+            if app.common.file_digest(path)[0] != selected["hash"]:
+                st.error("原件校验失败。")
+                return
+            st.download_button("下载原件", path.read_bytes, file_name=path.name)
+            st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
+                          for k, v in selected["metadata"].get("bibliography", {}).items()],
+                         hide_index=True, width="stretch")
+            return
+        query = st.text_input("搜索信息")
+        names = {row["path"]: library_title(row) for row in sources}
+        source = st.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
+        category = st.text_input("信息分类", help="留空表示全部分类")
+        page_number = int(st.number_input("页码", min_value=1, value=1, step=1))
+        rows = search.query_library(db, query=query, source=source, category=category or "全部",
+                                    limit=100, offset=(page_number-1)*100)
+        if not rows:
+            st.info("没有匹配的信息。")
+            return
+        results = []
+        for version, atom in rows:
+            item = db.execute("SELECT payload FROM increments WHERE target_hash=?", (version,)).fetchone()
+            delta = json.loads(item[0]) if item else {}
+            results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
+                            "来源": names.get(atom["source"], atom["source"]), "原文": atom["quote"],
+                            "增量关系": delta.get("relation", "pending"), "新增内容": delta.get("increment", "")})
+        st.dataframe(results, hide_index=True, width="stretch")
+
+
 owner = owner_identity()
 sidebar()
 if in_project and st.session_state.get("last_route") != route:
@@ -1700,6 +1751,8 @@ st.session_state["last_route"] = route
 
 if route == "welcome":
     welcome_page()
+elif route in {"shared-library", "shared-search"} and chatgpt.local_mode():
+    shared_catalog_page(route)
 elif route in {"new", "setup"}:
     new_project(owner)
 else:
