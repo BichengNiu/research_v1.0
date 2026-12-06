@@ -591,6 +591,37 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
 
+    def test_compact_extract_keeps_valid_peers_on_invalid_atom(self):
+        blocks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)
+                  for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]
+        payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        valid = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="1",
+                     why="增速", details=[], relation_anchors=[], **{"class": code})
+        invalid = dict(valid, block="2", quote="2.1", number="99", claim="乙增长6%。", subjects=["乙"])
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
+                                                               evidence=[valid, invalid])):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["a"])
+        self.assertIn("unknown number ID", result["extraction_errors"]["b"])
+
+    def test_plain_visual_table_header_supplies_exact_unit(self):
+        location = "word/document.xml/image 1/word/media/image.png"
+        header_text = "行业 | 实际增加值（亿迪拉姆） | GDP占比\n"
+        row_text = "建筑业 | 332 | —"
+        header = dict(chunk_id="header", kind="visual_transcription", text=header_text,
+                      location=f"{location}/chars 1-{len(header_text)}")
+        row = dict(chunk_id="row", kind="visual_transcription", text=row_text,
+                   location=f"{location}/chars {len(header_text)+1}-{len(header_text)+len(row_text)}")
+        unit, anchor = app.validate.visual_column_unit(row, row_text.index("332"),
+                                                      row_text.index("332")+3, {"header": header, "row": row})
+        self.assertEqual(unit, "亿迪拉姆")
+        self.assertEqual(header_text[anchor["quote_start"]:anchor["quote_start"]+len(unit)], unit)
+        other = dict(header, location=location.replace("image 1", "image 2"))
+        self.assertIsNone(app.validate.visual_column_unit(row, row_text.index("332"),
+                                                         row_text.index("332")+3, {"header": other, "row": row}))
+
     def test_compact_numeric_atom_can_use_exact_sentence_from_selected_occurrence(self):
         text = "甲减少4%。乙达到4%。"
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")

@@ -219,40 +219,54 @@ def visual_segments(text, *, compact=False):
 
 
 def visual_column_unit(chunk, start, end, visible):
-    """Find an explicit parenthesized unit in the same Markdown column."""
+    """Find an exact, explicit unit in the same transcribed table column."""
     if chunk['kind'] != 'visual_transcription':
         return None
     text=chunk['text']
     offset=text.rfind('\n',0,start)+1
     row=text[offset:text.find('\n',end) if '\n' in text[end:] else len(text)]
-    if not row.lstrip().startswith('|') or '|' not in row[end-offset:]:
+
+    def columns(line):
+        # The transcription may be a Markdown table or plain pipe-delimited rows.
+        parts=list(re.finditer(r'[^|]*(?:\||$)',line.rstrip('\r\n')))
+        cells=[(m.start(),m.group().removesuffix('|')) for m in parts if m.group()]
+        if line.lstrip().startswith('|'):
+            cells=cells[1:]
+        return cells
+
+    row_cells=columns(row)
+    column=next((i for i,(pos,cell) in enumerate(row_cells)
+                 if pos<=start-offset and end-offset<=pos+len(cell)),None)
+    if column is None or len(row_cells)<2:
         return None
-    column=row[:start-offset].count('|')
-    cells=len(row.strip().strip('|').split('|'))
     location=visual_location(chunk['location'])
     target_segment=re.search(r'/chars (\d+)-\d+$',chunk['location'])
     matches=[]
     for source in visible.values():
         if source['kind']!='visual_transcription' or visual_location(source['location'])!=location:
             continue
+        source_segment=re.search(r'/chars (\d+)-\d+$',source['location'])
         if source['chunk_id']!=chunk['chunk_id']:
-            source_segment=re.search(r'/chars (\d+)-\d+$',source['location'])
             if not source_segment or not target_segment or int(source_segment[1])>=int(target_segment[1]):
                 continue
         lines=source['text'].splitlines(keepends=True)
         line_offset=0
-        for line, divider in zip(lines,lines[1:]):
-            header=line.strip().split('|')
-            separator=divider.strip().strip('|').split('|')
-            if (len(header)==cells+2 and len(separator)==cells and 0<column<len(header)-1
-                    and all(re.fullmatch(r':?-{3,}:?', cell.strip()) for cell in separator)):
-                match=re.search(r'[（(]([^（）()]+)[）)]\s*$',header[column].strip())
-                if (match and match[1] in UNITS
-                        and (source['chunk_id']!=chunk['chunk_id'] or line_offset<offset)):
+        for index,line in enumerate(lines):
+            header=columns(line)
+            divider=columns(lines[index+1]) if index+1<len(lines) else []
+            markdown=(line.lstrip().startswith('|') and len(divider)==len(header)
+                      and all(re.fullmatch(r':?-{3,}:?',cell.strip()) for _,cell in divider))
+            # A plain table's first row is eligible only at the original image start.
+            plain=(index==0 and not line.lstrip().startswith('|')
+                   and (source_segment is None or int(source_segment[1])==1))
+            if ((markdown or plain) and len(header)==len(row_cells)
+                    and (source['chunk_id']!=chunk['chunk_id'] or line_offset<offset)):
+                pos,cell=header[column]
+                match=re.search(r'[（(]([^（）()]+)[）)]\s*$',cell)
+                if match and match[1] in UNITS:
                     unit=match[1]
-                    position=line_offset+sum(len(cell)+1 for cell in header[:column])+header[column].index(unit)
                     matches.append((unit,dict(chunk_id=source['chunk_id'],quote=unit,
-                                              quote_start=position+len(line)-len(line.lstrip()))))
+                                               quote_start=line_offset+pos+match.start(1))))
                 else:
                     matches.append(None)
             line_offset+=len(line)

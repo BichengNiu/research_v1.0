@@ -121,7 +121,7 @@ class AtomWorkflow(unittest.TestCase):
         app.anchor_visual_quote(ambiguous, text + "\n" + row)
         self.assertEqual(ambiguous, {"quote": quote})
 
-    def test_compact_plan_groups_short_blocks_and_isolates_numeric_blocks(self):
+    def test_compact_plan_groups_numeric_blocks_within_output_budget(self):
         blocks = [
             ("heading", "背景"),
             ("paragraph", "政策措施已公布。"),
@@ -134,8 +134,10 @@ class AtomWorkflow(unittest.TestCase):
         chunks = [dict(chunk_id=str(i), location=f"paragraph/{i}", text=text, kind=kind)
                   for i, (kind, text) in enumerate(blocks)]
         plan = list(app.batch_context(chunks, output_limit=app.COMPACT_ATOM_OUTPUT_LIMIT, compact=True))
-        self.assertEqual([(start, end) for start, end, _, _ in plan], [(0, 4), (4, 5), (5, 7)])
-        self.assertIn(chunks[2], plan[1][3])
+        self.assertEqual([(start, end) for start, end, _, _ in plan], [(0, 7)])
+        limited = list(app.batch_context(chunks, output_limit=1500, compact=True))
+        self.assertGreater(len(limited), 1)
+        self.assertEqual([row for _, _, group, _ in limited for row in group], chunks)
 
     def test_frozen_previous_retrieval_plan_remains_readable(self):
         with TemporaryDirectory() as scratch:

@@ -67,9 +67,8 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-5"
-COMPACT_ATOM_OUTPUT_LIMIT = 3600
-COMPACT_DENSE_NUMBER_COUNT = 12
+COMPACT_ATOM_PROTOCOL = "compact-atoms-6"
+COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
@@ -878,7 +877,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
     candidate_ids = {row["id"]: f"e{index}" for index, row in enumerate(payload.get("first", []), 1)}
     candidate_keys = {key: eid for eid, key in candidate_ids.items()}
     if payload["validation_feedback"]:
-        compact["fix"] = {short_ids[cid]: re.sub(r"E[a-f0-9]{24}", lambda m: candidate_ids.get(m[0], m[0]), error)
+        compact["fix"] = {short_ids[cid]: re.sub(r"E[a-f0-9]{24}|CH[a-f0-9]{24}",
+                          lambda match: candidate_ids.get(match[0], short_ids.get(match[0], "invalid prior record")), error)
                           for cid, error in payload["validation_feedback"].items()}
     if extracting:
         tokens = payload.get("numeric_tokens")
@@ -930,7 +930,6 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                        'listed numbers with additions or dispositions; return empty reject. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
-                                       start=token["start"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
                                                      if start <= token["start"] and token["start"] + len(token["token"]) <= end), None),
                                        **({"kept_by": [candidate_ids[eid] for eid in token["evidence_ids"]
@@ -949,7 +948,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         prompt += (
             ' Each atom is {"block":"1","quote":"1.1","claim":"source claim","subjects":["subject"],'
             '"class":"t1","why":"brief reason","number":null,"details":[],"relation_anchors":[]}. '
-            'All IDs are strings copied from the input. The class is a taxonomy key. '
+            'All IDs must be copied exactly from the input. Never output a numeric value as its number ID. '
+            'Quote is an excerpt ID, not source text. The class is a taxonomy key. '
             'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
             'Include geography, indicator, reference_period, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
@@ -957,7 +957,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
             'Use empty arrays for unchanged review fields; never use strings for arrays.'
         )
-        response = host.model(prompt + COMPACT_ATOM_FIELDS, compact, api_key=api_key,
+        response = host.model(prompt + COMPACT_ATOM_FIELDS + "\n" + TAXONOMY, compact, api_key=api_key,
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
     else:
         options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
@@ -970,7 +970,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         cid = original_ids[str(atom.pop("block", block))]
         class_code = atom.pop("class")
         subtype = COMPACT_SUBTYPES.get(class_code, class_code)
-        excerpt = excerpts.get(atom.get("quote"))
+        excerpt = excerpts.get(str(atom.get("quote")))
         if excerpt is not None:
             if original_ids[excerpt["block"]] != cid:
                 raise ValueError("quote excerpt belongs to a different block")
@@ -984,11 +984,19 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     summary=atom.pop("claim"), classification_reason=atom.pop("why"))
         number = atom.pop("number", None)
         if number is not None:
-            token = numeric_tokens[str(number)]
+            token = numeric_tokens.get(str(number))
+            if token is None:
+                raise ValueError(f"unknown number ID {number!r}; select a key from numbers")
             if token["chunk_id"] != cid:
                 raise ValueError("numeric token belongs to a different block")
             literal = token["token"]
             atom.update(value_literal=literal, value_start=token["start"])
+            # The selected numeric occurrence determines its exact source excerpt.
+            matching = next((excerpts[key] for start, end, key in excerpt_ranges[cid]
+                             if start <= token["start"] and token["start"] + len(literal) <= end), None)
+            if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
+                                         excerpt["start"] + len(excerpt["quote"]) - len(literal)):
+                atom.update(quote=matching["quote"], quote_start=matching["start"])
             if literal in validate.FRACTIONS:
                 atom.update(value=validate.FRACTIONS[literal], unit="比例")
             else:
@@ -1022,8 +1030,18 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
 
     try:
         if extracting:
-            return dict(reasons={original_ids[key]: reason for key, reason in response["reasons"].items()},
-                        evidence=[expand_atom(row) for row in response["evidence"]])
+            reasons = {original_ids[key]: reason for key, reason in response["reasons"].items()
+                       if key in compact["target"]}
+            evidence, issues = [], {}
+            for row in response["evidence"]:
+                block = str(row.get("block"))
+                if block not in compact["target"]:
+                    raise ValueError(f"unknown target block {block}")
+                try:
+                    evidence.append(expand_atom(row))
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    issues[original_ids[block]] = f"invalid atom in this block: {exc}"
+            return dict(reasons=reasons, evidence=evidence, extraction_errors=issues)
         reviews, issues = {}, {}
         for key, row in response["reviews"].items():
             if key not in review_keys:
@@ -1049,8 +1067,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 issues[original_ids[key]] = f"invalid review response for this block: {exc}"
         return {"reviews": reviews, "review_errors": issues}
-    except (AttributeError, KeyError, TypeError, ValueError):
-        raise host.InvalidModelOutput("AI 返回的精简提取记录格式不正确。") from None
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise host.InvalidModelOutput(f"AI 返回的精简提取记录格式不正确：{exc}") from None
 
 
 def anchor_number_sentence(atom, text):
@@ -1133,7 +1151,11 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         for chunk in pending:
             cid = chunk["chunk_id"]
             reason = reasons.get(cid)
+            if cid in obj.get("extraction_errors", {}):
+                errors[cid] = obj["extraction_errors"][cid]
+                continue
             if not common.nonempty(reason):
+                errors[cid] = "missing or empty extraction reason for this target block"
                 continue
             try:
                 if compact and by_target[cid]:
@@ -1477,21 +1499,16 @@ def atom_output_estimate(chunk, number_count):
     return 40 + 2 * len(chunk["text"]) + 120 * number_count
 
 
-def planned_batches(chunks, required, sizes, outputs, *, output_limit=None, isolated=frozenset(),
-                    prefer_headings=True):
+def planned_batches(chunks, required, sizes, outputs, *, output_limit=None, prefer_headings=True):
     """Keep whole documents when they fit; prefer headings only when splitting."""
     output_limit = ATOM_OUTPUT_TOKENS if output_limit is None else output_limit
     start = 0
     while start < len(chunks):
-        if start in isolated:
-            yield start, start + 1
-            start += 1
-            continue
         end = start
         target_bytes = output = 0
         context = set()
         heading = None
-        while end < len(chunks) and end not in isolated:
+        while end < len(chunks):
             next_context = context | required[end]
             # Budget adjacent context as well as the first-pass candidate payload.
             visible = next_context | {i for i in (start - 1, end + 1) if 0 <= i < len(chunks)}
@@ -1571,9 +1588,8 @@ def batch_context(chunks, *, spans=None, output_limit=None, compact=False):
     sizes = [len(common.canonical(model_block(row))) for row in chunks]
     counts = [len(validate.numeric_spans(row) if spans is None else spans[row["chunk_id"]]) for row in chunks]
     outputs = [atom_output_estimate(row, count) for row, count in zip(chunks, counts)]
-    isolated = {index for index, count in enumerate(counts) if compact and count >= COMPACT_DENSE_NUMBER_COUNT}
     for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit,
-                                       isolated=isolated, prefer_headings=not compact):
+                                       prefer_headings=not compact):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
