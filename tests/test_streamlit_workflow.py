@@ -223,19 +223,19 @@ class StreamlitWorkflow(unittest.TestCase):
                 block = data["blocks"][0]
                 return {"fields": {"title": {"value": "Annual report", "quote": "Annual report",
                                              "chunk_id": block["chunk_id"]}}}
-            if "extraction pass" in system:
-                rows = data["target"]
-                return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Sales recovered.",
-                           quote_start=200, summary="Sales recovered", subjects=["sales"],
-                           geography="UAE", reference_period="unknown", indicator="sales",
-                           information_type="事实数据", information_subtype="变化数据",
-                           classification_reason="Reported change")
-                           for row in rows if "Sales recovered." in row["text"]],
-                        "reasons": {row["chunk_id"]: "Reviewed" for row in rows}}
-            if "Review each source chunk" in system:
-                return {"reviews": {row["chunk_id"]: {"reason": "Checked", "reject": {},
-                                                      "add": [], "numbers": {}}
-                                    for row in data["chunks"]}}
+            if "taxonomy" in data and "first" not in data:
+                code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+                return {"evidence": [dict(block=block, quote=excerpt, claim="Sales recovered",
+                                           subjects=["sales"], number=None, why="Reported change",
+                                           details=[dict(field="geography", value="UAE"),
+                                                    dict(field="indicator", value="sales")],
+                                           relation_anchors=[], **{"class": code})
+                                    for block, row in data["target"].items()
+                                    for excerpt, text in row["excerpts"].items() if "Sales recovered." in text],
+                        "reasons": {block: "Reviewed" for block in data["target"]}}
+            if "taxonomy" in data and "first" in data:
+                return {"reviews": {block: dict(reason="Checked", reject=[], add=[], numbers=[], unresolved=[])
+                                    for block in data["target"]}}
             if "Select evidence" in system:
                 if "first" in data:
                     return {"reviewed_ids": list(data["first"]), "changes": {}}
@@ -1073,18 +1073,17 @@ class StreamlitWorkflow(unittest.TestCase):
             retrieval_submissions = submit.call_count
 
             def model(system, payload, *, api_key, **settings):
-                if "extraction pass" in system:
-                    return {"evidence": [dict(chunk_id=row["chunk_id"], quote="Annual report", quote_start=0,
-                                summary="Annual report", subjects=["report"], geography="unknown",
-                                reference_period="unknown", indicator="report", value=None, unit=None,
-                                basis=None, qualifier=None, original_institution=None, publication_date=None,
-                                report_label="Annual report", relation_anchors=[], information_type="事实事件", information_subtype="客观状态",
-                                classification_reason="Describes the report", attribute_tags=[])
-                            for row in payload["target"] if row["text"] == "Annual report"],
-                            "reasons": {row["chunk_id"]: "Reviewed" for row in payload["target"]}}
-                return {"reviews": {row["chunk_id"]: {"reason": "Checked against the source",
-                                                       "reject": {}, "add": [], "numbers": {}}
-                                    for row in payload["chunks"]}}
+                if "first" not in payload:
+                    code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "客观状态")
+                    return {"evidence": [dict(block=block, quote=excerpt, claim="Annual report",
+                                              subjects=["report"], number=None, why="Describes the report",
+                                              details=[], relation_anchors=[], **{"class": code})
+                                         for block, row in payload["target"].items()
+                                         for excerpt, text in row["excerpts"].items() if text == "Annual report"],
+                            "reasons": {block: "Reviewed" for block in payload["target"]}}
+                return {"reviews": {block: dict(reason="Checked against the source", reject=[], add=[],
+                                                numbers=[], unresolved=[])
+                                    for block in payload["target"]}}
 
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])
