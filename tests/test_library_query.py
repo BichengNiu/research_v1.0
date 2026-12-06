@@ -20,7 +20,7 @@ class LibraryQuery(unittest.TestCase):
         digest = "sha256:" + key
         path = "sources/" + key + ".txt"
         storage.add_source(self.db, key, digest, path,
-                           {"bibliography": book or {}}, [{"chunk_id": "CH1", "text": summary}])
+                           {"bibliography": book or {}})
         atom = dict(source_id=key, claim_id=key, source=path, summary=summary, quote=summary,
                     subjects=["经济"], information_type="事实事件", information_subtype="客观状态",
                     **fields)

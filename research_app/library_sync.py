@@ -77,7 +77,7 @@ def read_manifest(root):
 def validate_manifest(value):
     if not isinstance(value, dict) or set(value) != {"schema", "base_hash", "base_seq", "base_head", "seq", "head"}:
         raise SyncError("invalid data manifest")
-    if (type(value["schema"]) is not int or value["schema"] != 1
+    if (type(value["schema"]) is not int or value["schema"] != changes.SCHEMA_VERSION
             or type(value["base_seq"]) is not int or type(value["seq"]) is not int
             or not 0 <= value["base_seq"] <= value["seq"]
             or any(not hex_hash(value[k]) for k in ("base_hash", "base_head", "head"))
@@ -224,7 +224,7 @@ class GitLibrary:
                 result = self._asset(root, asset_root, relative, digest)
                 if result is not None:
                     objects.append(result)
-            write_json(root / MANIFEST, {"schema": 1, "base_hash": base_hash,
+            write_json(root / MANIFEST, {"schema": changes.SCHEMA_VERSION, "base_hash": base_hash,
                        "base_seq": seq, "base_head": head, "seq": seq, "head": head})
             return self._push(root, [MANIFEST, ".gitattributes"] + [p for p, _ in objects],
                               objects, "Initialize research library base")

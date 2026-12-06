@@ -34,7 +34,7 @@ class GitLfsLibrary(unittest.TestCase):
         path = "sources/" + name
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         with storage.transaction(self.db):
-            storage.add_source(self.db, name, digest, path, {"retention": "atoms_only"}, [])
+            storage.add_source(self.db, name, digest, path, {})
             storage.put_atom(self.db, digest, {"source_id": name, "claim_id": name, "summary": raw.decode()})
 
     def test_lfs_base_once_delta_only_and_cold_restore(self):
@@ -74,7 +74,7 @@ class GitLfsLibrary(unittest.TestCase):
         snap_hash = "sha256:" + hashlib.sha256(b"normalized web snapshot").hexdigest()
         with storage.transaction(self.db):
             storage.add_source(self.db, "page", snap_hash, "sources/page.web.json",
-                               {"retention": "atoms_only", "acceptance": {"capture": {"raw_hash": raw_hash}}}, [])
+                               {"acceptance": {"capture": {"raw_hash": raw_hash}}})
         head = self.store.publish(self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", base, head).splitlines()),
                          {"manifest.json", "changes/000000000001.jsonl"})
@@ -152,6 +152,12 @@ class GitLfsLibrary(unittest.TestCase):
         with self.assertRaises(sync.SyncError):
             self.store.publish(self.db, self.assets)
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
+
+    def test_legacy_manifest_rejected(self):
+        manifest = {"schema": 1, "base_hash": "a"*64, "base_seq": 0,
+                    "base_head": changes.GENESIS, "seq": 0, "head": changes.GENESIS}
+        with self.assertRaisesRegex(sync.SyncError, "invalid data manifest"):
+            sync.validate_manifest(manifest)
 
     def test_actions_promotes_only_verified_candidates_and_cleans_ref(self):
         client = sync.ActionsLibrary(self.checkout)

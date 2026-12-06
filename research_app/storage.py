@@ -24,12 +24,6 @@ CREATE TABLE IF NOT EXISTS source_versions (
     metadata TEXT NOT NULL,
     UNIQUE (source_id, hash)
 );
-CREATE TABLE IF NOT EXISTS chunks (
-    source_hash TEXT NOT NULL REFERENCES source_versions(hash),
-    chunk_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    PRIMARY KEY (source_hash, chunk_id)
-);
 CREATE TABLE IF NOT EXISTS atom_versions (
     hash TEXT PRIMARY KEY,
     claim_id TEXT NOT NULL,
@@ -126,11 +120,11 @@ def open_library(path):
                         db.execute(statement)
                 library_changes.install(db)
                 search.install_library_index(db)
-                db.execute("PRAGMA user_version = 1")
-                version = 1
+                db.execute(f"PRAGMA user_version = {library_changes.SCHEMA_VERSION}")
+                version = library_changes.SCHEMA_VERSION
             db.commit()
-        if version != 1:
-            raise ValueError("unsupported library schema version")
+        if version != library_changes.SCHEMA_VERSION:
+            raise ValueError("unsupported library schema version; use a new empty library")
         return db
     except BaseException:
         db.close()
@@ -155,7 +149,7 @@ def require_transaction(db):
         raise ValueError("library writes require an explicit transaction")
 
 
-def add_source(db, source_id, source_hash, path, metadata, chunks):
+def add_source(db, source_id, source_hash, path, metadata):
     """Insert an immutable source version; duplicate bytes do not create a new source."""
     require_transaction(db)
     existing = db.execute(
@@ -166,8 +160,6 @@ def add_source(db, source_id, source_hash, path, metadata, chunks):
     db.execute("INSERT INTO sources(id) VALUES (?) ON CONFLICT(id) DO NOTHING", (source_id,))
     db.execute("INSERT INTO source_versions VALUES (?,?,?,?)",
                (source_hash, source_id, str(path), encode(metadata)))
-    db.executemany("INSERT INTO chunks VALUES (?,?,?)",
-                   [(source_hash, chunk["chunk_id"], encode(chunk)) for chunk in chunks])
     db.execute("UPDATE sources SET current_hash=? WHERE id=?", (source_hash, source_id))
     return source_id, True
 

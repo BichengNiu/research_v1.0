@@ -27,7 +27,7 @@ class SharedIncrements(unittest.TestCase):
 
     def add(self, atom, metadata):
         storage.add_source(self.db, atom["source_id"], atom["source_hash"], atom["source"],
-                           metadata, [])
+                           metadata)
         return storage.put_atom(self.db, atom["source_hash"], atom)
 
     def assess(self, atom, metadata, generate):

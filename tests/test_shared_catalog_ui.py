@@ -19,7 +19,7 @@ class SharedCatalogUI(unittest.TestCase):
             old.write_text("untouched", encoding="utf-8")
             with closing(storage.open_library(root/"unified"/"research.db")) as db, storage.transaction(db):
                 storage.add_source(db, "source", "digest", "sources/report.txt",
-                    {"bibliography": {"title": {"value": "石油报告"}}}, [])
+                    {"bibliography": {"title": {"value": "石油报告"}}})
                 atom = {"source_id": "source", "claim_id": "claim", "source": "sources/report.txt",
                         "summary": "石油经济增长", "quote": "石油经济增长", "information_type": "事实事件"}
                 version = storage.put_atom(db, "digest", atom)

@@ -60,7 +60,7 @@ class SharedIntake(unittest.TestCase):
             for row in rows:
                 self.assertFalse((self.root / row["source"]).exists())
                 self.assertTrue(row["quote"])
-            self.assertEqual(db.execute("SELECT count(*) FROM chunks").fetchone(), (0,))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
             self.assertNotIn("chunks", {row["table"] for batch in library_changes.batches_after(db, 0)
                                        for row in batch["changes"]})
 
@@ -106,7 +106,7 @@ class SharedIntake(unittest.TestCase):
         self.assertFalse((self.root / source).exists())
         with closing(storage.open_library(self.root / "research.db")) as db:
             self.assertEqual(storage.current_atoms(db), [atom])
-            self.assertEqual(db.execute("SELECT count(*) FROM chunks").fetchone(), (0,))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
 
     def test_failed_batch_does_not_leave_new_source_files(self):
         folder, _ = self.initialize([
