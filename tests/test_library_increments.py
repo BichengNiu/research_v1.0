@@ -174,11 +174,33 @@ class SharedIncrements(unittest.TestCase):
             if len(calls) == 2:
                 return {"T1": row}
             self.assertIn("missing fields", payload["validation_feedback"])
+            self.assertEqual(payload["rejected_response"], {"T1": row})
             self.assertEqual(list(payload["candidates"]), ["C1"])
             return {"decisions": {"T1": row}}
         decisions, metrics = self.assess(second, meta, generate)
         self.assertEqual(metrics["model_calls"], 3)
         self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
+
+    def test_repair_receives_invalid_increment_and_must_fill_it(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        invalid = dict(relation="update", related_ids=["C1"], increment="", reason="期间更新")
+        def generate(prompt, payload):
+            calls.append(payload)
+            self.assertIn("increment MUST", prompt)
+            if len(calls) == 1:
+                return {"decisions": {"T1": invalid}}
+            self.assertIn("missing substantive increment", payload["validation_feedback"])
+            self.assertEqual(payload["rejected_response"], invalid)
+            return {"decisions": {"T1": dict(invalid, increment="新增2027年观测7.2%")}}
+        decisions, metrics = self.assess(second, meta, generate)
+        row, = decisions.values()
+        self.assertEqual(metrics["model_calls"], 2)
+        self.assertEqual(row["increment"], "新增2027年观测7.2%")
+        self.assertEqual(row["related_ids"][0]["version_hash"], old)
 
     def test_invalid_alias_never_persists(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
