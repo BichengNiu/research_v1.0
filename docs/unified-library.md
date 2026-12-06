@@ -118,3 +118,9 @@ before Git or SQLite connections. A committed transaction is synchronized before
 reporting durable remote success; failed pushes preserve local data and require
 retry. The local application needs no access gate. A real deployment still needs
 an authorized data repository and secrets configured by its owner.
+
+The unified project and intake routes are the sole application workflows. Old
+local project directories remain untouched, listed as independent archives.
+Unconfigured hosted deployments fail closed rather than creating temporary
+anonymous project databases. Deleting a research project removes its references
+and results, not shared evidence.

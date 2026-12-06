@@ -243,3 +243,16 @@ def restore_project(root,project_id):
         state = read_state(db,project_id)
         library_artifacts.materialize(db,root,project_id,folder)
         return state
+
+
+def delete(root, project_id, revision):
+    """Remove only this project's application records, never library evidence."""
+    folder = folder_for(root, project_id)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with workflow.project_lock(folder, timeout=5), workflow.project_lock(folder, "credential", timeout=5):
+        with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
+            if read_state(db, project_id)["revision"] != revision:
+                raise ValueError("project changed; refresh before deleting")
+            db.execute("DELETE FROM projects WHERE id=?", (project_id,))
+        if folder.exists():
+            shutil.rmtree(folder)

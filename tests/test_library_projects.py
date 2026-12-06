@@ -97,6 +97,19 @@ class SharedProjects(unittest.TestCase):
             meta = library_admin.source_version(self.db,source["source_hash"])[2]
             self.assertEqual(job["parse_checksum"],meta["acceptance"]["parse_checksum"])
 
+    def test_delete_project_keeps_shared_evidence_and_other_project(self):
+        other = projects.create(self.root, "其他研究", "石油GDP")
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        before = storage.current_atoms(self.db)
+        with self.assertRaises(ValueError):
+            projects.delete(self.root, self.project, state["revision"] - 1)
+        projects.delete(self.root, self.project, state["revision"])
+        self.assertEqual(storage.current_atoms(self.db), before)
+        self.assertEqual([p["id"] for p in projects.list_projects(self.db)], [other])
+        self.assertFalse(projects.folder_for(self.root, self.project).exists())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM selections WHERE project_id=?", (self.project,)).fetchone(), (0,))
+
     def test_reject_stale_selection_and_unconfirmed_scope(self):
         with self.assertRaises(ValueError):
             projects.select(self.root,self.project,{},"",self.model)
