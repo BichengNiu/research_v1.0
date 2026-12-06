@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-10"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-11"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -942,7 +942,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if payload.get("numeric_only"):
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
             prompt += ('For numeric_only blocks, the semantic review is already recorded. Address only the '
-                       'listed numbers with additions or dispositions; return empty reject. ')
+                       'listed numbers with additions or dispositions; every added atom must use one of the requested n IDs. '
+                       'Do not add other atoms, repeat previous claims or change any already reviewed evidence; return empty reject. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -974,7 +975,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use empty arrays for unchanged review fields; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
-            'Only supply details needed to preserve the source claim, omit redundant value/unit/value_literal for numbered values. '
+            'Only supply details needed to preserve the source claim. With an n ID omit value and value_literal; '
+            'provide unit only if necessary for additional source context. With number:null and a numeric claim, '
+            'exact value, unit and printed value_literal are required. '
             'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
         )
         response = host.model(prompt + COMPACT_ATOM_FIELDS + "\n" + TAXONOMY, compact, api_key=api_key,
@@ -1006,6 +1009,42 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         atom.update(chunk_id=cid, information_type=ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
                     summary=atom.pop("claim"), classification_reason=atom.pop("why"))
         number = atom.pop("number", None)
+        if number is None and atom.get("value") is not None and not common.nonempty(atom.get("value_literal")):
+            # Restore a missing numeric anchor only from a unique exact occurrence
+            # in the candidate's source quotation; never choose among ambiguous values.
+            value = validate.normalize_number(str(atom["value"]))
+            quote = atom.get("quote")
+            start = exact_offset(source_blocks[cid]["text"], quote, atom.get("quote_start"))
+            end = start + len(quote)
+            matches = []
+            for key, token in numeric_tokens.items():
+                if token["chunk_id"] != cid or not start <= token["start"] <= end-len(token["token"]):
+                    continue
+                literal = token["token"]
+                printed, unit = validate.printed_value(literal)
+                if literal in validate.FRACTIONS:
+                    printed, unit = validate.FRACTIONS[literal], "比例"
+                if printed is not None and validate.normalize_number(printed) == value:
+                    matches.append((key, unit))
+            if len(matches) > 1:
+                same_unit = [pair for pair in matches if pair[1] == atom.get("unit")]
+                if len(same_unit) == 1:
+                    matches = same_unit
+            if len(matches) == 1:
+                number = matches[0][0]
+            elif matches:
+                raise ValueError("ambiguous numeric occurrence; select its exact number ID")
+            else:
+                bare = [match for match in validate.VALUE.finditer(quote)
+                        if validate.normalize_number(match.group()) == value]
+                if len(bare) != 1:
+                    raise ValueError("numeric claim requires an exact source number ID or value_literal")
+                match = bare[0]
+                literal = match.group()
+                unit = atom.get("unit")
+                if common.nonempty(unit) and unit != "unknown" and quote[match.end():].startswith(unit):
+                    literal += unit
+                atom.update(value_literal=literal, value_start=start + match.start())
         if number is not None:
             token = numeric_tokens.get(str(number))
             if token is None:
@@ -1027,8 +1066,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 if value is None:
                     raise ValueError("unsupported numeric token")
                 atom["value"] = value
-                if unit in validate.UNITS:
-                    atom.setdefault("unit", unit)
+                if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
+                    atom["unit"] = unit
         if type(atom.get("value")) in (int, float):
             atom["value"] = str(atom["value"])
         if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
@@ -1096,7 +1135,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 else:
                     indexed = {number: dict(decision=decision, reason=reason)
                                for number, (decision, reason) in numbers.items()}
-                if not set(indexed) <= set(review_keys[key][1]):
+                numeric_only = key in compact.get("numeric_only", [])
+                if numeric_only:
+                    indexed = {number: decision for number, decision in indexed.items()
+                               if number in review_keys[key][1]}
+                elif not set(indexed) <= set(review_keys[key][1]):
                     raise ValueError("number disposition ID must belong to this target and current request")
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
                 reject = row["reject"]
@@ -1105,7 +1148,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     if len(by_id) != len(reject):
                         raise ValueError("duplicate rejected candidates")
                     reject = by_id
-                reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in row["add"]],
+                additions = row["add"]
+                if numeric_only:
+                    additions = [atom for atom in additions if isinstance(atom, dict)
+                                 and str(atom.get("number")) in review_keys[key][1]]
+                reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()})
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -1435,14 +1482,13 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                     raise ValueError("new evidence must belong to the reviewed chunk")
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
                                           request_visible, report_label)
-                overlap = retained.keys() & added.keys()
-                if draft and any(retained[eid] != added[eid] for eid in overlap):
-                    raise ValueError("数值补查改动了已有证据；本块需重新复查。")
                 if draft:
+                    # A numeric repair is a scoped patch, not another semantic review.
+                    # Only new evidence anchored to requested occurrences may be merged.
                     target_positions = {tokens_by_chunk[cid][index]["start"] for index in number_ids[cid]}
-                    if any(atom.get("value_start") not in target_positions for eid, atom in added.items()
-                           if eid not in overlap):
-                        raise ValueError("数值补查新增了指定范围外的证据；本块需重新复查。")
+                    added = {eid: atom for eid, atom in added.items() if eid not in retained
+                             and atom.get("value_start") in target_positions}
+                overlap = retained.keys() & added.keys()
                 if overlap and not compact:
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
                 if overlap:

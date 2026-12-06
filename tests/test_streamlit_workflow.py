@@ -649,6 +649,30 @@ class StreamlitWorkflow(unittest.TestCase):
                                            **app.resolve_ai_settings("deepseek"))
         self.assertIn("body", result["reviews"])
 
+    def test_compact_recovers_missing_numeric_literal_only_when_unambiguous(self):
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        for text, value, unit, expected in (
+            ("甲为4%。", "4", "%", "4%"),
+            ("非石油PMI回升至55.3。", "55.3", "unknown", "55.3"),
+            ("甲为4%，乙也为4%。", "4", "%", None),
+        ):
+            with self.subTest(text=text):
+                target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
+                payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
+                atom = dict(block="1", quote="1.1", claim=text, subjects=["指标"], number=None,
+                            why="原文水平", details=[dict(field="value", value=value), dict(field="unit", value=unit)],
+                            relation_anchors=[], **{"class": code})
+                with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
+                    result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                                   **app.resolve_ai_settings("deepseek"))
+                if expected is None:
+                    self.assertFalse(result["evidence"])
+                    self.assertIn("ambiguous numeric occurrence", result["extraction_errors"]["body"])
+                else:
+                    actual, = result["evidence"]
+                    self.assertEqual(actual["value_literal"], expected)
+                    self.assertEqual(actual["value_start"], text.index(expected))
+
     def test_plain_visual_table_header_supplies_exact_unit(self):
         location = "word/document.xml/image 1/word/media/image.png"
         header_text = "行业 | 实际增加值（亿迪拉姆） | GDP占比\n"
@@ -906,7 +930,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(list(payload["numbers"]), ["n1"])
             self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
             return dict(reviews={"1": dict(reason="Restore C", reject=[],
-                         add=[dict(atoms[2], number="n1", why="Corrected C")], numbers=[], unresolved=[])})
+                         add=[dict(atoms[1], number="n2", why="Unrequested revision"),
+                              dict(atoms[0], number=None, why="Unrequested claim"),
+                              dict(atoms[2], number="n1", why="Corrected C")], numbers=[], unresolved=[])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
