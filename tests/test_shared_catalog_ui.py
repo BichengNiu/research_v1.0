@@ -31,7 +31,9 @@ class SharedCatalogUI(unittest.TestCase):
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")
-            self.assertEqual(ui.dataframe[0].value.iloc[0]["增量关系"], "new")
+            self.assertEqual(ui.dataframe[0].value.iloc[0]["增量关系"], "全新信息")
+            next(w for w in ui.selectbox if w.label == "增量关系").set_value("update").run()
+            self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
 
     def test_cloud_session_cannot_open_shared_local_library(self):

@@ -42,6 +42,17 @@ class LibraryQuery(unittest.TestCase):
         self.assertEqual(ids(query="阿联酋", limit=1, offset=1), ["D2"])
         self.assertEqual(ids(query="unrelated"), [])
 
+    def test_relation_filter_precedes_pagination(self):
+        with storage.transaction(self.db):
+            self.add("D1", "石油信息")
+            v = self.add("D2", "石油更新")
+            self.db.execute("INSERT INTO increments VALUES (?,?)",
+                            (v, storage.encode({"relation": "update"})))
+        self.assertEqual([a["claim_id"] for _, a in search.query_library(
+            self.db, query="石油", relation="update", limit=1)], ["D2"])
+        self.assertEqual([a["claim_id"] for _, a in search.query_library(
+            self.db, relation="pending")], ["D1"])
+
     def test_index_revision_metadata_delete_and_replay(self):
         with storage.transaction(self.db):
             self.add("D1", "Oil production increased")

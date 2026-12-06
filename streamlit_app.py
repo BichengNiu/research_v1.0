@@ -1690,48 +1690,54 @@ def workbench(owner, project_paths):
                         delete_project_dialog(owner, project_id, state["name"])
 
 
-def library_title(row):
-    meta = row["metadata"]
-    return meta.get("bibliography", {}).get("title", {}).get("value") or meta.get("label") or row["path"]
-
-
 def shared_catalog_page(page):
     root = library_host.LibraryHost(app.data_root()).open()
     with closing(storage.open_library(root / "research.db")) as db:
         st.title("资料库" if page == "shared-library" else "信息检索")
-        sources = library_admin.sources(db, include_inactive=page == "shared-library")
+        sql = ("SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
+               "nullif(json_extract(s.metadata,'$.label'),''),s.path),d.current_hash=s.hash "
+               "FROM source_versions s JOIN sources d ON d.id=s.source_id")
+        if page == "shared-search":
+            sql += " WHERE d.current_hash=s.hash"
+        sources = db.execute(sql + " ORDER BY s.path").fetchall()
         if page == "shared-library":
             if not sources:
                 st.info("尚无已验收资料。")
                 return
-            selected = st.selectbox("资料版本", sources, format_func=library_title)
-            st.caption("已启用" if selected["active"] else "已停用")
-            path = app.common.safe_path(root / selected["path"])
-            if app.common.file_digest(path)[0] != selected["hash"]:
+            digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
+            st.caption("已启用" if active else "已停用")
+            _, _, metadata = library_admin.source_version(db, digest)
+            path = app.common.safe_path(root / relative)
+            if app.common.file_digest(path)[0] != digest:
                 st.error("原件校验失败。")
                 return
-            st.download_button("下载原件", path.read_bytes, file_name=path.name)
+            st.download_button("下载原件", path.read_bytes, file_name=metadata.get("label", path.name))
             st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
-                          for k, v in selected["metadata"].get("bibliography", {}).items()],
+                          for k, v in metadata.get("bibliography", {}).items()],
                          hide_index=True, width="stretch")
             return
         query = st.text_input("搜索信息")
-        names = {row["path"]: library_title(row) for row in sources}
+        names = {path: title for _, path, title, _ in sources}
         source = st.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
         category = st.text_input("信息分类", help="留空表示全部分类")
+        labels = app.increments.LABELS
+        relation = st.selectbox("增量关系", [None, *labels], format_func=lambda r: labels.get(r, "全部"))
         page_number = int(st.number_input("页码", min_value=1, value=1, step=1))
         rows = search.query_library(db, query=query, source=source, category=category or "全部",
-                                    limit=100, offset=(page_number-1)*100)
+                                    relation=relation, limit=100, offset=(page_number-1)*100)
         if not rows:
             st.info("没有匹配的信息。")
             return
+        deltas = {v: json.loads(payload) for v, payload in db.execute(
+            "SELECT target_hash,payload FROM increments WHERE target_hash IN (" +
+            ",".join("?" for _ in rows) + ")", [v for v, _ in rows])}
         results = []
         for version, atom in rows:
-            item = db.execute("SELECT payload FROM increments WHERE target_hash=?", (version,)).fetchone()
-            delta = json.loads(item[0]) if item else {}
+            delta = deltas.get(version, {})
             results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
                             "来源": names.get(atom["source"], atom["source"]), "原文": atom["quote"],
-                            "增量关系": delta.get("relation", "pending"), "新增内容": delta.get("increment", "")})
+                            "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
+                            "新增内容": delta.get("increment", "")})
         st.dataframe(results, hide_index=True, width="stretch")
 
 

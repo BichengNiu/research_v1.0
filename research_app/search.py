@@ -181,7 +181,7 @@ def fts_phrase(term):
 
 def query_library(db, *, query="", source=None, category="全部", period=None,
                   subject=None, subtype=None, event_time=None, published=None,
-                  institution=None, tag=None, limit=None, offset=0):
+                  institution=None, tag=None, relation=None, limit=None, offset=0):
     """Indexed long phrases and exact short substrings; structured SQL filters."""
     conditions, args = [], []
 
@@ -222,6 +222,9 @@ def query_library(db, *, query="", source=None, category="全部", period=None,
             "json_extract(v.payload,'$.web_source.publisher'),"
             "json_extract(s.metadata,'$.bibliography.author.value'),"
             "json_extract(s.metadata,'$.bibliography.publisher.value'))", institution)
+    if relation is not None:
+        add("coalesce((SELECT json_extract(payload,'$.relation') FROM increments "
+            "WHERE target_hash=v.hash),'pending')=?", relation)
     sql = "SELECT v.hash,v.payload " + CURRENT
     if conditions:
         sql += " WHERE " + " AND ".join(conditions)
