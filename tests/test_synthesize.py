@@ -1,3 +1,4 @@
+import re
 #!/usr/bin/env python3
 """Reproducible integration/regression tests. No LLM, no network. All economic inputs are synthetic.
 Usage: python -m unittest discover -s tests -v
@@ -109,6 +110,35 @@ def candidate(es):
         ps.append({'id':pid,'unit_ids':unit_ids})
         blocks.append(f'<!-- {pid} -->\n{body}')
     return {'abstract': (blocks[0].split('\n',1)[1] if blocks else ''),'units':units,'dispositions':dispositions,'paragraphs':ps,'review':{'method':'same_context','origin':'合成测试夹具对照，非独立模型复查','coverage_note':'检查全部测试记录的处置及映射','fidelity_note':'按测试原句组织，未改变预测性质','unresolved':[]},'limitations':['合成测试数据，非真实经济数据。'],'notes':[],'references':[{'author':a,'date':None,'title':None,'description':'合成测试原件 '+a,'provenance':'合成测试原件','evidence_ids':[e['id'] for e in es.values() if e['original_institution']==a]} for a in sorted({e['original_institution'] for e in es.values()})]}, '# 测试材料\n\n'+'\n\n'.join(blocks)+'\n'
+
+
+def abstract_claims(text):
+    result, previous = [], 0
+    for group in s.GROUP.finditer(text):
+        claim = s.CLAIM_EDGE.sub('',text[previous:group.start()]).strip()
+        result.append(dict(text=claim,evidence_ids=s.CITE.findall(group.group())))
+        previous = group.end()
+    return result
+
+
+def model_draft(candidate, markdown):
+    document = s.parse_document(markdown, zh=True)
+    units = {row['id']:row for row in candidate['units']}
+    paragraphs = {row['id']:row['unit_ids'] for row in candidate['paragraphs']}
+    blocks = []
+    for kind, row in document['order'][1:]:
+        if kind == 'heading':
+            title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|[0-9]+\. )','',row['title'])
+            blocks.append(dict(kind='heading',level=row['level'],title=title))
+        else:
+            blocks.append(dict(kind='paragraph',claims=[
+                dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'],relation=units[uid]['relation'])
+                for uid in paragraphs[row]]))
+    return dict(title=document['tree'][0]['title'],blocks=blocks,abstract=abstract_claims(candidate['abstract']),
+                important_evidence=[eid for eid,d in candidate['dispositions'].items() if d['important']],
+                omissions={eid:d['reason'] for eid,d in candidate['dispositions'].items() if d['status']=='omitted'},
+                limitations=list(candidate['limitations']))
+
 
 
 class Tests(unittest.TestCase):

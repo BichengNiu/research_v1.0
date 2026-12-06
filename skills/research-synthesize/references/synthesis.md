@@ -32,7 +32,13 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 
 仅接受上述四个任务字段。定长及文风定制留待 Write 阶段，不将其嵌入 objective。范围确认必须是宿主实际判断，不把示例文字照抄为验收结论。任务与上游范围不匹配时先补检索，不能用 scope_confirmation 掩盖。读者、用途、研究重点和必要的结构要求写入 objective，不得借此引入文风或字数限制。
 
-方法、写作、证据归并及候选输出的唯一语义规范见 [模型契约](model.md)，与本契约同时读取。应用宿主直接加载该文件；其示例 references 为空，由应用填充。CLI 宿主按下列书目规则填写 references。
+方法、写作、证据归并及结构化草稿的唯一模型契约见 [模型契约](model.md)。应用与 CLI 使用同一编译器；宿主提供已确认书目与实际审查记录。
+
+## 4. 确定性候选数据
+
+程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；未用证据须有遗漏理由，重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖与数值一致性由程序验收；格式验收不能代替语义复查。
+
+review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（未解决问题列表，非空阻止交付）。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。
 
 ## 5. 宿主书目、排版与审计规则
 

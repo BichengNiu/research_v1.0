@@ -11,7 +11,7 @@ from pathlib import Path
 
 # The installed toolkit is one versioned distribution; Retrieve owns the shared contract.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/scripts'))
-from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty,
+from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, atomic,
                     fields, sequence, safe_path, read_bytes, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
 import information
@@ -866,20 +866,42 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
 
 
+def compile_file(project, run, path):
+    """Compile a reviewed standalone host draft against the frozen upstream."""
+    final, work = run_paths(project, run, 'synthesize')
+    require(work.is_dir() and not final.exists(), 'missing prepared run or already finalized')
+    request = load_record(work / 'request.json')
+    snapshot, evidence = upstream(project, request['input']['retrieve_run'])
+    require(request['input'] == snapshot, 'upstream changed since prepare')
+    obj = decode(read_bytes(Path(path)))
+    fields(obj, ('draft','review','references'), label='reviewed draft')
+    candidate, markdown = compile_draft(obj['draft'], evidence, request['task'], obj['review'])
+    candidate['references'] = obj['references']
+    validate_candidate(candidate, parse_document(markdown, zh=request['task']['language'].lower().startswith('zh')),
+                       evidence, request['task'])
+    write_json(work / 'candidate.json', candidate, overwrite=True)
+    atomic(work / 'candidate.md', markdown.encode('utf-8'))
+    return {'status':'prepared','work':str(work)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('prepare','finish','reuse'):
+    for name in ('prepare','compile','finish','reuse'):
         p = sub.add_parser(name)
         p.add_argument('--project', required=True)
         p.add_argument('--run', required=True)
-        if name != 'finish':
+        if name == 'compile':
+            p.add_argument('--draft', required=True)
+        elif name != 'finish':
             p.add_argument('--retrieve-run', required=True)
             p.add_argument('--task', required=True)
     args = parser.parse_args()
     def operation():
         if args.command == 'finish':
             return finish(args.project,args.run)
+        if args.command == 'compile':
+            return compile_file(args.project,args.run,args.draft)
         operation = prepare if args.command == 'prepare' else reuse
         return operation(args.project,args.retrieve_run,args.run,decode(read_bytes(Path(args.task))))
     return cli_result(operation)

@@ -2446,80 +2446,42 @@ def review_selection(folder, request, generate, atoms, prior, policy):
     return decisions, receipts
 
 
-ABSTRACT_CITATION_RULE = (
-    " In the abstract, write each distinct figure as a separate clause with its own attribution and exact "
-    "body citation cluster. Place a period or semicolon after each cluster before the next claim. "
-    "For example: A forecasts 6.5%[A]; B forecasts 7.2%[B]. Replace [A] and [B] with real body citations. "
-    "Show disagreement through these separately cited clauses. Do not add a recap with both citations "
-    "in one cluster, even if the recap contains no numbers. Do not combine differing values into a range. "
-    "Keep any source qualification within its cited clause. Every sentence must end in its citation and punctuation."
+ABSTRACT_CLAIMS_RULE = (
+    " Return abstract as a list of {text,evidence_ids} claims, without hand-written citations. "
+    "Each distinct value and attribution has its own claim and supporting evidence IDs. "
+    "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications."
 )
 
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
-    instructions += (
-        " Each P marker defines exactly one contiguous body block. Inside a marked block do not insert blank lines. "
-        "Use a new marker and matching paragraphs entry for a distinct logical block. "
-        "In each Markdown body block, end every claim with its exact evidence citation cluster followed "
-        "only by punctuation or a note marker. The final sentence of a block also needs a citation. "
-        "For each cluster, include exactly the same evidence IDs in the corresponding candidate unit. "
-        "Two different quantitative claims may not share a cluster, even in a sentence summarizing their "
-        "disagreement. Express the comparison with separately cited clauses. Record general source or "
-        "scope limitations in candidate.limitations instead of appending an uncited conclusion to a body block."
-        " Explicitly attribute unverified forecasts and explanations to their individual sources, including in "
-        "the abstract. A heading may introduce the forecasts or explanations without asserting that they "
-        "are comparable, complementary, or independently confirmed."
-        + ABSTRACT_CITATION_RULE
-    )
+    instructions += ABSTRACT_CLAIMS_RULE
+    review = dict(method="same_context", origin="后台语义审查",
+                  coverage_note="程序核对全部证据处置与逐主张映射",
+                  fidelity_note="双子 Agent 核对来源、数值、逻辑与摘要支持；以实际验收凭据为准", unresolved=[])
     failure, latest, validated = None, None, None
     def check(revision):
         nonlocal latest, validated
-        latest = revision
-        validated = None
-        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
-        # A generated marker already defines the intended block. Normalize only
-        # internal blank lines; retain every claim, citation, marker and heading.
-        # Mixed block types and invalid mappings still fail the strict validator.
-        markdown = re.sub(r"(?ms)^<!-- P[0-9]{3,} -->\r?\n.*?(?=^<!-- P[0-9]{3,} -->$|^#{1,6} \S|\Z)",
-                          lambda m: re.sub(r"(?m)(?:^[ \t]*\r?\n)+(?=\S)", "", m.group()), markdown)
-        revision["markdown"] = markdown
-        candidate["review"]["method"] = "same_context"
-        candidate["review"]["origin"] = "后台语义审查"
-        candidate["review"].pop("first_context", None)
-        candidate["review"].pop("second_context", None)
+        latest, validated = revision, None
+        candidate, markdown = synthesize.compile_draft(revision, evidence, task, dict(review))
         candidate["references"] = reference_rows(candidate, evidence, books)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
         if section_title is not None and (document["tree"][0]["title"] != section_title
                 or any(node["level"] > 3 for node in document["tree"])):
             raise ValueError("分节必须使用指定标题，最多两级节内标题")
         synthesize.validate_candidate(candidate, document, evidence, task)
-        validated = (candidate, markdown)
+        validated = candidate, markdown
 
     def repair(previous, error, repair_stage):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
         if abstract_only:
-            repair_prompt = (
-                'Repair only the abstract. Return {"abstract": "<one paragraph>"} in the supplied language. '
-                'Use only claims and citations from the supplied Markdown body. Keep the supported claims in '
-                'the previous abstract and preserve attribution, values, and qualifiers.' + ABSTRACT_CITATION_RULE
-            )
-            repair_payload = dict(language=task["language"], markdown=previous["markdown"],
-                                  abstract=previous["candidate"]["abstract"], validation_feedback=feedback)
+            repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
+            _, markdown = synthesize.compile_draft(previous, evidence, task, review)
+            repair_payload = dict(language=task["language"], markdown=markdown,
+                                  abstract=previous["abstract"], validation_feedback=feedback)
         else:
-            repair_prompt = instructions + (
-                "\nRepair only the reported defects in previous_candidate. In the reported paragraph, "
-                "match the citation clusters in Markdown, from left to right, to the paragraph's unit_ids. "
-                "Each unit must have exactly the evidence IDs in its own cluster. If a redundant "
-                "comparison sentence groups forecasts already stated in separate clauses, remove that "
-                "sentence and its unit, keeping the individual forecasts and their exact citations. "
-                "Keep one required <!-- P001 --> style marker on its own line before each body block. "
-                "Do not insert blank lines inside a marked block; if you split a logical block, add a unique "
-                "marker and update its paragraphs/unit_ids mapping. "
-                "Those markers are the only permitted Markdown comments. "
-                "Preserve valid text and evidence mappings elsewhere."
-            )
-            repair_payload = dict(payload, previous_candidate=previous, validation_feedback=feedback)
+            repair_prompt = instructions + "\nRepair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
+            repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
         repair_key = common.key([attempt, repair_stage, collaboration.execution_key(generate), repair_prompt, repair_payload])
         repair_path = checkpoint / "repairs" / (repair_key + ".json")
         if repair_path.is_file():
@@ -2529,25 +2491,24 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             common.save_record(repair_path, repaired)
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
-            return dict(previous, candidate=dict(previous["candidate"], abstract=repaired["abstract"]))
+            return dict(previous, abstract=repaired["abstract"])
         return repaired
 
     for attempt in range(3):
         review_audit = {}
         try:
-            # A structural failure is repaired before paying for semantic reviews.
             initial = repair(latest, failure, "draft") if latest is not None and failure is not None else None
             error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
-                stage="synthesis", expected={"candidate": "dict", "markdown": "str"},
+                stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
+                    "important_evidence": "list", "omissions": "dict", "limitations": "list"},
                 checkpoint=checkpoint / "collaboration", attempt=attempt,
                 audit=review_audit, initial=initial, validate_result=check,
                 repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
-                review_scope=("Check the research task, evidence coverage and exact source support, attribution, "
-                              "numeric comparability, omissions, counterevidence, uncertainty, coherent pyramid logic, "
-                              "readability and abstract support. The program has accepted the current draft's "
-                              "paragraph markers, citation syntax and mapping. Evaluate only the current draft's "
-                              "substantive claims and ignore any earlier structural correction feedback."))
+                review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
+                              "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
+                              "and abstract support. The program derives numbering, citations and mappings from "
+                              "this structured draft; assess substantive claims, not publication formatting."))
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
@@ -2736,7 +2697,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             section_payload["increments"] = delta
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
-            "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
+            "levels of subordinate headings. Account for all and only the supplied section evidence.")
         if repair_round:
             section_payload.update(previous_candidate=previous, feedback=findings, peer_sections=peers)
             section_instructions += (
@@ -2793,14 +2754,14 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     global_prompt = (
         "Synthesize global abstract and audit the actual reviewed section text and evidence for cross-section "
         "repetition, contradictions, material omissions, logical coherence, and scope. "
-        "Return {abstract:string,issues:[{sections:[zero-based section indices],problem:string}]}. "
+        "Return {abstract:[{text,evidence_ids}],issues:[{sections:[zero-based section indices],problem:string}]}. "
         "When the body needs repair, identify all affected sections and explain the concrete defect; "
         "do not claim the body is repaired by merely changing the abstract. "
-        "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
+        "Abstract must summarize reviewed section claims, each with its exact included evidence IDs. "
         "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
         "When supplied, respect scoped researcher verification and explicit same-origin relationships. "
-        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract."
-        + ABSTRACT_CITATION_RULE)
+        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use []."
+        + ABSTRACT_CLAIMS_RULE)
     for round_index in range(3):
         candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
         for index, summary in enumerate(summaries):
@@ -2821,7 +2782,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
                 raise GlobalSectionIssues(result["issues"])
-            synthesize.validate_abstract(result["abstract"], included, evidence)
+            synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
+                task["language"].lower().startswith("zh")), included, evidence)
 
         audit = {}
         issue_path = root / f"global-issues-{round_index}.json"
@@ -2835,7 +2797,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         else:
             try:
                 result = collaboration.run(generate, global_prompt, global_payload, stage="synthesis",
-                    checkpoint=global_checkpoint, expected={"abstract": "str", "issues": "list"},
+                    checkpoint=global_checkpoint, expected={"abstract": "list", "issues": "list"},
                     audit=audit, validate_result=check_global)
             except GlobalSectionIssues as exc:
                 issues = exc.issues
@@ -2876,7 +2838,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         for index, section in zip(indices, repaired):
             sections[index] = section
             section_paths[index] = f"section-{index}-repair-{repair_round}.json"
-    candidate["abstract"] = result["abstract"]
+    candidate["abstract"] = synthesize.render_claims(result["abstract"], evidence, task["language"].lower().startswith("zh"))
     candidate["review"]["origin"] += "；全局审查凭据 " + audit["receipt_hash"]
     candidate["references"] = reference_rows(candidate, evidence, books)
     synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
@@ -2922,32 +2884,20 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
     validated = None
     def check(patch):
         nonlocal validated
-        common.fields(patch, ("body", "units", "notes", "abstract", "omissions"), label="paragraph revision")
-        body = patch["body"].strip()
-        if not body or re.search(r"(?m)^#{1,6} |<!--", body):
-            raise ValueError("段落修订必须返回一个正文块，不得重写标题")
+        common.fields(patch, ("block", "abstract", "omissions"), label="paragraph revision")
         candidate = deepcopy(old)
         candidate["units"] = [u for u in candidate["units"] if u["id"] in other_units]
-        new_ids = []
-        for index, unit in enumerate(patch["units"], next_unit + 1):
-            common.fields(unit, ("statement", "evidence_ids", "relation"), label="revised claim")
-            uid = f"S{index:03}"
-            new_ids.append(uid)
-            candidate["units"].append(dict(unit, id=uid))
+        candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]
+        units, notes = [], []
+        body = synthesize.compile_block(patch["block"], evidence, zh, units, notes,
+                                        unit_offset=next_unit, note_offset=next_note)
+        if not units:
+            raise ValueError("段落修订必须有正文主张")
+        candidate["units"].extend(units)
+        candidate["notes"].extend(notes)
         for paragraph in candidate["paragraphs"]:
             if paragraph["id"] == pid:
-                paragraph["unit_ids"] = new_ids
-        candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]
-        note_map = {}
-        for index, note in enumerate(patch["notes"], next_note + 1):
-            common.fields(note, ("id", "text"), label="revised note")
-            if note["id"] in note_map:
-                raise ValueError("重复的局部附注标识")
-            note_map[note["id"]] = f"N{index:03}"
-            candidate["notes"].append(dict(note, id=note_map[note["id"]]))
-        if set(synthesize.NOTE.findall(body)) != set(note_map):
-            raise ValueError("局部附注映射不一致")
-        body = synthesize.NOTE.sub(lambda m: "[!" + note_map[m[1]] + "]", body)
+                paragraph["unit_ids"] = [u["id"] for u in units]
         revised = "".join(lines[:start+1]) + body + "\n\n" + "".join(lines[end:])
         used = defaultdict(list)
         for unit in candidate["units"]:
@@ -2964,7 +2914,7 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             elif eid in newly_omitted:
                 candidate["dispositions"][eid] = dict(status="omitted", important=decision["important"],
                                                        reason=patch["omissions"][eid])
-        candidate["abstract"] = patch["abstract"]
+        candidate["abstract"] = synthesize.render_claims(patch["abstract"], evidence, zh)
         candidate["review"] = dict(method="same_context", origin="后台局部段落修订",
             coverage_note="保留未受影响段落并重新核对完整证据处置",
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
@@ -2974,21 +2924,20 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
 
     instructions = (
         "Revise exactly one mapped paragraph of the frozen previous candidate in response to the latest feedback. "
-        "Return {body:string,units:[{statement,evidence_ids,relation}],notes:[{id,text}],abstract:string,omissions:{evidence_id:reason}}. "
-        "Body must be one Markdown block without heading or paragraph marker. Use exact adjacent evidence citation "
-        "clusters per claim, units in the same order, and local [!N001] note markers when needed. "
+        "Return {block:body_block,abstract:[{text,evidence_ids}],omissions:{evidence_id:reason}}. "
+        "Use one structured paragraph, table or list block, with each claim containing text, evidence_ids, relation and optional note. "
         "Omissions must explain every formerly included claim no longer cited anywhere in the whole document. "
         "Preserve every other paragraph, heading, note and source condition. Abstract must be supported by the "
         "entire revised body, with exact evidence citations. No new facts or unsupported claims. "
         "If the requested change cannot fit one paragraph without damaging the document, do not hide the problem."
-        + ABSTRACT_CITATION_RULE)
+        + ABSTRACT_CLAIMS_RULE)
     error = ""
     for attempt in range(3):
         audit = {}
         try:
             collaboration.run(generate, instructions, dict(payload, target_paragraph=pid, validation_feedback=error),
                 stage="synthesis", checkpoint=checkpoint / "paragraph-review", attempt=attempt,
-                expected={"body": "str", "units": "list", "notes": "list", "abstract": "str", "omissions": "dict"},
+                expected={"block": "dict", "abstract": "list", "omissions": "dict"},
                 audit=audit, validate_result=check)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
@@ -3032,10 +2981,8 @@ def synthesis_job(folder, state, generate):
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     instructions = (
-        "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
-        "Candidate must match the Skill schema. Leave references empty; host supplies "
-        "the frozen bibliography. Check coverage, fidelity, logic, structure, style and reference support; "
-        "report review honestly.\n" + SYNTHESIS)
+        "Synthesize all evidence under this task. Return the structured draft defined below. "
+        "The host derives numbering, citation markers, mappings, bibliography and review receipt.\n" + SYNTHESIS)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
     if verification:
