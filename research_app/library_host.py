@@ -43,6 +43,7 @@ class LibraryHost:
     def __init__(self,data_root,remote=None):
         self.root = Path(data_root).resolve()/"unified"
         self.remote = remote
+        self.synced_head = None
         self.root.parent.mkdir(parents=True,exist_ok=True)
         self.lock = FileLock(self.root.parent/".library-host.lock",timeout=30)
 
@@ -71,6 +72,9 @@ class LibraryHost:
                         self.remote.initialize(db,self.root)
                     else:
                         self._check_head(db,manifest)
+            with closing(storage.open_library(self.root/"research.db")) as db:
+                self.synced_head = ((manifest["seq"],manifest["head"]) if manifest is not None
+                                    else library_changes.head(db))
             return self.root
 
     @staticmethod
@@ -87,8 +91,18 @@ class LibraryHost:
             manifest = self.remote.manifest()
             return manifest is None or not self._check_head(db,manifest)
 
+    def has_local_changes(self):
+        if self.remote is None:
+            return False
+        with closing(storage.open_library(self.root/"research.db")) as db:
+            return library_changes.head(db) != self.synced_head
+
     def sync(self):
         if self.remote is None:
             return None
         with self.lock, closing(storage.open_library(self.root/"research.db")) as db:
-            return self.remote.publish(db,self.root)
+            before = library_changes.head(db)
+            result = self.remote.publish(db,self.root)
+            # A concurrent local commit must not be marked as remotely durable.
+            self.synced_head = before
+            return result

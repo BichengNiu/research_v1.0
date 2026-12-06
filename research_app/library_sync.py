@@ -66,7 +66,10 @@ def write_json(path, value):
 
 
 def read_manifest(root):
-    value = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    return validate_manifest(json.loads((root / MANIFEST).read_text(encoding="utf-8")))
+
+
+def validate_manifest(value):
     if not isinstance(value, dict) or set(value) != {"schema", "base_hash", "base_seq", "base_head", "seq", "head"}:
         raise SyncError("invalid data manifest")
     if (type(value["schema"]) is not int or value["schema"] != 1
@@ -131,13 +134,16 @@ class GitLibrary:
         elif not (origin == push and (origin.startswith("file://") or Path(origin).is_absolute())):
             raise SyncError("network data repositories require private GitHub verification")
 
+    def _fetch_head(self):
+        self._check_remote()
+        self._git(self.checkout,"fetch","origin","refs/heads/main")
+        return self._git(self.checkout,"rev-parse","FETCH_HEAD")
+
     @contextmanager
     def _tree(self):
         with self.lock:
-            self._check_remote()
+            head = self._fetch_head()
             self._git(self.checkout, "lfs", "install", "--local")
-            self._git(self.checkout, "fetch", "origin", "refs/heads/main")
-            head = self._git(self.checkout, "rev-parse", "FETCH_HEAD")
             with TemporaryDirectory(prefix="library-publish-") as temp:
                 root = Path(temp) / "tree"
                 self._git(self.checkout, "worktree", "add", "--detach", str(root), head)
@@ -178,15 +184,16 @@ class GitLibrary:
 
     def manifest(self):
         """Read the authoritative remote head, or None for a new data repository."""
-        with self._tree() as (root, _):
-            if not (root / MANIFEST).exists():
+        with self.lock:
+            head = self._fetch_head()
+            if not self._git(self.checkout,"ls-tree","--name-only",head,"--",MANIFEST):
                 return None
-            return read_manifest(root)
+            return validate_manifest(json.loads(self._git(self.checkout,"show",head+":"+MANIFEST)))
 
     def initialize(self, db, asset_root):
         """Publish the first consistent base. Never replace an existing base."""
         with self._tree() as (root, _):
-            if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes")):
+            if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes", "artifacts")):
                 raise SyncError("data repository is already initialized")
             self._git(root, "lfs", "track", "base/*.db", "sources/**", "artifacts/**")
             base = storage.backup_library(db, root / BASE)

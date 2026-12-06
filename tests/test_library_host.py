@@ -36,6 +36,9 @@ class Deployment(unittest.TestCase):
         root = host.open()
         first = git(self.remote,"rev-parse","main")
         self.assertFalse(host.pending())
+        self.assertFalse(host.has_local_changes())
+        with patch.object(self.store,"_tree",side_effect=AssertionError("manifest must not create worktree")):
+            self.assertIsNotNone(self.store.manifest())
         self.assertEqual(host.open(),root)
         self.assertEqual(git(self.remote,"rev-parse","main"),first)
         db = storage.open_library(root/"research.db")
@@ -45,8 +48,10 @@ class Deployment(unittest.TestCase):
         finally:
             db.close()
         self.assertTrue(host.pending())
+        self.assertTrue(host.has_local_changes())
         host.sync()
         self.assertFalse(host.pending())
+        self.assertFalse(host.has_local_changes())
         restored = library_host.LibraryHost(self.root/"cold",self.store)
         target = restored.open()
         db = storage.open_library(target/"research.db")
