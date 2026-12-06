@@ -1283,9 +1283,6 @@ class StreamlitWorkflow(unittest.TestCase):
             def button(label):
                 return next(widget for widget in ui.button if widget.label == label)
 
-            def input_with_label(label):
-                return next(widget for widget in ui.text_input if widget.label == label)
-
             def pending_notice():
                 return next((panel for panel in ui.expander if panel.label == "待确认的资料信息"), None)
 
