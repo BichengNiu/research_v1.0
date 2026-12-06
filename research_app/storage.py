@@ -83,6 +83,16 @@ CREATE TABLE IF NOT EXISTS selection_runs (
     review_key TEXT NOT NULL,
     PRIMARY KEY(project_id, run_id)
 );
+CREATE TABLE IF NOT EXISTS project_states (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_files (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    PRIMARY KEY(project_id, path)
+);
 CREATE INDEX IF NOT EXISTS selection_review_key ON selection_runs(project_id,review_key);
 CREATE INDEX IF NOT EXISTS atoms_by_source ON atom_versions(source_hash);
 CREATE INDEX IF NOT EXISTS selections_by_version ON selections(version_hash);

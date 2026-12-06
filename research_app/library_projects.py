@@ -5,18 +5,21 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from research_app import library_admin, library_changes, search, storage, workflow
+from research_app import library_admin, library_artifacts, library_changes, search, storage, workflow
 
 common = workflow.common
 selection = workflow.selection
 
 
-def create(root, name, objective):
+def create(root, name, objective, *, provider="deepseek", ai_settings=None):
     if not common.nonempty(name) or not common.nonempty(objective):
         raise ValueError("请填写项目名称和研究问题")
     project_id = uuid4().hex
     with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
         db.execute("INSERT INTO projects VALUES (?,?,?)", (project_id, name.strip(), objective.strip()))
+        save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,
+            provider=provider,ai_settings=workflow.resolve_ai_settings(provider,ai_settings),online=False,
+            sources=[],books={},frozen_books={},history=[],analysis_history=[],feedback=[],shared_library=True))
     return project_id
 
 
@@ -74,6 +77,7 @@ def select(root, project_id, scope, confirmation, generate):
         # The existing review engine keeps bounded model concurrency, receipts,
         # output-truncation splitting and explicit exclusion reasons.
         if previous:
+            library_artifacts.materialize(db,root,project_id,folder,run=previous[0])
             old_plan, _, _, old_hash = workflow.retrieve.read_publication(folder,previous[0])
             if old_hash != previous[1] or old_plan["candidate_versions"] != versions:
                 raise ValueError("previous selection does not match database")
@@ -126,6 +130,13 @@ def select(root, project_id, scope, confirmation, generate):
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
+                library_artifacts.capture_run(db,root,project_id,folder,run)
+                state = read_state(db,project_id)
+                state.update(phase="evidence_review",revision=state["revision"]+1,catalog_run=run,retrieve_run=run,
+                             frozen_books=books,feedback=[],synthesis_selection=None,
+                             sources=[dict(source=source,label=book["fields"].get("title",{}).get("value",source))
+                                      for source,book in books.items()])
+                save_state(db,project_id,state)
         except BaseException:
             if published:
                 shutil.rmtree(final)
@@ -147,7 +158,10 @@ def read_selection(root,project_id,run):
                          (project_id,run)).fetchone()
         if row is None:
             raise ValueError("unknown project selection")
-        verified = workflow.retrieve.read_publication(folder_for(root,project_id),run)
+        folder = folder_for(root,project_id)
+        if not (folder/"output"/run).is_dir():
+            library_artifacts.materialize(db,root,project_id,folder,run=run)
+        verified = workflow.retrieve.read_publication(folder,run)
         if verified[3] != row[0]:
             raise ValueError("selection publication does not match database")
         actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
@@ -155,3 +169,77 @@ def read_selection(root,project_id,run):
         if actual != {verified[0]["candidate_versions"][eid] for eid in verified[2]}:
             raise ValueError("selection references do not match database")
         return verified
+
+
+def read_state(db,project_id):
+    project(db,project_id)
+    row = db.execute("SELECT payload FROM project_states WHERE project_id=?",(project_id,)).fetchone()
+    if row is None:
+        raise ValueError("project state missing")
+    return json.loads(row[0])
+
+
+def save_state(db,project_id,state):
+    storage.require_transaction(db)
+    db.execute("INSERT INTO project_states VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET payload=excluded.payload",
+               (project_id,storage.encode(state)))
+
+
+RESEARCH_JOBS = {"synthesis_queued","publish_queued","analysis_explore_queued",
+                 "analysis_focus_queued","analysis_execute_queued"}
+
+
+def run_job(root,project_id,revision,phase,*,api_key=None,generate=None,**updates):
+    """Invoke the established research jobs; persist only this run's changed files."""
+    if phase not in RESEARCH_JOBS | {"evidence_review"}:
+        raise ValueError("unsupported shared research phase")
+    root = Path(root).resolve()
+    folder = folder_for(root,project_id)
+    folder.mkdir(parents=True,exist_ok=True)
+    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
+        state = read_state(db,project_id)
+        if state["revision"] != revision:
+            raise ValueError("project has changed; refresh first")
+        if not state.get("catalog_run"):
+            raise ValueError("select evidence before starting research")
+        # Restore the selected run and previous drafts/results only as needed.
+        if not (folder/"output").is_dir():
+            library_artifacts.materialize(db,root,project_id,folder)
+        state.update(updates)
+        state["phase"] = phase
+        if state.get("synthesis_selection") or (state.get("analysis_request") or {}).get("selection"):
+            raise ValueError("shared projects require a frozen library selection")
+        if phase.startswith("analysis_"):
+            retrieve_run = state["analysis_request"]["retrieve_run"]
+            run = state["analysis_run"]
+        else:
+            retrieve_run = state.get("retrieve_run",state["catalog_run"])
+            run = state.get("synth_run")
+        read_selection(root,project_id,retrieve_run)
+        if phase in RESEARCH_JOBS:
+            try:
+                if generate is None and phase in workflow.AI_JOBS:
+                    generate = workflow.job_generator(state,api_key)
+                workflow.JOBS[phase](folder,state,generate)
+            except Exception as exc:
+                error = str(exc)[:4000]
+                if api_key:
+                    error = error.replace(api_key,"[密钥已隐藏]")
+                state.update(phase="blocked",retry=phase,error=error)
+        state["revision"] = revision+1
+        with storage.transaction(db):
+            if read_state(db,project_id)["revision"] != revision:
+                raise ValueError("project changed during research")
+            if run:
+                library_artifacts.capture_run(db,root,project_id,folder,run)
+            save_state(db,project_id,state)
+        return state
+
+
+def restore_project(root,project_id):
+    folder = folder_for(root,project_id)
+    folder.mkdir(parents=True,exist_ok=True)
+    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
+        state = read_state(db,project_id)
+        library_artifacts.materialize(db,root,project_id,folder)
+        return state

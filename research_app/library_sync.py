@@ -45,9 +45,11 @@ def asset_path(value):
     if not isinstance(value, str) or "\\" in value:
         raise SyncError("invalid source path")
     path = PurePosixPath(value)
-    if path.as_posix() != value or len(path.parts) < 2 or path.parts[0] != "sources" or any(
+    if path.as_posix() != value or len(path.parts) < 2 or path.parts[0] not in {"sources","artifacts"} or any(
             part in {".", "..", ".git"} for part in path.parts):
-        raise SyncError("source path must be relative to sources/")
+        raise SyncError("asset path must be relative to sources/ or artifacts/")
+    if path.parts[0] == "artifacts" and (len(path.parts) != 2 or not hex_hash(path.parts[1])):
+        raise SyncError("invalid content-addressed artifact")
     return value
 
 
@@ -81,8 +83,9 @@ def batch_path(seq):
     return f"changes/{seq:012d}.jsonl"
 
 
-def source_rows(db):
-    return db.execute("SELECT path,hash FROM source_versions ORDER BY hash").fetchall()
+def asset_rows(db):
+    return db.execute("SELECT path,hash FROM source_versions UNION "
+                      "SELECT 'artifacts/' || substr(hash,8),hash FROM project_files ORDER BY hash").fetchall()
 
 
 def digest_from_source(value):
@@ -178,12 +181,12 @@ class GitLibrary:
         with self._tree() as (root, _):
             if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes")):
                 raise SyncError("data repository is already initialized")
-            self._git(root, "lfs", "track", "base/*.db", "sources/**")
+            self._git(root, "lfs", "track", "base/*.db", "sources/**", "artifacts/**")
             base = storage.backup_library(db, root / BASE)
             snapshot = storage.open_library(base)
             try:
                 seq, head = changes.head(snapshot)
-                assets = source_rows(snapshot)
+                assets = asset_rows(snapshot)
             finally:
                 snapshot.close()
             # Hash the exact backup bytes, after all database handles are closed.
@@ -225,11 +228,18 @@ class GitLibrary:
                     paths.append(relative)
                     previous = batch["hash"]
                     for row in batch["changes"]:
-                        if row["table"] == "source_versions" and row["before"] is None and row["after"] is not None:
-                            asset = row["after"]
-                            result = self._asset(root, asset_root, asset["path"], asset["hash"])
-                            if result is not None:
-                                objects.append(result)
+                        asset = row["after"]
+                        if asset is None:
+                            continue
+                        if row["table"] == "source_versions" and row["before"] is None:
+                            path = asset["path"]
+                        elif row["table"] == "project_files":
+                            path = "artifacts/" + digest_from_source(asset["hash"])
+                        else:
+                            continue
+                        result = self._asset(root, asset_root, path, asset["hash"])
+                        if result is not None:
+                            objects.append(result)
                 if previous != head or pending[-1]["seq"] != seq:
                     raise SyncError("local transaction history is incomplete")
             finally:
@@ -247,7 +257,7 @@ class GitLibrary:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with self._tree() as (root, _):
             manifest = read_manifest(root)
-            self._git(root, "lfs", "pull", "origin", "--include=base/*.db,sources/**", "--exclude=", smudge=True)
+            self._git(root, "lfs", "pull", "origin", "--include=base/*.db,sources/**,artifacts/**", "--exclude=", smudge=True)
             if file_hash(root / BASE) != manifest["base_hash"]:
                 raise SyncError("base checksum mismatch")
             with TemporaryDirectory(prefix=".library-restore-", dir=destination.parent) as tmp:
@@ -268,7 +278,7 @@ class GitLibrary:
                         raise SyncError("restored version mismatch")
                     if db.execute("PRAGMA integrity_check").fetchone() != ("ok",) or db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                         raise SyncError("restored database failed integrity checks")
-                    for relative, digest in source_rows(db):
+                    for relative, digest in asset_rows(db):
                         relative = asset_path(relative)
                         original = safe_file(root, relative)
                         if file_hash(original) != digest_from_source(digest):

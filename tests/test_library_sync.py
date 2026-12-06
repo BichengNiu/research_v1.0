@@ -70,6 +70,40 @@ class GitLfsLibrary(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.store.restore(restored_path.parent)
 
+    def test_project_artifacts_are_content_addressed_and_restore(self):
+        from research_app import library_artifacts
+        self.store.initialize(self.db,self.assets)
+        folder = self.assets/"projects"/"P"
+        result = folder/"output"/"R"/"result.md"
+        result.parent.mkdir(parents=True)
+        result.write_text("first result",encoding="utf-8")
+        with storage.transaction(self.db):
+            self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
+            library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
+        first = self.store.publish(self.db,self.assets)
+        paths = git(self.remote,"ls-tree","-r","--name-only","main").splitlines()
+        objects = [p for p in paths if p.startswith("artifacts/")]
+        self.assertEqual(len(objects),1)
+        self.assertTrue(git(self.remote,"show","main:"+objects[0]).startswith(sync.LFS_HEADER))
+        with storage.transaction(self.db):
+            library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
+        self.assertEqual(self.store.publish(self.db,self.assets),first)
+        result.write_text("revised result",encoding="utf-8")
+        with storage.transaction(self.db):
+            library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
+        second = self.store.publish(self.db,self.assets)
+        diff = git(self.remote,"diff","--name-only",first,second).splitlines()
+        self.assertEqual(len([p for p in diff if p.startswith("artifacts/")]),1)
+        self.assertNotIn("base/research.db",diff)
+        restored_path = self.store.restore(self.root/"restored")
+        restored = storage.open_library(restored_path)
+        try:
+            target = restored_path.parent/"projects"/"P"
+            library_artifacts.materialize(restored,restored_path.parent,"P",target)
+            self.assertEqual((target/"output"/"R"/"result.md").read_text(encoding="utf-8"),"revised result")
+        finally:
+            restored.close()
+
     def test_push_failure_retry_and_divergent_writer(self):
         self.store.initialize(self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")

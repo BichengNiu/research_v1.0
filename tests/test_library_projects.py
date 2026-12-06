@@ -60,6 +60,29 @@ class SharedProjects(unittest.TestCase):
         _,_,analysis_evidence = workflow.analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
 
+    def test_draft_and_publication_persist_only_changed_run_files(self):
+        run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        state = projects.read_state(self.db,self.project)
+        folder = projects.folder_for(self.root,self.project)
+        synth_run = "shared-synthesis"
+        task = dict(TASK,objective=verified[0]["objective"])
+        with patch.object(workflow,"reviewed_synthesis",return_value=candidate(verified[2])):
+            state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
+                generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
+        self.assertEqual(state["phase"],"draft_review",state.get("error"))
+        state = projects.run_job(self.root,self.project,state["revision"],"publish_queued")
+        self.assertEqual(state["phase"],"published",state.get("error"))
+        before = dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,)))
+        self.assertIn("output/shared-synthesis/synthesis.md",before)
+        self.assertFalse(any(p.startswith("output/.synthesize-shared-synthesis/") for p in before))
+        import shutil
+        shutil.rmtree(folder)
+        restored = projects.restore_project(self.root,self.project)
+        self.assertEqual(restored,state)
+        self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
+        self.assertEqual(workflow.synthesize.reuse(folder,run,synth_run,task)["status"],"provisional")
+        self.assertEqual(dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),before)
+
     def test_reuses_exact_review_without_model_calls(self):
         first,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         def unavailable(*args,**kwargs):
