@@ -1003,13 +1003,26 @@ def retrieval_results(owner, folder, state):
         st.error("原子资料库发布文件缺失。")
         return
 
-    _, audit, evidence, _ = verified_publication_view(folder, run)
+    publication = verified_publication_view(folder, run)
+    _, audit, evidence, _ = publication
+    assessment = app.increments.read_assessment(folder, run, current=publication)
+    delta = assessment.get("decisions", {})
     labels = {row["source"]: row["label"] for row in state["sources"]}
     books = app.information.source_books(folder, evidence) or state.get("frozen_books", state.get("books", {}))
     verification = app.information.verification_context(folder, evidence)
     prefix = "catalog-" + run
     defaults = {"query": "", "source": None, "category": "全部", "subtype": None, "period": None, "subject": None,
                 "event": None, "published": None, "institution": None, "origin": None, "verification": None}
+    if delta:
+        defaults["increment"] = None
+        with st.expander("新增资料增量评估", expanded=True):
+            counts = assessment["metrics"]["counts"]
+            st.caption("相对于上一版资料库；模型比对不等于事实核验。")
+            st.write(" · ".join(f"{label} {counts.get(kind, 0)} 条" for kind, label in app.increments.LABELS.items()))
+            st.dataframe([{"信息点": evidence[eid]["summary"], "来源": labels.get(evidence[eid]["source"], evidence[eid]["source"]),
+                           "增量类型": app.increments.LABELS[row["relation"]], "具体增量": row["increment"],
+                           "判断依据": row["reason"], "关联证据": "、".join(ref["evidence_id"] for ref in row["related_ids"])}
+                          for eid, row in delta.items()], hide_index=True, width="stretch")
     def reset_filters():
         for name, value in defaults.items():
             st.session_state[f"{prefix}-{name}"] = value
@@ -1057,6 +1070,11 @@ def retrieval_results(owner, folder, state):
                               subtype=subtype, period=period, subject=subject, labels=labels, books=books,
                               event_time=event_time, published=published, institution=institution, origin=origin,
                               verification_status=status, verification=verification)
+    if delta:
+        relation = st.selectbox("增量类型", [None, *app.increments.LABELS],
+                                format_func=lambda item: app.increments.LABELS.get(item, "全部"), key=f"{prefix}-increment")
+        if relation is not None:
+            rows = [row for row in rows if delta.get(row["id"], {}).get("relation") == relation]
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.caption(f"匹配 {len(rows)} / {len(evidence)} 条")
         st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
@@ -1066,6 +1084,7 @@ def retrieval_results(owner, folder, state):
             "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
             "数值": row.get("value_literal"), "来源": labels.get(row["source"], row["source"]),
             "核验状态": VERIFICATION_LABELS[verification.get("judgments", {}).get(row["id"], {}).get("status", "unverified")],
+            **({"增量类型": app.increments.LABELS.get(delta.get(row["id"], {}).get("relation"), "既有信息")} if delta else {}),
         } for row in rows], hide_index=True, width="stretch", height=420,
             column_config={"信息点": st.column_config.TextColumn(width="large")})
     else:
@@ -1277,11 +1296,15 @@ def information_review_controls(folder, state):
         if not atoms:
             return
         st.caption("仅记录研究者明确确认的核验及同源判断。原始信息与历史成果不会被改写。")
+        delta = app.increments.read_assessment(folder, run).get("decisions", {})
+        if delta:
+            st.caption("增量分类仅是核验线索，重复或同源转载不作为独立佐证；请确认原始出处。")
         kind = st.radio("记录类型", ["verification", "origin"], format_func=lambda k: "核验" if k == "verification" else "同源关联",
                         horizontal=True, key=f"review-kind-{run}")
         def label(eid):
             row = atoms[eid]
-            return f"{row['summary'][:100]} · {row['report_label']} · {eid}"
+            relation = app.increments.LABELS.get(delta.get(eid, {}).get("relation"), "")
+            return f"{row['summary'][:100]} · {row['report_label']} · {eid}" + (f" · {relation}" if relation else "")
         with st.form(f"information-review-{run}-{kind}", clear_on_submit=True):
             if kind == "verification":
                 target = st.selectbox("待核验信息", list(atoms), format_func=label)

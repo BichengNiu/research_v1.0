@@ -32,6 +32,8 @@ import common
 from research_app import collaboration
 import ingest
 import information
+import increments
+from research_app.search import related_candidates
 import retrieve
 import selection
 import synthesize
@@ -378,6 +380,8 @@ def append_sources(folder, revision, uploads):
                 common.atomic(Path(temporary) / Path(record["source"]).name, raw)
             Path(temporary).replace(stage)
 
+        if state.get("catalog_run"):
+            state["increment_base"] = state["catalog_run"]
         for field in ("task", "frozen_books", "retrieve_run", "synth_run", "correct",
                       "catalog_run", "synthesis_selection",
                       "progress", "parse_issues", "retry", "error",
@@ -2000,16 +2004,25 @@ def clear_run_checkpoints(folder, run):
         shutil.rmtree(path)
 
 
-def retrieve_job(folder, state, generate):
+def finish_catalog(folder, state, run, generate):
+    if base := state.get("increment_base"):
+        state["progress"] = dict(state.get("progress", {}), stage="increment")
+        save(folder / "state.json", state)
+        increments.assess(folder, base, run, generate, related_candidates)
+        state.pop("increment_base", None)
+    clear_run_checkpoints(folder, run)
+    state["catalog_run"] = run
+    state["phase"] = "evidence_review"
+
+
+def retrieve_job(folder, state, generate, *, compare=None):
     run = state["retrieve_run"]
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
         if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
-        clear_run_checkpoints(folder, run)
-        state["catalog_run"] = run
-        state["phase"] = "evidence_review"
+        finish_catalog(folder, state, run, compare or generate)
         return
     compact_visuals = uses_compact_atom_protocol(generate)
     if compact_visuals and state.get("correct") and state.get("catalog_run"):
@@ -2091,9 +2104,7 @@ def retrieve_job(folder, state, generate):
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
-    clear_run_checkpoints(folder, run)
-    state["catalog_run"] = run
-    state["phase"] = "evidence_review"
+    finish_catalog(folder, state, run, compare or generate)
 
 
 def reference_rows(candidate, evidence, books):
@@ -3235,6 +3246,8 @@ def analysis_web_job(folder, state, _generate):
     state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
     state["books"][source]=dict(fields=fields,candidates=[],note="",preview=[],images=[],
                                  confirmed=False,auto_confirmed=False,source_type="webpage")
+    if state.get("catalog_run"):
+        state["increment_base"] = state["catalog_run"]
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run","synthesis_selection",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
@@ -3252,17 +3265,17 @@ JOBS = {"bibliography_queued": bibliography,
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
-def job_generator(state, api_key):
+def job_generator(state, api_key, *, compact=True):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
         chatgpt.check_login()
-        if state.get("phase") == "retrieve_queued":
+        if compact and state.get("phase") == "retrieve_queued":
             return collaboration.bounded(partial(compact_atom_call, **settings),
                                          identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                    COMPACT_ATOM_PROTOCOL])
         generate = partial(chatgpt.generate, **settings)
     elif provider == "deepseek" and api_key:
-        if state.get("phase") == "retrieve_queued":
+        if compact and state.get("phase") == "retrieve_queued":
             return collaboration.bounded(partial(compact_atom_call, api_key=api_key, **settings),
                                          identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                    COMPACT_ATOM_PROTOCOL])
@@ -3289,7 +3302,10 @@ def work_once(folder, api_key, expected_revision=None):
             try:
                 activate_upload(folder, state)
                 generate = job_generator(state, api_key) if phase in AI_JOBS else None
-                JOBS[phase](folder, state, generate)
+                if phase == "retrieve_queued" and state.get("increment_base"):
+                    retrieve_job(folder, state, generate, compare=job_generator(state, api_key, compact=False))
+                else:
+                    JOBS[phase](folder, state, generate)
             except Exception as exc:
                 state.update(phase="blocked", retry=phase, error=str(exc)[:4000])
             state["revision"] += 1

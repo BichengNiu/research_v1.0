@@ -13,6 +13,7 @@ PROJECT/
     atoms/<job-key>.json
     atom-revisions/<checksum>.json
     verification.jsonl     # 研究者明确提交的核验与同源历史记录
+    increments/<run>.json # 新增资料对上一冻结目录的增量判断；只存引用和理由
     web/                  # 仅网页导入时：registry, raw, events；未完成事务为 pending.json
     quarantine/           # 仅隔离未通过校验的记录
   output/<run-id>/
@@ -101,3 +102,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 HTML 为精简阅读视图：原子信息检索解析报告，正文仅有全部信息点和标签、原文核验两节。仅展示命中原文及必要标题，完整解析记录与审计留在资料库及 audit.json；原件可下载（仅授权且可合法保存的原件）；总附件超过16 MiB时使用相邻相对路径附件，原件流式复制，附件与冻结的原件哈希比较，不再次读取原件计算相同哈希；图表只读取命中原图。表格按完整证据字段搜索，保留六类筛选、“查看原文”和每段返回索引链接，不提供全文切换或技术验收附录。重叠高亮保留准确的证据 ID 与角色配对。HTML 的 appendix_chunks 和 appendix_return_links 统计实际展示单元，chunks 统计全部解析块。
 
 应用直接复查：review_provenance.protocol 为 direct-review 时，每块 review_receipt 为实际验收判断（除凭据本身）与按 ID 排序的该块最终证据的规范化哈希；覆盖审计保留逐块映射。活动证据缓存只接受 direct-review 或外部宿主真实复查（无应用协议字段）；不支持旧应用协议。旧缓存校验失败后隔离并重新提取，历史正式发布文件不修改。外部宿主不伪造应用协议。应用选证的 review_receipts 逐批覆盖所有 ID，result_hash 绑定批次 decisions，receipt_hash 绑定冻结请求、首轮判断及直接复查结果；正式发布后清理临时检查点。历史已发布记录不重写。retrieve-8 的未映射数值审计包含契约支持的中文分数。retrieve-7 正式目录仍按冻结文件校验；待处理计划应重新建立。
+
+## 新资料增量评估
+
+应用新增资料时冻结上次已验收目录。沿用原件哈希拒绝完全重复文件；来源目录追加已解析正文哈希，正文一致不等于已证实来源独立。新资料仍保留原始证据，提取验收之后、应用正式交付之前，仅比对新增或内容版本变化的原子。评估绑定两次目录校验值及证据内容哈希；七类关系为 new、supplement、update、correction、conflict、corroboration、duplicate，另有 pending。候选有限时不能直接判为全新；同批按固定顺序与此前新增信息比较。AI 判断不等于事实核验，不改写原子、不自动删资料。独立佐证必须具有明确独立取证依据；不同媒体转载不能当作独立证据。已完成批次以校验记录续跑，首次建库不调用评估模型。
