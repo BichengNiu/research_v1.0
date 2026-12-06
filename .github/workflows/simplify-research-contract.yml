@@ -22,7 +22,7 @@ jobs:
       - run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Stage 2 - Adopt structured model output in all synthesis paths
+      - name: Stage 3 - Distinguish bounded retrieval scope from full corpus coverage
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -32,353 +32,153 @@ jobs:
               p=Path(path);s=p.read_text(encoding="utf-8")
           def edit(a,b):
               global s
-              assert s.count(a)==1,(str(p),a[:120],s.count(a))
+              assert s.count(a)==1,(str(p),a[:100],s.count(a))
               s=s.replace(a,b)
           def save():
               p.write_text(s,encoding="utf-8")
           
-          load("research_app/workflow.py")
-          a=s.index("ABSTRACT_CITATION_RULE = (")
-          b=s.index("# A single capacity policy",a)
-          s=s[:a]+'''ABSTRACT_CLAIMS_RULE = (
-              " Return abstract as a list of {text,evidence_ids} claims, without hand-written citations. "
-              "Each distinct value and attribution has its own claim and supporting evidence IDs. "
-              "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications."
-          )
-          
-          
-          def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
-              instructions += ABSTRACT_CLAIMS_RULE
-              review = dict(method="same_context", origin="后台语义审查",
-                            coverage_note="程序核对全部证据处置与逐主张映射",
-                            fidelity_note="双子 Agent 核对来源、数值、逻辑与摘要支持；以实际验收凭据为准", unresolved=[])
-              failure, latest, validated = None, None, None
-              def check(revision):
-                  nonlocal latest, validated
-                  latest, validated = revision, None
-                  candidate, markdown = synthesize.compile_draft(revision, evidence, task, dict(review))
-                  candidate["references"] = reference_rows(candidate, evidence, books)
-                  document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-                  if section_title is not None and (document["tree"][0]["title"] != section_title
-                          or any(node["level"] > 3 for node in document["tree"])):
-                      raise ValueError("分节必须使用指定标题，最多两级节内标题")
-                  synthesize.validate_candidate(candidate, document, evidence, task)
-                  validated = candidate, markdown
-          
-              def repair(previous, error, repair_stage):
-                  feedback = collaboration.feedback(error)
-                  abstract_only = isinstance(error, synthesize.InvalidAbstract)
-                  if abstract_only:
-                      repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
-                      _, markdown = synthesize.compile_draft(previous, evidence, task, review)
-                      repair_payload = dict(language=task["language"], markdown=markdown,
-                                            abstract=previous["abstract"], validation_feedback=feedback)
-                  else:
-                      repair_prompt = instructions + "\\nRepair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
-                      repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
-                  repair_key = common.key([attempt, repair_stage, collaboration.execution_key(generate), repair_prompt, repair_payload])
-                  repair_path = checkpoint / "repairs" / (repair_key + ".json")
-                  if repair_path.is_file():
-                      repaired = common.load_record(repair_path)
-                  else:
-                      repaired = generate(repair_prompt, repair_payload)
-                      common.save_record(repair_path, repaired)
-                  if abstract_only:
-                      common.fields(repaired, ("abstract",), label="abstract repair")
-                      return dict(previous, abstract=repaired["abstract"])
-                  return repaired
-          
-              for attempt in range(3):
-                  review_audit = {}
-                  try:
-                      initial = repair(latest, failure, "draft") if latest is not None and failure is not None else None
-                      error = collaboration.feedback(failure) if initial is None and failure is not None else ""
-                      revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
-                          stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
-                              "important_evidence": "list", "omissions": "dict", "limitations": "list"},
-                          checkpoint=checkpoint / "collaboration", attempt=attempt,
-                          audit=review_audit, initial=initial, validate_result=check,
-                          repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
-                          review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
-                                        "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
-                                        "and abstract support. The program derives numbering, citations and mappings from "
-                                        "this structured draft; assess substantive claims, not publication formatting."))
-                      if latest is not revision or validated is None:
-                          check(revision)
-                      candidate, markdown = validated
-                      candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
-                  except (host.ModelTransportError, host.OutputTruncated):
-                      raise
-                  except (ValueError, KeyError, TypeError) as exc:
-                      failure = exc
-                      continue
-                  return candidate, markdown
-              raise ValueError("候选稿未通过校验：" + collaboration.feedback(failure))
-          
-          
-          '''+s[b:]
-          edit("The dispositions must cover only this section's supplied evidence.","Account for all and only the supplied section evidence.")
-          edit('''        "Return {abstract:string,issues:[{sections:[zero-based section indices],problem:string}]}. "''',
-               '''        "Return {abstract:[{text,evidence_ids}],issues:[{sections:[zero-based section indices],problem:string}]}. "''')
-          edit('''        "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "''',
-               '''        "Abstract must summarize reviewed section claims, each with its exact included evidence IDs. "''')
-          edit('''        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract."
-                  + ABSTRACT_CITATION_RULE)''','''        "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use []."
-                  + ABSTRACT_CLAIMS_RULE)''')
-          edit('''            synthesize.validate_abstract(result["abstract"], included, evidence)''',
-               '''            synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
-                          task["language"].lower().startswith("zh")), included, evidence)''')
-          edit('expected={"abstract": "str", "issues": "list"}','expected={"abstract": "list", "issues": "list"}')
-          edit('    candidate["abstract"] = result["abstract"]','    candidate["abstract"] = synthesize.render_claims(result["abstract"], evidence, task["language"].lower().startswith("zh"))')
-          a=s.index('        common.fields(patch, ("body", "units", "notes", "abstract", "omissions"), label="paragraph revision")')
-          b=s.index('        revised = "".join(lines[:start+1])',a)
-          s=s[:a]+'''        common.fields(patch, ("block", "abstract", "omissions"), label="paragraph revision")
-                  candidate = deepcopy(old)
-                  candidate["units"] = [u for u in candidate["units"] if u["id"] in other_units]
-                  candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]
-                  units, notes = [], []
-                  body = synthesize.compile_block(patch["block"], evidence, zh, units, notes,
-                                                  unit_offset=next_unit, note_offset=next_note)
-                  if not units:
-                      raise ValueError("段落修订必须有正文主张")
-                  candidate["units"].extend(units)
-                  candidate["notes"].extend(notes)
-                  for paragraph in candidate["paragraphs"]:
-                      if paragraph["id"] == pid:
-                          paragraph["unit_ids"] = [u["id"] for u in units]
-          '''+s[b:]
-          edit('        candidate["abstract"] = patch["abstract"]','        candidate["abstract"] = synthesize.render_claims(patch["abstract"], evidence, zh)')
-          edit('''        "Return {body:string,units:[{statement,evidence_ids,relation}],notes:[{id,text}],abstract:string,omissions:{evidence_id:reason}}. "
-                  "Body must be one Markdown block without heading or paragraph marker. Use exact adjacent evidence citation "
-                  "clusters per claim, units in the same order, and local [!N001] note markers when needed. "''',
-               '''        "Return {block:body_block,abstract:[{text,evidence_ids}],omissions:{evidence_id:reason}}. "
-                  "Use one structured paragraph, table or list block, with each claim containing text, evidence_ids, relation and optional note. "''')
-          edit('        + ABSTRACT_CITATION_RULE)','        + ABSTRACT_CLAIMS_RULE)')
-          edit('expected={"body": "str", "units": "list", "notes": "list", "abstract": "str", "omissions": "dict"}',
-               'expected={"block": "dict", "abstract": "list", "omissions": "dict"}')
-          edit('''        "Synthesize all evidence under this task and contract. Return {markdown,candidate}. "
-                  "Candidate must match the Skill schema. Leave references empty; host supplies "
-                  "the frozen bibliography. Check coverage, fidelity, logic, structure, style and reference support; "
-                  "report review honestly.\\n" + SYNTHESIS)''','''        "Synthesize all evidence under this task. Return the structured draft defined below. "
-                  "The host derives numbering, citation markers, mappings, bibliography and review receipt.\\n" + SYNTHESIS)''')
-          assert "ABSTRACT_CITATION_RULE" not in s
+          load("research_app/library_increments.py")
+          edit("    return list(dict.fromkeys(words))[:48]","    return list(dict.fromkeys(words))")
+          edit('''    phrases = terms(atom)
+              long = [p for p in phrases if len(p) >= 3]
+              short = [p for p in phrases if len(p) < 3]''','''    phrases = terms(atom)
+              indicator = atom.get("indicator")
+              subjects = atom.get("subjects", [])
+              known = lambda v: isinstance(v, str) and search.normalize(v) not in {"", "unknown"}
+              # A complete lexical/structured query is not exhaustive semantic coverage.
+              complete = len(phrases) <= 48 and known(indicator) and any(known(v) for v in subjects)
+              long = [p for p in phrases[:48] if len(p) >= 3]
+              short = [p for p in phrases[:48] if len(p) < 3]''')
+          edit('''        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                              "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
+                              (" OR ".join(search.fts_phrase(p) for p in long), POOL)).fetchall())''','''        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                              "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
+                              (" OR ".join(search.fts_phrase(p) for p in long), POOL + 1)).fetchall()
+                  complete = complete and len(matched) <= POOL
+                  rows.extend(matched[:POOL])''')
+          edit('''        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                              "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL)).fetchall())
+              return candidate_rows(rows)''','''        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                              "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL + 1)).fetchall()
+                  complete = complete and len(matched) <= POOL
+                  rows.extend(matched[:POOL])
+              return candidate_rows(rows), complete''')
+          edit('''            recalled = small if small is not None else recall(db, atom, body_hash)''','''            if small is not None:
+                          recalled, scope = small, "all"
+                      else:
+                          recalled, complete = recall(db, atom, body_hash)
+                          scope = "retrieved" if complete else "partial"''')
+          edit('            yield eid, atom, eligible, count + len(earlier), exact','            yield eid, atom, eligible, count + len(earlier), exact, scope')
           save()
           
-          load("skills/research-synthesize/references/model.md")
-          a=s.index("## 4. 候选数据契约")
-          b=s.index("## 5. 学术引用、附注与书目",a)
-          s=s[:a]+'''## 4. 模型输出契约
-          
-          只输出一个 JSON 对象，六个字段如下。使用输入中的真实证据 ID，示例中的 ID 为占位。不要输出 Markdown、段落编号、引用标记、参考文献或审查凭据；程序从主张生成它们。
-          
-          \`\`\`json
-          {
-            "title": "研究材料",
-            "blocks": [
-              {"kind":"heading","level":2,"title":"两机构预测存在差异"},
-              {"kind":"paragraph","claims":[
-                {"text":"机构A预计增长6.5%","evidence_ids":["E111111111111111111111111"],"relation":"来源预测"},
-                {"text":"机构B预计增长7.2%","evidence_ids":["E222222222222222222222222"],"relation":"不同来源预测"}
-              ]}
-            ],
-            "abstract": [{"text":"机构A预计增长6.5%","evidence_ids":["E111111111111111111111111"]}],
-            "important_evidence": ["E111111111111111111111111","E222222222222222222222222"],
-            "omissions": {},
-            "limitations": []
-          }
-          \`\`\`
-          
-          - blocks 按文章顺序排列。heading 的 level 为 2、3、4，不跳级，标题不含编号。paragraph 的 claims 是围绕一个中心判断的有序主张；每个主张只有一项可独立引用的实质内容，text 为纯文本单句或单分句（不含内部句界、引用标记、换行或 Markdown）；evidence_ids 非空且不重复；relation 简述实质逻辑。可选 note 为仅解释该主张的附注文本。
-          - 如确有必要，用 {"kind":"ul","items":[[claim,...],...]} 或 kind=ol 表示列表；表格用 {"kind":"table","headers":["列名",...],"rows":[["行标签",[claim,...]],...]}。表格每行至少有证据支持的主张，普通文本单元格只用于标签/上下文；等列且末尾为主张单元格。不要把不同数值、时期、方向或统计口径放入同一主张的证据簇。
-          - abstract 为若干 {text,evidence_ids}，以正文已经实质采用的证据支持，不新增结论。不同数据、来源归属和必要限定分别表达。无正文时为 []。
-          - important_evidence 是重要证据 ID 列表；omissions 是未使用证据 ID 到具体理由的对象，必须覆盖全部未引用且仅未引用的证据。不得漏掉改变结论的重要证据。limitations 为实际已知的限制字符串列表，不得掩盖错误。
-          - 保留材料的限定、差异、证据来源与推论强度。程序生成编号、标点、引用、映射和书目，并严格检查覆盖及格式；语义、逻辑与事实支持仍需实际复查。
-          
-          '''+s[b:]
-          s=s.replace('正文写 \`[!N001]\`，一条注对应唯一标记；附注只解释正文引用的主张，不能隐藏未映射的重要实质证据。','主张的可选 note 字段由程序编号并生成标记，附注只解释该主张。')
-          # Replace the final note contract rather than leaving model-facing identifiers.
-          if '## 5. 学术引用、附注与书目' in s:
-              a=s.index('## 5. 学术引用、附注与书目')
-              s=s[:a]+'''## 5. 学术引用与附注
-          
-          以研究对象、事实或分析为主语，不改变预测、假设和意见的来源归属及强度。关键适用条件和实质冲突留正文；次要口径、出处说明可用主张 note。程序生成 APA 书目、引用链接及附注编号。不得虚构作者、年份、作品、链接或独立证据。
-          '''
+          load("skills/research-retrieve/scripts/increments.py")
+          edit('7. new: no earlier related claim, event or tracked series; only if complete=true.',
+               '7. new: no related claim, event or tracked series within the supplied complete comparison scope; only if complete=true. A retrieved scope is limited to complete structured/lexical recall, not exhaustive semantic corpus coverage.')
+          edit('    def store(eid, target, row, candidates, compared, eligible, method):',
+               '''    def store(eid, target, row, candidates, compared, eligible, method, coverage):
+                  reason = row["reason"]
+                  if row["relation"] == "new" and coverage == "retrieved":
+                      reason = "仅限完整的结构化与全文检索范围，未穷尽全库语义：" + reason''')
+          edit('''                            increment=row["increment"], reason=row["reason"], compared=compared,
+                                      eligible=eligible, method=method)''','''                            increment=row["increment"], reason=reason, compared=compared,
+                                      eligible=eligible, method=method, coverage=coverage)''')
+          edit('target_ids = {eid: f"T{i}" for i, (eid, _, _, _) in enumerate(pending, 1)}',
+               'target_ids = {eid: f"T{i}" for i, (eid, _, _, _, _) in enumerate(pending, 1)}')
+          edit('        for eid, atom, candidates, count in pending:\n            for k, (_, row) in candidates.items():',
+               '        for eid, atom, candidates, count, coverage in pending:\n            for k, (_, row) in candidates.items():')
+          edit('''                              "complete": len(candidates) == count}''',
+               '''                              "complete": coverage in {"all", "retrieved"}, "coverage": coverage}''')
+          edit('            eid, atom, candidates, count = item','            eid, atom, candidates, _, coverage = item')
+          edit('row = decision(raw, local, len(local) == count, target=atom,',
+               'row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,')
+          edit('''        for eid, atom, candidates, count in pending:
+                      store(eid, atom, rows[eid], candidates, len(candidates), count, "model")''',
+               '''        for eid, atom, candidates, count, coverage in pending:
+                      store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)''')
+          edit('    for eid, atom, eligible, count, exact in rows:',
+               '    for eid, atom, eligible, count, exact, scope in rows:')
+          edit('            store(eid, atom, row, eligible, 1, count, "exact")',
+               '            store(eid, atom, row, eligible, 1, count, "exact", "exact")')
+          edit('reason="基准与此前新增信息均为空"), {}, 0, 0, "exact")',
+               'reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")')
+          edit('''        if not candidates:
+                      store(eid, atom, dict(relation="pending", related_ids=[], increment="",
+                                            reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity")
+                      continue''','''        coverage = ("all" if len(candidates) == count else
+                              "retrieved" if scope == "retrieved" and len(candidates) == len(eligible) else "partial")
+                  if not candidates:
+                      if coverage == "retrieved":
+                          store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
+                                                reason="完整检索未召回候选"), {}, 0, count, "retrieval", coverage)
+                      else:
+                          store(eid, atom, dict(relation="pending", related_ids=[], increment="",
+                                                reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity", coverage)
+                      continue''')
+          edit('for _, a, c, _ in pending)','for _, a, c, _, _ in pending)')
+          edit('        pending.append((eid, atom, candidates, count))','        pending.append((eid, atom, candidates, count, coverage))')
+          edit('        yield eid, atom, eligible, len(eligible), exact','        yield eid, atom, eligible, len(eligible), exact, "all"')
           save()
           
-          # The CLI and app share the deterministic compiler, not two model schemas.
-          load("skills/research-synthesize/scripts/synthesize.py")
-          edit("from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty,","from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, atomic,")
-          a=s.index("def main():")
-          s=s[:a]+'''def compile_file(project, run, path):
-              """Compile a reviewed standalone host draft against the frozen upstream."""
-              final, work = run_paths(project, run, 'synthesize')
-              require(work.is_dir() and not final.exists(), 'missing prepared run or already finalized')
-              request = load_record(work / 'request.json')
-              snapshot, evidence = upstream(project, request['input']['retrieve_run'])
-              require(request['input'] == snapshot, 'upstream changed since prepare')
-              obj = decode(read_bytes(Path(path)))
-              fields(obj, ('draft','review','references'), label='reviewed draft')
-              candidate, markdown = compile_draft(obj['draft'], evidence, request['task'], obj['review'])
-              candidate['references'] = obj['references']
-              validate_candidate(candidate, parse_document(markdown, zh=request['task']['language'].lower().startswith('zh')),
-                                 evidence, request['task'])
-              write_json(work / 'candidate.json', candidate, overwrite=True)
-              atomic(work / 'candidate.md', markdown.encode('utf-8'))
-              return {'status':'prepared','work':str(work)}
-          
-          
-          '''+s[a:]
-          edit("    for name in ('prepare','finish','reuse'):","    for name in ('prepare','compile','finish','reuse'):")
-          edit("        if name != 'finish':\n            p.add_argument('--retrieve-run', required=True)\n            p.add_argument('--task', required=True)",
-               "        if name == 'compile':\n            p.add_argument('--draft', required=True)\n        elif name != 'finish':\n            p.add_argument('--retrieve-run', required=True)\n            p.add_argument('--task', required=True)")
-          edit("        if args.command == 'finish':\n            return finish(args.project,args.run)","        if args.command == 'finish':\n            return finish(args.project,args.run)\n        if args.command == 'compile':\n            return compile_file(args.project,args.run,args.draft)")
-          save()
-          load("skills/research-synthesize/SKILL.md")
-          edit("生成 candidate.md 和 candidate.json，按契约逐主张紧邻引用、完整映射至单元。每个句段以引用簇结束，不在末尾附加未引用事实；不同预测或独立主张分开。","按模型契约生成结构化 draft，每个实质主张携带真实证据 ID；不同预测或独立主张分开。")
-          edit("正文审查完成后提炼摘要，逐主张核对正文支持，按同一引用语法保留后台证据。建立书目及附注，不手写生成章节、派生索引或引用链接。如实记录审查来源、发现、修正及未解决问题；实际隔离才记 independent_context。正文实质变化复核受影响内容与摘要。",
-               """正文审查后提炼结构化摘要，逐主张核对正文支持。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
-          
-          \`\`\`bash
-          python scripts/synthesize.py compile --project PROJECT --run RUN --draft REVIEWED_DRAFT.json
-          \`\`\`
-          
-          程序生成 candidate.json 与 candidate.md；不手写编号、映射或引用。实际隔离才记 independent_context；正文变化后复核受影响内容与摘要。""")
-          save()
-          load("skills/research-synthesize/references/synthesis.md")
-          edit("方法、写作、证据归并及候选输出的唯一语义规范见 [模型契约](model.md)，与本契约同时读取。应用宿主直接加载该文件；其示例 references 为空，由应用填充。CLI 宿主按下列书目规则填写 references。",
-               """方法、写作、证据归并及结构化草稿的唯一模型契约见 [模型契约](model.md)。应用与 CLI 使用同一编译器；宿主提供已确认书目与实际审查记录。
-          
-          ## 4. 确定性候选数据
-          
-          程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；未用证据须有遗漏理由，重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖与数值一致性由程序验收；格式验收不能代替语义复查。
-          
-          review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（未解决问题列表，非空阻止交付）。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。""")
-          save()
-          
-          # Test-only conversion of preexisting publication fixtures into model drafts; no runtime legacy adapter.
-          load("tests/test_synthesize.py")
-          a=s.index("\n\nclass Tests")
+          load("tests/test_library_increments.py")
+          edit('''        target, meta = self.atom("target", "石油GDP预计增长6.5%")
+                  def generate(prompt, payload):''','''        target, meta = self.atom("target", "石油GDP预计增长6.5%")
+                  target.update(indicator=None, subjects=[])
+                  def generate(prompt, payload):''')
+          a=s.index('\n\nif __name__')
           s=s[:a]+'''
           
-          def abstract_claims(text):
-              result, previous = [], 0
-              for group in s.GROUP.finditer(text):
-                  claim = s.CLAIM_EDGE.sub('',text[previous:group.start()]).strip()
-                  result.append(dict(text=claim,evidence_ids=s.CITE.findall(group.group())))
-                  previous = group.end()
-              return result
+              def test_scoped_novelty_and_related_recall_at_scale(self):
+                  from time import monotonic
+                  prior = 0
+                  for size in (100,1000,10000):
+                      with storage.transaction(self.db):
+                          for i in range(prior,size):
+                              atom,meta = self.atom("unrelated"+str(i),"其他无关天气报道")
+                              atom.update(subjects=["气象"],indicator="降雨",geography="加拿大",original_institution="其他")
+                              self.add(atom,meta)
+                      prior = size
+                      target,meta = self.atom("target","石油GDP预计增长6.5%")
+                      start = monotonic()
+                      decisions,_ = self.assess(target,meta,lambda *_: self.fail("no retrieved candidates"))
+                      row, = decisions.values()
+                      self.assertEqual(row["relation"],"new")
+                      self.assertEqual(row["coverage"],"retrieved")
+                      self.assertEqual(row["eligible"],size)
+                      self.assertEqual(row["compared"],0)
+                      self.assertIn("未穷尽全库语义",row["reason"])
+                      print("SCOPED_RECALL_PROFILE",size,round((monotonic()-start)*1000,2))
+                  first,meta = self.atom("matching","2025年石油GDP增速5.0%",period="2025",value="5.0")
+                  with storage.transaction(self.db):
+                      old = self.add(first,meta)
+                  target,meta = self.atom("target","2026年石油GDP增速6.5%")
+                  def generate(prompt,payload):
+                      key, target = next(iter(payload["targets"].items()))
+                      self.assertTrue(target["complete"])
+                      self.assertEqual(target["coverage"],"retrieved")
+                      self.assertEqual(len(target["candidates"]),1)
+                      return {"decisions":{key:dict(relation="update",related_ids=target["candidates"],
+                                                    increment="新增2026年观测",reason="时期更新")}}
+                  decisions,_ = self.assess(target,meta,generate)
+                  row, = decisions.values()
+                  self.assertEqual(row["related_ids"][0]["version_hash"],old)
+                  self.assertEqual(row["coverage"],"retrieved")
           
-          
-          def model_draft(candidate, markdown):
-              document = s.parse_document(markdown, zh=True)
-              units = {row['id']:row for row in candidate['units']}
-              paragraphs = {row['id']:row['unit_ids'] for row in candidate['paragraphs']}
-              blocks = []
-              for kind, row in document['order'][1:]:
-                  if kind == 'heading':
-                      title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|[0-9]+\\. )','',row['title'])
-                      blocks.append(dict(kind='heading',level=row['level'],title=title))
-                  else:
-                      blocks.append(dict(kind='paragraph',claims=[
-                          dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'],relation=units[uid]['relation'])
-                          for uid in paragraphs[row]]))
-              return dict(title=document['tree'][0]['title'],blocks=blocks,abstract=abstract_claims(candidate['abstract']),
-                          important_evidence=[eid for eid,d in candidate['dispositions'].items() if d['important']],
-                          omissions={eid:d['reason'] for eid,d in candidate['dispositions'].items() if d['status']=='omitted'},
-                          limitations=list(candidate['limitations']))
-          
+              def test_truncated_recall_never_claims_scope_complete(self):
+                  with storage.transaction(self.db):
+                      for i in range(library_increments.POOL+1):
+                          atom,meta = self.atom(str(i),"石油GDP增速")
+                          self.add(atom,meta)
+                  target,meta = self.atom("target","石油GDP预计增长6.5%")
+                  def generate(prompt,payload):
+                      key,target = next(iter(payload["targets"].items()))
+                      self.assertFalse(target["complete"])
+                      self.assertEqual(target["coverage"],"partial")
+                      return {"decisions":{key:dict(relation="pending",related_ids=[],increment="",reason="候选过多")}}
+                  decisions,_ = self.assess(target,meta,generate)
+                  row, = decisions.values()
+                  self.assertEqual(row["relation"],"pending")
+                  self.assertEqual(row["coverage"],"partial")
           '''+s[a:]
-          s = "import re\n" + s
-          save()
-          
-          load("tests/test_collaboration_workflow.py")
-          edit('            correct = {"candidate": candidate, "markdown": markdown}', '            correct = synthesis_fixture.model_draft(candidate, markdown)')
-          edit('                return {"candidate": candidate, "markdown": markdown.replace("2026", "2027")}',
-               '''                draft = synthesis_fixture.model_draft(candidate, markdown)
-                          for block in draft["blocks"]:
-                              for claim in block["claims"]:
-                                  claim["text"] = claim["text"].replace("2026", "2027")
-                          return draft''')
-          edit('''                if "previous_candidate" not in data:
-                              calls.append("bad")
-                              return {"candidate": candidate, "markdown": "not a valid report"}''',
-               '''                if "previous_draft" not in data:
-                              calls.append("bad")
-                              draft = synthesis_fixture.model_draft(candidate, markdown)
-                              draft["blocks"] = [{"kind": "invalid"}]
-                              return draft''')
-          a=s.index("    def test_generated_marker_spacing_is_normalized_before_review(")
-          b=s.index("    def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(",a)
-          s=s[:a]+'''    def test_generated_markers_and_citations_are_program_owned(self):
-                  with TemporaryDirectory() as temp:
-                      folder = synthesis_fixture.project(Path(temp) / "project")
-                      synthesis_fixture.retrieval(folder, "r")
-                      _, evidence = app.synthesize.upstream(folder, "r")
-                      books = {row["source"]: {"fields": {}} for row in evidence.values()}
-                      state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
-                                   feedback=[], frozen_books=books)
-                      candidate, markdown = synthesis_fixture.candidate(evidence)
-                      draft = synthesis_fixture.model_draft(candidate, markdown)
-                      calls = []
-                      def model(prompt, data):
-                          if prompt.startswith("COLLABORATION independent"):
-                              calls.append("review")
-                              self.assertEqual(data["draft"], draft)
-                              return {"issues": []}
-                          calls.append("draft")
-                          self.assertNotIn("<!-- P001 -->", prompt)
-                          return draft
-                      app.synthesis_job(folder, state, model)
-                      self.assertEqual(calls, ["draft", "review", "review"])
-                      self.assertEqual(state["phase"], "draft_review")
-                      _, work = app.common.run_paths(folder, "s", "synthesize")
-                      self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), markdown)
-          
-          '''+s[b:]
-          edit('''                    self.assertEqual(result["markdown"], markdown)
-                              self.assertEqual(result["candidate"]["abstract"], fixed_abstract)
-                              self.assertIn("预测口径不明。", result["candidate"]["limitations"])''',
-               '''                    self.assertEqual(result["abstract"], synthesis_fixture.abstract_claims(fixed_abstract))
-                              self.assertIn("预测口径不明。", result["limitations"])''')
-          edit('''                    return {"result": {"candidate": revised, "markdown": markdown},''',
-               '''                    return {"result": synthesis_fixture.model_draft(revised, markdown),''')
-          edit('''                    self.assertEqual(data["draft"]["markdown"], markdown)
-                              self.assertEqual(data["draft"]["candidate"], dict(candidate, abstract=fixed_abstract))''',
-               '''                    self.assertEqual(data["draft"], synthesis_fixture.model_draft(dict(candidate, abstract=fixed_abstract), markdown))''')
-          edit('                    self.assertEqual(data["abstract"], bad_abstract)','                    self.assertEqual(data["abstract"], synthesis_fixture.abstract_claims(bad_abstract))')
-          edit('                    return {"abstract": fixed_abstract}','                    return {"abstract": synthesis_fixture.abstract_claims(fixed_abstract)}')
-          edit('                return {"candidate": dict(candidate, abstract=bad_abstract), "markdown": markdown}',
-               '                return synthesis_fixture.model_draft(dict(candidate, abstract=bad_abstract), markdown)')
-          edit('''        for key in ("abstract", "units", "dispositions", "paragraphs", "review", "notes", "重要性"):
-                      self.assertIn(key, app.SYNTHESIS)
-                  self.assertIn('"references": []', app.SYNTHESIS)''',
-               '''        for key in ("abstract", "blocks", "claims", "important_evidence", "omissions", "limitations"):
-                      self.assertIn(key, app.SYNTHESIS)
-                  self.assertNotIn('"references": []', app.SYNTHESIS)''')
-          edit('''                    parsed = app.synthesize.parse_document(previous["markdown"], zh=True)
-                              pid = payload["target_paragraph"]
-                              unit_ids = next(p["unit_ids"] for p in old["paragraphs"] if p["id"] == pid)
-                              body = "\\n".join(app.synthesize.block_lines(parsed["blocks"][pid]))
-                              return {"body": body, "units": [{k: v for k, v in u.items() if k != "id"}
-                                       for u in old["units"] if u["id"] in unit_ids],
-                                      "notes": [], "abstract": old["abstract"], "omissions": {}}''',
-               '''                    pid = payload["target_paragraph"]
-                              draft = synthesis_fixture.model_draft(old, previous["markdown"])
-                              index = next(i for i,p in enumerate(old["paragraphs"]) if p["id"] == pid)
-                              return {"block": draft["blocks"][index], "abstract": draft["abstract"], "omissions": {}}''')
-          s=s.replace('return {"candidate": candidate, "markdown": markdown}', 'return synthesis_fixture.model_draft(candidate, markdown)')
-          s=s.replace('return dict(candidate=candidate, markdown=markdown.replace("# 测试材料", "# " + data["section"]))',
-                      'return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + data["section"]))')
-          s=s.replace('return {"candidate": candidate, "markdown": markdown.replace("# 测试材料", "# " + section)}',
-                      'return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))')
-          s=s.replace('return {"abstract": next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}',
-                      'return {"abstract": synthesis_fixture.abstract_claims(next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}')
-          s=s.replace('return {"abstract": next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line), "issues": []}',
-                      'return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}')
-          s=s.replace('return {"abstract": "", "issues":','return {"abstract": [], "issues":')
-          save()
-          load("tests/test_business_profile.py")
-          edit('            return {"candidate": candidate, "markdown": markdown}','            return synthesis_fixture.model_draft(candidate, markdown)')
           save()
           
           manifest=Path("SHA256SUMS.txt")
@@ -386,9 +186,9 @@ jobs:
           
           PY
           git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py skills/research-synthesize/scripts/synthesize.py tests/test_synthesize.py tests/test_collaboration_workflow.py tests/test_business_profile.py
+          ruff check --select F401,F601,F811,F821,F841,PLE research_app/library_increments.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py
           sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py --test test_collaboration_workflow --test test_synthesize --test test_business_profile --test test_library_projects --test test_analyze
+          python tests/run_related.py --test test_library_increments --test test_information_increments --test test_library_ingest --test test_library_query --test test_library_sync
           git add -u
-          git commit -m 'Generate synthesis citations and mappings from one structured draft'
+          git commit -m 'Record scoped novelty without claiming exhaustive corpus coverage'
           git push origin HEAD:ci/simplify-research-contract
