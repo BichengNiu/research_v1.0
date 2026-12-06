@@ -236,6 +236,9 @@ class StreamlitWorkflow(unittest.TestCase):
             if "taxonomy" in data and "first" in data:
                 return {"reviews": {block: dict(reason="Checked", reject=[], add=[], numbers=[], unresolved=[])
                                     for block in data["target"]}}
+            if "Compare each target atom" in system:
+                return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Independence not established")
+                                      for eid in data["targets"]}}
             if "Select evidence" in system:
                 if "first" in data:
                     return {"reviewed_ids": list(data["first"]), "changes": {}}
@@ -336,6 +339,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 _, _, evidence, _ = app.retrieve.read_publication(folder, "retrieve-updated")
                 self.assertEqual({row["source"]: row["report_label"] for row in evidence.values()},
                                  {"sources/001.txt": "annual.txt", new_source: "supplement.txt"})
+                delta = app.increments.read_assessment(folder, "retrieve-updated")
+                self.assertEqual(delta["base_run"], "retrieve")
+                self.assertEqual(len(delta["decisions"]), 1)
+                self.assertNotIn("increment_base", updated)
 
     def test_numeric_qualifier_comes_from_anchored_original_text(self):
         text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"

@@ -461,6 +461,8 @@ def retrieval_progress(state):
     elif stage == "finish":
         if state["phase"] == "blocked":
             st.caption("证据验收未完成。")
+    elif stage == "increment":
+        st.caption("正在比对新增信息的实质增量。" if state["phase"] != "blocked" else "增量评估尚未完成，继续处理时复用已验收提取结果。")
     if counts.get("total", 0) > 1:
         st.progress(counts["done"] / counts["total"],
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
@@ -496,7 +498,7 @@ def live_status(folder, key):
     if state["phase"] not in app.JOBS:
         st.rerun()
     background_worker().submit(folder, key, state["revision"])
-    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
+    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") in {"finish", "increment"}
     st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued"}:
         done, total = len(state["books"]), len(state["sources"])
@@ -1003,13 +1005,35 @@ def retrieval_results(owner, folder, state):
         st.error("原子资料库发布文件缺失。")
         return
 
-    _, audit, evidence, _ = verified_publication_view(folder, run)
+    publication = verified_publication_view(folder, run)
+    _, audit, evidence, _ = publication
+    assessment = app.increments.read_assessment(folder, run, current=publication)
+    delta = assessment.get("decisions", {})
+    history_delta = app.increments.context(folder, run, evidence).get("decisions", {}) if assessment else {}
     labels = {row["source"]: row["label"] for row in state["sources"]}
     books = app.information.source_books(folder, evidence) or state.get("frozen_books", state.get("books", {}))
     verification = app.information.verification_context(folder, evidence)
     prefix = "catalog-" + run
     defaults = {"query": "", "source": None, "category": "全部", "subtype": None, "period": None, "subject": None,
                 "event": None, "published": None, "institution": None, "origin": None, "verification": None}
+    if history_delta:
+        defaults["increment"] = None
+    if delta:
+        with st.expander("新增资料增量评估", expanded=True):
+            counts = assessment["metrics"]["counts"]
+            st.caption("相对于上一版资料库；模型比对不等于事实核验。")
+            st.write(" · ".join(f"{label} {counts.get(kind, 0)} 条" for kind, label in app.increments.LABELS.items()))
+            by_source = {}
+            for eid, row in delta.items():
+                source_name = evidence[eid]["source"]
+                by_source.setdefault(source_name, []).append(row["relation"])
+            for name, relations in by_source.items():
+                if all(kind == "duplicate" for kind in relations):
+                    st.caption(f"「{labels.get(name, name)}」未发现实质或证据增量，原件仍保留，请按研究需要判断是否使用。")
+            st.dataframe([{"信息点": evidence[eid]["summary"], "来源": labels.get(evidence[eid]["source"], evidence[eid]["source"]),
+                           "增量类型": app.increments.LABELS[row["relation"]], "具体增量": row["increment"],
+                           "判断依据": row["reason"], "关联证据": "、".join(ref["evidence_id"] for ref in row["related_ids"])}
+                          for eid, row in delta.items()], hide_index=True, width="stretch")
     def reset_filters():
         for name, value in defaults.items():
             st.session_state[f"{prefix}-{name}"] = value
@@ -1057,6 +1081,11 @@ def retrieval_results(owner, folder, state):
                               subtype=subtype, period=period, subject=subject, labels=labels, books=books,
                               event_time=event_time, published=published, institution=institution, origin=origin,
                               verification_status=status, verification=verification)
+    if history_delta:
+        relation = st.selectbox("增量类型", [None, *app.increments.LABELS],
+                                format_func=lambda item: app.increments.LABELS.get(item, "全部"), key=f"{prefix}-increment")
+        if relation is not None:
+            rows = [row for row in rows if history_delta.get(row["id"], {}).get("relation") == relation]
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.caption(f"匹配 {len(rows)} / {len(evidence)} 条")
         st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
@@ -1066,6 +1095,7 @@ def retrieval_results(owner, folder, state):
             "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
             "数值": row.get("value_literal"), "来源": labels.get(row["source"], row["source"]),
             "核验状态": VERIFICATION_LABELS[verification.get("judgments", {}).get(row["id"], {}).get("status", "unverified")],
+            **({"增量类型": app.increments.LABELS.get(history_delta.get(row["id"], {}).get("relation"), "既有信息")} if history_delta else {}),
         } for row in rows], hide_index=True, width="stretch", height=420,
             column_config={"信息点": st.column_config.TextColumn(width="large")})
     else:
@@ -1277,11 +1307,15 @@ def information_review_controls(folder, state):
         if not atoms:
             return
         st.caption("仅记录研究者明确确认的核验及同源判断。原始信息与历史成果不会被改写。")
+        delta = app.increments.context(folder, run, atoms).get("decisions", {})
+        if delta:
+            st.caption("增量分类仅是核验线索，重复或同源转载不作为独立佐证；请确认原始出处。")
         kind = st.radio("记录类型", ["verification", "origin"], format_func=lambda k: "核验" if k == "verification" else "同源关联",
                         horizontal=True, key=f"review-kind-{run}")
         def label(eid):
             row = atoms[eid]
-            return f"{row['summary'][:100]} · {row['report_label']} · {eid}"
+            relation = app.increments.LABELS.get(delta.get(eid, {}).get("relation"), "")
+            return f"{row['summary'][:100]} · {row['report_label']} · {eid}" + (f" · {relation}" if relation else "")
         with st.form(f"information-review-{run}-{kind}", clear_on_submit=True):
             if kind == "verification":
                 target = st.selectbox("待核验信息", list(atoms), format_func=label)

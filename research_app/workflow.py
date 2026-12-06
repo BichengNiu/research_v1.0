@@ -32,6 +32,8 @@ import common
 from research_app import collaboration
 import ingest
 import information
+import increments
+from research_app.search import related_candidates
 import retrieve
 import selection
 import synthesize
@@ -378,6 +380,8 @@ def append_sources(folder, revision, uploads):
                 common.atomic(Path(temporary) / Path(record["source"]).name, raw)
             Path(temporary).replace(stage)
 
+        if state.get("catalog_run"):
+            state["increment_base"] = state["catalog_run"]
         for field in ("task", "frozen_books", "retrieve_run", "synth_run", "correct",
                       "catalog_run", "synthesis_selection",
                       "progress", "parse_issues", "retry", "error",
@@ -2000,16 +2004,33 @@ def clear_run_checkpoints(folder, run):
         shutil.rmtree(path)
 
 
-def retrieve_job(folder, state, generate):
+def increment_baseline(folder, state):
+    base = state.get("increment_base")
+    previous = state.get("catalog_run")
+    if not base and previous and previous != state.get("retrieve_run") and increments.path_for(folder, previous).exists():
+        base = previous
+    return base
+
+
+def finish_catalog(folder, state, run, generate):
+    if base := increment_baseline(folder, state):
+        state["progress"] = dict(state.get("progress", {}), stage="increment")
+        save(folder / "state.json", state)
+        increments.assess(folder, base, run, generate, related_candidates)
+        state.pop("increment_base", None)
+    clear_run_checkpoints(folder, run)
+    state["catalog_run"] = run
+    state["phase"] = "evidence_review"
+
+
+def retrieve_job(folder, state, generate, *, compare=None):
     run = state["retrieve_run"]
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
         if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
-        clear_run_checkpoints(folder, run)
-        state["catalog_run"] = run
-        state["phase"] = "evidence_review"
+        finish_catalog(folder, state, run, compare or generate)
         return
     compact_visuals = uses_compact_atom_protocol(generate)
     if compact_visuals and state.get("correct") and state.get("catalog_run"):
@@ -2091,9 +2112,7 @@ def retrieve_job(folder, state, generate):
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
-    clear_run_checkpoints(folder, run)
-    state["catalog_run"] = run
-    state["phase"] = "evidence_review"
+    finish_catalog(folder, state, run, compare or generate)
 
 
 def reference_rows(candidate, evidence, books):
@@ -2703,6 +2722,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                                outline=[row["title"] for row in outline["sections"]])
         if verification := information.restrict_context(payload.get("verification", {}), subset):
             section_payload["verification"] = verification
+        if delta := increments.restrict_context(payload.get("increments", {}), subset):
+            section_payload["increments"] = delta
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
@@ -2784,6 +2805,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
 
         if payload.get("verification"):
             global_payload["verification"] = payload["verification"]
+        if payload.get("increments"):
+            global_payload["increments"] = payload["increments"]
         def check_global(result):
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
@@ -2978,6 +3001,7 @@ def synthesis_job(folder, state, generate):
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
     verification = information.verification_context(folder, evidence)
+    delta = increments.context(folder, retrieval, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
         for row in reversed(state.get("history", [])):
@@ -2990,10 +3014,11 @@ def synthesis_job(folder, state, generate):
                     return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification)
+        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification, increment_context=delta)
     else:
         frozen = common.load_record(work / "request.json")
         verification = frozen.get("verification", {})
+        delta = frozen.get("increments", {})
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     instructions = (
@@ -3006,13 +3031,16 @@ def synthesis_job(folder, state, generate):
     if verification:
         payload["verification"] = verification
         instructions += "\nVerification records are researcher judgments, not additional source evidence. Respect scope, cite original evidence, and do not count documented same-origin records as independent corroboration."
+    if delta:
+        payload["increments"] = delta
+        instructions += "\nIncrement assessments are advisory, not evidence. Synthesize duplicated claims once; preserve all source citations, substantive revisions and disagreements. Treat uncertain novelty or independence as uncertain. Use only supplied evidence as citation support."
     if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
             raise ValueError("修订原稿与当前冻结任务不一致")
-        if previous_request.get("verification", {}) != verification:
-            raise ValueError("核验记录已更新，请重新综合而非沿用原稿局部修订。")
+        if previous_request.get("verification", {}) != verification or previous_request.get("increments", {}) != delta:
+            raise ValueError("核验或增量记录已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
             "candidate": read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
@@ -3081,7 +3109,7 @@ def analysis_payload(folder, request, research, evidence):
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
     return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
-                web_search_available=False, **({"verification": request["verification"]} if request.get("verification") else {}))
+                web_search_available=False, **{key: request[key] for key in ("verification", "increments") if request.get(key)})
 
 
 def analysis_dialogue_job(folder, state, generate):
@@ -3235,6 +3263,8 @@ def analysis_web_job(folder, state, _generate):
     state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
     state["books"][source]=dict(fields=fields,candidates=[],note="",preview=[],images=[],
                                  confirmed=False,auto_confirmed=False,source_type="webpage")
+    if state.get("catalog_run"):
+        state["increment_base"] = state["catalog_run"]
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run","synthesis_selection",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
@@ -3252,17 +3282,17 @@ JOBS = {"bibliography_queued": bibliography,
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
-def job_generator(state, api_key):
+def job_generator(state, api_key, *, compact=True):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
         chatgpt.check_login()
-        if state.get("phase") == "retrieve_queued":
+        if compact and state.get("phase") == "retrieve_queued":
             return collaboration.bounded(partial(compact_atom_call, **settings),
                                          identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                    COMPACT_ATOM_PROTOCOL])
         generate = partial(chatgpt.generate, **settings)
     elif provider == "deepseek" and api_key:
-        if state.get("phase") == "retrieve_queued":
+        if compact and state.get("phase") == "retrieve_queued":
             return collaboration.bounded(partial(compact_atom_call, api_key=api_key, **settings),
                                          identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                    COMPACT_ATOM_PROTOCOL])
@@ -3289,7 +3319,10 @@ def work_once(folder, api_key, expected_revision=None):
             try:
                 activate_upload(folder, state)
                 generate = job_generator(state, api_key) if phase in AI_JOBS else None
-                JOBS[phase](folder, state, generate)
+                if phase == "retrieve_queued" and increment_baseline(folder, state):
+                    retrieve_job(folder, state, generate, compare=job_generator(state, api_key, compact=False))
+                else:
+                    JOBS[phase](folder, state, generate)
             except Exception as exc:
                 state.update(phase="blocked", retry=phase, error=str(exc)[:4000])
             state["revision"] += 1

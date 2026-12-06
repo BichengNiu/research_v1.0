@@ -15,6 +15,7 @@ from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode
                     fields, sequence, safe_path, read_bytes, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
 import information
+import increments
 from retrieve import read_publication
 
 VERSION = '0.5.1'
@@ -74,10 +75,11 @@ def task_config(task):
 
 def prepare(project, retrieve_run, run, task):
     snapshot, evidence = upstream(project, retrieve_run)
-    return prepare_snapshot(project, run, task, snapshot, verification=information.verification_context(project, evidence))
+    return prepare_snapshot(project, run, task, snapshot, verification=information.verification_context(project, evidence),
+                            increment_context=increments.context(project, retrieve_run, evidence))
 
 
-def prepare_snapshot(project, run, task, snapshot, *, verification=None):
+def prepare_snapshot(project, run, task, snapshot, *, verification=None, increment_context=None):
     """Internal handoff from an already verified snapshot in the same execution."""
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
@@ -86,6 +88,8 @@ def prepare_snapshot(project, run, task, snapshot, *, verification=None):
                'input': snapshot, 'task': task}
     if verification:
         request['verification'] = verification
+    if increment_context:
+        request['increments'] = increment_context
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -678,6 +682,8 @@ def finish(project, run):
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
     information.validate_context(request.get('verification', {}), evidence)
+    if request.get('increments') and request['increments'] != increments.context(project, request['input']['retrieve_run'], evidence):
+        raise ValueError('frozen increment context changed')
     candidate = decode(read_bytes(work / 'candidate.json'))
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
@@ -728,8 +734,10 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification',), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments'), label='publication')
     information.validate_context(result.get('verification', {}), evidence)
+    if result.get('increments') and result['increments'] != increments.context(project, original, evidence):
+        raise ValueError('frozen increment context changed')
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
@@ -745,6 +753,8 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     if snapshot['input_identity']!=result['input']['input_identity']: return {'status':'not_applicable','reason':'input_changed','run':run}
     if not historical and information.verification_context(project, evidence) != result.get('verification', {}):
         return {'status':'not_applicable','reason':'verification_changed','run':run}
+    if not historical and increments.context(project, retrieve_run, evidence) != result.get('increments', {}):
+        return {'status':'not_applicable','reason':'increments_changed','run':run}
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
 
 

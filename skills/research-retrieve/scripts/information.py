@@ -94,7 +94,8 @@ def register_sources(library, inventory, documents, *, books=None, captures=()):
         web = documents[source].get("web", {})
         previous = entry["current_hash"]
         version = dict(entry["versions"].get(digest, {}))
-        version.update(source_hash=digest, path=source, size=item["size"])
+        version.update(source_hash=digest, path=source, size=item["size"],
+                       body_hash=key([(chunk["kind"], chunk["text"]) for chunk in documents[source]["chunks"]]))
         if book:
             version["bibliography"] = fields
             version["source_type"] = book.get("source_type")

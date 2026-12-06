@@ -1,0 +1,118 @@
+"""Increment assessment contract and regression tests over frozen source catalogs."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from time import monotonic
+
+from research_app import workflow as app
+from research_app.search import related_candidates
+from test_synthesize import project, retrieval
+import common
+import increments
+import retrieve
+
+
+class InformationIncrements(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = project(Path(temp.name) / "project")
+        retrieval(self.root, "old")
+        self.old = retrieve.read_publication(self.root, "old-catalog")[2]
+        path = self.root / "sources/a.txt"
+        path.write_text(path.read_text(encoding="utf-8").replace("6.5%", "7.2%"), encoding="utf-8")
+        retrieval(self.root, "new")
+        self.current = retrieve.read_publication(self.root, "new-catalog")[2]
+
+    def test_changed_only_and_resume(self):
+        calls = []
+        def model(_, payload):
+            calls.append(payload)
+            return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Needs review")
+                                  for eid in payload["targets"]}}
+        start = monotonic()
+        result = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
+        expected = increments.changed(self.old, self.current)
+        self.assertEqual(set(result["decisions"]), set(expected))
+        self.assertTrue(calls)
+        model_targets = {eid for eid, row in result["decisions"].items() if row["method"] == "model"}
+        self.assertEqual(set().union(*(set(p["targets"]) for p in calls)), model_targets)
+        self.assertTrue(any(row["relation"] == "duplicate" and row["method"] == "exact" for row in result["decisions"].values()))
+        previous = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
+        self.assertEqual(increments.assess(self.root, "old-catalog", "new-catalog",
+                         lambda *_: self.fail("repeated model call"), related_candidates), result)
+        self.assertEqual(increments.context(self.root, "new", self.current)["decisions"], result["decisions"])
+        self.assertEqual(common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0], previous)
+        print("INCREMENT_PROFILE", {"targets": len(expected), "model_calls":len(calls),
+                                    "elapsed_ms": round((monotonic()-start)*1000,2), **result["metrics"]})
+
+    def test_all_relations_and_incomplete_candidate_gate(self):
+        for relation in increments.LABELS:
+            ids = [] if relation in {"new", "pending"} else ["b:old"]
+            row = dict(relation=relation, related_ids=ids, increment="" if relation in {"duplicate", "pending"} else "New detail", reason="Reason")
+            self.assertEqual(increments.decision(row, {"b:old"}, True), row)
+        with self.assertRaisesRegex(ValueError, "complete"):
+            increments.decision(dict(relation="new", related_ids=[], increment="New", reason="Reason"), {}, False)
+        with self.assertRaises(ValueError):
+            increments.decision(dict(relation="correction", related_ids=["unknown"], increment="New", reason="Reason"), {"b:old"}, True)
+
+    def test_same_origin_cannot_be_independent(self):
+        target = next(iter(self.current.values()))
+        candidate = dict(target, source_hash="sha256:"+"1"*64)
+        row = dict(relation="corroboration", related_ids=["b:x"], increment="Extra evidence", reason="Different copy")
+        with self.assertRaisesRegex(ValueError, "independent"):
+            increments.decision(row, {"b:x"}, True, target=target, candidates={"b:x":("old", candidate)}, entries={}, origins={})
+
+    def test_corroboration_needs_anchored_independent_basis(self):
+        target = dict(next(iter(self.current.values())), quote="Independently collected household survey evidence.")
+        candidate = dict(target, source="sources/independent.txt", source_hash="sha256:"+"2"*64)
+        row = dict(relation="corroboration", related_ids=["b:x"], increment="Independent survey",
+                   reason="Another publisher")
+        args = dict(target=target, candidates={"b:x":("old", candidate)}, entries={}, origins={})
+        with self.assertRaisesRegex(ValueError, "exact source words"):
+            increments.decision(row, {"b:x"}, True, **args)
+        valid = dict(row, reason='Source states "Independently collected household survey evidence."')
+        self.assertEqual(increments.decision(valid, {"b:x"}, True, **args), valid)
+
+    def test_exact_copied_body_is_duplicate_not_corroboration(self):
+        a = next(iter(self.current.values()))
+        b = dict(a, source="sources/copy.txt", source_id="Dcopy", source_hash="sha256:"+"3"*64)
+        entries = {a["source_id"]: {"versions": {a["source_hash"]: {"body_hash": "same"}}},
+                   b["source_id"]: {"versions": {b["source_hash"]: {"body_hash": "same"}}}}
+        self.assertTrue(increments.same_body(entries, a, b))
+        self.assertEqual(increments.comparable_signature(a), increments.comparable_signature(b))
+        self.assertFalse(increments.same_origin(a, b, {}))
+
+    def test_rank_aliases_and_no_hard_filter(self):
+        rows = {"a":{"summary":"Oil output in United Arab Emirates","subjects":["UAE"]},
+                "b":{"summary":"Weather in Canada","subjects":["Canada"]}}
+        self.assertEqual(related_candidates({"summary":"阿联酋石油", "subjects":["阿联酋"]}, rows), ["a","b"])
+
+    def test_downstream_and_history_across_unchanged_catalog(self):
+        model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
+        first = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
+        retrieval(self.root, "unchanged")
+        second = increments.assess(self.root, "new-catalog", "unchanged-catalog",
+                                   lambda *_: self.fail("unchanged catalog must not call AI"), related_candidates)
+        self.assertEqual(second["decisions"], {})
+        self.assertEqual(increments.context(self.root, "unchanged", self.current)["decisions"], first["decisions"])
+        app.synthesize.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
+                               scope_confirmation="Confirmed", methods=["thematic"]))
+        app.analyze.prepare(self.root, "unchanged", None, "a", dict(objective="Oil", language="en",
+                            scope_confirmation="Confirmed"))
+        synth = common.load_record(self.root/"output/.synthesize-s/request.json")
+        request, research, evidence = app.analyze.context(self.root, "a")
+        self.assertEqual(synth["increments"], request["increments"])
+        self.assertEqual(app.analysis_payload(self.root, request, research, evidence)["increments"], request["increments"])
+        self.assertEqual(app.information.verification_context(self.root, evidence), {})
+        self.assertEqual(increments.restrict_context(request["increments"], {}), {})
+
+    def test_tampered_record_and_wrong_baseline(self):
+        model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
+        result = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
+        path = increments.path_for(self.root, "new-catalog")
+        result["base_hash"] = "wrong"
+        common.save_record(path, result, overwrite=True)
+        with self.assertRaisesRegex(ValueError, "version"):
+            increments.read_assessment(self.root, "new-catalog")

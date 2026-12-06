@@ -56,6 +56,30 @@ def matches_information(row, query, *, source_label="", book=None, origin=None):
     return any(_matches(alias, normalize(part)) for alias in alternatives for part in parts)
 
 
+def related_candidates(atom, rows, *, cache=None):
+    """Rank by structured field overlap and explicit aliases; no hard exclusion."""
+    def terms(row):
+        values = [row.get("indicator"), row.get("geography"), row.get("original_institution"),
+                  row.get("attribution"), *row.get("subjects", [])]
+        normalized = {normalize(v) for v in values if isinstance(v, str) and normalize(v) not in {"", "unknown"}}
+        for group in ALIASES:
+            if normalized.intersection(group):
+                normalized.update(group)
+        text = normalize(row.get("summary", "") + " " + row.get("quote", ""))
+        words = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2}", text))
+        return normalized, words
+    target, words = terms(atom)
+    cache = {} if cache is None else cache
+    def score(key):
+        row = rows[key]
+        if key not in cache:
+            cache[key] = terms(row)
+        structured, other = cache[key]
+        return (4 * len(target & structured) + len(words & other) / max(1, len(words | other)),
+                row.get("reference_period") == atom.get("reference_period"))
+    return sorted(rows, key=score, reverse=True)
+
+
 def book_value(book, field):
     return (book or {}).get("fields", {}).get(field, {}).get("value")
 
