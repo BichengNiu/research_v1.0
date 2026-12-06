@@ -1755,17 +1755,33 @@ def shared_root():
     return shared_host().root
 
 
-def sync_and_rerun(page=None):
-    if page:
-        st.session_state["route"] = page
+def ensure_synced():
     try:
         deployment = shared_host()
         if deployment.has_local_changes():
             deployment.sync()
+        if deployment.has_local_changes():
+            raise library_sync.SyncError("concurrent local writes remain")
     except (library_sync.SyncError, OSError, Timeout, ValueError):
-        st.error("本地事务已保存，但远端同步失败；请在工作台重试同步。")
-        return
-    st.rerun()
+        st.error("本地事务已保存，但远端同步未完成；请重试同步。")
+        return False
+    return True
+
+
+def sync_and_rerun(page=None):
+    if page:
+        st.session_state["route"] = page
+    if ensure_synced():
+        st.rerun()
+
+
+def library_change(action, *args):
+    try:
+        action(*args)
+    except (ValueError, OSError, Timeout) as exc:
+        st.error(str(exc))
+    else:
+        sync_and_rerun()
 
 
 def online_library_access():
@@ -1815,8 +1831,14 @@ def intake_batch_page(folder):
     st.title("资料入库")
     if phase == "library_committed":
         st.success("资料已入统一库。")
-        if st.button("返回资料库", type="primary"):
-            sync_and_rerun("shared-library")
+        if st.button("返回资料库", type="primary") and ensure_synced():
+            try:
+                library_ingest.finish_batch(shared_root(), folder)
+            except (ValueError, OSError, Timeout) as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["route"] = "shared-library"
+                st.rerun()
         return
     if phase == "evidence_review":
         _, _, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
@@ -1953,7 +1975,7 @@ def shared_catalog_page(page):
                 return
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
-            _, _, metadata = library_admin.source_version(db, digest)
+            source_id, _, metadata = library_admin.source_version(db, digest)
             path = app.common.safe_path(root / relative)
             if app.common.file_digest(path)[0] != digest:
                 st.error("原件校验失败。")
@@ -1962,6 +1984,25 @@ def shared_catalog_page(page):
             st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
                           for k, v in metadata.get("bibliography", {}).items()],
                          hide_index=True, width="stretch")
+            with st.expander("修订资料信息"):
+                with st.form("book-revision-" + digest):
+                    types = list(SOURCE_FORMS)
+                    source_type = st.selectbox("资料类型", types,
+                        index=types.index(metadata.get("source_type", "other")) if metadata.get("source_type") in types else types.index("other"),
+                        format_func=lambda k: SOURCE_FORMS[k][0])
+                    fields = metadata.get("bibliography", {})
+                    values = {k: st.text_input(LABELS.get(k, k), value=fields.get(k, {}).get("value", ""))
+                              for k in host.FIELDS}
+                    reason = st.text_input("书目修订依据")
+                    if st.form_submit_button("保存书目"):
+                        library_change(library_admin.update_book, db, digest, values, source_type, reason)
+            with st.form("source-availability-" + digest):
+                confirmed = st.checkbox("确认改变启用状态，已冻结的研究不受影响")
+                if st.form_submit_button("停用资料" if active else "重新启用资料"):
+                    if confirmed:
+                        library_change(library_admin.set_source_active, db, source_id, None if active else digest)
+                    else:
+                        st.warning("请先确认。")
             return
         query = st.text_input("搜索信息")
         names = {path: title for _, path, title, _ in sources}
@@ -1986,6 +2027,41 @@ def shared_catalog_page(page):
                             "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
                             "新增内容": delta.get("increment", "")})
         st.dataframe(results, hide_index=True, width="stretch")
+        with st.expander("信息管理与核验"):
+            by_version = dict(rows)
+            version = st.selectbox("待管理信息", list(by_version),
+                                   format_func=lambda v: by_version[v]["summary"])
+            atom = by_version[version]
+            st.text(atom["quote"])
+            with st.form("revise-" + version):
+                summary = st.text_area("信息摘要", atom["summary"])
+                reason = st.text_input("修订依据")
+                if st.form_submit_button("保存修订"):
+                    library_change(library_admin.revise_atom, db, version, {"summary": summary}, reason)
+            with st.form("withdraw-" + version):
+                reason = st.text_input("撤回依据")
+                confirmed = st.checkbox("确认撤回当前信息，保留历史版本")
+                if st.form_submit_button("撤回信息"):
+                    if confirmed:
+                        library_change(library_admin.withdraw_atom, db, version, reason)
+                    else:
+                        st.warning("请先确认。")
+            related = [v for v in by_version if v != version]
+            label = lambda v: by_version[v]["summary"] + " · " + names.get(by_version[v]["source"], by_version[v]["source"])
+            with st.form("verify-" + version):
+                status = st.selectbox("核验结果", list(VERIFICATION_LABELS), format_func=VERIFICATION_LABELS.get)
+                supporting = st.multiselect("支持信息（本页）", related, format_func=label)
+                contradicting = st.multiselect("反驳信息（本页）", related, format_func=label)
+                reason = st.text_area("核验依据")
+                if st.form_submit_button("保存核验"):
+                    library_change(library_admin.record_verification, db, version, status, supporting, contradicting, reason)
+            with st.form("origin-" + version):
+                members = st.multiselect("同源信息（本页）", list(by_version), default=[version], format_func=label)
+                reference = st.text_input("明确原始出处")
+                retract = st.checkbox("撤回所选同源关联")
+                reason = st.text_area("同源判断依据")
+                if st.form_submit_button("保存同源记录"):
+                    library_change(library_admin.record_origin, db, members, None if retract else reference, reason)
 
 
 if shared_online() and not online_library_access():

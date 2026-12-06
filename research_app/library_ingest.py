@@ -6,6 +6,7 @@ files. A batch is not a research project. Historical projects are not imported.
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+import shutil
 
 from research_app import library_changes, library_increments, storage, workflow
 
@@ -133,3 +134,23 @@ def publish_batch(root, folder, generate):
             state.update(phase="library_committed", revision=state["revision"] + 1)
             workflow.save(folder / "state.json", state)
         return inserted
+
+
+def finish_batch(root, folder):
+    """Discard only committed staging after the caller has confirmed durability."""
+    root, folder = Path(root).resolve(), Path(folder).resolve()
+    intake = root / ".intake"
+    if folder.parent != intake or not workflow.UUID.fullmatch(folder.name):
+        raise ValueError("invalid intake batch")
+    with workflow.project_lock(intake, timeout=5), workflow.project_lock(folder, timeout=5), \
+            workflow.project_lock(folder, "credential", timeout=5):
+        state = workflow.read_project(folder)
+        if not state or state["phase"] != "library_committed":
+            raise ValueError("only committed intake can be cleaned")
+        with closing(storage.open_library(root / "research.db")) as db:
+            for source in state["sources"]:
+                row = db.execute("SELECT path FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
+                if not row or row[0] != source["source"] or common.file_digest(
+                        common.safe_path(root / row[0]))[0] != source["hash"]:
+                    raise ValueError("accepted source missing or changed; preserve intake")
+        shutil.rmtree(folder)

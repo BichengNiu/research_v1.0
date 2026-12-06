@@ -62,6 +62,26 @@ class SharedIntake(unittest.TestCase):
                 self.assertIsNotNone(db.execute("SELECT 1 FROM chunks WHERE source_hash=? AND chunk_id=?",
                                                 (row["source_hash"], row["chunk_id"])).fetchone())
 
+    def test_cleanup_preserves_only_accepted_shared_data(self):
+        raw = "机构A认为石油增产是增长动力。".encode()
+        folder, _ = self.initialize([("first.txt", raw)])
+        with self.assertRaises(ValueError):
+            library_ingest.finish_batch(self.root, folder)
+        self.accepted(folder)
+        library_ingest.publish_batch(self.root, folder, self.compare)
+        source = workflow.read_project(folder)["sources"][0]["source"]
+        accepted = self.root / source
+        accepted.write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            library_ingest.finish_batch(self.root, folder)
+        self.assertTrue(folder.exists())
+        accepted.write_bytes(raw)
+        library_ingest.finish_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+        self.assertEqual(accepted.read_bytes(), raw)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(len(storage.current_atoms(db)), 1)
+
     def test_failed_batch_does_not_leave_new_source_files(self):
         folder, _ = self.initialize([
             ("first.txt", "机构A认为石油增产是增长动力。".encode()),

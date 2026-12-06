@@ -92,6 +92,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             next(b for b in ui.button if b.label == "返回资料库").click().run()
             self.assertFalse(ui.exception)
+            self.assertFalse(folder.exists())
 
 
     def test_shared_project_creation_and_selection_need_no_project_upload(self):
