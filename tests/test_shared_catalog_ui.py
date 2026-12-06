@@ -172,6 +172,70 @@ class SharedCatalogUI(unittest.TestCase):
                 connect.assert_not_called()
                 self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
 
+    def test_actions_online_intake_cleans_original_only_after_promotion(self):
+        from research_app import library_host, library_ingest, library_sync
+        from test_library_sync import git
+        from test_synthesize import retrieval
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
+                "RESEARCH_DATA_REPO": "example/private", "RESEARCH_DATA_TOKEN": "fixture-token",
+                "RESEARCH_DEEPSEEK_API_KEY": ""}):
+            root = Path(scratch)
+            remote = root/"remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "--initial-branch=main")
+            checkout = root/"checkout"
+            git(root, "clone", remote.as_uri(), str(checkout))
+            git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "--allow-empty", "-m", "Initialize")
+            git(checkout, "push", "origin", "HEAD:main")
+            client = library_sync.ActionsLibrary(checkout)
+            with patch.object(library_host, "github_remote", return_value=client):
+                ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                self.assertFalse(ui.exception)
+                base = client.incoming()
+                self.assertIsNotNone(base)
+                library_sync.promote(client, base)
+                next(b for b in ui.button if b.label == "检查发布结果").click().run()
+                self.assertFalse(ui.exception)
+                self.assertFalse(ui.error)
+                local = root/"first"/"unified"
+                with patch.object(app.host, "model", return_value={"fields": {}}):
+                    folder, _ = library_ingest.initialize_batch(local, [
+                        ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                        provider="deepseek", api_key="fixture-key", credential_secret="fixture-token")
+                retrieval(folder, "fixture")
+                state = app.read_project(folder)
+                state.update(phase="evidence_review", catalog_run="fixture-catalog")
+                app.save(folder/"state.json", state)
+                ui.button(key="nav-shared-intake").click().run()
+                next(b for b in ui.button if b.label == "继续入库批次").click().run()
+                with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
+                    eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
+                    for eid in x["targets"]}}):
+                    next(b for b in ui.button if b.label == "确认入库").click().run()
+                self.assertFalse(ui.exception)
+                self.assertTrue(folder.exists())
+                pending = client.incoming()
+                self.assertIsNotNone(pending)
+                self.assertEqual(git(remote, "rev-parse", "main"), base)
+                next(b for b in ui.button if b.label == "检查发布结果").click().run()
+                self.assertTrue(folder.exists())
+                self.assertEqual(client.incoming(), pending)
+                library_sync.promote(client, pending)
+                next(b for b in ui.button if b.label == "检查发布结果").click().run()
+                self.assertFalse(ui.exception)
+                self.assertFalse(ui.error)
+                self.assertEqual(ui.session_state["route"], "shared-library")
+                self.assertFalse(folder.exists())
+                self.assertFalse((local/"sources").exists())
+                self.assertFalse(any(b.label == "下载原件" for b in ui.button))
+                self.assertIsNone(client.incoming())
+                with closing(storage.open_library(local/"research.db")) as db:
+                    self.assertEqual(len(storage.current_atoms(db)), 1)
+                self.assertEqual(client.manifest()["seq"], 1)
+                self.assertNotIn("sources/", git(remote, "ls-tree", "-r", "--name-only", "main"))
+
     def test_configured_online_project_is_synced_and_recovered(self):
         from research_app import library_host, library_sync
         from test_library_sync import git

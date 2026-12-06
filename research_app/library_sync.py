@@ -3,7 +3,7 @@
 Operate on a dedicated, already cloned data repository. Detached temporary
 worktrees isolate incomplete publications; only a fast-forward push is durable.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
@@ -369,6 +369,7 @@ def verify_candidate(store, main, candidate):
         if proposed["seq"] != proposed["base_seq"]:
             raise SyncError("first publication must be a consistent base")
         required = {MANIFEST: "A", BASE: "A"}
+    added = set()
     for row in store._git(store.checkout, "diff", "--name-status", "--no-renames", main, candidate).splitlines():
         status, path = row.split("\t", 1)
         if path in required:
@@ -377,13 +378,24 @@ def verify_candidate(store, main, candidate):
         elif not previous and path == ".gitattributes" and status in {"A", "M"}:
             continue
         elif status == "A" and re.fullmatch(r"artifacts/[0-9a-f]{64}", path):
-            continue
+            if pointer_hash(store._git(store.checkout, "show", candidate + ":" + path)) != path.split("/")[1]:
+                raise SyncError("artifact pointer does not match its content address")
+            added.add(path)
         else:
             raise SyncError("candidate modifies a non-incremental or unauthorized path")
     if required:
         raise SyncError("candidate is missing required publication files")
     with TemporaryDirectory(prefix="library-verify-") as temp:
-        store.restore(Path(temp) / "verified", ref=INCOMING, expected_commit=candidate)
+        restored = store.restore(Path(temp) / "verified", ref=INCOMING, expected_commit=candidate)
+        with closing(storage.open_library(restored)) as db:
+            referenced = {path for path, _ in asset_rows(db)}
+            if previous:
+                referenced.update("artifacts/" + digest_from_source(row["after"]["hash"])
+                                  for batch in changes.batches_after(db, previous["seq"])
+                                  for row in batch["changes"]
+                                  if row["table"] == "project_files" and row["after"] is not None)
+            if not added <= referenced:
+                raise SyncError("candidate contains an unreferenced artifact")
 
 
 def promote(store, candidate):

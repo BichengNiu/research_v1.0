@@ -201,6 +201,25 @@ class GitLfsLibrary(unittest.TestCase):
             sync.promote(client, client.incoming())
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
 
+    def test_actions_rejects_unreferenced_lfs_object(self):
+        self.store.initialize(self.db, self.assets)
+        initial = git(self.remote, "rev-parse", "main")
+        client = sync.ActionsLibrary(self.checkout)
+        self.source("new.txt", b"Energy growth")
+        with self.assertRaises(sync.PublicationPending):
+            client.publish(self.db, self.assets)
+        with client._tree(sync.INCOMING) as (root, _):
+            raw = b"unreferenced material"
+            relative = "artifacts/" + hashlib.sha256(raw).hexdigest()
+            (root / "artifacts").mkdir(exist_ok=True)
+            (root / relative).write_bytes(raw)
+            git(root, "add", relative)
+            git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Unreferenced")
+            git(root, "push", "origin", "HEAD:" + sync.INCOMING)
+        with self.assertRaisesRegex(sync.SyncError, "unreferenced artifact"):
+            sync.promote(client, client.incoming())
+        self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
+
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):

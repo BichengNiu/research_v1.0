@@ -1231,6 +1231,8 @@ def ensure_synced():
         return False
     except (library_sync.SyncError, OSError, Timeout, ValueError):
         st.error("本地事务已保存，但远端同步未完成；请重试同步。")
+        if st.button("重试同步", type="primary"):
+            st.rerun()
         return False
     return True
 
@@ -1258,9 +1260,8 @@ def online_library_ready():
     try:
         deployment = shared_host()
         if deployment.has_local_changes():
-            st.warning("有本地事务尚未同步至远端。")
-            if st.button("重试同步", type="primary"):
-                sync_and_rerun()
+            if ensure_synced():
+                st.rerun()
             return False
         previous = st.session_state.get("route")
         clean_committed_intakes(deployment.root)
