@@ -112,6 +112,7 @@ def pointer_hash(text):
 
 
 class GitLibrary:
+    """Stage candidates; only the Actions publisher advances main."""
     def __init__(self, checkout, *, env=None, private_check=None):
         self.checkout = Path(checkout).resolve()
         self.env = dict(os.environ, **(env or {}), GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
@@ -191,13 +192,21 @@ class GitLibrary:
         commit = self._git(root, "rev-parse", "HEAD")
         return self._submit_commit(root, commit)
 
+    def _require_no_incoming(self):
+        if self.incoming():
+            raise PublicationPending("GitHub Actions publication is pending; check its run")
+
     def _submit_commit(self, root, commit):
-        # Direct publication is used by isolated local test remotes only.
-        self._git(root, "push", "origin", "HEAD:refs/heads/main")
-        return commit
+        self._require_no_incoming()
+        if self._fetch_head() != self._git(root, "rev-parse", commit + "^"):
+            raise SyncError("published head changed before submission")
+        # A second concurrent non-fast-forward submission is rejected by Git.
+        self._git(root, "push", "origin", "HEAD:" + INCOMING)
+        raise PublicationPending("candidate submitted to GitHub Actions")
 
     def manifest(self):
         """Read the authoritative remote head, or None for a new data repository."""
+        self._require_no_incoming()
         with self.lock:
             head = self._fetch_head()
             if not self._git(self.checkout,"ls-tree","--name-only",head,"--",MANIFEST):
@@ -205,7 +214,8 @@ class GitLibrary:
             return validate_manifest(json.loads(self._git(self.checkout,"show",head+":"+MANIFEST)))
 
     def initialize(self, db, asset_root):
-        """Publish the first consistent base. Never replace an existing base."""
+        """Submit the first consistent base. Never replace an existing base."""
+        self._require_no_incoming()
         with self._tree() as (root, _):
             if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes", "artifacts")):
                 raise SyncError("data repository is already initialized")
@@ -230,7 +240,8 @@ class GitLibrary:
                               objects, "Initialize research library base")
 
     def publish(self, db, asset_root):
-        """Commit only unpublished transaction records and newly referenced objects."""
+        """Submit only unpublished transactions and newly referenced objects."""
+        self._require_no_incoming()
         if db.in_transaction:
             raise SyncError("commit the local transaction before publication")
         with self._tree() as (root, remote_commit):
@@ -327,34 +338,6 @@ class GitLibrary:
 
 
 
-class ActionsLibrary(GitLibrary):
-    """The hosted app submits candidates, never pushes the published main ref."""
-
-    def _require_no_incoming(self):
-        if self.incoming():
-            raise PublicationPending("GitHub Actions publication is pending; check its run")
-
-    def manifest(self):
-        self._require_no_incoming()
-        return super().manifest()
-
-    def initialize(self, db, asset_root):
-        self._require_no_incoming()
-        return super().initialize(db, asset_root)
-
-    def publish(self, db, asset_root):
-        self._require_no_incoming()
-        return super().publish(db, asset_root)
-
-    def _submit_commit(self, root, commit):
-        self._require_no_incoming()
-        if self._fetch_head() != self._git(root, "rev-parse", commit + "^"):
-            raise SyncError("published head changed before submission")
-        # A second concurrent non-fast-forward submission is rejected by Git.
-        self._git(root, "push", "origin", "HEAD:" + INCOMING)
-        raise PublicationPending("candidate submitted to GitHub Actions")
-
-
 def verify_candidate(store, main, candidate):
     """Only append transactions and immutable artifacts to an existing base."""
     proposed = validate_manifest(json.loads(store._git(store.checkout, "show", candidate + ":" + MANIFEST)))
@@ -445,7 +428,7 @@ def github_library(checkout, repository, token):
             raise SyncError("data repository must be private")
 
     auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
-    return ActionsLibrary(checkout, private_check=verify, env={
+    return GitLibrary(checkout, private_check=verify, env={
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
         "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,

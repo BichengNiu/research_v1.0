@@ -65,16 +65,11 @@ class SharedAdministration(unittest.TestCase):
         self.assertIn(corrected, storage.current_atoms(self.db))
         self.assertEqual(self.db.execute("SELECT count(*) FROM atom_revisions").fetchone(), (3,))
 
-    def test_manual_supplement_and_restore_guard(self):
+    def test_summary_revision_keeps_identity_and_restore_guard(self):
         version, atom = self.first
-        from copy import deepcopy
-        candidate = deepcopy(atom)
-        candidate["summary"] = "机构A对2026年石油GDP给出增长预测6.5%。"
+        self.assertEqual(admin.revise_atom(self.db, version, {"summary": atom["summary"]}, "不变"), version)
         with self.assertRaises(ValueError):
-            admin.add_atom(self.db, atom["source_hash"], atom, "重复补录")
-        new = admin.add_atom(self.db, atom["source_hash"], candidate, "人工补录")
-        self.assertNotEqual(new, version)
-        self.assertIn(admin.read_atom(self.db, new), storage.current_atoms(self.db))
+            admin.revise_atom(self.db, version, {"summary": ""}, "空摘要")
         revised = admin.revise_atom(self.db, version, {"summary": "机构A预测2026年石油GDP增长6.5%。"}, "修订")
         admin.withdraw_atom(self.db, revised, "撤回新版本")
         with self.assertRaises(ValueError):

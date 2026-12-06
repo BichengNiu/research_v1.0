@@ -29,9 +29,10 @@ assessments, verification events, project selections and result references.
 Original documents, complete parsed chunks and raw web captures are temporary
 intake inputs, not published data. Only content-addressed research result objects
 are kept outside SQLite. After durable acceptance, committed intake can be
-cleared. Previously saved original files are not destructively migrated.
-Corrections use existing accepted quotations; new original-text evidence
-requires the source again.
+cleared. The only supported database, manifest and transaction schema is version 2.
+Older schemas are rejected, not migrated or used as a fallback. Start with a
+new empty library; existing data is not automatically deleted. Corrections
+only revise summaries of accepted evidence.
 
 ## Local and hosted persistence
 
@@ -54,8 +55,7 @@ the application has no separate login or access password. Do not expose this
 single shared library as a public writable service. The server verifies
 repository privacy and both Git URLs. The existing per-project credential
 cipher uses the server token to protect local DeepSeek credentials; after
-token rotation or upgrading from the old access password, re-enter them if
-needed. Credentials are never part of the data journal. Missing repository
+token rotation, re-enter them if needed. Credentials are never part of the data journal. Missing repository
 configuration fails closed.
 
 ## Incremental publication and recovery

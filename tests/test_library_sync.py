@@ -12,6 +12,14 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE).strip()
 
 
+def publish_now(store, method, *args):
+    """Test driver simulates the independent Actions publisher."""
+    try:
+        return getattr(store, method)(*args)
+    except sync.PublicationPending:
+        return sync.promote(store, store.incoming())
+
+
 class GitLfsLibrary(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -38,18 +46,18 @@ class GitLfsLibrary(unittest.TestCase):
             storage.put_atom(self.db, digest, {"source_id": name, "claim_id": name, "summary": raw.decode()})
 
     def test_lfs_base_once_delta_only_and_cold_restore(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
         self.assertTrue(git(self.remote, "show", "main:base/research.db").startswith(sync.LFS_HEADER))
         self.source("one.txt", b"energy and trade")
-        first = self.store.publish(self.db, self.assets)
+        first = publish_now(self.store, "publish", self.db, self.assets)
         self.assertNotEqual(first, initial)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", initial, first).splitlines()),
                          {"manifest.json", "changes/000000000001.jsonl"})
         self.assertNotIn("sources/", git(self.remote, "ls-tree", "-r", "--name-only", "main"))
-        self.assertEqual(self.store.publish(self.db, self.assets), first)
+        self.assertEqual(publish_now(self.store, "publish", self.db, self.assets), first)
         self.source("two.txt", b"artificial intelligence")
-        second = self.store.publish(self.db, self.assets)
+        second = publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", first, second).splitlines()),
                          {"manifest.json", "changes/000000000002.jsonl"})
         self.assertEqual(git(self.remote, "show", "main:base/research.db"),
@@ -68,14 +76,14 @@ class GitLfsLibrary(unittest.TestCase):
             self.store.restore(restored_path.parent)
 
     def test_web_capture_metadata_requires_no_raw_object(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         base = git(self.remote, "rev-parse", "main")
         raw_hash = "sha256:" + hashlib.sha256(b"<article>Original HTML</article>").hexdigest()
         snap_hash = "sha256:" + hashlib.sha256(b"normalized web snapshot").hexdigest()
         with storage.transaction(self.db):
             storage.add_source(self.db, "page", snap_hash, "sources/page.web.json",
                                {"acceptance": {"capture": {"raw_hash": raw_hash}}})
-        head = self.store.publish(self.db, self.assets)
+        head = publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", base, head).splitlines()),
                          {"manifest.json", "changes/000000000001.jsonl"})
         restored = self.store.restore(self.root / "restored")
@@ -84,7 +92,7 @@ class GitLfsLibrary(unittest.TestCase):
 
     def test_project_artifacts_are_content_addressed_and_restore(self):
         from research_app import library_artifacts
-        self.store.initialize(self.db,self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         folder = self.assets/"projects"/"P"
         result = folder/"output"/"R"/"result.md"
         result.parent.mkdir(parents=True)
@@ -93,18 +101,18 @@ class GitLfsLibrary(unittest.TestCase):
         with storage.transaction(self.db):
             self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
-        first = self.store.publish(self.db,self.assets)
+        first = publish_now(self.store, "publish", self.db, self.assets)
         paths = git(self.remote,"ls-tree","-r","--name-only","main").splitlines()
         objects = [p for p in paths if p.startswith("artifacts/")]
         self.assertEqual(len(objects),1)
         self.assertTrue(git(self.remote,"show","main:"+objects[0]).startswith(sync.LFS_HEADER))
         with storage.transaction(self.db):
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
-        self.assertEqual(self.store.publish(self.db,self.assets),first)
+        self.assertEqual(publish_now(self.store, "publish", self.db, self.assets),first)
         result.write_text("revised result",encoding="utf-8")
         with storage.transaction(self.db):
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
-        second = self.store.publish(self.db,self.assets)
+        second = publish_now(self.store, "publish", self.db, self.assets)
         diff = git(self.remote,"diff","--name-only",first,second).splitlines()
         self.assertEqual(len([p for p in diff if p.startswith("artifacts/")]),1)
         self.assertNotIn("base/research.db",diff)
@@ -119,7 +127,7 @@ class GitLfsLibrary(unittest.TestCase):
             restored.close()
 
     def test_push_failure_retry_and_divergent_writer(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
         self.source("one.txt", b"first")
         original = self.store._git
@@ -129,9 +137,9 @@ class GitLfsLibrary(unittest.TestCase):
             return original(root, *args, **kwargs)
         with patch.object(self.store, "_git", side_effect=failed):
             with self.assertRaises(sync.SyncError):
-                self.store.publish(self.db, self.assets)
+                publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
-        first = self.store.publish(self.db, self.assets)
+        first = publish_now(self.store, "publish", self.db, self.assets)
         other = storage.open_library(self.root / "other.db")
         try:
             with storage.transaction(other):
@@ -143,14 +151,14 @@ class GitLfsLibrary(unittest.TestCase):
         self.assertEqual(git(self.remote, "rev-parse", "main"), first)
 
     def test_invalid_asset_never_publishes(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
         with storage.transaction(self.db):
             self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
             self.db.execute("INSERT INTO project_files VALUES ('P','output/R/result.md',?)",
                             ("sha256:" + hashlib.sha256(b"missing result").hexdigest(),))
         with self.assertRaises(sync.SyncError):
-            self.store.publish(self.db, self.assets)
+            publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
 
     def test_legacy_manifest_rejected(self):
@@ -160,7 +168,7 @@ class GitLfsLibrary(unittest.TestCase):
             sync.validate_manifest(manifest)
 
     def test_actions_promotes_only_verified_candidates_and_cleans_ref(self):
-        client = sync.ActionsLibrary(self.checkout)
+        client = sync.GitLibrary(self.checkout)
         initial = git(self.remote, "rev-parse", "main")
         with self.assertRaises(sync.PublicationPending):
             client.initialize(self.db, self.assets)
@@ -189,9 +197,9 @@ class GitLfsLibrary(unittest.TestCase):
             self.assertEqual(changes.head(db), changes.head(self.db))
 
     def test_actions_rejects_candidate_with_unrelated_file(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
-        client = sync.ActionsLibrary(self.checkout)
+        client = sync.GitLibrary(self.checkout)
         self.source("new.txt", b"Energy growth")
         with self.assertRaises(sync.PublicationPending):
             client.publish(self.db, self.assets)
@@ -208,9 +216,9 @@ class GitLfsLibrary(unittest.TestCase):
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
 
     def test_actions_rejects_unreferenced_lfs_object(self):
-        self.store.initialize(self.db, self.assets)
+        publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
-        client = sync.ActionsLibrary(self.checkout)
+        client = sync.GitLibrary(self.checkout)
         self.source("new.txt", b"Energy growth")
         with self.assertRaises(sync.PublicationPending):
             client.publish(self.db, self.assets)
@@ -229,7 +237,7 @@ class GitLfsLibrary(unittest.TestCase):
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):
-            self.store.publish(self.db, self.assets)
+            publish_now(self.store, "publish", self.db, self.assets)
 
 
 if __name__ == "__main__":

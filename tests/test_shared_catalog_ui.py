@@ -189,7 +189,7 @@ class SharedCatalogUI(unittest.TestCase):
             git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                 "commit", "--allow-empty", "-m", "Initialize")
             git(checkout, "push", "origin", "HEAD:main")
-            client = library_sync.ActionsLibrary(checkout)
+            client = library_sync.GitLibrary(checkout)
             with patch.object(library_host, "github_remote", return_value=client):
                 ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
                 self.assertFalse(ui.exception)
@@ -255,6 +255,8 @@ class SharedCatalogUI(unittest.TestCase):
             store = library_sync.GitLibrary(checkout)
             with patch.object(library_host, "github_remote", return_value=store):
                 ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                library_sync.promote(store, store.incoming())
+                next(b for b in ui.button if b.label == "检查发布结果").click().run()
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 self.assertTrue(any(b.key == "nav-new" for b in ui.button))
@@ -263,6 +265,8 @@ class SharedCatalogUI(unittest.TestCase):
                 next(w for w in ui.text_input if w.label == "项目名称").set_value("持久项目")
                 next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
                 next(b for b in ui.button if b.label == "创建研究项目").click().run()
+                library_sync.promote(store, store.incoming())
+                next(b for b in ui.button if b.label == "检查发布结果").click().run()
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 self.assertEqual(store.manifest()["seq"], 1)
