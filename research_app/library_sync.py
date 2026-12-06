@@ -215,7 +215,7 @@ class GitLibrary:
                 pending = list(changes.batches_after(db, manifest["seq"]))
                 if not pending:
                     return remote_commit
-                paths, objects = [MANIFEST], []
+                paths, objects = [MANIFEST], {}
                 previous = manifest["head"]
                 for number, batch in enumerate(pending, manifest["seq"] + 1):
                     changes.validate(batch)
@@ -237,16 +237,21 @@ class GitLibrary:
                             path = "artifacts/" + digest_from_source(asset["hash"])
                         else:
                             continue
+                        expected = digest_from_source(asset["hash"])
+                        if path in objects:
+                            if objects[path] != expected:
+                                raise SyncError("asset path conflicts within transaction batch")
+                            continue
                         result = self._asset(root, asset_root, path, asset["hash"])
                         if result is not None:
-                            objects.append(result)
+                            objects[result[0]] = result[1]
                 if previous != head or pending[-1]["seq"] != seq:
                     raise SyncError("local transaction history is incomplete")
             finally:
                 db.rollback()  # end the read-only snapshot
             manifest.update(seq=seq, head=head)
             write_json(root / MANIFEST, manifest)
-            return self._push(root, paths + [p for p, _ in objects], objects,
+            return self._push(root, paths + list(objects), list(objects.items()),
                               f"Publish library transactions {pending[0]['seq']}-{seq}")
 
     def restore(self, destination):

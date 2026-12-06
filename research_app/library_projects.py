@@ -130,6 +130,7 @@ def select(root, project_id, scope, confirmation, generate):
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
+                workflow.clear_run_checkpoints(folder,run)
                 library_artifacts.capture_run(db,root,project_id,folder,run)
                 state = read_state(db,project_id)
                 state.update(phase="evidence_review",revision=state["revision"]+1,catalog_run=run,retrieve_run=run,
@@ -141,7 +142,6 @@ def select(root, project_id, scope, confirmation, generate):
             if published:
                 shutil.rmtree(final)
             raise
-        workflow.clear_run_checkpoints(folder,run)
         return run,verified
 
 

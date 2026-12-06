@@ -74,6 +74,7 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(state["phase"],"published",state.get("error"))
         before = dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,)))
         self.assertIn("output/shared-synthesis/synthesis.md",before)
+        self.assertFalse(any(p.startswith("checkpoints/"+run+"/") for p in before))
         self.assertFalse(any(p.startswith("output/.synthesize-shared-synthesis/") for p in before))
         import shutil
         shutil.rmtree(folder)

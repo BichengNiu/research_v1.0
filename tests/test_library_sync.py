@@ -77,6 +77,7 @@ class GitLfsLibrary(unittest.TestCase):
         result = folder/"output"/"R"/"result.md"
         result.parent.mkdir(parents=True)
         result.write_text("first result",encoding="utf-8")
+        (result.parent/"duplicate.md").write_text("first result",encoding="utf-8")
         with storage.transaction(self.db):
             self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
@@ -101,6 +102,7 @@ class GitLfsLibrary(unittest.TestCase):
             target = restored_path.parent/"projects"/"P"
             library_artifacts.materialize(restored,restored_path.parent,"P",target)
             self.assertEqual((target/"output"/"R"/"result.md").read_text(encoding="utf-8"),"revised result")
+            self.assertEqual((target/"output"/"R"/"duplicate.md").read_text(encoding="utf-8"),"first result")
         finally:
             restored.close()
 

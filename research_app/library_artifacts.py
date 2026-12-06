@@ -43,16 +43,18 @@ def capture_run(db, root, project_id, folder, run):
                 if path.is_dir():
                     continue
                 relative = relative_path(path.relative_to(folder).as_posix())
-                raw = common.read_bytes(path)
-                digest = common.digest(raw)
+                digest, _ = common.file_digest(path)
                 current.add(relative)
-                if old.get(relative) == digest:
-                    continue
                 obj = common.safe_path(Path(root)/object_path(digest))
+                if old.get(relative) == digest and obj.is_file():
+                    continue
                 if obj.exists():
                     if common.file_digest(obj)[0] != digest:
                         raise ValueError("artifact object corruption")
                 else:
+                    raw = common.read_bytes(path)
+                    if common.digest(raw) != digest:
+                        raise ValueError("artifact changed during capture")
                     common.atomic(obj,raw)
                 db.execute("INSERT INTO project_files VALUES (?,?,?) ON CONFLICT(project_id,path) "
                            "DO UPDATE SET hash=excluded.hash",(project_id,relative,digest))
