@@ -288,7 +288,7 @@ jobs:
                           limitations=list(candidate['limitations']))
           
           '''+s[a:]
-          # test_synthesize already imports re in current source
+          s = "import re\n" + s
           save()
           
           load("tests/test_collaboration_workflow.py")
