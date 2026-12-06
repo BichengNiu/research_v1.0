@@ -285,6 +285,36 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_generated_marker_spacing_is_normalized_before_review(self):
+        import re
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            contiguous, count = re.subn(r"(\[E[0-9a-f]{24}\])；", r"\1；\n", markdown, count=1)
+            self.assertEqual(count, 1)
+            bad = contiguous.replace("；\n", "；\n\n", 1)
+            with self.assertRaisesRegex(ValueError, "one logical block per marker"):
+                app.synthesize.parse_document(bad, zh=True)
+            calls = []
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertEqual(data["draft"]["markdown"], contiguous)
+                    return {"issues": []}
+                calls.append("draft")
+                self.assertIn("one contiguous body block", prompt)
+                return {"candidate": candidate, "markdown": bad}
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "review", "review"])
+            self.assertEqual(state["phase"], "draft_review")
+            _, work = app.common.run_paths(folder, "s", "synthesize")
+            self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), contiguous)
+
     def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")

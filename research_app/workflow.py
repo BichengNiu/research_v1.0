@@ -70,7 +70,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-13"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-14"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -84,6 +84,9 @@ COMPACT_ATOM_FIELDS = (
     'also exact numerical claims not listed under numbers, such as indices without a unit. '
     'For a listed number, use its number key and select its own quote excerpt. '
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'For example, "decreased at an annual rate of 0.2 percent" has printed value 0.2, '
+    'literal "0.2 percent", unit %, and a claim expressing decrease. Never add a minus sign '
+    'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '
     'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
     'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
     'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
@@ -1106,6 +1109,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 if value is None:
                     raise ValueError("unsupported numeric token")
                 atom["value"] = value
+                if unit.casefold() == "percent":
+                    unit = "%"
                 if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
                     atom["unit"] = unit
         if type(atom.get("value")) in (int, float):
@@ -2453,7 +2458,9 @@ ABSTRACT_CITATION_RULE = (
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
     instructions += (
-        " In each Markdown body block, end every claim with its exact evidence citation cluster followed "
+        " Each P marker defines exactly one contiguous body block. Inside a marked block do not insert blank lines. "
+        "Use a new marker and matching paragraphs entry for a distinct logical block. "
+        "In each Markdown body block, end every claim with its exact evidence citation cluster followed "
         "only by punctuation or a note marker. The final sentence of a block also needs a citation. "
         "For each cluster, include exactly the same evidence IDs in the corresponding candidate unit. "
         "Two different quantitative claims may not share a cluster, even in a sentence summarizing their "
@@ -2470,6 +2477,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         latest = revision
         validated = None
         candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
+        # A generated marker already defines the intended block. Normalize only
+        # internal blank lines; retain every claim, citation, marker and heading.
+        # Mixed block types and invalid mappings still fail the strict validator.
+        markdown = re.sub(r"(?ms)^<!-- P[0-9]{3,} -->\r?\n.*?(?=^<!-- P[0-9]{3,} -->$|^#{1,6} \S|\Z)",
+                          lambda m: re.sub(r"(?m)(?:^[ \t]*\r?\n)+(?=\S)", "", m.group()), markdown)
+        revision["markdown"] = markdown
         candidate["review"]["method"] = "same_context"
         candidate["review"]["origin"] = "后台语义审查"
         candidate["review"].pop("first_context", None)
@@ -2501,6 +2514,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 "comparison sentence groups forecasts already stated in separate clauses, remove that "
                 "sentence and its unit, keeping the individual forecasts and their exact citations. "
                 "Keep one required <!-- P001 --> style marker on its own line before each body block. "
+                "Do not insert blank lines inside a marked block; if you split a logical block, add a unique "
+                "marker and update its paragraphs/unit_ids mapping. "
                 "Those markers are the only permitted Markdown comments. "
                 "Preserve valid text and evidence mappings elsewhere."
             )

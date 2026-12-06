@@ -55,7 +55,7 @@ def publish(root, run, count):
             continue
         doc = retrieve.read_parse(root/"library", job)
         chunk, = doc["chunks"]
-        literal = magnitude + "%" if magnitude + "%" in text else magnitude
+        literal = magnitude + "%" if magnitude + "%" in text else magnitude + " percent"
         vintage = ["advance estimate", "second estimate", "third estimate", "third estimate", "third estimate", "advance estimate"][index]
         direction = "increased" if period == "2025Q2" else "decreased"
         summary = f"BEA {vintage}: US real GDP {direction} {magnitude}% annualized in {period}."

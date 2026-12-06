@@ -737,6 +737,40 @@ class StreamlitWorkflow(unittest.TestCase):
                     self.assertEqual(actual["value_literal"], expected)
                     self.assertEqual(actual["value_start"], text.index(expected))
 
+    def test_english_percent_uses_exact_number_id_and_printed_sign(self):
+        text = "GDP decreased at an annual rate of 0.2 percent. Output changed -0.3 percent."
+        target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
+        tokens = app.validate.numeric_spans(target)
+        self.assertEqual([token for _, _, token in tokens], ["0.2 percent", "-0.3 percent"])
+        self.assertFalse(app.validate.numeric_spans(dict(target, text="The survey contains 2 percentage categories.")))
+        payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        def transport(prompt, data, **_options):
+            self.assertEqual([row["token"] for row in data["numbers"].values()],
+                             ["0.2 percent", "-0.3 percent"])
+            self.assertIn("Never add a minus sign", prompt)
+            return dict(reasons={"1": "原文变化数据"}, evidence=[
+                dict(block="1", quote=data["numbers"][key]["excerpt"], claim=claim,
+                     subjects=[subject], number=key, why="变化数据", details=[],
+                     relation_anchors=[], **{"class": code})
+                for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
+                                            ("n2", "Output changed -0.3 percent", "Output"))])
+        with patch.object(app.host, "model", side_effect=transport):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
+                         [("0.2", "%", "0.2 percent"), ("-0.3", "%", "-0.3 percent")])
+        for atom in result["evidence"]:
+            self.assertEqual(atom["value_start"], text.index(atom["value_literal"]))
+            issues = []
+            app.validate.check_numeric(atom | {"qualifier": None}, text, atom["quote_start"],
+                                       atom["quote_start"] + len(atom["quote"]), issues.append, "paragraph")
+            self.assertFalse(issues)
+        issues = []
+        app.validate.check_numeric(result["evidence"][0] | {"value": "-0.2", "qualifier": None},
+                                   text, 0, len(text), issues.append, "paragraph")
+        self.assertIn("numeric magnitude/sign mismatch", issues)
+
     def test_plain_visual_table_header_supplies_exact_unit(self):
         location = "word/document.xml/image 1/word/media/image.png"
         header_text = "行业 | 实际增加值（亿迪拉姆） | GDP占比\n"

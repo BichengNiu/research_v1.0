@@ -37,7 +37,7 @@ PERCENT_RANGE = re.compile(rf'({NUM})\s*[%％]\s*[-—–]\s*({NUM})\s*[%％]')
 UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
 _UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')'
-PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER})')
+PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\s+(?i:percent)\b)')
 
 
 def printed_value(literal):
