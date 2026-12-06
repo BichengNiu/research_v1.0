@@ -760,13 +760,18 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(second["reject"]["maxItems"], 0)
             self.assertEqual(second["add"]["items"]["properties"]["block"]["enum"], ["2"])
             self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["n2"])
-            valid = dict(reason="Checked", add=[], reject=[], numbers=[], unresolved=[])
+            valid = dict(reason="Checked", add=[], reject=[], numbers=[
+                dict(id="n1", decision="metadata", reason="Local label"),
+                dict(id="n2", decision="context_only", reason="Foreign label"),
+                dict(id="n99", decision="metadata", reason="Unknown ID")], unresolved=[])
             invalid = dict(valid, reject=[dict(id="unlisted", reason="Invalid ID")])
             return {"reviews": {"1": valid, "2": invalid}}
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, **app.resolve_ai_settings("chatgpt"))
         self.assertEqual(list(result["reviews"]), ["a"])
+        self.assertEqual(result["reviews"]["a"]["numbers"],
+                         {"1": dict(decision="metadata", reason="Local label")})
         self.assertIn("unlisted", result["review_errors"]["b"])
 
     def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):

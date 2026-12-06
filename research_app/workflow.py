@@ -1143,11 +1143,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     indexed = {number: dict(decision=decision, reason=reason)
                                for number, (decision, reason) in numbers.items()}
                 numeric_only = key in compact.get("numeric_only", [])
-                if numeric_only:
-                    indexed = {number: decision for number, decision in indexed.items()
-                               if number in review_keys[key][1]}
-                elif not set(indexed) <= set(review_keys[key][1]):
-                    raise ValueError("number disposition ID must belong to this target and current request")
+                # Ignore foreign decisions; actual target coverage is still verified by the host.
+                indexed = {number: decision for number, decision in indexed.items()
+                           if number in review_keys[key][1]}
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
                 reject = row["reject"]
                 if isinstance(reject, list):
