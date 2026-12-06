@@ -1,4 +1,4 @@
-name: Repair increment model references and verify actual pipeline
+name: Merge regression-tested DeepSeek repairs
 on:
   pull_request:
     branches: [main]
@@ -6,362 +6,43 @@ permissions:
   contents: write
   pull-requests: write
 jobs:
-  verify:
+  verify-and-merge:
     if: github.head_ref == 'ci/fix-increment-contract'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      head: ${{ steps.publish.outputs.head }}
-      base: ${{ steps.publish.outputs.base }}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BASE_SHA: 50636111d44dd23799f29103bea663bfae0e9604
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ci/fix-increment-contract
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-app.txt ruff==0.17.6
-      - name: Reproduce original failure with field diagnostics
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          LIVE_DIAGNOSTIC: '1'
+      - name: Remove temporary workflow and verify source
         run: |
-          cat > /tmp/live-e2e.py <<'PY'
-          import os,json,threading,time,secrets,shutil
-          from pathlib import Path
-          from contextlib import closing
-          from tempfile import TemporaryDirectory
-          from uuid import uuid4
-          from research_app import workflow as app, storage, library_ingest as intake, library_projects as projects
-          from streamlit.testing.v1 import AppTest
-          key=os.environ["DEEPSEEK_API_KEY"]
-          if not key:
-              raise SystemExit("Missing configured repository secret DEEPSEEK_API_KEY")
-          diagnostic=os.environ.get("LIVE_DIAGNOSTIC")=="1"
-          out=Path("live-diagnostic" if diagnostic else "live-e2e").resolve()
-          out.mkdir()
-          lock=threading.Lock()
-          calls=[]
-          stages=[]
-          phase="prepare"
-          original=app.host.requests.Session.post
-          def observed(session,url,*args,**kwargs):
-              if url!=app.host.API_URL:
-                  return original(session,url,*args,**kwargs)
-              started=time.monotonic()
-              row={"stage":phase,"model":kwargs.get("json",{}).get("model")}
-              try:
-                  response=original(session,url,*args,**kwargs)
-                  row["http"]=response.status_code
-                  if response.status_code==200:
-                      data=response.json()
-                      row["usage"]=data.get("usage",{})
-                      row["finish"]=data.get("choices",[{}])[0].get("finish_reason")
-                  return response
-              finally:
-                  row["seconds"]=round(time.monotonic()-started,2)
-                  with lock:
-                      calls.append(row)
-                      print("LIVE_API "+json.dumps(row,ensure_ascii=False),flush=True)
-          app.host.requests.Session.post=observed
-          if diagnostic:
-              original_decision=app.increments.decision
-              def diagnose(row,allowed,complete,**kwargs):
-                  try:
-                      return original_decision(row,allowed,complete,**kwargs)
-                  except (ValueError,TypeError,KeyError) as exc:
-                      ids=row.get("related_ids") if isinstance(row,dict) else None
-                      issues=[]
-                      if not isinstance(row,dict):
-                          issues.append("decision is not an object")
-                      else:
-                          if not isinstance(row.get("relation"),str) or row["relation"] not in app.increments.LABELS:
-                              issues.append("invalid relation")
-                          if not isinstance(ids,list) or not all(isinstance(v,str) for v in ids):
-                              issues.append("related_ids is not a string array")
-                          else:
-                              if len(ids)!=len(set(ids)): issues.append("duplicate candidate IDs")
-                              if not set(ids)<=set(allowed):
-                                  issues.append("unknown candidate IDs")
-                                  print("DIAGNOSTIC_REFERENCES "+json.dumps({"invalid":[v for v in ids if v not in allowed],"allowed":list(allowed)},ensure_ascii=False),flush=True)
-                          if not isinstance(row.get("increment"),str): issues.append("increment is not a string")
-                          if not app.common.nonempty(row.get("reason")): issues.append("reason is missing or invalid")
-                      print("DIAGNOSTIC_FIELDS "+json.dumps({"issues":issues,"error":str(exc)},ensure_ascii=False),flush=True)
-                      raise
-              app.increments.decision=diagnose
-          def step(label,fn):
-              global phase
-              phase=label
-              begin=time.monotonic()
-              before=len(calls)
-              row={"stage":label}
-              print("LIVE_START "+label,flush=True)
-              try:
-                  result=fn()
-                  row["status"]="passed"
-                  return result
-              except Exception as exc:
-                  row["status"]="failed"
-                  row["error"]=str(exc).replace(key,"[REDACTED]")[:3000]
-                  raise
-              finally:
-                  row.update(seconds=round(time.monotonic()-begin,2),calls=len(calls)-before)
-                  stages.append(row)
-                  print("LIVE_STAGE "+json.dumps(row,ensure_ascii=False),flush=True)
-          def check(state,expected):
-              assert state["phase"]==expected,(state["phase"],state.get("error"))
-              return state
-          def run():
-              # Public-source excerpts already maintained by this repository; synthetic unrelated control.
-              import sys
-              sys.path.insert(0,str(app.ROOT/"tests"))
-              from live_increment_profile import CASES
-              def source(index):
-                  date,publisher,url,quote,*_=CASES[index]
-                  release={0:"advance estimate",1:"second estimate"}.get(index,"estimate")
-                  body=f"Title: US GDP {release} ({publisher})\nPublisher: {publisher}\nDate: {date}\nURL: {url}\n\n{quote}.\n"
-                  return f"gdp-{date}.txt",body.encode()
-              objective="依据已入库资料，比较美国2025年第一季度实际GDP年化增速初值与修正值，说明变化及其证据局限，不引入外部事实。"
-              with TemporaryDirectory() as scratch:
-                  root=Path(scratch)/"unified"
-                  os.environ.update(RESEARCH_DATA_DIR=scratch,RESEARCH_LOCAL_DEV="1",RESEARCH_LOCAL_KEY=secrets.token_hex(32))
-                  credential=os.environ["RESEARCH_LOCAL_KEY"]
-                  settings={"model_name":app.host.MODEL,"reasoning_effort":"none"}
-                  def ingest(label,uploads):
-                      folder,duplicates=step(label+"/initialize",lambda:intake.initialize_batch(root,uploads,provider="deepseek",api_key=key,credential_secret=credential,ai_settings=settings))
-                      assert folder and not duplicates
-                      state=app.read_project(folder)
-                      # Test harness acts as reviewer of extracted bibliographic data, without inventing fields.
-                      for book in state["books"].values():
-                          book["confirmed"]=True
-                      assert app.extraction_readiness(state)==([],{}),app.extraction_readiness(state)
-                      state.update(phase="retrieve_queued",retrieve_run=uuid4().hex,feedback=[],correct=[],frozen_books=state["books"])
-                      app.save(folder/"state.json",state)
-                      def extract():
-                          app.work_once(folder,key,expected_revision=state["revision"])
-                          verified=check(app.read_project(folder),"evidence_review")
-                          plan,audit,atoms,_=app.retrieve.read_publication(folder,verified["catalog_run"],allow_selection=False)
-                          assert atoms and audit["status"] in {"passed","provisional"}
-                          print("LIVE_EVIDENCE "+json.dumps({"batch":label,"atoms":len(atoms),"audit":audit["status"],"documents":len(plan["jobs"])},ensure_ascii=False),flush=True)
-                          shutil.copytree(folder/"output"/verified["catalog_run"],out/label)
-                          return verified
-                      verified=step(label+"/extract-and-review",extract)
-                      def publish():
-                          count=intake.publish_batch(root,folder,app.job_generator(verified,key,compact=False))
-                          assert count==len(uploads),(count,len(uploads))
-                          intake.finish_committed_batches(root)
-                          assert not folder.exists()
-                          assert not (root/"sources").exists()
-                          with closing(storage.open_library(root/"research.db")) as db:
-                              rows=db.execute("SELECT json_extract(payload,'$.relation'),count(*) FROM increments GROUP BY 1").fetchall()
-                              print("LIVE_LIBRARY "+json.dumps({"sources":db.execute("SELECT count(*) FROM sources").fetchone()[0],"atoms":len(storage.current_atoms(db)),"relations":dict(rows)},ensure_ascii=False),flush=True)
-                      step(label+"/increment-and-commit",publish)
-                  ingest("batch1",[source(0),("control.txt","Title: Synthetic unrelated test\nPublisher: Test fixture\n\nThe library opens on Monday. The reading room has blue chairs.\n".encode())])
-                  if diagnostic:
-                      return
-                  ingest("batch2",[source(1)])
-                  def dedup():
-                      before=len(calls)
-                      folder,duplicates=intake.initialize_batch(root,[source(0)],provider="deepseek",api_key=key,credential_secret=credential,ai_settings=settings)
-                      assert folder is None and len(duplicates)==1 and len(calls)==before
-                  step("duplicate-no-ai",dedup)
-                  pid=step("create-project",lambda:projects.create(root,"美国GDP修正研究",objective,provider="deepseek",ai_settings=settings))
-                  folder=projects.folder_for(root,pid)
-                  def state():
-                      with closing(storage.open_library(root/"research.db")) as db:
-                          return projects.read_state(db,pid)
-                  def select():
-                      run,verified=projects.select(root,pid,{},"测试研究者确认全库范围",app.job_generator(state(),key,compact=False))
-                      plan,audit,atoms,_=verified
-                      assert plan["scope"]=={} and atoms
-                      assert all("control" not in atom["summary"].lower() and "blue chairs" not in atom["quote"].lower() and "opens on Monday" not in atom["quote"] for atom in atoms.values())
-                      assert any("0.3" in atom["quote"] for atom in atoms.values()),"initial GDP estimate missing"
-                      assert any("0.2" in atom["quote"] for atom in atoms.values()),"revised GDP estimate missing"
-                      with closing(storage.open_library(root/"research.db")) as db:
-                          assert len(plan["candidate_versions"])==len(storage.current_atoms(db))
-                          assert len(storage.selected_atoms(db,pid,run))==len(atoms)
-                      print("LIVE_SELECTION "+json.dumps({"candidates":len(plan["candidate_versions"]),"selected":len(atoms),"audit":audit["status"]}),flush=True)
-                      shutil.copytree(folder/"output"/run,out/"selection")
-                      return run
-                  run=step("full-library-semantic-selection",select)
-                  def reuse():
-                      before=len(calls)
-                      second,verified=projects.select(root,pid,{},"测试研究者确认全库范围",app.job_generator(state(),key,compact=False))
-                      assert len(calls)==before
-                      return second
-                  run=step("selection-reuse-no-ai",reuse)
-                  task=app.synthesize.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
-                  def job(stage,expected,**updates):
-                      return check(projects.run_job(root,pid,state()["revision"],stage,api_key=key,**updates),expected)
-                  sr="live-synthesis"
-                  step("synthesis-generate-and-review",lambda:job("synthesis_queued","draft_review",synth_run=sr,task=task,retrieve_run=run,synthesis_selection=None,feedback=[]))
-                  step("synthesis-publish",lambda:job("publish_queued","published"))
-                  shutil.copytree(folder/"output"/sr,out/"synthesis")
-                  ar="live-analysis"
-                  request=dict(retrieve_run=run,synthesis_run=sr,task=dict(objective=objective,language="zh-CN",scope_confirmation="测试研究者确认冻结证据范围"),selection=None)
-                  step("analysis-discovery",lambda:job("analysis_explore_queued","analysis_review",analysis_run=ar,analysis_request=request,analysis_revision=0,analysis_reply=None))
-                  for i in range(4):
-                      _,research,_=app.analyze.context(folder,ar)
-                      if research["proposal"] and not research["next_question"]:
-                          break
-                      reply="采用描述性比较与来源核对，比较两个发布时点的年化GDP估计，区分修正和独立佐证；只用已冻结证据，不作因果推断或预测。若证据不足直接说明，不再扩展研究范围。"
-                      step("analysis-dialogue-"+str(i+1),lambda:job("analysis_focus_queued","analysis_review",analysis_revision=research["revision"],analysis_reply=reply))
-                  else:
-                      _,research,_=app.analyze.context(folder,ar)
-                      assert research["proposal"] and not research["next_question"],"analysis dialogue did not converge within four replies"
-                  step("analysis-execute-and-publish",lambda:job("analysis_execute_queued","analysis_published",analysis_revision=research["revision"]))
-                  checked=app.analyze.verify(folder,ar)
-                  assert checked["status"] in {"passed","provisional"}
-                  final,_=app.analyze.paths(folder,ar)
-                  shutil.copytree(final,out/"analysis")
-                  def restore():
-                      previous=state()
-                      shutil.rmtree(folder)
-                      assert projects.restore_project(root,pid)==previous
-                      projects.read_selection(root,pid,run)
-                      assert app.analyze.verify(folder,ar)==checked
-                      ui=AppTest.from_file(str(app.ROOT/"streamlit_app.py"),default_timeout=30).run()
-                      assert not ui.exception
-                      ui.button(key="shared-open-"+pid).click().run()
-                      assert not ui.exception
-                      assert any(tab.label=="情报分析" for tab in ui.tabs)
-                      print("LIVE_FINAL "+json.dumps({"analysis_audit":checked["status"],"project_phase":previous["phase"]},ensure_ascii=False),flush=True)
-                  step("persistent-restore-and-ui",restore)
-          try:
-              run()
-          finally:
-              summary={"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and all(x["status"]=="passed" for x in stages)}
-              (out/"metrics.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
-              print("LIVE_SUMMARY "+json.dumps({k:v for k,v in summary.items() if k!="calls"},ensure_ascii=False),flush=True)
-          
-          PY
-          # Original diagnostic confirmed invalid candidate references in run 47696119530.
-          # Reuse the exact harness without spending additional tokens on the failed baseline.
-      - name: Normalize generated paragraph spacing without weakening validation
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path("research_app/workflow.py")
-          s=p.read_text(encoding="utf-8")
-          def edit(a,b):
-              global s
-              assert s.count(a)==1,(a[:100],s.count(a))
-              s=s.replace(a,b)
-          edit('''        " In each Markdown body block, end every claim with its exact evidence citation cluster followed "''','''        " Each P marker defines exactly one contiguous body block. Inside a marked block do not insert blank lines. "
-                  "Use a new marker and matching paragraphs entry for a distinct logical block. "
-                  "In each Markdown body block, end every claim with its exact evidence citation cluster followed "''')
-          edit('''        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
-                  candidate["review"]["method"] = "same_context"''','''        candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
-                  # A generated marker already defines the intended block. Normalize only
-                  # internal blank lines; retain every claim, citation, marker and heading.
-                  # Mixed block types and invalid mappings still fail the strict validator.
-                  markdown = re.sub(r"(?ms)^<!-- P[0-9]{3,} -->\\r?\\n.*?(?=^<!-- P[0-9]{3,} -->$|^#{1,6} \\S|\\Z)",
-                                    lambda m: re.sub(r"(?m)(?:^[ \\t]*\\r?\\n)+(?=\\S)", "", m.group()), markdown)
-                  revision["markdown"] = markdown
-                  candidate["review"]["method"] = "same_context"''')
-          edit('''                "Keep one required <!-- P001 --> style marker on its own line before each body block. "
-                          "Those markers are the only permitted Markdown comments. "''','''                "Keep one required <!-- P001 --> style marker on its own line before each body block. "
-                          "Do not insert blank lines inside a marked block; if you split a logical block, add a unique "
-                          "marker and update its paragraphs/unit_ids mapping. "
-                          "Those markers are the only permitted Markdown comments. "''')
-          p.write_text(s,encoding="utf-8")
-          p=Path("tests/test_collaboration_workflow.py")
-          s=p.read_text(encoding="utf-8")
-          edit('    def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(self):','''    def test_generated_marker_spacing_is_normalized_before_review(self):
-                  import re
-                  with TemporaryDirectory() as temp:
-                      folder = synthesis_fixture.project(Path(temp) / "project")
-                      synthesis_fixture.retrieval(folder, "r")
-                      _, evidence = app.synthesize.upstream(folder, "r")
-                      books = {row["source"]: {"fields": {}} for row in evidence.values()}
-                      state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
-                                   feedback=[], frozen_books=books)
-                      candidate, markdown = synthesis_fixture.candidate(evidence)
-                      contiguous, count = re.subn(r"(\\[E[0-9a-f]{24}\\])；", r"\\1；\\n", markdown, count=1)
-                      self.assertEqual(count, 1)
-                      bad = contiguous.replace("；\\n", "；\\n\\n", 1)
-                      with self.assertRaisesRegex(ValueError, "one logical block per marker"):
-                          app.synthesize.parse_document(bad, zh=True)
-                      calls = []
-                      def model(prompt, data):
-                          if prompt.startswith("COLLABORATION independent"):
-                              calls.append("review")
-                              self.assertEqual(data["draft"]["markdown"], contiguous)
-                              return {"issues": []}
-                          calls.append("draft")
-                          self.assertIn("one contiguous body block", prompt)
-                          return {"candidate": candidate, "markdown": bad}
-                      app.synthesis_job(folder, state, model)
-                      self.assertEqual(calls, ["draft", "review", "review"])
-                      self.assertEqual(state["phase"], "draft_review")
-                      _, work = app.common.run_paths(folder, "s", "synthesize")
-                      self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), contiguous)
-          
-              def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(self):''')
-          p.write_text(s,encoding="utf-8")
-          manifest=Path("SHA256SUMS.txt")
-          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
-              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
-          
-          PY
-          git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py tests/test_collaboration_workflow.py
-          sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py --test test_collaboration_workflow --test test_synthesize --test test_library_projects
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -u
-          git commit -m 'Normalize generated synthesis paragraph spacing before strict review'
-          git push origin HEAD:ci/fix-increment-contract
-      - name: Validate all real model incremental relation examples
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: |
-          python -u tests/live_increment_profile.py
-          python -u tests/live_increment_profile.py
-          python -u tests/live_increment_profile.py
-      - name: Run actual DeepSeek end-to-end
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: PYTHONPATH="$PWD" python -u /tmp/live-e2e.py
-      - name: Save actual model results
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: deepseek-increment-repair
-          path: |
-            live-diagnostic/
-            live-e2e/
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Publish tested repair
-        id: publish
-        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/main)" = "$BASE_SHA"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git rm .github/workflows/fix-increment-contract.yml
-          git add -u
-          git diff --cached --check
-          git commit -m 'Use strict increment labels and source-anchored English percentages'
-          git push origin HEAD:ci/fix-increment-contract
-          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "base=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
-  merge:
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - name: Merge exact tested commit and remove temporary branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ needs.verify.outputs.head }}
-          BASE_SHA: ${{ needs.verify.outputs.base }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          git commit -m 'Remove temporary DeepSeek acceptance workflow'
+          git diff --check origin/main
+          sha256sum -c SHA256SUMS.txt
+          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py skills/research-retrieve/scripts/increments.py skills/research-retrieve/scripts/validate.py tests/test_collaboration_workflow.py tests/test_information_increments.py tests/test_library_increments.py tests/test_streamlit_workflow.py tests/live_increment_profile.py
+          python tests/run_related.py $(git diff --name-only origin/main HEAD)
+          test -z "$(git status --porcelain)"
+      - name: Publish and merge exact regression-tested source
         run: |
           set -euo pipefail
           test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$BASE_SHA"
+          git push origin HEAD:ci/fix-increment-contract
+          HEAD_SHA="$(git rev-parse HEAD)"
           test "$(gh api "repos/$REPO/git/ref/heads/ci/fix-increment-contract" --jq .object.sha)" = "$HEAD_SHA"
-          gh pr merge "$PR_NUMBER" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA" --delete-branch
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --merge --match-head-commit "$HEAD_SHA" --delete-branch --subject "Merge regression-tested DeepSeek pipeline repairs" --body "Repository owner requested merge despite incomplete live end-to-end acceptance. Related regression and static checks pass; real DeepSeek synthesis remains blocked by abstract citation punctuation (run 47699213011)."
           gh api "repos/$REPO/branches" --paginate --jq '.[].name'
