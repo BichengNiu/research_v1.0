@@ -363,7 +363,9 @@ def upload_materials(key, label="上传资料"):
 
 
 def new_intake():
-    st.header("资料入库")
+    st.header("添加资料")
+    st.caption("第 1 步：添加资料 → 核对资料 → 信息提取 → 确认入库")
+    st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
     with st.container(border=True, key="new-project"):
         name = "资料入库"
         files = upload_materials("project")
@@ -385,8 +387,7 @@ def new_intake():
                     st.write(lead["title"], lead["url"], lead["reason"])
         url = st.text_input("或输入公开 HTTPS 网页地址")
         approved_url = st.checkbox("确认获取该公开网页")
-        with st.container(key="new-project-ai", border=True):
-            st.markdown("#### AI 相关设置")
+        with st.expander("AI 服务及模型设置", expanded=not (shared_online() and config_value("RESEARCH_DEEPSEEK_API_KEY"))):
             provider = "deepseek"
             if chatgpt.local_mode():
                 provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
@@ -409,7 +410,9 @@ def new_intake():
                     key=f"new-ai-{provider}-effort")
                 if provider == "deepseek":
                     project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
-                initialize = st.form_submit_button("初始化入库批次", type="primary")
+                    if not project_key and shared_online():
+                        project_key = config_value("RESEARCH_DEEPSEEK_API_KEY")
+                initialize = st.form_submit_button("开始处理资料", type="primary")
     if initialize:
         errors = app.project_input_errors(name, files or ([url] if url else []))
         if url and (files or not approved_url):
@@ -1181,10 +1184,16 @@ def shared_intake_page():
     batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
                if app.UUID.fullmatch(p.parent.name)]
     if batches:
-        st.title("资料入库")
+        st.title("继续处理资料")
+        st.info("当前还有未完成的资料处理任务。完成后可继续添加新资料。")
+        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
         for folder in batches:
-            st.button("继续入库批次", key="resume-"+folder.name,
-                      on_click=st.session_state.update, kwargs={"route": "intake/"+folder.name})
+            state = app.read_project(folder)
+            with st.container(border=True):
+                st.write("、".join(row["label"] for row in state["sources"]))
+                st.caption(PHASES.get(state["phase"], "等待处理"))
+                st.button("继续处理资料", key="resume-" + folder.name, type="primary",
+                          on_click=st.session_state.update, kwargs={"route": "intake/" + folder.name})
         return
     new_intake()
 
@@ -1203,7 +1212,12 @@ def result_archive(directory, audit):
 def intake_batch_page(folder):
     state = active_project(folder)
     phase = state["phase"]
-    st.title("资料入库")
+    st.title("添加资料")
+    step = ("确认入库" if phase in {"evidence_review", "library_committed"} else
+            "信息提取" if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else "核对资料")
+    st.caption(f"当前步骤：{step} · 添加资料 → 核对资料 → 信息提取 → 确认入库")
+    if phase not in app.JOBS:
+        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
     if phase == "library_committed":
         if ensure_synced():
             st.session_state["route"] = "shared-library"
@@ -1211,6 +1225,7 @@ def intake_batch_page(folder):
         return
     if phase == "evidence_review":
         _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+        st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
         st.dataframe([{"信息": a["summary"], "来源": a["source"], "原文": a["quote"]}
                       for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
@@ -1429,8 +1444,9 @@ def shared_catalog_page():
     root = shared_root()
     st.title("共享资料库")
     st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
-    st.button("添加资料", key="nav-shared-intake", type="primary", on_click=st.session_state.update,
-              kwargs={"route": "shared-intake"})
+    pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+    st.button("继续处理资料" if pending else "添加资料", key="nav-shared-intake", type="primary",
+              on_click=st.session_state.update, kwargs={"route": "shared-intake"})
     with closing(storage.open_library(root / "research.db")) as db:
         source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
         atom_count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
@@ -1449,6 +1465,10 @@ def shared_catalog_page():
             if not sources:
                 st.info("资料库尚无资料。请点击上方「添加资料」开始。")
                 return
+            counts = dict(db.execute("SELECT source_hash,count(*) FROM atom_versions GROUP BY source_hash"))
+            st.dataframe([{"资料名称": title, "信息版本数": counts.get(digest, 0),
+                           "状态": "已启用" if active else "已停用"}
+                          for digest, _, title, active in sources], hide_index=True, width="stretch")
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
             source_id, _, metadata = library_admin.source_version(db, digest)

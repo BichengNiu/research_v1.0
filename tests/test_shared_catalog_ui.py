@@ -51,7 +51,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertTrue(ui.file_uploader)
             self.assertFalse(any(w.label == "项目名称" for w in ui.text_input))
-            next(b for b in ui.button if b.label == "初始化入库批次").click().run()
+            next(b for b in ui.button if b.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(any("API Key" in e.value for e in ui.error))
             with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
@@ -81,7 +81,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            next(b for b in ui.button if b.label == "继续入库批次").click().run()
+            next(b for b in ui.button if b.label == "继续处理资料").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(any(b.label == "开始提取" for b in ui.button))
             self.assertFalse(any(b.label == "添加资料" for b in ui.button))
@@ -222,7 +222,7 @@ class SharedCatalogUI(unittest.TestCase):
                 app.save(folder/"state.json", state)
                 ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
-                next(b for b in ui.button if b.label == "继续入库批次").click().run()
+                next(b for b in ui.button if b.label == "继续处理资料").click().run()
                 with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
                     eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                     for eid in x["targets"]}}):
