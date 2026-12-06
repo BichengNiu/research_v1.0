@@ -236,6 +236,9 @@ class StreamlitWorkflow(unittest.TestCase):
             if "taxonomy" in data and "first" in data:
                 return {"reviews": {block: dict(reason="Checked", reject=[], add=[], numbers=[], unresolved=[])
                                     for block in data["target"]}}
+            if "Compare each target atom" in system:
+                return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Independence not established")
+                                      for eid in data["targets"]}}
             if "Select evidence" in system:
                 if "first" in data:
                     return {"reviewed_ids": list(data["first"]), "changes": {}}

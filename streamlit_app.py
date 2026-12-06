@@ -496,7 +496,7 @@ def live_status(folder, key):
     if state["phase"] not in app.JOBS:
         st.rerun()
     background_worker().submit(folder, key, state["revision"])
-    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
+    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") in {"finish", "increment"}
     st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued"}:
         done, total = len(state["books"]), len(state["sources"])

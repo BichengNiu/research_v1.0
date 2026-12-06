@@ -50,11 +50,11 @@ def ref(run, atom):
     return {"catalog_run": run, "evidence_id": atom["id"], "evidence_hash": evidence_version(atom)}
 
 
-def eligible_atoms(old, current, additions, base_run, run):
+def eligible_atoms(old, additions, base_run, run):
     """All baseline atoms, then only earlier members of this batch; no cyclic links."""
     earlier = {"b:" + eid: (base_run, atom) for eid, atom in old.items()}
     for eid, atom in additions.items():
-        yield eid, atom, earlier.copy()
+        yield eid, atom, earlier
         earlier["n:" + eid] = (run, atom)
 
 
@@ -87,7 +87,7 @@ def same_origin(first, second, origins):
 def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):
     fields(row, ("relation", "related_ids", "increment", "reason"), label="increment decision")
     relation, ids = row["relation"], row["related_ids"]
-    if (relation not in LABELS or not isinstance(ids, list) or not all(isinstance(x, str) for x in ids)
+    if (not isinstance(relation, str) or relation not in LABELS or not isinstance(ids, list) or not all(isinstance(x, str) for x in ids)
             or len(ids) != len(set(ids)) or not set(ids) <= set(allowed)
             or not isinstance(row["increment"], str) or not nonempty(row["reason"])):
         raise ValueError("invalid increment relation, references or reason")
@@ -100,7 +100,7 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
     if relation == "corroboration" and candidates is not None:
-        if not any(not same_origin(target, candidates[k][1], origins)
+        if not all(not same_origin(target, candidates[k][1], origins)
                    and not same_body(entries, target, candidates[k][1])
                    and target["source_hash"] != candidates[k][1]["source_hash"] for k in ids):
             raise ValueError("same-source or copied content is not independent corroboration")
@@ -190,14 +190,18 @@ def assess(project, base_run, run, generate, rank, *, current=None):
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model")
         pending.clear()
 
-    # Rank using the existing structured text/alias search, not an external index.
-    for eid, atom, eligible in eligible_atoms(old, current_atoms, additions, base_run, run):
-        exact = next((k for k, (_, other) in eligible.items()
-                      if comparable_signature(atom) == comparable_signature(other)
-                      and (same_origin(atom, other, origins) or same_body(entries, atom, other))), None)
+    # Index exact signatures once. A matching body alone does not establish a shared origin.
+    signatures = {}
+    for eid, atom in old.items():
+        signatures.setdefault(comparable_signature(atom), []).append("b:" + eid)
+    for eid, atom, eligible in eligible_atoms(old, additions, base_run, run):
+        signature = comparable_signature(atom)
+        matching = signatures.setdefault(signature, [])
+        exact = next((k for k in matching if same_origin(atom, eligible[k][1], origins)), None)
+        matching.append("n:" + eid)
         if exact is not None:
             row = dict(relation="duplicate", related_ids=[exact], increment="",
-                       reason="实质字段一致且来源相同或正文完全一致")
+                       reason="实质字段一致且来源或已确认起源相同")
             store(eid, atom, row, eligible, 1, len(eligible), "exact")
             continue
         if not eligible:
@@ -241,18 +245,21 @@ def _validate(record, old, current, base_hash, current_hash):
     additions = changed(old, current)
     if record["decisions"].keys() != additions.keys():
         raise ValueError("increment assessment coverage mismatch")
-    for eid, atom, eligible in eligible_atoms(old, current, additions, record["base_run"], record["run"]):
+    for eid, atom, eligible in eligible_atoms(old, additions, record["base_run"], record["run"]):
         row = record["decisions"][eid]
         if (row["evidence_hash"] != evidence_version(atom) or row["eligible"] != len(eligible)
                 or type(row["compared"]) is not int or not 0 <= row["compared"] <= row["eligible"]
                 or row["method"] not in {"exact", "model", "capacity"}):
             raise ValueError("increment assessment evidence or coverage changed")
-        allowed = {key(ref(r, a)): k for k, (r, a) in eligible.items()}
-        ids = [key(x) for x in row["related_ids"]]
-        if not set(ids) <= allowed.keys():
-            raise ValueError("increment assessment contains invalid related version")
+        ids = []
+        for reference in row["related_ids"]:
+            prefix = "b:" if reference["catalog_run"] == record["base_run"] else "n:"
+            k = prefix + reference["evidence_id"]
+            if k not in eligible or ref(*eligible[k]) != reference:
+                raise ValueError("increment assessment contains invalid related version")
+            ids.append(k)
         decision(dict(relation=row["relation"], related_ids=ids, increment=row["increment"], reason=row["reason"]),
-                 allowed, row["compared"] == row["eligible"])
+                 eligible, row["compared"] == row["eligible"])
         if len(ids) > row["compared"]:
             raise ValueError("increment references exceed comparison coverage")
     return record

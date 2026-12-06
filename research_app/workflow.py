@@ -2714,6 +2714,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                                outline=[row["title"] for row in outline["sections"]])
         if verification := information.restrict_context(payload.get("verification", {}), subset):
             section_payload["verification"] = verification
+        if delta := increments.restrict_context(payload.get("increments", {}), subset):
+            section_payload["increments"] = delta
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
@@ -2795,6 +2797,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
 
         if payload.get("verification"):
             global_payload["verification"] = payload["verification"]
+        if payload.get("increments"):
+            global_payload["increments"] = payload["increments"]
         def check_global(result):
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
@@ -2989,6 +2993,7 @@ def synthesis_job(folder, state, generate):
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
     verification = information.verification_context(folder, evidence)
+    delta = increments.context(folder, retrieval, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
         for row in reversed(state.get("history", [])):
@@ -3001,10 +3006,11 @@ def synthesis_job(folder, state, generate):
                     return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification)
+        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification, increment_context=delta)
     else:
         frozen = common.load_record(work / "request.json")
         verification = frozen.get("verification", {})
+        delta = frozen.get("increments", {})
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     instructions = (
@@ -3017,13 +3023,16 @@ def synthesis_job(folder, state, generate):
     if verification:
         payload["verification"] = verification
         instructions += "\nVerification records are researcher judgments, not additional source evidence. Respect scope, cite original evidence, and do not count documented same-origin records as independent corroboration."
+    if delta:
+        payload["increments"] = delta
+        instructions += "\nIncrement assessments are advisory, not evidence. Synthesize duplicated claims once; preserve all source citations, substantive revisions and disagreements. Treat uncertain novelty or independence as uncertain. Use only supplied evidence as citation support."
     if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
             raise ValueError("修订原稿与当前冻结任务不一致")
-        if previous_request.get("verification", {}) != verification:
-            raise ValueError("核验记录已更新，请重新综合而非沿用原稿局部修订。")
+        if previous_request.get("verification", {}) != verification or previous_request.get("increments", {}) != delta:
+            raise ValueError("核验或增量记录已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
             "candidate": read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
@@ -3092,7 +3101,7 @@ def analysis_payload(folder, request, research, evidence):
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
     return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
-                web_search_available=False, **({"verification": request["verification"]} if request.get("verification") else {}))
+                web_search_available=False, **{key: request[key] for key in ("verification", "increments") if request.get(key)})
 
 
 def analysis_dialogue_job(folder, state, generate):

@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'research-retrieve/scripts'))
 sys.path.insert(0, str(ROOT / 'research-synthesize/scripts'))
 import common
 import information
+import increments
 import synthesize
 
 VERSION = '0.1.0'
@@ -95,6 +96,8 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
                    task=task_config(task))
     if verification := information.verification_context(project, evidence):
         request['verification'] = verification
+    if delta := increments.context(project, retrieve_run, evidence):
+        request['increments'] = delta
     work.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         stage = Path(tmp) / 'work'
@@ -108,13 +111,15 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
 
 
 def request_input(project, run, request):
-    common.fields(request, ('schema_version','skill_version','run','input','task'), ('verification',), label='request')
+    common.fields(request, ('schema_version','skill_version','run','input','task'), ('verification','increments'), label='request')
     require(request['schema_version'] == SCHEMA and request['skill_version'] == VERSION and request['run'] == run, 'invalid request identity')
     task_config(request['task'])
     s = request['input']['synthesis']
     current, evidence = upstream(project, request['input']['retrieve']['retrieve_run'], s['run'] if s else None)
     require(current == request['input'], 'frozen upstream changed')
     information.validate_context(request.get('verification', {}), evidence)
+    if request.get('increments') and request['increments'] != increments.context(project, request['input']['retrieve']['retrieve_run'], evidence):
+        raise ValueError('frozen increment context changed')
     return evidence
 
 
@@ -387,6 +392,8 @@ def reuse(project, retrieve_run, synthesis_run, run, task, contract):
     final, _ = paths(project, run)
     body = common.unseal(common.read_json(final/'analysis.json'))
     snapshot, evidence = upstream(project, retrieve_run, synthesis_run)
+    if increments.context(project, retrieve_run, evidence) != body['request'].get('increments', {}):
+        return {'status':'not_applicable','reason':'increments_changed'}
     if information.verification_context(project, evidence) != body['request'].get('verification', {}):
         return {'status':'not_applicable','reason':'verification_changed'}
     if task_config(task) != body['request']['task'] or contract_config(contract) != body['research']['proposal']:
