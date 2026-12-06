@@ -162,14 +162,13 @@ class AtomWorkflow(unittest.TestCase):
         self.assertGreater(len(limited), 1)
         self.assertEqual([row for _, _, group, _ in limited for row in group], chunks)
 
-    def test_frozen_previous_retrieval_plan_remains_readable(self):
+    def test_previous_retrieval_plan_is_rejected(self):
         with TemporaryDirectory() as scratch:
             project = Path(scratch)
             (project / "sources").mkdir()
             (project / "sources" / "note.txt").write_text("Oil output increased.", encoding="utf8")
             plan = app.retrieve.plan(project, "fraction-scan")
         previous = dict(plan, retrieval_version="retrieve-7")
-        self.assertEqual(app.retrieve.validate_plan(previous, frozen=True), previous)
         with self.assertRaises(app.retrieve.RetrieveRulesChanged):
             app.retrieve.validate_plan(previous)
 

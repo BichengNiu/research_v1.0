@@ -2043,15 +2043,7 @@ def retrieve_job(folder, state, generate, *, compare=None):
     if compact_visuals and state.get("correct") and state.get("catalog_run"):
         catalog, _, _, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
         compact_visuals = catalog["parse_versions"].get("docx") == common.COMPACT_DOCX_VERSION
-    try:
-        plan = retrieve.load_plan(work) if work.exists() else None
-    except retrieve.RetrieveRulesChanged:
-        if state.get("correct"):
-            raise
-        run = uuid4().hex
-        state["retrieve_run"] = run
-        _, lib, _, work = retrieve.roots(folder, run)
-        plan = None
+    plan = retrieve.load_plan(work) if work.exists() else None
     if (compact_visuals and plan and not state.get("correct")
             and plan["parse_versions"].get("docx") == "docx-4"):
         run = uuid4().hex
