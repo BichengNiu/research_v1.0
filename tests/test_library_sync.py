@@ -70,6 +70,28 @@ class GitLfsLibrary(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.store.restore(restored_path.parent)
 
+    def test_web_raw_capture_is_an_incremental_lfs_asset(self):
+        self.store.initialize(self.db, self.assets)
+        base = git(self.remote, "rev-parse", "main")
+        raw = b"<article>Original HTML</article>"
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        path = "artifacts/" + digest[7:]
+        (self.assets / "artifacts").mkdir()
+        (self.assets / path).write_bytes(raw)
+        snapshot = b"normalized web snapshot"
+        snap_hash = "sha256:" + hashlib.sha256(snapshot).hexdigest()
+        (self.assets / "sources").mkdir()
+        (self.assets / "sources/page.web.json").write_bytes(snapshot)
+        with storage.transaction(self.db):
+            storage.add_source(self.db, "page", snap_hash, "sources/page.web.json",
+                               {"acceptance": {"capture": {"raw_hash": digest}}}, [])
+        head = self.store.publish(self.db, self.assets)
+        self.assertIn(path, git(self.remote, "diff", "--name-only", base, head).splitlines())
+        self.assertEqual(git(self.remote, "show", "main:" + sync.BASE),
+                         git(self.remote, "show", base + ":" + sync.BASE))
+        restored = self.store.restore(self.root / "restored")
+        self.assertEqual((restored.parent / path).read_bytes(), raw)
+
     def test_project_artifacts_are_content_addressed_and_restore(self):
         from research_app import library_artifacts
         self.store.initialize(self.db,self.assets)

@@ -454,6 +454,24 @@ def new_intake():
     with st.container(border=True, key="new-project"):
         name = "资料入库"
         files = upload_materials("project")
+        if chatgpt.local_mode():
+            with st.expander("公开资料搜索"):
+                with st.form("shared-public-search"):
+                    query = st.text_input("公开搜索词（不得包含私有资料）")
+                    approved = st.checkbox("确认仅发送上述公开搜索词")
+                    search = st.form_submit_button("搜索公开资料")
+                if search and approved:
+                    state = dict(online=True, provider="chatgpt", analysis_web_query=query,
+                                 ai_settings=app.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
+                    try:
+                        app.analysis_search_job(None, state, None)
+                        st.session_state["public_leads"] = state["analysis_web_results"]
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        st.error(str(exc))
+                for lead in st.session_state.get("public_leads", []):
+                    st.write(lead["title"], lead["url"], lead["reason"])
+        url = st.text_input("或输入公开 HTTPS 网页地址")
+        approved_url = st.checkbox("确认获取该公开网页")
         with st.container(key="new-project-ai", border=True):
             st.markdown("#### AI 相关设置")
             provider = "deepseek"
@@ -480,7 +498,9 @@ def new_intake():
                     project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
                 initialize = st.form_submit_button("初始化入库批次", type="primary")
     if initialize:
-        errors = app.project_input_errors(name, files)
+        errors = app.project_input_errors(name, files or ([url] if url else []))
+        if url and (files or not approved_url):
+            errors.append("请单独提交并确认公开网页。")
         if provider == "deepseek" and not project_key:
             errors.append("请填写 DeepSeek API Key。")
         if project_key and not valid_key(project_key):
@@ -495,7 +515,8 @@ def new_intake():
             with st.spinner("正在初始化入库批次并提取资料信息……"):
                 uploads = [(file.name, file.getvalue()) for file in files]
                 settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
-                folder, duplicates = library_ingest.initialize_batch(shared_root(), uploads,
+                initializer = library_ingest.initialize_web_batch if url else library_ingest.initialize_batch
+                folder, duplicates = initializer(shared_root(), url or uploads,
                     provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
                 if duplicates:
                     st.warning("已跳过重复资料：" + "、".join(duplicates))

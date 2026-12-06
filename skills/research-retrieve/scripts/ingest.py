@@ -391,7 +391,7 @@ def capture_receipts(store,rows):
         result[source]=receipt
     return [dict(source=k,**v) for k,v in sorted(result.items())]
 
-def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch,allow_excerpt=False):
+def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch,allow_excerpt=False,path_prefix='web'):
     requested=url_key(requested)
     sources,store=safe_path(sources),safe_path(store)
     if sources==store or sources in store.parents or store in sources.parents: raise ValueError('web store must be separate from sources')
@@ -449,7 +449,7 @@ def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final
     if rec and other and rec['path']!=other['path']:
         raise ValueError('URL alias conflicts with a separately registered source; review before merging')
     prior=rec or other
-    path=prior['path'] if prior else 'web/'+digest(observed_url.encode())[7:31]+'.web.json'
+    path=prior['path'] if prior else path_prefix+'/'+digest(observed_url.encode())[7:31]+'.web.json'
     target=safe_path(sources/path)
     if sources not in target.parents: raise ValueError('unsafe registered source path')
     target_hash=file_digest(target)[0] if target.exists() else None

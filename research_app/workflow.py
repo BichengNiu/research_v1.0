@@ -3236,7 +3236,7 @@ def analysis_search_job(folder, state, _generate):
     state["phase"]=state["analysis_return_phase"]
 
 
-def analysis_web_job(folder, state, _generate):
+def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     if not state["online"]:
         raise ValueError("项目未授权网络访问")
     url=ingest.url_key(state["analysis_web_url"])
@@ -3252,7 +3252,7 @@ def analysis_web_job(folder, state, _generate):
     if len(state["sources"])>=20:
         raise ValueError("资料数量超过限制")
     if existing and existing["status"] == "parsed":
-        receipt = ingest.import_web(url, sources, store, fetcher=host.public_html)
+        receipt = ingest.import_web(url, sources, store, fetcher=host.public_html, path_prefix=path_prefix)
     else:
         # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
         raw, final_url, http = host.public_html(url)
@@ -3263,7 +3263,7 @@ def analysis_web_job(folder, state, _generate):
         existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
         if existing_size+len(common.canonical(preview))+1>60*1024*1024:
             raise ValueError("资料总大小超过限制")
-        receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
+        receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http),path_prefix=path_prefix)
     if receipt["status"]!="parsed":
         raise ValueError("网页正式导入失败")
     source="sources/"+receipt["path"]

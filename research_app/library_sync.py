@@ -88,7 +88,10 @@ def batch_path(seq):
 
 def asset_rows(db):
     return db.execute("SELECT path,hash FROM source_versions UNION "
-                      "SELECT 'artifacts/' || substr(hash,8),hash FROM project_files ORDER BY hash").fetchall()
+                      "SELECT 'artifacts/' || substr(hash,8),hash FROM project_files UNION "
+                      "SELECT 'artifacts/' || substr(json_extract(metadata,'$.acceptance.capture.raw_hash'),8),"
+                      "json_extract(metadata,'$.acceptance.capture.raw_hash') FROM source_versions "
+                      "WHERE json_extract(metadata,'$.acceptance.capture.raw_hash') IS NOT NULL ORDER BY hash").fetchall()
 
 
 def digest_from_source(value):
@@ -251,14 +254,20 @@ class GitLibrary:
                             path = "artifacts/" + digest_from_source(asset["hash"])
                         else:
                             continue
-                        expected = digest_from_source(asset["hash"])
-                        if path in objects:
-                            if objects[path] != expected:
-                                raise SyncError("asset path conflicts within transaction batch")
-                            continue
-                        result = self._asset(root, asset_root, path, asset["hash"])
-                        if result is not None:
-                            objects[result[0]] = result[1]
+                        referenced = [(path, asset["hash"])]
+                        if row["table"] == "source_versions":
+                            capture = (json.loads(asset["metadata"]).get("acceptance", {}).get("capture") or {})
+                            if raw_hash := capture.get("raw_hash"):
+                                referenced.append(("artifacts/" + digest_from_source(raw_hash), raw_hash))
+                        for path, digest in referenced:
+                            expected = digest_from_source(digest)
+                            if path in objects:
+                                if objects[path] != expected:
+                                    raise SyncError("asset path conflicts within transaction batch")
+                                continue
+                            result = self._asset(root, asset_root, path, digest)
+                            if result is not None:
+                                objects[result[0]] = result[1]
                 if previous != head or pending[-1]["seq"] != seq:
                     raise SyncError("local transaction history is incomplete")
             finally:

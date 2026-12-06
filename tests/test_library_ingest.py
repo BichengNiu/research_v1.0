@@ -62,6 +62,28 @@ class SharedIntake(unittest.TestCase):
                 self.assertIsNotNone(db.execute("SELECT 1 FROM chunks WHERE source_hash=? AND chunk_id=?",
                                                 (row["source_hash"], row["chunk_id"])).fetchone())
 
+    def test_web_intake_scoped_capture_and_duplicate(self):
+        url = "https://example.org/research"
+        raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands.</p></article></body></html>"
+        with patch.object(workflow.host, "public_html", return_value=(raw, url, {})):
+            folder, duplicates = library_ingest.initialize_web_batch(self.root, url,
+                provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+        self.assertEqual(duplicates, [])
+        state = workflow.read_project(folder)
+        self.assertEqual(state["phase"], "bibliography_review")
+        self.assertTrue(state["sources"][0]["source"].startswith("sources/" + folder.name + "/web/"))
+        source = state["sources"][0]
+        captures = workflow.ingest.capture_receipts(folder / "library/web",
+            [{"source": source["source"], "source_hash": source["hash"]}])
+        self.assertEqual(captures[0]["raw_hash"], workflow.common.digest(raw))
+        created = []
+        library_ingest.capture_object(self.root, folder / "library/web", captures[0], created)
+        self.assertEqual(created[0].read_bytes(), raw)
+        library_ingest.capture_object(self.root, folder / "library/web", captures[0])
+        created[0].unlink()
+        with self.assertRaises(ValueError):
+            library_ingest.capture_object(self.root, folder / "library/web", captures[0])
+
     def test_cleanup_preserves_only_accepted_shared_data(self):
         raw = "机构A认为石油增产是增长动力。".encode()
         folder, _ = self.initialize([("first.txt", raw)])

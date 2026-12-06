@@ -6,9 +6,11 @@ files. A batch is not a research project. Historical projects are not imported.
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 import shutil
 
-from research_app import library_changes, library_increments, storage, workflow
+from research_app import library_artifacts, library_changes, library_increments, storage, workflow
 
 common = workflow.common
 retrieve = workflow.retrieve
@@ -43,6 +45,54 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
                     api_key=api_key, credential_secret=credential_secret, ai_settings=ai_settings,
                     scoped_sources=True)
         return folder, duplicates
+
+
+def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_settings=None):
+    """Capture a confirmed public page through the existing verified importer."""
+    root = Path(root).resolve()
+    intake = root / ".intake"
+    intake.mkdir(parents=True, exist_ok=True)
+    with workflow.project_lock(intake, timeout=5):
+        for state_path in intake.glob("*/state.json"):
+            if workflow.UUID.fullmatch(state_path.parent.name) and workflow.read(state_path)["phase"] != "library_committed":
+                raise ValueError("请先完成当前资料入库批次")
+        if provider == "deepseek" and not api_key:
+            raise ValueError("请填写 DeepSeek API Key")
+        destination = intake / uuid4().hex
+        with TemporaryDirectory(prefix=".initializing-", dir=intake) as temporary:
+            folder = Path(temporary) / intake.name / destination.name
+            state = workflow.stage_project(folder, "网页资料入库", [], True, provider=provider,
+                                           api_key=api_key, credential_secret=credential_secret,
+                                           ai_settings=ai_settings)
+            state["analysis_web_url"] = url
+            workflow.analysis_web_job(folder, state, None, path_prefix=destination.name + "/web")
+            source = state["sources"][0]
+            with closing(storage.open_library(root / "research.db")) as db:
+                if db.execute("SELECT 1 FROM source_versions WHERE hash=?", (source["hash"],)).fetchone():
+                    return None, [source["label"]]
+            state["revision"] += 1
+            workflow.save(folder / "state.json", state)
+            folder.rename(destination)
+        return destination, []
+
+
+def capture_object(root, store, receipt, created=None):
+    """Preserve raw HTML independently of its normalized web snapshot."""
+    digest = (receipt or {}).get("raw_hash")
+    if not digest:
+        return
+    destination = common.safe_path(root / library_artifacts.object_path(digest))
+    if destination.exists():
+        if common.file_digest(destination)[0] != digest:
+            raise ValueError("raw capture object corruption")
+        return
+    if created is None:
+        raise ValueError("accepted raw capture missing")
+    raw = common.read_bytes(common.safe_path(store / "raw" / (digest[7:] + ".html")))
+    if common.digest(raw) != digest:
+        raise ValueError("raw capture changed")
+    common.atomic(destination, raw)
+    created.append(destination)
 
 
 def publish_batch(root, folder, generate):
@@ -87,6 +137,7 @@ def publish_batch(root, folder, generate):
                         raise ValueError("source was accepted by another batch; refresh intake")
                     if common.file_digest(destination)[0] != digest:
                         raise ValueError("accepted library source changed")
+                    capture_object(root, lib / "web", captures.get(source))
                     continue
                 document = retrieve.read_parse(lib, job)
                 version = registry[sid]["versions"][digest]
@@ -121,6 +172,7 @@ def publish_batch(root, folder, generate):
                             else:
                                 common.atomic(destination, raw)
                                 created.append(destination)
+                            capture_object(root, lib / "web", metadata["acceptance"]["capture"], created)
                             storage.add_source(db, sid, digest, source, metadata, chunks)
                             for atom in by_source[source]:
                                 storage.put_atom(db, digest, atom)
@@ -149,8 +201,9 @@ def finish_batch(root, folder):
             raise ValueError("only committed intake can be cleaned")
         with closing(storage.open_library(root / "research.db")) as db:
             for source in state["sources"]:
-                row = db.execute("SELECT path FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
+                row = db.execute("SELECT path,metadata FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
                 if not row or row[0] != source["source"] or common.file_digest(
                         common.safe_path(root / row[0]))[0] != source["hash"]:
                     raise ValueError("accepted source missing or changed; preserve intake")
+                capture_object(root, folder / "library/web", storage.decode(row[1])["acceptance"].get("capture"))
         shutil.rmtree(folder)
