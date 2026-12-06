@@ -55,6 +55,22 @@ class SharedIntake(unittest.TestCase):
                 self.assertIsNotNone(db.execute("SELECT 1 FROM chunks WHERE source_hash=? AND chunk_id=?",
                                                 (row["source_hash"], row["chunk_id"])).fetchone())
 
+    def test_failed_batch_does_not_leave_new_source_files(self):
+        folder, _ = self.initialize([
+            ("first.txt", "机构A认为石油增产是增长动力。".encode()),
+            ("second.txt", "机构B认为生产配额放宽促进产出增长。".encode()),
+        ])
+        self.accepted(folder)
+        state = workflow.read_project(folder)
+        second = state["sources"][1]["source"]
+        (folder / second).write_text("tampered", encoding="utf8")
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder)
+        self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone(), (0,))
+            self.assertEqual(library_changes.head(db)[0], 0)
+
     def test_unaccepted_and_tampered_source_never_publishes(self):
         folder, _ = self.initialize([("first.txt", "机构A认为石油增产是增长动力。".encode())])
         with self.assertRaises(ValueError):

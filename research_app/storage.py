@@ -70,16 +70,24 @@ def open_library(path):
         db.execute("PRAGMA busy_timeout = 10000")
         version = db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
-            existing = db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchone()
-            if existing:
-                raise ValueError("refusing to initialize an unrelated database")
-            db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA +
-                             "\nPRAGMA user_version = 1;\nCOMMIT;")
-        elif version != 1:
+            # Only a brand-new database needs DDL or a writer lock.
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                existing = db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchone()
+                if existing:
+                    raise ValueError("refusing to initialize an unrelated database")
+                for statement in SCHEMA.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                library_changes.install(db)
+                db.execute("PRAGMA user_version = 1")
+                version = 1
+            db.commit()
+        if version != 1:
             raise ValueError("unsupported library schema version")
-        library_changes.install(db)
         return db
     except BaseException:
         db.close()

@@ -89,6 +89,15 @@ class SharedLibrary(unittest.TestCase):
             with storage.transaction(self.db):
                 storage.freeze_selection(self.db, "P1", "R1", ["unknown"])
 
+    def test_open_existing_library_does_not_take_writer_lock(self):
+        with storage.transaction(self.db):
+            self.add()
+            reader = storage.open_library(self.root / "research.db")
+            try:
+                self.assertEqual(reader.execute("SELECT count(*) FROM sources").fetchone(), (0,))
+            finally:
+                reader.close()
+
     def test_snapshot_round_trip(self):
         with storage.transaction(self.db):
             self.add()

@@ -25,32 +25,26 @@ def digest(value):
 
 def install(db):
     """Install durable triggers once; writes outside a managed transaction fail."""
-    db.execute("BEGIN IMMEDIATE")
-    try:
-        db.execute("CREATE TABLE IF NOT EXISTS sync_control (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('idle','record','replay')))")
-        db.execute("INSERT INTO sync_control VALUES (1,'idle') ON CONFLICT(id) DO NOTHING")
-        db.execute("CREATE TABLE IF NOT EXISTS sync_pending (seq INTEGER PRIMARY KEY, table_name TEXT NOT NULL, before_row TEXT, after_row TEXT)")
-        db.execute("CREATE TABLE IF NOT EXISTS sync_batches (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
-        for table, (_, columns) in TABLES.items():
-            def row(prefix):
-                return "json_object(" + ",".join(f"'{c}',{prefix}.{c}" for c in columns) + ")"
-            for event, before, after in (("INSERT", "NULL", row("NEW")),
-                                         ("UPDATE", row("OLD"), row("NEW")),
-                                         ("DELETE", row("OLD"), "NULL")):
-                condition = f"WHEN {before} IS NOT {after}" if event == "UPDATE" else ""
-                db.execute(f"""CREATE TRIGGER IF NOT EXISTS log_{table}_{event.lower()}
-                    AFTER {event} ON {table} {condition}
-                    BEGIN
-                      SELECT CASE WHEN (SELECT mode FROM sync_control WHERE id=1) NOT IN ('record','replay')
-                        THEN RAISE(ABORT,'library write outside managed transaction') END;
-                      INSERT INTO sync_pending(table_name,before_row,after_row)
-                        SELECT '{table}', {before}, {after}
-                        WHERE (SELECT mode FROM sync_control WHERE id=1)='record';
-                    END""")
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
+    db.execute("CREATE TABLE IF NOT EXISTS sync_control (id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('idle','record','replay')))")
+    db.execute("INSERT INTO sync_control VALUES (1,'idle') ON CONFLICT(id) DO NOTHING")
+    db.execute("CREATE TABLE IF NOT EXISTS sync_pending (seq INTEGER PRIMARY KEY, table_name TEXT NOT NULL, before_row TEXT, after_row TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS sync_batches (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
+    for table, (_, columns) in TABLES.items():
+        def row(prefix):
+            return "json_object(" + ",".join(f"'{c}',{prefix}.{c}" for c in columns) + ")"
+        for event, before, after in (("INSERT", "NULL", row("NEW")),
+                                     ("UPDATE", row("OLD"), row("NEW")),
+                                     ("DELETE", row("OLD"), "NULL")):
+            condition = f"WHEN {before} IS NOT {after}" if event == "UPDATE" else ""
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS log_{table}_{event.lower()}
+                AFTER {event} ON {table} {condition}
+                BEGIN
+                  SELECT CASE WHEN (SELECT mode FROM sync_control WHERE id=1) NOT IN ('record','replay')
+                    THEN RAISE(ABORT,'library write outside managed transaction') END;
+                  INSERT INTO sync_pending(table_name,before_row,after_row)
+                    SELECT '{table}', {before}, {after}
+                    WHERE (SELECT mode FROM sync_control WHERE id=1)='record';
+                END""")
 
 
 def head(db):

@@ -61,3 +61,8 @@ already accepted records. No old projects are moved or imported. Staging is
 retained until host integration can confirm durable publication and clean it.
 The application UI, global increment evaluation and remote publication hook
 remain to be integrated.
+
+Intake audit: create schema and change triggers atomically, avoid DDL on normal
+reads, enforce immutable paths, remove newly written files on a rolled-back
+batch, and verify accepted originals on retry. Staging cleanup remains gated
+on durable publication by the host.
