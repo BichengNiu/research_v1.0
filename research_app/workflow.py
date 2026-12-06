@@ -151,7 +151,7 @@ def delete_project(owner, project_id, *, require_idle=False):
         state_path = folder / "state.json"
         if state_path.is_file():
             if require_idle and read(state_path)["phase"] in JOBS:
-                raise ValueError("项目正在处理，任务结束后才能返回项目设置。")
+                raise ValueError("项目正在处理，任务结束后才能返回新建项目。")
             removed.parent.mkdir(exist_ok=True)
             folder.rename(removed)
         elif not removed.is_dir():

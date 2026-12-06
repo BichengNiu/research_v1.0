@@ -1165,7 +1165,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = folder.name
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertNotIn("返回项目设置", [button.label for button in ui.button])
+            self.assertNotIn("返回新建项目", [button.label for button in ui.button])
             self.assertFalse(any("项目资料" in row.value for row in ui.markdown))
             self.assertEqual([row.proto.text for row in ui.get("progress")], ["已校验 1 / 3 批"])
             self.assertIn("共 6 个原文块 · 分 3 批处理 · 1 批处理中 · 1 批排队", [row.value for row in ui.caption])
@@ -1198,7 +1198,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertTrue(any("模拟连接中断" in row.value for row in ui.warning))
             self.assertIn("开始提取", [button.label for button in ui.button])
-            self.assertIn("返回项目设置", [button.label for button in ui.button])
+            self.assertIn("返回新建项目", [button.label for button in ui.button])
             self.assertEqual([row[2] for row in batch_rows()], ["提取未通过", "已校验", "待继续"])
 
     def test_document_extraction_precedes_research_selection_and_synthesis(self):
@@ -1295,15 +1295,25 @@ class StreamlitWorkflow(unittest.TestCase):
 
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])
-            ui.run()
+            import streamlit
+            with patch.object(streamlit, "popover", wraps=streamlit.popover) as popover:
+                ui.run()
+                popover.assert_called_once_with("下载成果", type="primary")
             setup = app.read_project(folder)
             self.assertEqual(setup["phase"], "evidence_review")
             self.assertFalse(ui.exception)
-            self.assertIn("原子信息清单", [heading.value for heading in ui.subheader])
+            self.assertNotIn("原子信息清单", [heading.value for heading in ui.subheader])
+            self.assertFalse(any("来源未独立核查" in caption.value for caption in ui.caption))
+            self.assertFalse(any("证据详情" in heading.value for heading in ui.markdown))
+            self.assertNotIn("提出证据修订", [panel.label for panel in ui.expander])
+            self.assertEqual(ui.text_input(key=f"catalog-{queued['retrieve_run']}-query").label, "搜索信息")
+            self.assertEqual([widget.label for widget in ui.main.button][-2:],
+                             ["进入信息综合", "返回新建项目"])
+            self.assertEqual(ui.button(key=f"catalog-{queued['retrieve_run']}-next").proto.type, "secondary")
             self.assertEqual(ui.dataframe[0].value["信息点"].tolist(), ["Annual report"])
             self.assertNotIn("原文位置", ui.dataframe[0].value.columns)
             self.assertNotIn("查看原文", [field.label for field in ui.selectbox])
-            self.assertIn("匹配 1 / 1 条 · 点击清单行查看原文", [caption.value for caption in ui.caption])
+            self.assertIn("匹配 1 / 1 条", [caption.value for caption in ui.caption])
             ui.text_input(key=f"catalog-{queued['retrieve_run']}-query").set_value("no-match").run()
             self.assertFalse(ui.exception)
             self.assertTrue(any("没有符合筛选条件" in item.value for item in ui.info))
@@ -1316,7 +1326,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(submit.call_count, retrieval_submissions)
             ui.button(key=f"catalog-{queued['retrieve_run']}-next").click().run()
             self.assertFalse(ui.exception)
-            self.assertFalse(any(h.value == "原子信息清单" for h in ui.subheader))
+            self.assertFalse(any(field.label == "搜索信息" for field in ui.text_input))
             synthesis_tab = next(tab for tab in ui.tabs if tab.label == "信息综合")
             language = next(field for field in synthesis_tab.selectbox if field.label == "输出语言")
             methods = next(field for field in synthesis_tab.multiselect if field.label == "综合方法")
@@ -1790,7 +1800,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = folder.name
             ui.run()
             ui.main.button[-1].click().run()
-            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
+            next(button for button in ui.button if button.label == "清空并返回新建项目").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(folder.exists())
             self.assertEqual(ui.session_state["_workspace_token"], token)
@@ -1964,8 +1974,8 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key=button_key).click().run()
             state = app.read_project(folder)
             app.mutate(folder, state["revision"], state["phase"], phase="bibliography_queued")
-            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
-            self.assertIn("项目正在处理，任务结束后才能返回项目设置。", [error.value for error in ui.error])
+            next(button for button in ui.button if button.label == "清空并返回新建项目").click().run()
+            self.assertIn("项目正在处理，任务结束后才能返回新建项目。", [error.value for error in ui.error])
             self.assertEqual(app.read_project(folder)["phase"], "bibliography_queued")
             self.assertEqual(ui.session_state["route"], folder.name)
 
@@ -1985,7 +1995,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = folder.name
             ui.run()
-            self.assertEqual(ui.main.button[-1].label, "返回项目设置")
+            self.assertEqual(ui.main.button[-1].label, "返回新建项目")
             ui.main.button[-1].click().run()
             self.assertTrue(folder.exists())
             next(button for button in ui.button if button.label == "取消").click().run()
@@ -1993,7 +2003,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(app.read_project_key(folder, CREDENTIAL_SECRET), "saved-key")
 
             ui.main.button[-1].click().run()
-            next(button for button in ui.button if button.label == "清空并返回项目设置").click().run()
+            next(button for button in ui.button if button.label == "清空并返回新建项目").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(folder.exists())
             self.assertEqual(app.projects("local-dev"), [other / "state.json"])

@@ -635,14 +635,8 @@ def add_project_materials(folder, state):
         st.rerun()
 
 
-def project_materials(folder, state, *, select=False, compact=False):
+def project_materials(folder, state, *, select=False):
     source_names = {row["source"]: row["label"] for row in state["sources"]}
-    if compact:
-        with st.popover(f"项目资料 · {len(source_names)} 份"):
-            for name in source_names.values():
-                st.text(name)
-            add_project_materials(folder, state)
-        return None
     with st.container(border=True):
         st.markdown("#### 项目资料")
         st.caption(f"{len(source_names)} 份资料")
@@ -951,8 +945,8 @@ def extraction_form(folder, state):
                     st.text("\n".join(details), width="stretch")
 
 
-def show_quote(row, chunks, label=None, *, location=None):
-    st.caption(f"{label or row['source']} · {location or row['location']}")
+def show_quote(row, chunks, label=None):
+    st.caption(f"{label or row['source']} · {row['location']}")
     if web := row.get("web_source"):
         if web["capture_kind"] == "article_excerpt":
             st.caption("网页正文摘录 · 未覆盖全部页面内容")
@@ -973,19 +967,15 @@ def verified_publication_view(folder, run):
     return app.publication_view(folder, run, cache)
 
 
-def retrieval_results(folder, state):
+def retrieval_results(owner, folder, state):
     run = state["catalog_run"]
     result_dir = folder / "output" / run
     if not result_dir.is_dir():
         st.error("原子资料库发布文件缺失。")
         return
 
-    plan, audit, evidence, _ = verified_publication_view(folder, run)
+    _, audit, evidence, _ = verified_publication_view(folder, run)
     labels = {row["source"]: row["label"] for row in state["sources"]}
-    jobs = {job["source"]: job for job in plan["jobs"]}
-    st.subheader("原子信息清单")
-    quality = "同上下文复查" if audit["status"] == "provisional" else "已通过复查"
-    st.caption(f"{len(evidence)} 条原子信息 · {audit['documents']} 份资料 · {quality} · 来源未独立核查")
     prefix = "catalog-" + run
     defaults = {"query": "", "source": None, "category": "全部", "period": None, "subject": None}
     def reset_filters():
@@ -993,7 +983,7 @@ def retrieval_results(folder, state):
             st.session_state[f"{prefix}-{name}"] = value
 
     search, source_filter, class_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.2, 1.5])
-    query = search.text_input("搜索原子信息", placeholder="信息点、原文或主体",
+    query = search.text_input("搜索信息", placeholder="信息点、原文或主体",
                               key=f"{prefix}-query").strip().casefold()
     sources = list(dict.fromkeys(row["source"] for row in evidence.values()))
     source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"),
@@ -1013,76 +1003,40 @@ def retrieval_results(folder, state):
             and (subject is None or subject in row.get("subjects", []))
             and query in " ".join((row["summary"], row["quote"], *row.get("subjects", []))).casefold()]
     with st.container(horizontal=True, horizontal_alignment="distribute"):
-        st.caption(f"匹配 {len(rows)} / {len(evidence)} 条 · 点击清单行查看原文")
+        st.caption(f"匹配 {len(rows)} / {len(evidence)} 条")
         st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
     if rows:
-        listing, detail = st.columns([3, 2], gap="medium")
-        with listing:
-            # A changed filter changes the row mapping; never reuse stale selection indices.
-            table_key = prefix + "-" + app.common.digest("|".join(row["id"] for row in rows).encode())[:16]
-            selection = st.dataframe([{
-                "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
-                "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
-                "数值": row.get("value_literal"), "来源": labels[row["source"]],
-            } for row in rows], hide_index=True, width="stretch", height=420, key=table_key,
-                on_select="rerun", selection_mode="single-row",
-                column_config={"信息点": st.column_config.TextColumn(width="large")})
-        indexes = selection.selection.rows
-        row = rows[indexes[0]] if indexes and 0 <= indexes[0] < len(rows) else rows[0]
-        selected = row["id"]
-        with detail, st.container(border=True):
-            st.markdown("#### 证据详情")
-            st.markdown(f"**{row['summary']}**")
-            st.caption(f"{row['information_type']} · {row['information_subtype']}")
-            period_text = row.get("reference_period")
-            st.caption(f"时期：{period_text if period_text not in (None, '', 'unknown') else '未注明'}"
-                       f" · 数值：{row.get('value_literal') or '—'}")
-            st.divider(gap="xxsmall")
-            st.markdown("**原文及来源**")
-            location = row["location"]
-            body = re.fullmatch(r"word/document.xml/body/(\d+)", location)
-            image = re.search(r"/image (\d+)", location)
-            display = f"正文块 {body[1]}" if body else f"图表 {image[1]}" if image else location
-            show_quote(row, {}, labels[row["source"]], location=display)
-            if display != location:
-                with st.expander("精确定位"):
-                    st.code(location, language=None)
-            if state["phase"] not in app.JOBS and state["phase"] in {
-                "evidence_review", "published", "analysis_published"
-            }:
-                with st.expander("提出证据修订"):
-                    with st.form("revise-retrieved-evidence-" + selected):
-                        feedback = st.text_area("修订意见").strip()
-                        if st.form_submit_button("退回此证据"):
-                            if feedback:
-                                note = {"evidence": selected, "source": row["source"], "note": feedback}
-                                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                                           correct=[jobs[row["source"]]["key"]], feedback=[note],
-                                           progress=None, parse_issues=[], synthesis_selection=None)
-                            else:
-                                st.warning("请填写修订意见。")
+        st.dataframe([{
+            "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
+            "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
+            "数值": row.get("value_literal"), "来源": labels[row["source"]],
+        } for row in rows], hide_index=True, width="stretch", height=420,
+            column_config={"信息点": st.column_config.TextColumn(width="large")})
     else:
         st.info("没有符合筛选条件的原子信息。" if evidence else "这次运行没有提取到原子信息。")
-    with st.popover("下载成果"):
-        for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
-                                      ("audit.json", "下载检索审计", "application/json")):
-            st.download_button(label, (result_dir / filename).read_bytes, filename, mime=mime)
-        if (result_dir / "attachments").is_dir():
-            def report_archive():
-                archive = io.BytesIO()
-                with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
-                    for relative in audit["files"]:
-                        zip_file.write(result_dir / relative, relative)
-                    zip_file.write(result_dir / "audit.json", "audit.json")
-                return archive.getvalue()
+    with st.container(horizontal=True, gap="small"):
+        with st.popover("下载成果", type="primary"):
+            for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
+                                          ("audit.json", "下载检索审计", "application/json")):
+                st.download_button(label, (result_dir / filename).read_bytes, filename, mime=mime)
+            if (result_dir / "attachments").is_dir():
+                def report_archive():
+                    archive = io.BytesIO()
+                    with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
+                        for relative in audit["files"]:
+                            zip_file.write(result_dir / relative, relative)
+                        zip_file.write(result_dir / "audit.json", "audit.json")
+                    return archive.getvalue()
 
-            st.download_button("下载检索报告及附件", report_archive, "retrieval.zip", mime="application/zip")
-        else:
-            st.download_button("下载检索报告", (result_dir / "report.html").read_bytes,
-                               "report.html", mime="text/html")
-    if state["phase"] in {"evidence_review", "published", "analysis_published"}:
-        st.button("进入信息综合", type="primary", key=f"{prefix}-next",
-                  on_click=lambda: st.session_state.update({f"tabs-{folder.name}-{state['phase']}": FEATURE_TABS[1]}))
+                st.download_button("下载检索报告及附件", report_archive, "retrieval.zip", mime="application/zip")
+            else:
+                st.download_button("下载检索报告", (result_dir / "report.html").read_bytes,
+                                   "report.html", mime="text/html")
+        if state["phase"] in {"evidence_review", "published", "analysis_published"}:
+            st.button("进入信息综合", key=f"{prefix}-next",
+                      on_click=lambda: st.session_state.update({f"tabs-{folder.name}-{state['phase']}": FEATURE_TABS[1]}))
+        return_to_new_project(owner, folder, state)
+    return True
 
 
 def synthesis_setup_form(folder, state):
@@ -1408,25 +1362,28 @@ def project_page(owner, folder):
     if tabs[2].open:
         with tabs[2]:
             analysis_page(folder, state)
+    catalog_visible = False
     if tabs[0].open:
         with tabs[0]:
             if active == search_tab:
                 project_job_status(folder, state)
             if extraction_blocked:
                 extraction_form(folder, state)
-            if phase != "bibliography_review" and not extracting:
-                project_materials(folder, state, compact=bool(state.get("catalog_run")) and not extraction_blocked)
+            if phase != "bibliography_review" and not extracting and (
+                not state.get("catalog_run") or extraction_blocked
+            ):
+                project_materials(folder, state)
             if phase == "bibliography_review":
                 bibliography_page(folder, state)
                 extraction_form(folder, state)
             elif phase in {"evidence_review"}:
-                retrieval_results(folder, state)
+                catalog_visible = retrieval_results(owner, folder, state)
             elif phase == "blocked" and active == search_tab and not extraction_blocked:
                 extraction_form(folder, state)
             elif not extracting and not extraction_blocked and (material_run := state.get("catalog_run")) and (
                 folder / "output" / material_run
             ).is_dir():
-                retrieval_results(folder, state)
+                catalog_visible = retrieval_results(owner, folder, state)
             elif phase not in app.JOBS and not extraction_blocked:
                 st.caption("可在「信息综合」中通过引用查回原文。")
     history_rows = state["history"]
@@ -1456,9 +1413,14 @@ def project_page(owner, folder):
                 if phase != "draft_review":
                     draft_view(folder, historical_view, published=True)
 
-    busy = phase in app.JOBS
-    if not extracting and st.button("返回项目设置", key="settings-" + folder.name, disabled=busy,
-                                    help="任务结束后可以返回项目设置。" if busy else None) and not busy:
+    if not extracting and not catalog_visible:
+        return_to_new_project(owner, folder, state)
+
+
+def return_to_new_project(owner, folder, state):
+    busy = state["phase"] in app.JOBS
+    if st.button("返回新建项目", key="settings-" + folder.name, disabled=busy,
+                 help="任务结束后可以返回新建项目。" if busy else None) and not busy:
         delete_project_dialog(owner, folder.name, state["name"], reset=True)
 
 
@@ -1467,7 +1429,7 @@ def delete_project_dialog(owner, project_id, name, *, reset=False):
     st.text(name)
     st.write("确认后将删除当前项目的资料、核对记录、交付成果和本项目保存的 AI 连接，且无法恢复。")
     with st.container(horizontal=True):
-        confirm = st.button("清空并返回项目设置" if reset else "确认删除项目", type="primary")
+        confirm = st.button("清空并返回新建项目" if reset else "确认删除项目", type="primary")
         cancel = st.button("取消")
     if confirm:
         try:
