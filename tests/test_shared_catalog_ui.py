@@ -136,6 +136,25 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
+            from test_synthesize import candidate
+            _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
+            ui.session_state["shared-tabs-" + pid + "-evidence_review"] = "信息综合"
+            ui.run()
+            next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
+            with patch.object(app, "reviewed_synthesis", return_value=candidate(evidence)), patch.object(
+                    app, "job_generator", return_value=model):
+                next(w for w in ui.button if w.label == "开始综合").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                draft = library_projects.read_state(db, pid)
+                self.assertEqual(draft["phase"], "draft_review", draft.get("error"))
+            next(w for w in ui.button if w.label == "确认交付").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                done = library_projects.read_state(db, pid)
+                self.assertEqual(done["phase"], "published", done.get("error"))
+                self.assertEqual(done["retrieve_run"], state["catalog_run"])
+
 
 
     def test_configured_online_library_requires_access_before_opening(self):

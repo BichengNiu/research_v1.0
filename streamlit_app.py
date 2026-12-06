@@ -491,10 +491,8 @@ def new_intake():
             return
         key = project_key or None
         try:
-            if provider == "deepseek" and not key:
-                raise ValueError("请填写项目的 DeepSeek API Key。")
             secret = credential_secret() if key else None
-            with st.spinner("正在初始化项目并提取资料信息……"):
+            with st.spinner("正在初始化入库批次并提取资料信息……"):
                 uploads = [(file.name, file.getvalue()) for file in files]
                 settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
                 folder, duplicates = library_ingest.initialize_batch(shared_root(), uploads,
@@ -1142,7 +1140,7 @@ def welcome_page():
         "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
     )
     cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"
-                    for title, description in zip(FEATURE_TABS, descriptions, strict=True))
+                    for title, description in zip(("信息提取", "信息综合", "情报分析"), descriptions, strict=True))
     artwork = "data:image/webp;base64," + b64encode(WELCOME_IMAGE.read_bytes()).decode("ascii")
     with st.container(key="welcome"):
         st.html(WELCOME_STYLE)
