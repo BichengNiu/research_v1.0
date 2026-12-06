@@ -777,6 +777,29 @@ class StreamlitWorkflow(unittest.TestCase):
                     partial = dict(atom, value_literal="1.7%", value="1.7")
                     self.assertTrue(app.validate.atom_issues(doc, partial, chunk, original))
 
+    def test_bare_index_unit_is_not_invented_but_explicit_unit_is_preserved(self):
+        for text, literal, unit, expected in (
+            ("8月非石油PMI回升至55.3。", "55.3", "点", "unknown"),
+            ("指数升至112.4。", "112.4", "指数点", "unknown"),
+            ("PMI回升至55.3点。", "55.3点", "点", "点"),
+            ("石油产量为55.3。", "55.3", "点", "点"),
+        ):
+            with self.subTest(text=text):
+                doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+                chunk, = doc["chunks"]
+                cid = chunk["chunk_id"]
+                raw = dict(chunk_id=cid, quote=text, summary=text, subjects=["指标"],
+                           information_subtype="水平数据", information_type="事实数据", classification_reason="原文数值",
+                           reference_period="unknown", value="112.4" if "112.4" in text else "55.3",
+                           unit=unit, value_literal=literal)
+                atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+                self.assertEqual(atom["unit"], expected)
+                issues = app.validate.atom_issues(doc, atom, chunk, {cid: chunk})
+                if "石油产量" in text:
+                    self.assertIn("unit not supported by literal/quoted unit context", issues)
+                else:
+                    self.assertEqual(issues, [])
+
     def test_compact_word_visuals_preserve_original_rows_and_same_column_units(self):
         root = Path(__file__).resolve().parents[1]
         source = next((root / "project" / "sources").glob("*.docx"))

@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-8"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-9"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -974,7 +974,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use empty arrays for unchanged review fields; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
-            'Only supply details needed to preserve the source claim, omit redundant value/unit/value_literal for numbered values.'
+            'Only supply details needed to preserve the source claim, omit redundant value/unit/value_literal for numbered values. '
+            'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
         )
         response = host.model(prompt + COMPACT_ATOM_FIELDS + "\n" + TAXONOMY, compact, api_key=api_key,
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
@@ -1286,6 +1287,13 @@ def attach_candidates(raw_candidates, document, visible, report_label):
             if printed_unit == "万桶" and item["unit"] == "桶/日" and item["value"] == value:
                 item["unit"] = "万桶/日"
             if not printed_unit and item["unit"] is None:
+                item["unit"] = "unknown"
+            # A bare, explicitly named index has no printed unit. Do not turn an
+            # inferred index-point label into a source unit; preserve actual printed units.
+            if (not printed_unit and not column and item["unit"] in ("点", "指数点", "index points")
+                    and re.search(r"\bPMI\b|指数|\bindex\b", item["quote"], re.I)
+                    and not re.match(r"\s*(?:指数)?点|\s*index points", chunk["text"][start + len(literal):], re.I)
+                    and not any(anchor["quote"].strip() == item["unit"] for anchor in item["relation_anchors"])):
                 item["unit"] = "unknown"
         start = item.get("value_start")
         if (item.get("value") is not None and common.nonempty(literal) and type(start) is int
