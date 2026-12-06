@@ -222,6 +222,7 @@ class SharedIncrements(unittest.TestCase):
                 atom.update(subjects=["其他"], indicator="其他", geography="其他", original_institution="其他")
                 self.add(atom, meta)
         target, meta = self.atom("target", "石油GDP预计增长6.5%")
+        target.update(indicator=None, subjects=[])
         def generate(prompt, payload):
             return {"decisions": {eid: {"relation": "pending", "related_ids": [], "increment": "",
                                          "reason": "候选覆盖不足"}
@@ -230,6 +231,59 @@ class SharedIncrements(unittest.TestCase):
         row, = decisions.values()
         self.assertEqual(row["relation"], "pending")
         self.assertLess(row["compared"], row["eligible"])
+
+
+    def test_scoped_novelty_and_related_recall_at_scale(self):
+        from time import monotonic
+        prior = 0
+        for size in (100,1000,10000):
+            with storage.transaction(self.db):
+                for i in range(prior,size):
+                    atom,meta = self.atom("unrelated"+str(i),"其他无关天气报道")
+                    atom.update(subjects=["气象"],indicator="降雨",geography="加拿大",original_institution="其他")
+                    self.add(atom,meta)
+            prior = size
+            target,meta = self.atom("target","石油GDP预计增长6.5%")
+            start = monotonic()
+            decisions,_ = self.assess(target,meta,lambda *_: self.fail("no retrieved candidates"))
+            row, = decisions.values()
+            self.assertEqual(row["relation"],"new")
+            self.assertEqual(row["coverage"],"retrieved")
+            self.assertEqual(row["eligible"],size)
+            self.assertEqual(row["compared"],0)
+            self.assertIn("未穷尽全库语义",row["reason"])
+            print("SCOPED_RECALL_PROFILE",size,round((monotonic()-start)*1000,2))
+        first,meta = self.atom("matching","2025年石油GDP增速5.0%",period="2025",value="5.0")
+        with storage.transaction(self.db):
+            old = self.add(first,meta)
+        target,meta = self.atom("target","2026年石油GDP增速6.5%")
+        def generate(prompt,payload):
+            key, target = next(iter(payload["targets"].items()))
+            self.assertTrue(target["complete"])
+            self.assertEqual(target["coverage"],"retrieved")
+            self.assertEqual(len(target["candidates"]),1)
+            return {"decisions":{key:dict(relation="update",related_ids=target["candidates"],
+                                          increment="新增2026年观测",reason="时期更新")}}
+        decisions,_ = self.assess(target,meta,generate)
+        row, = decisions.values()
+        self.assertEqual(row["related_ids"][0]["version_hash"],old)
+        self.assertEqual(row["coverage"],"retrieved")
+
+    def test_truncated_recall_never_claims_scope_complete(self):
+        with storage.transaction(self.db):
+            for i in range(library_increments.POOL+1):
+                atom,meta = self.atom(str(i),"石油GDP增速")
+                self.add(atom,meta)
+        target,meta = self.atom("target","石油GDP预计增长6.5%")
+        def generate(prompt,payload):
+            key,target = next(iter(payload["targets"].items()))
+            self.assertFalse(target["complete"])
+            self.assertEqual(target["coverage"],"partial")
+            return {"decisions":{key:dict(relation="pending",related_ids=[],increment="",reason="候选过多")}}
+        decisions,_ = self.assess(target,meta,generate)
+        row, = decisions.values()
+        self.assertEqual(row["relation"],"pending")
+        self.assertEqual(row["coverage"],"partial")
 
 
 if __name__ == "__main__":

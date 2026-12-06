@@ -17,11 +17,13 @@ def terms(atom):
             words.extend(search.alternatives(search.normalize(value)))
     text = search.normalize(atom["summary"] + " " + atom["quote"])
     for token in re.findall(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+", text):
+        if token.isdecimal():
+            continue
         if re.fullmatch(r"[\u4e00-\u9fff]+", token) and len(token) > 3:
             words.extend(token[i:i+3] for i in range(len(token)-2))
         else:
             words.append(token)
-    return list(dict.fromkeys(words))[:48]
+    return list(dict.fromkeys(words))
 
 
 PROJECTION = "SELECT v.hash,v.payload,json_extract(s.metadata,'$.body_hash') " + search.CURRENT
@@ -39,17 +41,26 @@ def recall(db, atom, body_hash):
                       "(d.id=? OR json_extract(s.metadata,'$.body_hash')=?)",
                       (atom["summary"], atom["source_id"], body_hash)).fetchall()
     phrases = terms(atom)
-    long = [p for p in phrases if len(p) >= 3]
-    short = [p for p in phrases if len(p) < 3]
+    indicator = atom.get("indicator")
+    subjects = atom.get("subjects", [])
+    known = lambda v: isinstance(v, str) and search.normalize(v) not in {"", "unknown"}
+    # A complete lexical/structured query is not exhaustive semantic coverage.
+    complete = len(phrases) <= 48 and known(indicator) and any(known(v) for v in subjects)
+    long = [p for p in phrases[:48] if len(p) >= 3]
+    short = [p for p in phrases[:48] if len(p) < 3]
     if long:
-        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
                     "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
-                    (" OR ".join(search.fts_phrase(p) for p in long), POOL)).fetchall())
+                    (" OR ".join(search.fts_phrase(p) for p in long), POOL + 1)).fetchall()
+        complete = complete and len(matched) <= POOL
+        rows.extend(matched[:POOL])
     if short:
         where = " OR ".join("instr(atom_search.text,?)>0" for _ in short)
-        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                    "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL)).fetchall())
-    return candidate_rows(rows)
+        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
+                    "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL + 1)).fetchall()
+        complete = complete and len(matched) <= POOL
+        rows.extend(matched[:POOL])
+    return candidate_rows(rows), complete
 
 
 def assess(db, atoms, entries, generate, checkpoint):
@@ -64,7 +75,11 @@ def assess(db, atoms, entries, generate, checkpoint):
         for eid, atom in ordered.items():
             body_hash = increments.version_details(entries, atom).get("body_hash")
             eligible = {}
-            recalled = small if small is not None else recall(db, atom, body_hash)
+            if small is not None:
+                recalled, scope = small, "all"
+            else:
+                recalled, complete = recall(db, atom, body_hash)
+                scope = "retrieved" if complete else "partial"
             for version, (old, metadata) in recalled.items():
                 entries.setdefault(old["source_id"], {"versions": {}})["versions"][old["source_hash"]] = metadata
                 eligible[version] = (version, old)
@@ -74,7 +89,7 @@ def assess(db, atoms, entries, generate, checkpoint):
                           if (increments.same_origin(atom, other, origins)
                               or increments.same_body(entries, atom, other))
                           and signature == increments.comparable_signature(other)), None)
-            yield eid, atom, eligible, count + len(earlier), exact
+            yield eid, atom, eligible, count + len(earlier), exact, scope
             version = storage.atom_version(atom["source_hash"], atom)
             earlier[version] = (version, atom)
 

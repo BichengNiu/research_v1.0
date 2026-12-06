@@ -56,7 +56,7 @@ explicit supersession; preserve differing sources and conditions, do not call on
 6. supplement: adds a substantive detail, condition, mechanism, scope or evidence not
 already present in any candidate. Mere wording, attribution to the reporting outlet,
 or repetition of already recorded facts does not qualify.
-7. new: no earlier related claim, event or tracked series; only if complete=true.
+7. new: no related claim, event or tracked series within the supplied complete comparison scope; only if complete=true. A retrieved scope is limited to complete structured/lexical recall, not exhaustive semantic corpus coverage.
 8. pending: insufficient coverage, unknown independence, ambiguous relationship,
 or no adequate candidate with complete=false. Never force a positive increment.
 Examples: a bureau revises April unemployment from 6.1 to 6.0 = correction; a newspaper
@@ -201,27 +201,30 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
     input_bytes = 0
     output_bytes = 0
 
-    def store(eid, target, row, candidates, compared, eligible, method):
+    def store(eid, target, row, candidates, compared, eligible, method, coverage):
+        reason = row["reason"]
+        if row["relation"] == "new" and coverage == "retrieved":
+            reason = "仅限完整的结构化与全文检索范围，未穷尽全库语义：" + reason
         results[eid] = dict(evidence_hash=evidence_version(target), relation=row["relation"],
                             related_ids=[reference(*candidates[k]) for k in row["related_ids"]],
-                            increment=row["increment"], reason=row["reason"], compared=compared,
-                            eligible=eligible, method=method)
+                            increment=row["increment"], reason=reason, compared=compared,
+                            eligible=eligible, method=method, coverage=coverage)
 
     def flush():
         nonlocal calls, input_bytes, output_bytes
         if not pending:
             return
         targets, pool = {}, {}
-        target_ids = {eid: f"T{i}" for i, (eid, _, _, _) in enumerate(pending, 1)}
+        target_ids = {eid: f"T{i}" for i, (eid, _, _, _, _) in enumerate(pending, 1)}
         candidate_ids = {}
-        for eid, atom, candidates, count in pending:
+        for eid, atom, candidates, count, coverage in pending:
             for k, (_, row) in candidates.items():
                 if k not in candidate_ids:
                     alias = candidate_ids[k] = f"C{len(candidate_ids) + 1}"
                     pool[alias] = compact(row)
             alias = target_ids[eid]
             targets[alias] = {"atom": compact(atom), "candidates": [candidate_ids[k] for k in candidates],
-                              "complete": len(candidates) == count}
+                              "complete": coverage in {"all", "retrieved"}, "coverage": coverage}
             copied = [candidate_ids[k] for k, (_, row) in candidates.items() if same_body(entries, atom, row)]
             shared = [candidate_ids[k] for k, (_, row) in candidates.items() if same_origin(atom, row, origins)]
             if copied:
@@ -243,12 +246,12 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             return rows
 
         def check_target(raw, item):
-            eid, atom, candidates, count = item
+            eid, atom, candidates, _, coverage = item
             alias = target_ids[eid]
             originals = {candidate_ids[k]: k for k in candidates}
             local = {k: candidates[v] for k, v in originals.items()}
             try:
-                row = decision(raw, local, len(local) == count, target=atom,
+                row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:
                 raise ValueError(f"{alias}: {exc}") from exc
@@ -321,20 +324,20 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                         raise ValueError("增量评估响应未通过校验：" + error)
             save_record(batch_path, {"response": {"decisions": raw}, "metrics": dict(calls=calls-before[0],
                         input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})
-        for eid, atom, candidates, count in pending:
-            store(eid, atom, rows[eid], candidates, len(candidates), count, "model")
+        for eid, atom, candidates, count, coverage in pending:
+            store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)
         pending.clear()
 
     rank_cache = {}
-    for eid, atom, eligible, count, exact in rows:
+    for eid, atom, eligible, count, exact, scope in rows:
         if exact is not None:
             row = dict(relation="duplicate", related_ids=[exact], increment="",
                        reason="实质字段一致且正文、来源或已确认起源相同")
-            store(eid, atom, row, eligible, 1, count, "exact")
+            store(eid, atom, row, eligible, 1, count, "exact", "exact")
             continue
         if count == 0:
             store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
-                                  reason="基准与此前新增信息均为空"), {}, 0, 0, "exact")
+                                  reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
         candidates = {}
@@ -345,17 +348,23 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 break
             candidates[k] = eligible[k]
             size += length
+        coverage = ("all" if len(candidates) == count else
+                    "retrieved" if scope == "retrieved" and len(candidates) == len(eligible) else "partial")
         if not candidates:
-            store(eid, atom, dict(relation="pending", related_ids=[], increment="",
-                                  reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity")
+            if coverage == "retrieved":
+                store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
+                                      reason="完整检索未召回候选"), {}, 0, count, "retrieval", coverage)
+            else:
+                store(eid, atom, dict(relation="pending", related_ids=[], increment="",
+                                      reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity", coverage)
             continue
         # Conservative byte budget, even if repeated candidates would be deduplicated.
         cost = size + 1000
         used = sum(len(canonical(compact(a))) + sum(len(canonical(compact(v[1]))) for v in c.values()) + 1000
-                   for _, a, c, _ in pending)
+                   for _, a, c, _, _ in pending)
         if pending and (len(pending) >= MAX_TARGETS or used + cost > MAX_BYTES):
             flush()
-        pending.append((eid, atom, candidates, count))
+        pending.append((eid, atom, candidates, count, coverage))
     flush()
     return results, dict(model_calls=calls, input_bytes=input_bytes, output_bytes=output_bytes,
                          counts=dict(Counter(row["relation"] for row in results.values())))
@@ -372,7 +381,7 @@ def catalog_candidates(old, additions, base_run, run, entries, origins):
         exact = next((k for k in matching if same_origin(atom, eligible[k][1], origins)
                       or same_body(entries, atom, eligible[k][1])), None)
         matching.append("n:" + eid)
-        yield eid, atom, eligible, len(eligible), exact
+        yield eid, atom, eligible, len(eligible), exact, "all"
 
 
 def assess(project, base_run, run, generate, rank, *, current=None):
