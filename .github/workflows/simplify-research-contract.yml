@@ -39,6 +39,7 @@ jobs:
           
           load("research_app/library_increments.py")
           edit("    return list(dict.fromkeys(words))[:48]","    return list(dict.fromkeys(words))")
+          edit('    for token in re.findall(r"[a-z0-9]{3,}|[\\u4e00-\\u9fff]+", text):', '    for token in re.findall(r"[a-z0-9]{3,}|[\\u4e00-\\u9fff]+", text):\n        if token.isdecimal():\n            continue')
           edit('''    phrases = terms(atom)
               long = [p for p in phrases if len(p) >= 3]
               short = [p for p in phrases if len(p) < 3]''','''    phrases = terms(atom)
