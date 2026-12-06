@@ -64,6 +64,26 @@ class InformationIncrements(TestCase):
         with self.assertRaisesRegex(ValueError, "independent"):
             increments.decision(row, {"b:x"}, True, target=target, candidates={"b:x":("old", candidate)}, entries={}, origins={})
 
+    def test_corroboration_needs_anchored_independent_basis(self):
+        target = dict(next(iter(self.current.values())), quote="Independently collected household survey evidence.")
+        candidate = dict(target, source="sources/independent.txt", source_hash="sha256:"+"2"*64)
+        row = dict(relation="corroboration", related_ids=["b:x"], increment="Independent survey",
+                   reason="Another publisher")
+        args = dict(target=target, candidates={"b:x":("old", candidate)}, entries={}, origins={})
+        with self.assertRaisesRegex(ValueError, "exact source words"):
+            increments.decision(row, {"b:x"}, True, **args)
+        valid = dict(row, reason='Source states "Independently collected household survey evidence."')
+        self.assertEqual(increments.decision(valid, {"b:x"}, True, **args), valid)
+
+    def test_exact_copied_body_is_duplicate_not_corroboration(self):
+        a = next(iter(self.current.values()))
+        b = dict(a, source="sources/copy.txt", source_id="Dcopy", source_hash="sha256:"+"3"*64)
+        entries = {a["source_id"]: {"versions": {a["source_hash"]: {"body_hash": "same"}}},
+                   b["source_id"]: {"versions": {b["source_hash"]: {"body_hash": "same"}}}}
+        self.assertTrue(increments.same_body(entries, a, b))
+        self.assertEqual(increments.comparable_signature(a), increments.comparable_signature(b))
+        self.assertFalse(increments.same_origin(a, b, {}))
+
     def test_rank_aliases_and_no_hard_filter(self):
         rows = {"a":{"summary":"Oil output in United Arab Emirates","subjects":["UAE"]},
                 "b":{"summary":"Weather in Canada","subjects":["Canada"]}}
