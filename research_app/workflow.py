@@ -72,7 +72,7 @@ COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
-                        "geography", "original_institution", "publication_date", "basis", "qualifier")
+                        "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier")
 COMPACT_ATOM_FIELDS = (
     'Use a source excerpt ID for "quote" and, only for necessary supporting facts outside that excerpt, '
     'use excerpt IDs in "relation_anchors". Do not copy the excerpt. Use class codes from taxonomy and a '
@@ -81,6 +81,8 @@ COMPACT_ATOM_FIELDS = (
     'also exact numerical claims not listed under numbers, such as indices without a unit. '
     'For a listed number, use its number key and select its own quote excerpt. '
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
+    'For event_time preserve the exact source wording; anchor it if outside the main quote; omit if unknown or inapplicable. '
     'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
     'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
     'A bare chart number has unit unknown unless its source explicitly supplies a unit; include the header anchor if needed. '
@@ -929,7 +931,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         # Keep source and semantic assertions, not storage metadata or repeated reasoning.
         semantic_fields = {"summary", "subjects", "information_subtype", "value", "unit", "value_literal",
                            "reference_period", "geography", "indicator", "attribution", "original_institution",
-                           "publication_date", "basis", "qualifier", "attribute_tags"}
+                           "publication_date", "event_time", "basis", "qualifier", "attribute_tags"}
         covered_ids = {eid for token in numeric_tokens.values() for eid in token.get("evidence_ids", [])}
         compact["first"] = [dict({key: value for key, value in row.items()
                                   if key in semantic_fields and value not in (None, "", [], "unknown")
@@ -975,7 +977,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'candidate IDs start with e; context IDs start with c. Never output a numeric value as its number ID. '
             'Quote is an excerpt ID, not source text. The class is a taxonomy key. '
             'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
-            'Include geography, indicator, reference_period, institution and qualifiers when supported. '
+            'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
             'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '

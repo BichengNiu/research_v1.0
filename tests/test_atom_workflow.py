@@ -93,6 +93,29 @@ class AtomWorkflow(unittest.TestCase):
         issues = app.validate.atom_issues(doc, atom, chunk, {cid: chunk})
         self.assertIn("value span mismatch", issues)
 
+    def test_event_time_is_source_anchored_and_not_inferred(self):
+        text = "On 6 December 2026 the ministry announced a policy."
+        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        chunk, = doc["chunks"]
+        cid = chunk["chunk_id"]
+        raw = dict(chunk_id=cid, quote=text, summary="The ministry announced a policy.",
+                   information_type="事实事件", information_subtype="行动",
+                   classification_reason="announcement", subjects=["ministry"],
+                   event_time="6 December 2026")
+        atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+        self.assertEqual(atom["event_time"], "6 December 2026")
+        self.assertIsNone(atom["reference_period"])
+        self.assertIsNone(atom["publication_date"])
+        self.assertEqual(app.validate.atom_issues(doc, atom, chunk, {cid: chunk}), [])
+        for invalid in ("2026-12-07", 2026, ""):
+            modified = dict(atom, event_time=invalid)
+            self.assertTrue(any("event time" in e for e in app.validate.atom_issues(doc, modified, chunk, {cid: chunk})))
+        unknown = dict(raw)
+        del unknown["event_time"]
+        legacy, = app.attach_candidates([unknown], doc, {cid: chunk}, "Report").values()
+        self.assertNotIn("event_time", legacy)
+        self.assertEqual(legacy["id"], atom["id"])
+
     def test_chart_number_recovers_exact_row_from_selected_occurrence(self):
         row = "| 医疗卫生与社会工作 | +14.3% |"
         text = "| 行业 | 同比变化 |\n" + row

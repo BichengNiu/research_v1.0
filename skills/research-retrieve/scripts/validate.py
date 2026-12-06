@@ -55,7 +55,7 @@ FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
-EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period'}
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time'}
 
 ATOM_VERSION = 'atom-1'
 
@@ -428,6 +428,11 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'}
     if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
+    if e.get('event_time') is not None:
+        event_time=e['event_time']
+        if not nonempty(event_time): bad('invalid event time')
+        elif not (event_time in e.get('quote','') or any(event_time in anchor.get('quote','') for anchor in e.get('relation_anchors',[]) if isinstance(anchor,dict))):
+            bad('event time must be supported by an exact source quote')
     if ch is None: bad('unknown chunk')
     else:
         if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')
