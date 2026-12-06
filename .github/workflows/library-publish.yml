@@ -12,13 +12,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: BichengNiu/research_v1.0
           ref: main
           path: code
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
           path: data
@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install 'filelock>=3.16,<4'
