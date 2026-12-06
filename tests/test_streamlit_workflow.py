@@ -897,6 +897,30 @@ class StreamlitWorkflow(unittest.TestCase):
                          (last_cell, last_cell, "unknown"))
         self.assertEqual(app.validate.atom_issues(document, atom, repeated, visible), [])
 
+    def test_bare_chart_unit_normalizes_only_when_source_does_not_support_it(self):
+        location = "word/document.xml/image 1/word/media/image.png"
+        for text, unit, anchors, expected in (
+            ("实际GDP增速 | 4.3", "%", [], "unknown"),
+            ("实际GDP增速 | 4.3%", "%", [], "%"),
+            ("单位：%\n实际GDP增速 | 4.3", "%", ["%"], "%"),
+        ):
+            with self.subTest(text=text):
+                chunk = dict(chunk_id="chart", kind="visual_transcription", text=text,
+                             location=f"{location}/chars 1-{len(text)}")
+                doc = dict(source="sources/report.docx", source_hash="fixture", chunks=[chunk])
+                quote = text.splitlines()[-1]
+                literal = "4.3%" if quote.endswith("%") else "4.3"
+                raw = dict(chunk_id="chart", quote=quote, summary="实际GDP增速为4.3",
+                           subjects=["实际GDP"], information_subtype="水平数据", information_type="事实数据",
+                           classification_reason="原图数值", reference_period="unknown", value="4.3",
+                           value_literal=literal, unit=unit,
+                           relation_anchors=[dict(chunk_id="chart", quote=anchor) for anchor in anchors])
+                atom, = app.attach_candidates([raw], doc, {"chart": chunk}, "Report").values()
+                self.assertEqual(atom["unit"], expected)
+                self.assertEqual(app.validate.atom_issues(doc, atom, chunk, {"chart": chunk}), [])
+                self.assertIn("missing subject labels",
+                              app.validate.atom_issues(doc, dict(atom, subjects=[]), chunk, {"chart": chunk}))
+
     def test_compact_numeric_repair_keeps_reviewed_evidence_and_requests_only_missing_number(self):
         doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "numeric-repair-test"}

@@ -83,7 +83,10 @@ COMPACT_ATOM_FIELDS = (
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
     'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
     'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
-    'A bare chart number may use the unit in its column header; include the header anchor if needed. '
+    'A bare chart number has unit unknown unless its source explicitly supplies a unit; include the header anchor if needed. '
+    'Never infer a percent sign or another unit in claim or details from an indicator name alone. '
+    'Every atom needs at least one nonempty, distinct, source-supported subject label. '
+    'Table titles, year headers and column labels alone are metadata, not evidence. '
     'Treat 翻倍, 加倍 and 两位数 without a printed numeral as qualitative; preserve the wording and omit '
     'value, unit and value_literal. Do not calculate. Use one atom per independent source claim.'
 )
@@ -913,8 +916,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
             'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
             'A number with kept_by is already covered if at least one of those candidates is retained. '
-            'Resolve every candidate_issues entry. If fix lists invalid_additions, use its quote and numeric '
-            'fields to correct those previous additions in this response. If a candidate assigns a number to wording such as 加倍 '
+            'Resolve every candidate_issues entry. For each invalid_additions entry in fix, correct its listed issues '
+            'using the source, or omit that addition if it is not a substantive supported claim. '
+            'If a candidate assigns a number to wording such as 加倍 '
             'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
             'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
             'For every number in numbers that has no final atom, either add an atom or record a supported '
@@ -1363,6 +1367,20 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                                                 cells=cells_by_chunk[cid])
             if cell is not None:
                 item["qualifier"] = validate.source_numeric_qualifier(item, chunk["text"], *cell)
+                # Bare chart cells without a source unit use unknown, not an inferred unit.
+                # Preserve supported units and let the unchanged validator reject other defects.
+                if (chunk["kind"] == "visual_transcription" and not printed_unit and not column
+                        and isinstance(item["unit"], str) and item["unit"] != "unknown"):
+                    a, b = item["quote_start"], item["quote_start"] + len(item["quote"])
+                    issues = []
+                    validate.check_numeric(item, chunk["text"], a, b, issues.append,
+                                           chunk["kind"], cells=cells_by_chunk[cid])
+                    if "unit not supported by literal/quoted unit context" in issues:
+                        unknown_issues = []
+                        validate.check_numeric(dict(item, unit="unknown"), chunk["text"], a, b,
+                                               unknown_issues.append, chunk["kind"], cells=cells_by_chunk[cid])
+                        if not unknown_issues:
+                            item["unit"] = "unknown"
         item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
@@ -1556,10 +1574,15 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
                     detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
                     if compact:
-                        bad_ids = {issue.split(":", 1)[0] for issue in audit["issues"]}
+                        bad = defaultdict(list)
+                        for issue in audit["issues"]:
+                            eid, _, problem = issue.partition(": ")
+                            if eid in added:
+                                bad[eid].append(problem)
                         invalid = [{field: added[eid][field] for field in
-                                    ("id", "summary", "quote", "value", "unit", "value_literal", "relation_anchors")
-                                    if field in added[eid]} for eid in sorted(added.keys() & bad_ids)]
+                                    ("summary", "quote", "subjects", "value", "unit", "value_literal", "relation_anchors")
+                                    if field in added[eid]} | {"issues": problems}
+                                   for eid, problems in sorted(bad.items())]
                         if invalid:
                             detail["invalid_additions"] = invalid
                     raise ValueError(json.dumps(detail, ensure_ascii=False))
