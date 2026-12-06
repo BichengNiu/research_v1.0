@@ -1,9 +1,10 @@
-name: Remove obsolete Word parsing profile
+name: Final cleanup and related acceptance
 on:
   pull_request:
     branches: [main]
 permissions:
   contents: write
+  pull-requests: write
 jobs:
   cleanup:
     if: github.head_ref == 'ci/remove-docx-legacy'
@@ -17,153 +18,70 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-app.txt
-      - name: Rebuild fixtures and remove old parser
+      - run: python -m pip install -r requirements-app.txt ruff==0.17.6 vulture
+      - name: Clean confirmed unused imports and stale instructions
         shell: bash
         run: |
+          set -euo pipefail
+          ruff check --select F401 --fix research_app skills tests streamlit_app.py
           python - <<'PY'
           from pathlib import Path
-          import json, re, sys, subprocess, hashlib
-          from collections import defaultdict
-          from copy import deepcopy
-          sys.path.insert(0, 'skills/research-retrieve/scripts')
-          import ingest, validate, common
-          qa = Path('tests/fixtures')
-          adapters = json.loads((qa/'word-visuals.json').read_text())
-          source, adapter = next(iter(adapters.items()))
-          raw = (Path('project')/source).read_bytes()
-          old = ingest.parse_document(raw, source, adapter)
-          new = ingest.parse_document(raw, source, adapter, compact_visuals=True)
-          validate.validate_parse(old); validate.validate_parse(new)
-          assert old['parse_version']=='docx-4' and new['parse_version']=='docx-5'
-          # Freeze source coordinates before deleting the former parser. No production migration code.
-          def origin(chunk):
-              loc=chunk['location']
-              m=re.fullmatch(r'(.*)/chars (\d+)-(\d+)',loc)
-              return (m[1],int(m[2])-1) if m else (loc,0)
-          old_chunks={c['chunk_id']:c for c in old['chunks']}
-          new_chunks={c['chunk_id']:c for c in new['chunks']}
-          by_origin=defaultdict(list)
-          for c in new_chunks.values():
-              loc, offset=origin(c)
-              by_origin[loc].append((offset,c))
-          def relocate(cid, quote, pos):
-              c=old_chunks[cid]; loc, offset=origin(c); absolute=offset+pos
-              assert c['text'][pos:pos+len(quote)]==quote, (cid,quote,pos)
-              hits=[(n,absolute-start) for start,n in by_origin[loc] if start<=absolute and absolute+len(quote)<=start+len(n['text'])]
-              assert len(hits)==1, (loc,quote,absolute)
-              n,p=hits[0]
-              assert n['text'][p:p+len(quote)]==quote
-              return n,p
-          bundle=json.loads((qa/'word-annotations.json').read_text())
-          idmap={}; by_chunk=defaultdict(list)
-          for e in bundle['evidence']:
-              before=e['id']; cid=e['chunk_id']; p=e['quote_start']
-              c,new_pos=relocate(cid,e['quote'],p)
-              if e.get('value_start') is not None: e['value_start']+=new_pos-p
-              e.update(chunk_id=c['chunk_id'],location=c['location'],quote_start=new_pos)
-              for a in e['relation_anchors']:
-                  target, pos=relocate(a['chunk_id'],a['quote'],a['quote_start'])
-                  a.update(chunk_id=target['chunk_id'],quote_start=pos)
-              e['id']=validate.evidence_id(e); idmap[before]=e['id']
-              by_chunk[e['chunk_id']].append(e['id'])
-          assert len(set(idmap.values()))==len(idmap)
-          # Keep the original review decisions, dividing only rows whose chart blocks changed.
-          old_reviews={r['chunk_id']:r for r in bundle['reviews']}
-          old_dispositions=defaultdict(list)
-          for r in bundle['reviews']:
-              c=old_chunks[r['chunk_id']]; loc,start=origin(c)
-              for d in r['numeric_dispositions']:
-                  old_dispositions[loc].append((start+d['start'],start+d['end'],d))
-          reviews={}
-          for c in new['chunks']:
-              cid=c['chunk_id']; loc,start=origin(c); end=start+len(c['text'])
-              related=[r for ocid,r in old_reviews.items() if origin(old_chunks[ocid])[0]==loc and origin(old_chunks[ocid])[1]<end and start<origin(old_chunks[ocid])[1]+len(old_chunks[ocid]['text'])]
-              assert len(related)==1, (loc,start,len(related))
-              r=deepcopy(related[0]); r['chunk_id']=cid
-              final=set(by_chunk[cid])
-              rejected=[]
-              for x in r.get('rejected_candidates',[]):
-                  target,pos=relocate(related[0]['chunk_id'],x['quote'],x['quote_start'])
-                  if target['chunk_id']!=cid: continue
-                  x['quote_start']=pos
-                  if 'replacement_ids' in x: x['replacement_ids']=[idmap[i] for i in x['replacement_ids']]
-                  rejected.append(x)
-              allowed=final|{x['id'] for x in rejected}
-              for name in ('first_pass','second_pass'):
-                  p=r[name]; p['candidates']=[idmap.get(i,i) for i in p['candidates'] if idmap.get(i,i) in allowed]; p['decision']='include' if p['candidates'] else 'exclude'
-              r['final_ids']=[idmap[i] for i in r['final_ids'] if idmap[i] in final]
-              assert set(r['final_ids'])==final
-              r['rejected_candidates']=rejected; r['numeric_dispositions']=[]
-              reviews[cid]=r
-          for n in validate.number_candidates(new['chunks'],bundle['evidence']):
-              if n['evidence_ids']: continue
-              c=new_chunks[n['chunk_id']]; loc,off=origin(c)
-              a,b=off+n['start'],off+n['end']
-              previous=[d for x,y,d in old_dispositions[loc] if a<=x and y<=b]
-              # Existing fixture is simulated coverage, not a new semantic review.
-              decision=previous[0]['decision'] if previous and all(d['decision']==previous[0]['decision'] for d in previous) else 'context_only'
-              reason=previous[0]['reason'] if previous and all(d['reason']==previous[0]['reason'] for d in previous) else 'Engineering fixture disposition; simulated coverage only.'
-              reviews[n['chunk_id']]['numeric_dispositions'].append(dict(decision=decision,end=n['end'],reason=reason,start=n['start'],token=n['token']))
-          bundle['reviews']=list(reviews.values()); bundle['parse_checksum']=common.digest(common.canonical(new))
-          audit=validate.validate(new,bundle)
-          assert audit['status']=='provisional', audit['issues']
-          def write_json(path,data):
-              path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-          write_json(qa/'word-annotations.json',bundle)
-          for name in ('word-decisions.json','candidate.json','candidate.md','analysis-word-cases.json'):
-              path=qa/name
-              text=path.read_text(encoding='utf-8')
-              updated=re.sub(r'E[0-9a-f]{24}',lambda m:idmap.get(m[0],m[0]),text)
-              if updated!=text: path.write_text(updated,encoding='utf-8')
-          print('Fixture:',len(old['chunks']),'->',len(new['chunks']),'chunks;',len(idmap),'evidence;',sum(x!=y for x,y in idmap.items()),'IDs changed')
-          def edit(name, pairs):
-              p=Path(name); t=p.read_text(encoding='utf-8')
-              for a,b in pairs:
-                  assert a in t,(name,a)
-                  t=t.replace(a,b)
-              p.write_text(t,encoding='utf-8')
-          s='skills/research-retrieve/scripts/'
-          edit(s+'common.py',[("'docx':'docx-4'","'docx':'docx-5'"),("COMPACT_DOCX_VERSION = 'docx-5'\n",""),("return (backend in PARSE_VERSIONS and version == PARSE_VERSIONS[backend]) or (\n        backend == 'docx' and version == COMPACT_DOCX_VERSION)","return backend in PARSE_VERSIONS and version == PARSE_VERSIONS[backend]")])
-          edit(s+'ingest.py',[('PARSE_VERSIONS, COMPACT_DOCX_VERSION,','PARSE_VERSIONS,'),(', *, compact_visuals=False',''),("COMPACT_DOCX_VERSION if compact_visuals and backend=='docx' else PARSE_VERSIONS[backend]","PARSE_VERSIONS[backend]"),('visual_segments(text,compact=version==COMPACT_DOCX_VERSION)','visual_segments(text)')])
-          edit(s+'validate.py',[('COMPACT_DOCX_VERSION, ',''),("LEGACY_PAT = re.compile(_BOUNDARY+_UNIT_NUMBER)\n",""),("visual_segments(c['text'], compact=doc['parse_version']==COMPACT_DOCX_VERSION)","visual_segments(c['text'])"),('def numeric_spans(chunk, *, merge_ranges=True):','def numeric_spans(chunk):'),('(PAT if merge_ranges else LEGACY_PAT).finditer','PAT.finditer'),('def visual_segments(text, *, compact=False):','def visual_segments(text):'),('        # Keep existing Word chart segments and chunk IDs stable.\n',''),(', merge_ranges=compact',''),('(18 if compact else 96)','18'),('*,spans=None,merge_ranges=True','*,spans=None'),('numeric_spans(c,merge_ranges=merge_ranges)','numeric_spans(c)'),(",merge_ranges=doc.get('parse_version')!='docx-4'","")])
-          edit(s+'retrieve.py',[('PARSE_VERSIONS, COMPACT_DOCX_VERSION,','PARSE_VERSIONS,'),(',compact_visuals=False',''),("    compact=compact_visuals and backend=='docx'\n    version=COMPACT_DOCX_VERSION if compact else PARSE_VERSIONS[backend]","    version=PARSE_VERSIONS[backend]"),("    doc=(ingest.parse_document(source_file.read_bytes(),row['source'],adapter,compact_visuals=True)\n         if compact else ingest.parse_document(source_file.read_bytes(),row['source'],adapter))","    doc=ingest.parse_document(source_file.read_bytes(),row['source'],adapter)"),(',compact_visuals=compact_visuals',''),("    a.add_argument('--compact-visuals',action='store_true',help='Use the compact Word chart parse profile.')\n",""),(',compact_visuals=a.compact_visuals',''),(",merge_ranges=doc['parse_version']!='docx-4'","")])
-          edit('research_app/workflow.py',[(', merge_ranges=document["parse_version"] != "docx-4"',''),('    compact_visuals = uses_compact_atom_protocol(generate)\n    if compact_visuals and state.get("correct") and state.get("catalog_run"):\n        catalog, _, _, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)\n        compact_visuals = catalog["parse_versions"].get("docx") == common.COMPACT_DOCX_VERSION\n    plan = retrieve.load_plan(work) if work.exists() else None\n    if (compact_visuals and plan and not state.get("correct")\n            and plan["parse_versions"].get("docx") == "docx-4"):\n        run = uuid4().hex\n        state["retrieve_run"] = run\n        _, lib, _, work = retrieve.roots(folder, run)\n        plan = None','    plan = retrieve.load_plan(work) if work.exists() else None'),('        options = {"compact_visuals": True} if compact_visuals else {}\n',''),(', **options)\n    state["parse_issues"]',')\n    state["parse_issues"]')])
-          edit('tests/test_master_integration.py',[('(77, 136, 136)',f'({len(new["chunks"])}, 136, 136)')])
-          edit('skills/research-retrieve/references/schema.md',[('ChatGPT 本地应用采用 `docx-5`。此版本按完整行缩小图表转录块，同一原图的转录文本和字符位置连续保留。在 CLI 中用 `plan --compact-visuals` 选择相同解析版本，包括修订由该版本建立的目录。原有 `docx-4` 冻结目录保留其分段和数字处置范围。','所有宿主和 CLI 统一采用 `docx-5`，按完整行缩小图表转录块，同一原图的转录文本和字符位置连续保留。')])
-          edit('tests/test_business_profile.py',[('len(document["chunks"]), 77','len(document["chunks"]), 83'),('len(bundle["reviews"]), 77','len(bundle["reviews"]), 83'),('chunks=77, evidence','chunks=83, evidence')])
-          edit('tests/test_streamlit_workflow.py',[('        original = app.ingest.parse_document(raw, key, adapter)\n        compact = app.ingest.parse_document(raw, key, adapter, compact_visuals=True)\n        self.assertEqual(original["source_hash"], compact["source_hash"])','        compact = app.ingest.parse_document(raw, key, adapter)\n        self.assertEqual(compact["source_hash"], app.common.digest(raw))'),('        self.assertEqual(figures(original), figures(compact))\n        old_counts = [len(app.validate.numeric_spans(row)) for row in original["chunks"]\n                      if row["kind"] == "visual_transcription"]','        self.assertEqual(figures(compact), {image["location"]: image["text"] for image in adapter["images"] if image["status"] == "transcribed"})'),('        self.assertGreater(max(old_counts), 18)\n','')])
-          # Show remaining references before tests. Update any explicit callers/docs separately rather than silently ignoring them.
-          p=subprocess.run(['git','grep','-n','-E','docx-4|COMPACT_DOCX_VERSION|compact_visuals|compact-visuals|merge_ranges|LEGACY_PAT','--','skills','research_app','tests','docs','README.md','.github/workflows',':(exclude).github/workflows/remove-docx-legacy.yml'],capture_output=True,text=True)
-          print(p.stdout)
-          assert p.returncode==1, 'Unclean references remain; inspect grep output'
-          # Update existing package manifest, only for files actually changed.
+          import hashlib
+          def edit(name, old, new):
+              p=Path(name)
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1, (name,old)
+              p.write_text(s.replace(old,new),encoding='utf-8')
+          edit('README.md','原始 Word 冷启动生成 77 个解析块','原始 Word 冷启动生成 83 个解析块')
+          edit('docs/streamlit.md','新版 Word 解析按原文行拆分数字密集的图表转录，通常每块最多含 18 个数值。旧版 Word 的未完成提取会重新分批并建立独立检查点，已发布的验收结果可继续读取。','Word 解析按原文行拆分数字密集的图表转录，通常每块最多含 18 个数值。解析契约不匹配的未完成计划须重新建立；已发布结果保持只读。')
+          edit('tests/test_shared_catalog_ui.py','test_search_reads_shared_atoms_and_keeps_legacy_data','test_search_reads_shared_atoms_without_touching_unrelated_files')
           manifest=Path('SHA256SUMS.txt')
           lines=[]
           for line in manifest.read_text().splitlines():
-              h,name=line.split('  ',1)
+              _,name=line.split('  ',1)
               lines.append(hashlib.sha256(Path(name).read_bytes()).hexdigest()+'  '+name)
           manifest.write_text('\n'.join(lines)+'\n')
-          
           PY
-      - name: Verify exact changes
+          git rm .github/workflows/remove-docx-legacy.yml
+      - name: Audit exact final tree
+        shell: bash
         run: |
+          set -euo pipefail
+          git diff --check HEAD
           sha256sum -c SHA256SUMS.txt
-          git diff --check
-          python tests/run_related.py $(git diff --name-only)
-      - name: Audit project Python sources and tracked instruction references
+          ruff check --select F401,F811,F821,F822,F823,F841,F842,PLE,PLW0127 research_app skills tests streamlit_app.py
+          python -m compileall -q research_app skills tests streamlit_app.py
+          echo '--- Unreachable-code and unused-symbol candidates (manual review, not automatic deletion) ---'
+          vulture research_app skills tests streamlit_app.py --min-confidence 60 || test "$?" = 3
+          echo '--- Obsolete parser references ---'
+          if git grep -n -E 'docx-4|COMPACT_DOCX_VERSION|compact_visuals|compact-visuals|merge_ranges|LEGACY_PAT' -- research_app skills tests docs README.md .github/workflows; then
+            exit 1
+          fi
+          echo '--- Tracked relative Markdown links ---'
+          python - <<'PY'
+          import re, subprocess
+          from pathlib import Path
+          from urllib.parse import unquote
+          paths=[Path(p) for p in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines() if not p.startswith('runtime/')]
+          broken=[]
+          for path in paths:
+              if not path.is_file(): continue
+              for link in re.findall(r'\]\(([^\s()]+)\)',path.read_text(encoding='utf-8')):
+                  if link.startswith(('#','http:','https:','mailto:')): continue
+                  target=unquote(link.split('#',1)[0])
+                  if target and not (path.parent/target).exists(): broken.append((str(path),target))
+          print('Markdown files:',len(paths),'broken relative links:',broken)
+          assert not broken, broken
+          PY
+          mapfile -d '' -t changed < <(git diff --name-only -z origin/main)
+          python tests/run_related.py "${changed[@]}"
+      - name: Commit exact tested tree
+        shell: bash
         run: |
-          python -m pip install ruff
-          ruff check --select F401,F811,F821,F822,F823,F841,F842 --output-format concise research_app skills tests streamlit_app.py || true
-          git grep -n -i -E 'legacy|deprecated|obsolete|compatib|fallback|兼容|回退|废弃' -- research_app skills tests docs README.md AGENTS.md ':!tests/fixtures' || true
-      - name: Commit tested changes and delete already-merged branches
-        run: |
+          set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add SHA256SUMS.txt skills/research-retrieve research_app/workflow.py tests
-          git commit -m 'Remove obsolete Word parsing profile and rebuild fixtures'
+          git add -u
+          git commit -m 'Remove unused imports and stale parser instructions'
           git push origin HEAD:ci/remove-docx-legacy
-          git fetch origin main ci/atom-only-retention ci/remove-library-legacy
-          git merge-base --is-ancestor origin/ci/atom-only-retention origin/main
-          git merge-base --is-ancestor origin/ci/remove-library-legacy origin/main
-          git push origin --delete ci/atom-only-retention ci/remove-library-legacy
+          git rev-parse HEAD
