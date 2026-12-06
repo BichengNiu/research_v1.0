@@ -75,3 +75,7 @@ part of the logical change log. Reuse existing normalization and aliases.
 Chinese short terms use exact matching, not exclusion; longer terms use the
 index and exact predicate. Use SQL filters and pagination. Lexical retrieval
 does not establish exhaustive semantic recall.
+
+Query audit: short terms prefilter normalized index text before decoding atom
+and source JSON. One derived index supports all fields and labels; no parallel
+vector database or separate domain-specific storage is required.

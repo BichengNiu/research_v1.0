@@ -195,6 +195,11 @@ def query_library(db, *, query="", source=None, category="全部", period=None,
         if all(len(t) >= 3 for t in terms):
             add("a.rowid IN (SELECT rowid FROM atom_search WHERE atom_search MATCH ?)",
                 " OR ".join(fts_phrase(t) for t in terms))
+        else:
+            # FTS5 cannot index one/two-character trigrams. Scan normalized text
+            # before decoding candidate payloads; exact semantics are unchanged.
+            add("a.rowid IN (SELECT rowid FROM atom_search WHERE " +
+                " OR ".join("instr(text,?)>0" for _ in terms) + ")", *terms)
         # Also enforce acronym boundaries; short Chinese words are never excluded.
         add("library_exact_match(v.payload,s.metadata,?)=1", term)
     if source is not None:

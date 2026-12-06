@@ -28,7 +28,7 @@ class LibraryQuery(unittest.TestCase):
 
     def test_search_alias_chinese_short_phrase_and_metadata(self):
         with storage.transaction(self.db):
-            self.add("D1", "阿联酋经济增长", geography="阿联酋", attribute_tags=["能源"],
+            self.add("D1", "阿联酋经济增长", geography="阿联酋", attribute_tags=["能源", "国际贸易"],
                      book={"title": {"value": "年度经济报告"}, "date": {"value": "2026"},
                            "publisher": {"value": "统计机构"}})
             self.add("D2", "The UAE economy grew", geography="United Arab Emirates")
@@ -36,6 +36,7 @@ class LibraryQuery(unittest.TestCase):
         ids = lambda **kw: [row["claim_id"] for _, row in search.query_library(self.db, **kw)]
         self.assertEqual(ids(query="uae"), ["D1", "D2"])
         self.assertEqual(ids(query="经济", tag="能源"), ["D1"])
+        self.assertEqual(ids(query="经济", tag="国际贸易"), ["D1"])
         self.assertEqual(ids(query="年度经济报告", published="2026", institution="统计机构"), ["D1"])
         self.assertEqual(ids(query="阿联酋经济"), ["D1"])
         self.assertEqual(ids(query="阿联酋", limit=1, offset=1), ["D2"])
@@ -74,6 +75,15 @@ class LibraryQuery(unittest.TestCase):
         elapsed = perf_counter() - started
         self.assertEqual([row["claim_id"] for _, row in matches], ["D0432"])
         print(f"LIBRARY SEARCH 1000 atoms: {elapsed:.6f}s (indexed exact phrase)", flush=True)
+        calls = []
+        original = search.matches_information
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+        from unittest.mock import patch
+        with patch.object(search, "matches_information", side_effect=counted):
+            self.assertEqual([row["claim_id"] for _, row in search.query_library(self.db, query="石油")], ["D0432"])
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
