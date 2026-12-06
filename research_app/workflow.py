@@ -2458,7 +2458,9 @@ ABSTRACT_CITATION_RULE = (
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
     instructions += (
-        " In each Markdown body block, end every claim with its exact evidence citation cluster followed "
+        " Each P marker defines exactly one contiguous body block. Inside a marked block do not insert blank lines. "
+        "Use a new marker and matching paragraphs entry for a distinct logical block. "
+        "In each Markdown body block, end every claim with its exact evidence citation cluster followed "
         "only by punctuation or a note marker. The final sentence of a block also needs a citation. "
         "For each cluster, include exactly the same evidence IDs in the corresponding candidate unit. "
         "Two different quantitative claims may not share a cluster, even in a sentence summarizing their "
@@ -2475,6 +2477,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         latest = revision
         validated = None
         candidate, markdown = deepcopy(revision["candidate"]), revision["markdown"]
+        # A generated marker already defines the intended block. Normalize only
+        # internal blank lines; retain every claim, citation, marker and heading.
+        # Mixed block types and invalid mappings still fail the strict validator.
+        markdown = re.sub(r"(?ms)^<!-- P[0-9]{3,} -->\r?\n.*?(?=^<!-- P[0-9]{3,} -->$|^#{1,6} \S|\Z)",
+                          lambda m: re.sub(r"(?m)(?:^[ \t]*\r?\n)+(?=\S)", "", m.group()), markdown)
+        revision["markdown"] = markdown
         candidate["review"]["method"] = "same_context"
         candidate["review"]["origin"] = "后台语义审查"
         candidate["review"].pop("first_context", None)
@@ -2506,6 +2514,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 "comparison sentence groups forecasts already stated in separate clauses, remove that "
                 "sentence and its unit, keeping the individual forecasts and their exact citations. "
                 "Keep one required <!-- P001 --> style marker on its own line before each body block. "
+                "Do not insert blank lines inside a marked block; if you split a logical block, add a unique "
+                "marker and update its paragraphs/unit_ids mapping. "
                 "Those markers are the only permitted Markdown comments. "
                 "Preserve valid text and evidence mappings elsewhere."
             )
