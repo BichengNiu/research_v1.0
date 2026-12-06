@@ -213,7 +213,8 @@ def valid_key(key):
 
 def credential_secret():
     if not chatgpt.local_mode():
-        return config_value("RESEARCH_ACCESS_KEY")
+        # The existing per-project cipher derives its key from the server token.
+        return config_value("RESEARCH_DATA_TOKEN")
     if sys.platform == "win32":
         return None
     secret = os.environ.get("RESEARCH_LOCAL_KEY", "").strip()
@@ -266,9 +267,6 @@ def sidebar():
                           on_click=st.session_state.update, kwargs={"route": page})
         if shared_online():
             st.caption("在线统一资料库 · GitHub LFS")
-            if st.button("退出资料库"):
-                st.session_state.clear()
-                st.rerun()
 
 
 def transition(folder, state, phase, **changes):
@@ -1198,9 +1196,10 @@ def open_library_host(data_root, repository="", token=""):
 def shared_host():
     if chatgpt.local_mode():
         return open_library_host(str(app.data_root()))
-    if not library_host.authorized(config_value("RESEARCH_ACCESS_KEY"), st.session_state.get("_library_access")):
-        raise ValueError("未授权访问统一资料库")
-    return open_library_host(str(app.data_root()), config_value("RESEARCH_DATA_REPO"), config_value("RESEARCH_DATA_TOKEN"))
+    repository, token = (config_value(k) for k in ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN"))
+    if not repository or not token:
+        raise ValueError("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
+    return open_library_host(str(app.data_root()), repository, token)
 
 
 def shared_root():
@@ -1236,20 +1235,9 @@ def library_change(action, *args):
         sync_and_rerun()
 
 
-def online_library_access():
-    repository, token, secret = (config_value(k) for k in
-        ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN", "RESEARCH_ACCESS_KEY"))
-    if not repository or not token or len(secret) < 24:
-        st.error("在线统一资料库配置不完整：需要私有数据仓库、授权令牌和至少 24 字符的访问密钥。")
-        return False
-    if not library_host.authorized(secret, st.session_state.get("_library_access")):
-        with st.form("library-access"):
-            supplied = st.text_input("资料库访问密钥", type="password")
-            if st.form_submit_button("进入工作台"):
-                if library_host.authorized(secret, supplied):
-                    st.session_state["_library_access"] = supplied
-                    st.rerun()
-                st.error("访问密钥无效。")
+def online_library_ready():
+    if not config_value("RESEARCH_DATA_REPO") or not config_value("RESEARCH_DATA_TOKEN"):
+        st.error("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
         return False
     try:
         deployment = shared_host()
@@ -1566,7 +1554,7 @@ def shared_catalog_page(page):
                     library_change(library_admin.record_origin, db, members, None if retract else reference, reason)
 
 
-if shared_online() and not online_library_access():
+if shared_online() and not online_library_ready():
     st.stop()
 
 sidebar()

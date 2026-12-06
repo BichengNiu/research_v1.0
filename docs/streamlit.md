@@ -41,7 +41,7 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 
 ## Streamlit 云端部署
 
-云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置，安装 Git 和 Git LFS，按 [统一资料库部署说明](unified-library.md) 配置独立私有数据仓库、仓库令牌和访问密钥。在线访问需要独立访问密钥，不要求注册应用账户；缺少配置时不会建立临时匿名数据库。首次初始化发布 SQLite 基库，此后只追加事务日志及新增 LFS 对象，支持冷启动恢复。实际部署凭据由仓库所有者配置，不提交代码仓库。
+云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置，安装 Git 和 Git LFS，按 [统一资料库部署说明](unified-library.md) 配置独立私有数据仓库和仓库令牌。应用不设额外登录或访问密码，请使用 Streamlit 私有应用权限限制访问；缺少仓库配置时不会建立临时匿名数据库。在线暂存的 DeepSeek 密钥仍使用现有加密机制保护，仓库令牌轮换或从旧访问密码升级后如有需要重新输入。首次初始化发布 SQLite 基库，此后只追加事务日志及新增 LFS 对象，支持冷启动恢复。实际部署凭据由仓库所有者配置，不提交代码仓库。
 
 非 Windows 本地开发若使用 `RESEARCH_LOCAL_DEV=1`，设置独立的随机 `RESEARCH_LOCAL_KEY` 保护本地项目密钥；Windows 正式本地版仍使用系统保护，不需要配置。
 
@@ -53,7 +53,7 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 .\runtime\python\python.exe -s -B -X utf8 -m unittest discover -s tests -p 'test_streamlit_workflow.py' -v
 ```
 
-测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置云端私有仓库及访问密钥后，使用自有授权资料另行跑一次实际部署验收。
+测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置云端私有仓库及仓库令牌后，使用自有授权资料另行跑一次实际部署验收。
 
 ## 情报分析
 

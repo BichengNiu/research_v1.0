@@ -70,11 +70,6 @@ class Deployment(unittest.TestCase):
             restored.open()
         self.assertTrue((target/"research.db").is_file())
 
-    def test_authorization_is_fail_closed(self):
-        self.assertFalse(library_host.authorized("",""))
-        self.assertFalse(library_host.authorized("secret","wrong"))
-        self.assertTrue(library_host.authorized("secret","secret"))
-
     def test_private_repo_check_precedes_clone(self):
         remote = library_sync.github_library(self.root/"unused","owner/private","fixture")
         with patch.object(remote,"private_check",side_effect=library_sync.SyncError("not private")), \
