@@ -15,6 +15,7 @@ import streamlit as st
 from filelock import Timeout
 
 from research_app import chatgpt, host, transcription
+from research_app.search import filter_information
 from research_app import workflow as app
 
 route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
@@ -1001,19 +1002,25 @@ def retrieval_results(owner, folder, state):
     _, audit, evidence, _ = verified_publication_view(folder, run)
     labels = {row["source"]: row["label"] for row in state["sources"]}
     prefix = "catalog-" + run
-    defaults = {"query": "", "source": None, "category": "全部", "period": None, "subject": None}
+    defaults = {"query": "", "source": None, "category": "全部", "subtype": None, "period": None, "subject": None}
     def reset_filters():
         for name, value in defaults.items():
             st.session_state[f"{prefix}-{name}"] = value
 
-    search, source_filter, class_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.2, 1.5])
-    query = search.text_input("搜索信息", placeholder="信息点、原文或主体",
+    search, source_filter, class_filter, subtype_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.3, 1.2, 1.5])
+    query = search.text_input("搜索信息", placeholder="信息点、原文、主体、指标或来源",
                               key=f"{prefix}-query").strip().casefold()
     sources = list(dict.fromkeys(row["source"] for row in evidence.values()))
     source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"),
                                      key=f"{prefix}-source")
     classes = sorted({row["information_type"] for row in evidence.values()})
     category = class_filter.selectbox("一级分类", ["全部", *classes], key=f"{prefix}-category")
+    subtypes = sorted({row["information_subtype"] for row in evidence.values()
+                       if category == "全部" or row["information_type"] == category})
+    if st.session_state.get(f"{prefix}-subtype") not in [None, *subtypes]:
+        st.session_state[f"{prefix}-subtype"] = None
+    subtype = subtype_filter.selectbox("二级分类", [None, *subtypes],
+                                       format_func=lambda item: item or "全部", key=f"{prefix}-subtype")
     periods = sorted({row.get("reference_period") or "unknown" for row in evidence.values()})
     subjects = sorted({term for row in evidence.values() for term in row.get("subjects", [])})
     period = period_filter.selectbox("时期", [None, *periods],
@@ -1021,11 +1028,9 @@ def retrieval_results(owner, folder, state):
                                      key=f"{prefix}-period")
     subject = subject_filter.selectbox("主体或概念", [None, *subjects], format_func=lambda item: item or "全部",
                                        key=f"{prefix}-subject")
-    rows = [row for row in evidence.values() if (source is None or row["source"] == source)
-            and (category == "全部" or row["information_type"] == category)
-            and (period is None or (row.get("reference_period") or "unknown") == period)
-            and (subject is None or subject in row.get("subjects", []))
-            and query in " ".join((row["summary"], row["quote"], *row.get("subjects", []))).casefold()]
+    rows = filter_information(evidence.values(), query=query, source=source, category=category,
+                              subtype=subtype, period=period, subject=subject,
+                              labels=labels, books=state.get("books", {}))
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.caption(f"匹配 {len(rows)} / {len(evidence)} 条")
         st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
