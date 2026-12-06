@@ -176,6 +176,13 @@ class GitLibrary:
         self._git(root, "push", "origin", "HEAD:refs/heads/main")
         return commit
 
+    def manifest(self):
+        """Read the authoritative remote head, or None for a new data repository."""
+        with self._tree() as (root, _):
+            if not (root / MANIFEST).exists():
+                return None
+            return read_manifest(root)
+
     def initialize(self, db, asset_root):
         """Publish the first consistent base. Never replace an existing base."""
         with self._tree() as (root, _):
