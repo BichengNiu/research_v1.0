@@ -421,6 +421,14 @@ def review_record_hash(row,evidence):
                 sorted(({k:v for k,v in e.items() if k not in IDENTITY_FIELDS} for e in evidence),key=lambda e:e['id'])])
 
 
+def anchored_event_time(atom):
+    value = atom.get('event_time')
+    if not nonempty(value):
+        return False
+    quotes = [atom.get('quote'), *(a.get('quote') for a in atom.get('relation_anchors', []) if isinstance(a,dict))]
+    return any(isinstance(quote,str) and value in quote for quote in quotes)
+
+
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
@@ -432,7 +440,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     if e.get('event_time') is not None:
         event_time=e['event_time']
         if not nonempty(event_time): bad('invalid event time')
-        elif not (event_time in e.get('quote','') or any(event_time in anchor.get('quote','') for anchor in e.get('relation_anchors',[]) if isinstance(anchor,dict))):
+        elif not anchored_event_time(e):
             bad('event time must be supported by an exact source quote')
     if IDENTITY_FIELDS & e.keys():
         if not IDENTITY_FIELDS <= e.keys(): bad('incomplete information identity')

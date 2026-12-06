@@ -83,7 +83,8 @@ COMPACT_ATOM_FIELDS = (
     'For a listed number, use its number key and select its own quote excerpt. '
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
     'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
-    'For event_time preserve the exact source wording; anchor it if outside the main quote; omit if unknown or inapplicable. '
+    'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
+    'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
     'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
     'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
     'A bare chart number has unit unknown unless its source explicitly supplies a unit; include the header anchor if needed. '
@@ -1116,6 +1117,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             anchor_number_sentence(atom, block["text"])
         if block["kind"] == "visual_transcription":
             anchor_visual_quote(atom, block["text"])
+        # Optional metadata must not block a faithful source claim. Never store a date
+        # that cannot be located in the model-selected source excerpts.
+        if "event_time" in atom and not validate.anchored_event_time(atom):
+            del atom["event_time"]
         return atom
 
     try:
@@ -1321,6 +1326,8 @@ def attach_candidates(raw_candidates, document, visible, report_label):
     document_blocks = {row["chunk_id"]: row for row in document["chunks"]}
     for raw in raw_candidates:
         item = dict(raw)
+        if not common.nonempty(item.get("summary")):
+            raise ValueError("candidate must contain a nonempty source claim")
         chunk = visible[item["chunk_id"]]
         for field in ("original_institution", "publication_date", "reference_period",
                       "value", "unit", "basis", "qualifier"):

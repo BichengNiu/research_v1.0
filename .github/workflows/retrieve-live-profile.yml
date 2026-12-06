@@ -16,8 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: baseline
-            ref: e26d6c21d1404bd305ee6e6dcf420a50689d6bd9
           - label: candidate
             ref: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
