@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-4"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-5"
 COMPACT_ATOM_OUTPUT_LIMIT = 3600
 COMPACT_DENSE_NUMBER_COUNT = 12
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
@@ -848,7 +848,7 @@ def source_excerpts(text, kind):
             yield start + len(raw) - len(raw.lstrip()), raw.strip()
 
 
-def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **options):
+def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, **options):
     extracting = instructions == EXTRACT_PROMPT
     target_key = "target" if extracting else "chunks"
     blocks = payload[target_key] + payload["adjacent"]
@@ -944,10 +944,26 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **
             review_keys[atom["chunk_id"]][0].append(atom["id"])
         for key, token in compact.get("numbers", {}).items():
             review_keys[token["chunk_id"]][1].append(key)
-    options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
-                                                         excerpts=excerpts, review_keys=review_keys)
-    response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
-                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
+    if api_key is not None:
+        # DeepSeek JSON mode has no constrained schema; state the compact contract explicitly.
+        prompt += (
+            ' Each atom is {"block":"1","quote":"1.1","claim":"source claim","subjects":["subject"],'
+            '"class":"t1","why":"brief reason","number":null,"details":[],"relation_anchors":[]}. '
+            'All IDs are strings copied from the input. The class is a taxonomy key. '
+            'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
+            'Include geography, indicator, reference_period, institution and qualifiers when supported. '
+            'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
+            'in the claim and qualifier instead of demanding facts not in the source. '
+            'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
+            'Use empty arrays for unchanged review fields; never use strings for arrays.'
+        )
+        response = host.model(prompt + COMPACT_ATOM_FIELDS, compact, api_key=api_key,
+                              model_name=model_name, reasoning_effort=reasoning_effort, **options)
+    else:
+        options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
+                                                             excerpts=excerpts, review_keys=review_keys)
+        response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
+                                   model_name=model_name, reasoning_effort=reasoning_effort, **options)
 
     def expand_atom(row, block=None):
         atom = dict(row)
@@ -3008,6 +3024,10 @@ def job_generator(state, api_key):
                                                    COMPACT_ATOM_PROTOCOL])
         generate = partial(chatgpt.generate, **settings)
     elif provider == "deepseek" and api_key:
+        if state.get("phase") == "retrieve_queued":
+            return collaboration.bounded(partial(compact_atom_call, api_key=api_key, **settings),
+                                         identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
+                                                   COMPACT_ATOM_PROTOCOL])
         generate = partial(host.model, api_key=api_key, **settings)
     else:
         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")

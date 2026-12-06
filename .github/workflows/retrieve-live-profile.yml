@@ -78,9 +78,9 @@ jobs:
           original_model = app.host.model
           @wraps(original_model)
           def observed_model(instructions, payload, **kwargs):
-              if instructions == app.EXTRACT_PROMPT:
+              if instructions == app.EXTRACT_PROMPT or ("taxonomy" in payload and "first" not in payload):
                   label = "extract"
-              elif instructions == app.REVIEW_PROMPT:
+              elif instructions == app.REVIEW_PROMPT or ("taxonomy" in payload and "first" in payload):
                   label = "review"
               elif instructions == app.SELECTION_PROMPT:
                   label = "selection"
@@ -90,7 +90,7 @@ jobs:
                   label = "bibliography"
               else:
                   label = "other"
-              feedback = bool(payload.get("validation_feedback") or payload.get("coverage_feedback"))
+              feedback = bool(payload.get("validation_feedback") or payload.get("coverage_feedback") or payload.get("fix"))
               local.label = label + ("_repair" if feedback else "")
               local.targets = len(payload.get("target", payload.get("chunks", payload.get("atoms", []))))
               try:
@@ -173,14 +173,15 @@ jobs:
                       assert audit["status"] != "blocked"
                       phase = "selection"
                       request = app.new_selection(folder, "live-catalog", task["objective"])
-                      _, sel_audit, chosen, _ = step("selection_total", lambda: app.prepare_selection(folder, request, generate))
+                      select_generate = app.job_generator(dict(state, phase="evidence_review"), key)
+                      _, sel_audit, chosen, _ = step("selection_total", lambda: app.prepare_selection(folder, request, select_generate))
                       results["selection"] = dict(status=sel_audit["status"], evidence=len(chosen), run=request["run"])
                       emit("selection", **results["selection"])
                       assert sel_audit["status"] != "blocked"
                       phase = "reuse"
                       before = len(calls)
                       step("catalog_reuse", lambda: app.retrieve_job(folder, state, generate))
-                      step("selection_reuse", lambda: app.prepare_selection(folder, request, generate))
+                      step("selection_reuse", lambda: app.prepare_selection(folder, request, select_generate))
                       results["reuse_calls"] = len(calls)-before
                       assert results["reuse_calls"] == 0
                       status = "completed"

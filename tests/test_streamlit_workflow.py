@@ -566,6 +566,31 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(atom["classification_reason"], "Observed source rate")
         self.assertEqual(bundle["reviews"][0]["final_ids"], [atom["id"]])
 
+    def test_deepseek_retrieval_uses_same_compact_contract_and_review(self):
+        doc = app.ingest.parse_document("阿联酋石油GDP增长4%。".encode(), "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        first = dict(reasons={"1": "数据"}, evidence=[dict(block="1", quote="1.1",
+            claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"], number="1",
+            why="增速", details=[dict(field="geography", value="阿联酋")],
+            relation_anchors=[], **{"class": code})])
+        second = dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as transport:
+            generate = app.job_generator(state, "test-key")
+            self.assertTrue(app.uses_compact_atom_protocol(generate))
+            bundle = extract_bundle(doc, {"parse_checksum": "deepseek-compact"}, [], Path(scratch),
+                                    generate, report_label="Report", on_progress=Mock())
+            self.assertEqual(transport.call_count, 2)
+            for call in transport.call_args_list:
+                self.assertEqual(call.kwargs["api_key"], "test-key")
+                self.assertNotIn("output_schema", call.kwargs)
+                self.assertIn("taxonomy", call.args[1])
+            self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["1"]["kept_by"], ["e1"])
+            self.assertFalse(app.uses_compact_atom_protocol(app.job_generator(dict(state, phase="evidence_review"), "test-key")))
+        atom, = bundle["evidence"]
+        self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
+                         (0, "4%", "4", "阿联酋"))
+
     def test_compact_numeric_atom_can_use_exact_sentence_from_selected_occurrence(self):
         text = "甲减少4%。乙达到4%。"
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")

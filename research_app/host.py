@@ -45,7 +45,7 @@ def _session():
 
 
 def model(instructions, payload, *, api_key, model_name=MODEL,
-          reasoning_effort=DEFAULT_REASONING_EFFORT):
+          reasoning_effort=DEFAULT_REASONING_EFFORT, timeout=180):
     if not api_key:
         raise ValueError("请填写项目的 DeepSeek API Key")
     request = {
@@ -66,8 +66,10 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
             session.cookies.clear()
             response = session.post(
                 API_URL, headers={"Authorization": "Bearer " + api_key},
-                json=request, timeout=(10, 180), allow_redirects=False,
+                json=request, timeout=(10, timeout), allow_redirects=False,
             )
+        except requests.ReadTimeout:
+            raise ModelTimeoutError("DeepSeek 请求超时") from None
         except requests.RequestException:
             raise ModelTransportError("无法连接 DeepSeek，请稍后重试") from None
         if response.status_code != 200:
