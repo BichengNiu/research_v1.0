@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, search, storage
 from research_app.search import filter_information, institutions, publication_date
 from research_app import workflow as app
 
@@ -347,7 +347,7 @@ def sidebar():
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
                       width="stretch", on_click=lambda: st.session_state.update(route="new"))
         if chatgpt.local_mode():
-            for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search")):
+            for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search"), ("资料入库", "shared-intake")):
                 st.button(label, key="nav-"+page, width="stretch",
                           on_click=st.session_state.update, kwargs={"route": page})
         if not chatgpt.local_mode():
@@ -523,10 +523,10 @@ def upload_materials(key, label="上传资料"):
                                  "每份最多 20 MiB，每个项目最多 20 份、共 60 MiB。")
 
 
-def new_project(owner):
-    st.header("新建项目")
+def new_project(owner, *, intake=False):
+    st.header("资料入库" if intake else "新建项目")
     with st.container(border=True, key="new-project"):
-        name = st.text_input("项目名称", max_chars=120)
+        name = "资料入库" if intake else st.text_input("项目名称", max_chars=120)
         files = upload_materials("project")
         with st.container(key="new-project-ai", border=True):
             st.markdown("#### AI 相关设置")
@@ -552,7 +552,7 @@ def new_project(owner):
                     key=f"new-ai-{provider}-effort")
                 if provider == "deepseek":
                     project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
-                initialize = st.form_submit_button("初始化项目", type="primary")
+                initialize = st.form_submit_button("初始化入库批次" if intake else "初始化项目", type="primary")
     if initialize:
         errors = app.project_input_errors(name, files)
         if project_key and not valid_key(project_key):
@@ -567,17 +567,25 @@ def new_project(owner):
                 raise ValueError("请填写项目的 DeepSeek API Key。")
             secret = credential_secret() if key else None
             with st.spinner("正在初始化项目并提取资料信息……"):
-                folder = app.initialize(owner, name, [(file.name, file.getvalue()) for file in files],
-                                        provider=provider, api_key=key, credential_secret=secret,
-                                        ai_settings={"model_name": model_name,
-                                                     "reasoning_effort": reasoning_effort})
+                uploads = [(file.name, file.getvalue()) for file in files]
+                settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
+                if intake:
+                    folder, duplicates = library_ingest.initialize_batch(shared_root(), uploads,
+                        provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
+                    if duplicates:
+                        st.warning("已跳过重复资料：" + "、".join(duplicates))
+                    if folder is None:
+                        return
+                else:
+                    folder = app.initialize(owner, name, uploads, provider=provider, api_key=key,
+                                            credential_secret=secret, ai_settings=settings)
         except Exception as exc:
             message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
             if key:
                 message = message.replace(key, "[密钥已隐藏]")
             st.error(message or "初始化失败，请重试。")
             return
-        st.session_state["route"] = folder.name
+        st.session_state["route"] = ("intake/" if intake else "") + folder.name
         st.rerun()
 
 
@@ -665,7 +673,8 @@ def project_materials(folder, state, *, select=False):
             with st.container(horizontal=True, gap="medium"):
                 for name in source_names.values():
                     st.text(name, width="content")
-        add_project_materials(folder, state)
+        if folder.parent.name != ".intake":
+            add_project_materials(folder, state)
     return source
 
 
@@ -1690,8 +1699,60 @@ def workbench(owner, project_paths):
                         delete_project_dialog(owner, project_id, state["name"])
 
 
+def shared_root():
+    return library_host.LibraryHost(app.data_root()).open()
+
+
+def shared_intake_page(owner):
+    root = shared_root()
+    batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
+               if app.UUID.fullmatch(p.parent.name) and app.read_project(p.parent)["phase"] != "library_committed"]
+    if batches:
+        st.title("资料入库")
+        for folder in batches:
+            st.button("继续入库批次", key="resume-"+folder.name,
+                      on_click=st.session_state.update, kwargs={"route": "intake/"+folder.name})
+        return
+    new_project(owner, intake=True)
+
+
+def intake_batch_page(folder):
+    state = active_project(folder)
+    phase = state["phase"]
+    st.title("资料入库")
+    if phase == "library_committed":
+        st.success("资料已入统一库。")
+        if st.button("返回资料库", type="primary"):
+            st.session_state["route"] = "shared-library"
+            st.rerun()
+        return
+    if phase == "evidence_review":
+        _, _, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+        st.dataframe([{"信息": a["summary"], "来源": a["source"], "原文": a["quote"]}
+                      for a in atoms.values()], hide_index=True, width="stretch")
+        if st.button("确认入库", type="primary"):
+            key = credential(state["provider"], folder)
+            if state["provider"] == "deepseek" and not key:
+                project_key_dialog(folder)
+                return
+            try:
+                with st.spinner("正在评估全库增量并提交……"):
+                    library_ingest.publish_batch(shared_root(), folder, app.job_generator(state, key, compact=False))
+            except (ValueError, OSError, Timeout) as exc:
+                st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                return
+            st.rerun()
+        return
+    project_job_status(folder, state)
+    if phase == "bibliography_review":
+        bibliography_page(folder, state)
+        extraction_form(folder, state)
+    elif phase == "blocked":
+        extraction_form(folder, state)
+
+
 def shared_catalog_page(page):
-    root = library_host.LibraryHost(app.data_root()).open()
+    root = shared_root()
     with closing(storage.open_library(root / "research.db")) as db:
         st.title("资料库" if page == "shared-library" else "信息检索")
         sql = ("SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
@@ -1757,6 +1818,10 @@ st.session_state["last_route"] = route
 
 if route == "welcome":
     welcome_page()
+elif route == "shared-intake" and chatgpt.local_mode():
+    shared_intake_page(owner)
+elif route.startswith("intake/") and chatgpt.local_mode() and app.UUID.fullmatch(route[7:]):
+    intake_batch_page(shared_root() / ".intake" / route[7:])
 elif route in {"shared-library", "shared-search"} and chatgpt.local_mode():
     shared_catalog_page(route)
 elif route in {"new", "setup"}:

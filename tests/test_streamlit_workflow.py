@@ -1437,7 +1437,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("主要功能", welcome)
             self.assertNotIn("开发者信息：", welcome)
             self.assertEqual([button.key for button in ui.button],
-                             ["nav-home", "nav-new", "nav-shared-library", "nav-shared-search"])
+                             ["nav-home", "nav-new", "nav-shared-library", "nav-shared-search", "nav-shared-intake"])
             self.assertFalse(ui.sidebar.selectbox)
             self.assertFalse(ui.sidebar.text_input)
             ui.button(key="nav-home").click().run()

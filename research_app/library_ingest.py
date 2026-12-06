@@ -92,7 +92,8 @@ def publish_batch(root, folder, generate):
                 raw = common.read_bytes(common.source_path(folder / "sources", source))
                 if common.digest(raw) != digest:
                     raise ValueError("accepted source file changed")
-                metadata = dict(version, document={k: v for k, v in document.items() if k != "chunks"},
+                metadata = dict(version, label=next(row["label"] for row in state["sources"] if row["source"] == source),
+                                document={k: v for k, v in document.items() if k != "chunks"},
                                 acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
                                             "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
                 chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}

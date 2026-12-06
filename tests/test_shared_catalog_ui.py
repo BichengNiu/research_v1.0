@@ -45,3 +45,36 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
             self.assertFalse(any(b.key == "nav-shared-search" for b in ui.button))
+
+
+    def test_intake_uses_existing_review_and_publishes_to_shared_library(self):
+        from research_app import library_ingest
+        from test_synthesize import retrieval
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            root = Path(scratch) / "unified"
+            with patch.object(app.host, "model", return_value={"fields": {}}):
+                folder, _ = library_ingest.initialize_batch(root, [
+                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                    provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-intake").click().run()
+            next(b for b in ui.button if b.label == "继续入库批次").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any(b.label == "开始提取" for b in ui.button))
+            self.assertFalse(any(b.label == "添加资料" for b in ui.button))
+            retrieval(folder, "fixture")
+            state = app.read_project(folder)
+            state.update(phase="evidence_review", catalog_run="fixture-catalog")
+            app.save(folder/"state.json", state)
+            ui.run()
+            with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
+                eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
+                for eid in x["targets"]}}):
+                next(b for b in ui.button if b.label == "确认入库").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                self.assertEqual(len(storage.current_atoms(db)), 1)
+                self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
+            next(b for b in ui.button if b.label == "返回资料库").click().run()
+            self.assertFalse(ui.exception)
