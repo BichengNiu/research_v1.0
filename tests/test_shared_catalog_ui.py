@@ -137,12 +137,16 @@ class SharedCatalogUI(unittest.TestCase):
                         {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
             next(w for w in ui.checkbox if w.label == "确认研究范围").check()
             with patch.object(app, "job_generator", return_value=model):
-                next(b for b in ui.button if b.label == "开始选证").click().run()
+                next(b for b in ui.button if b.label == "开始查找相关信息").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
                 state = library_projects.read_state(db, pid)
                 self.assertEqual(state["phase"], "evidence_review")
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
+                plan, _, _, _ = library_projects.read_selection(root, pid, state["catalog_run"])
+                self.assertEqual(plan["scope"], {})
+            self.assertTrue(any(b.label == "信息综合" for b in ui.button))
+            self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
             from test_synthesize import candidate
@@ -286,8 +290,9 @@ class SharedCatalogUI(unittest.TestCase):
                 # without any separate hosted access password.
                 pid = ui.session_state["route"].split("/")[-1]
                 folder = library_projects.folder_for(root/"first"/"unified", pid)
-                next(w for w in ui.checkbox if w.label == "确认研究范围").check()
-                next(b for b in ui.button if b.label == "开始选证").click().run()
+                self.assertTrue(any("暂无有效信息" in x.value for x in ui.info))
+                self.assertFalse(any(b.label == "开始查找相关信息" for b in ui.button))
+                next(b for b in ui.button if b.label == "配置 AI 连接").click().run()
                 next(w for w in ui.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
                 next(b for b in ui.button if b.label == "保存密钥").click().run()
                 self.assertFalse(ui.exception)

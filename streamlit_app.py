@@ -87,7 +87,8 @@ PHASES = {
     "bibliography_queued": "AI 正在提取资料信息",
     "bibliography_review": "信息核对",
     "retrieve_queued": "正在提取并校验证据",
-    "evidence_review": "原子信息已就绪",
+    "new": "待查找相关信息",
+    "evidence_review": "相关信息已就绪",
     "synthesis_queued": "正在生成并校验综合稿",
     "draft_review": "待复核综合稿",
     "publish_queued": "正在生成交付文件",
@@ -812,7 +813,7 @@ def synthesis_setup_form(folder, state):
         st.caption("使用已冻结研究证据进行综合写作。")
         with st.form("synthesis-setup-" + folder.name, border=False):
             question = state["objective"]
-            objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
+            objective = st.text_area("综合目标与用途", value=previous.get("objective", question)).strip()
             language_column, method_column = st.columns(2)
             with language_column:
                 language = st.selectbox("输出语言", list(languages), index=int(previous.get("language") == "en"),
@@ -1051,7 +1052,7 @@ def analysis_page(folder, state):
                           key="analysis-input")
     retrieval, synthesis = source["retrieve_run"], source["synth_run"]
     with st.form("new-analysis"):
-        objective = st.text_area("研究主题或具体研究问题")
+        objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
         confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")
         if st.form_submit_button("发现分析方向", type="primary"):
             if not objective.strip() or not confirmed_scope:
@@ -1239,16 +1240,21 @@ def shared_projects_page(*, create=False):
     root = shared_root()
     st.title("新建研究项目" if create else "研究项目")
     if create:
-        st.caption("项目仅引用统一资料库，不再上传或复制资料。")
-        provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
-                                format_func=AI_LABELS.get, key="shared-project-provider")
-        service = app.AI_PROVIDERS[provider]
-        with st.form("shared-new-project"):
-            name = st.text_input("项目名称", max_chars=120)
-            objective = st.text_area("研究问题")
-            model = st.selectbox("AI 模型", service.MODELS)
+        st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
+        st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
+        with st.expander("AI 服务及模型设置"):
+            provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
+                                    format_func=AI_LABELS.get, key="shared-project-provider")
+            service = app.AI_PROVIDERS[provider]
+            model = st.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
+                                 key="shared-project-model-" + provider)
             effort = st.selectbox("推理强度", service.REASONING_EFFORTS,
-                                  index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT))
+                                  index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
+                                  key="shared-project-effort-" + provider)
+        with st.form("shared-new-project"):
+            name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
+            objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
+            st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
             if st.form_submit_button("创建研究项目", type="primary"):
                 try:
                     pid = library_projects.create(root, name, objective, provider=provider,
@@ -1264,17 +1270,26 @@ def shared_projects_page(*, create=False):
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
-            st.info("尚无研究项目。")
-        for row in projects:
-            state = library_projects.read_state(db, row["id"])
-            with st.container(border=True):
-                st.subheader(row["name"])
-                st.text(row["objective"])
-                st.caption(PHASES.get(state["phase"], "待选证"))
-                st.button("打开研究项目", key="shared-open-" + row["id"],
-                          on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
-                if st.button("删除研究项目", key="shared-delete-" + row["id"]):
-                    delete_shared_project(row["id"], state)
+            st.info("还没有研究项目。点击「新建项目」开始研究，或前往共享资料库积累资料。")
+            st.button("前往共享资料库", on_click=st.session_state.update,
+                      kwargs={"route": "shared-library"})
+        else:
+            term = st.text_input("搜索项目", placeholder="项目名称或研究问题").strip().casefold()
+            matched = [row for row in projects if term in (row["name"] + " " + row["objective"]).casefold()]
+            if not matched:
+                st.info("没有匹配的研究项目。")
+            for row in matched:
+                state = library_projects.read_state(db, row["id"])
+                with st.container(border=True):
+                    st.subheader(row["name"])
+                    st.text(row["objective"])
+                    st.caption(PHASES.get(state["phase"], "待查找相关信息"))
+                    st.button("查看成果" if state["phase"] in {"published", "analysis_published"} else "继续研究",
+                              key="shared-open-" + row["id"], type="primary",
+                              on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
+                    with st.expander("项目管理"):
+                        if st.button("删除研究项目", key="shared-delete-" + row["id"]):
+                            delete_shared_project(row["id"], state)
     if chatgpt.local_mode():
         archived = sorted(app.owner_folder("local-dev").glob("*/state.json"))
         if archived:
@@ -1310,46 +1325,82 @@ def shared_project_page(pid):
     except (ValueError, OSError, Timeout) as exc:
         st.error(str(exc))
         return
+    st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
     st.title(state["name"])
+    st.caption("研究问题")
     st.text(state["objective"])
+    if state["provider"] == "deepseek" and not credential("deepseek", folder):
+        if st.button("配置 AI 连接"):
+            project_key_dialog(folder)
     if state["provider"] == "chatgpt":
         chatgpt_connection("shared-" + pid)
     phase = state["phase"]
-    tabs = ("研究选证", "信息综合", "情报分析")
+    tabs = ("相关信息", "信息综合", "情报分析")
     default = tabs[2] if phase.startswith("analysis_") or (state.get("retry") or "").startswith("analysis_") else (
         tabs[1] if phase in {"draft_review", "published"} or state.get("retry") in {"synthesis_queued", "publish_queued"} else tabs[0])
-    views = st.tabs(tabs, default=default, on_change="rerun", key="shared-tabs-" + pid + "-" + phase)
+    tabs_key = "shared-tabs-" + pid + "-" + phase
+    views = st.tabs(tabs, default=default, on_change="rerun", key=tabs_key)
     if views[0].open:
         with views[0]:
-            query = st.text_input("研究范围关键词", help="留空表示全部已启用信息，AI 逐项选证。")
-            confirmed = st.checkbox("确认研究范围")
-            if st.button("开始选证", type="primary"):
-                if not confirmed:
-                    st.warning("请先确认研究范围。")
-                else:
-                    key = credential(state["provider"], folder)
-                    if state["provider"] == "deepseek" and not key:
-                        project_key_dialog(folder)
+            st.subheader("查找与研究问题相关的信息")
+            st.caption("默认由 AI 逐项审查全部有效信息；研究项目只保存冻结证据，不重复提取原件。")
+            with closing(storage.open_library(root / "research.db")) as db:
+                total = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
+                sources = db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),s.path) "
+                                     "FROM source_versions s JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
+            st.caption(f"当前资料库有 {total} 条有效信息。")
+            if not total:
+                st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。")
+            if st.button("补充研究资料", key="project-add-material"):
+                st.session_state.update(route="shared-intake", library_return_project=pid)
+                st.rerun()
+            if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
+                with st.expander("高级范围设置"):
+                    query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
+                    names = dict(sources)
+                    source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
+                    category = st.text_input("限定信息分类")
+                    period = st.text_input("限定数据期间")
+                confirmed = st.checkbox("确认研究范围")
+                label = "更新相关信息" if state.get("catalog_run") else "开始查找相关信息"
+                if st.button(label, type="primary"):
+                    if not confirmed:
+                        st.warning("请先确认研究范围。")
                     else:
-                        try:
-                            with st.spinner("正在逐项审查共享证据……"):
-                                library_projects.select(root, pid, {"query": query}, "研究者确认范围",
-                                    app.job_generator(state, key, compact=False))
-                        except (ValueError, OSError, Timeout) as exc:
-                            st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                        key = credential(state["provider"], folder)
+                        if state["provider"] == "deepseek" and not key:
+                            project_key_dialog(folder)
                         else:
-                            sync_and_rerun()
+                            scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
+                            try:
+                                with st.spinner("正在逐项审查共享证据……"):
+                                    library_projects.select(root, pid, scope, "研究者确认范围",
+                                        app.job_generator(state, key, compact=False))
+                            except (ValueError, OSError, Timeout) as exc:
+                                st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                            else:
+                                sync_and_rerun()
             if run := state.get("catalog_run"):
                 _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
-                st.caption(f"已选入 {len(atoms)} 条冻结证据")
-                st.dataframe([{"信息": a["summary"], "原文": a["quote"], "来源": a["source"]}
-                              for a in atoms.values()], hide_index=True, width="stretch")
-                report = folder / "output" / run / "report.html"
-                st.download_button("下载选证报告", report.read_bytes, file_name="selection.html", mime="text/html")
+                st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
+                term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
+                rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
+                         "原文": a["quote"], "来源": a["source"]} for a in atoms.values()
+                        if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
+                st.dataframe(rows, hide_index=True, width="stretch")
+                download, synthesis, analysis = st.columns(3)
+                download.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                                         "selection.zip", mime="application/zip", type="primary")
+                synthesis.button("信息综合", type="primary", on_click=st.session_state.update,
+                                 kwargs={tabs_key: "信息综合"})
+                analysis.button("情报分析", type="primary", on_click=st.session_state.update,
+                                kwargs={tabs_key: "情报分析"})
     if views[1].open:
         with views[1]:
             if not state.get("catalog_run"):
-                st.info("请先完成研究选证。")
+                st.info("请先查找并确认相关信息。")
+                st.button("前往相关信息", key="synthesis-select-first", on_click=st.session_state.update,
+                          kwargs={tabs_key: "相关信息"})
             elif phase == "draft_review":
                 draft_view(folder, state)
             elif phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"}:
@@ -1366,7 +1417,12 @@ def shared_project_page(pid):
                 draft_view(folder, dict(state, **historical), published=True)
     if views[2].open:
         with views[2]:
-            analysis_page(folder, state)
+            if not state.get("catalog_run"):
+                st.info("请先查找并确认相关信息，无需先完成信息综合。")
+                st.button("前往相关信息", key="analysis-select-first", on_click=st.session_state.update,
+                          kwargs={tabs_key: "相关信息"})
+            else:
+                analysis_page(folder, state)
 
 
 def shared_catalog_page():

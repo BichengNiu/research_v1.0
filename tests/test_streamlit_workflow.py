@@ -1390,7 +1390,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue(any(p.label=="历史项目（独立归档）" for p in ui.expander))
             ui.button(key="shared-open-"+pid).click().run()
             self.assertFalse(ui.exception)
-            self.assertEqual([tab.label for tab in ui.tabs], ["研究选证","信息综合","情报分析"])
+            self.assertEqual([tab.label for tab in ui.tabs], ["相关信息","信息综合","情报分析"])
             ui.button(key="nav-home").click().run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
