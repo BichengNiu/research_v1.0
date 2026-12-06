@@ -37,7 +37,7 @@ class GitLfsLibrary(unittest.TestCase):
         original.write_bytes(raw)
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         with storage.transaction(self.db):
-            storage.add_source(self.db, name, digest, path, {}, [{"id": "B1", "text": raw.decode()}])
+            storage.add_source(self.db, name, digest, path, {}, [{"chunk_id": "B1", "text": raw.decode()}])
             storage.put_atom(self.db, digest, {"source_id": name, "claim_id": name, "summary": raw.decode()})
 
     def test_lfs_base_once_delta_only_and_cold_restore(self):

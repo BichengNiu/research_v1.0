@@ -269,10 +269,10 @@ def create_at(folder, name, uploads, online, *, provider, api_key, credential_se
 
 
 def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
-                  ai_settings=None, stage=nullcontext):
+                  ai_settings=None, stage=nullcontext, source_prefix="sources"):
     with stage("核验 AI 设置和上传资料"):
         settings = resolve_ai_settings(provider, ai_settings)
-        inventory = upload_inventory(uploads, "sources")
+        inventory = upload_inventory(uploads, source_prefix)
     with stage("创建资料目录"):
         (folder / "sources").mkdir(parents=True)
     for record, (_, raw) in zip(inventory, uploads, strict=True):
@@ -306,7 +306,13 @@ def initialization_stage(project_id, label):
 
 
 def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai_settings=None):
-    """Publish a new project only after its initial bibliography job succeeds."""
+    return initialize_workspace(owner_folder(owner), name, uploads, provider=provider, api_key=api_key,
+                                credential_secret=credential_secret, ai_settings=ai_settings)
+
+
+def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
+                         ai_settings=None, scoped_sources=False):
+    """Publish an intake workspace only after its bibliography job succeeds."""
     project_id = uuid4().hex
     stage = partial(initialization_stage, project_id)
     with stage(f"初始化项目 ({len(uploads)} 份资料)"):
@@ -316,14 +322,15 @@ def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai
                 raise ValueError("\n".join(errors))
             if provider == "deepseek" and not api_key:
                 raise ValueError("请填写项目的 DeepSeek API Key。")
-            workspace = owner_folder(owner)
+            workspace = Path(workspace).resolve()
             workspace.mkdir(parents=True, exist_ok=True)
             destination = workspace / project_id
         with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
             # The same owner and project basenames preserve the encryption context after rename.
             folder = Path(temporary) / workspace.name / destination.name
             state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
-                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage)
+                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
+                                  source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
             with stage(f"准备 AI 连接 ({state['provider']})"):
                 generate = job_generator(state, api_key)
             with stage("识别书目与图表"):

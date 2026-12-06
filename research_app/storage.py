@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS source_versions (
     hash TEXT PRIMARY KEY,
     source_id TEXT NOT NULL REFERENCES sources(id),
-    path TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
     metadata TEXT NOT NULL,
     UNIQUE (source_id, hash)
 );
@@ -116,7 +116,7 @@ def add_source(db, source_id, source_hash, path, metadata, chunks):
     db.execute("INSERT INTO source_versions VALUES (?,?,?,?)",
                (source_hash, source_id, str(path), encode(metadata)))
     db.executemany("INSERT INTO chunks VALUES (?,?,?)",
-                   [(source_hash, chunk["id"], encode(chunk)) for chunk in chunks])
+                   [(source_hash, chunk["chunk_id"], encode(chunk)) for chunk in chunks])
     db.execute("UPDATE sources SET current_hash=? WHERE id=?", (source_hash, source_id))
     return source_id, True
 

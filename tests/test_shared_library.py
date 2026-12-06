@@ -15,8 +15,8 @@ class SharedLibrary(unittest.TestCase):
         self.addCleanup(self.db.close)
 
     def add(self, source="D1", digest="sha256:first"):
-        return storage.add_source(self.db, source, digest, "sources/first.docx",
-                                  {"title": "Example"}, [{"id": "B1", "text": "Energy and trade"}])
+        return storage.add_source(self.db, source, digest, "sources/" + digest.split(":")[-1] + ".docx",
+                                  {"title": "Example"}, [{"chunk_id": "B1", "text": "Energy and trade"}])
 
     def atom(self, summary="Energy exports grew"):
         return {"source_id": "D1", "claim_id": "C1", "summary": summary,

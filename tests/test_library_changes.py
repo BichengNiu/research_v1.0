@@ -20,7 +20,7 @@ class IncrementalLibrary(unittest.TestCase):
     def populate(self):
         with storage.transaction(self.db):
             storage.add_source(self.db, "D1", "sha256:one", "sources/one.txt",
-                               {"title": "Energy"}, [{"id": "B1", "text": "Energy and trade"}])
+                               {"title": "Energy"}, [{"chunk_id": "B1", "text": "Energy and trade"}])
             version = storage.put_atom(self.db, "sha256:one",
                                        {"source_id": "D1", "claim_id": "C1", "summary": "Energy"})
             self.db.execute("INSERT INTO projects VALUES ('P1','Project','Research')")

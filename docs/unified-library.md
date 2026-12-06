@@ -47,3 +47,17 @@ failed publications never rewrite the running SQLite database. Source paths
 must be immutable and source hashes must be actual SHA-256 values. Research
 output persistence and explicit base compaction will be integrated once their
 storage contracts exist. No actual private repository is provisioned by tests.
+
+## Independent intake (development candidate)
+
+`library_ingest.initialize_batch` creates a temporary intake workspace outside
+research projects. It checks globally accepted SHA-256 hashes before invoking
+existing bibliography and extraction workflow. Source paths are scoped by the
+batch ID, retaining the existing claim/source identity contract. The existing
+workflow handles human confirmation, checkpoints and extraction. After a valid
+publication, `publish_batch` transfers only accepted records and immutable
+originals into the common library in one SQL transaction. A retry cannot add
+already accepted records. No old projects are moved or imported. Staging is
+retained until host integration can confirm durable publication and clean it.
+The application UI, global increment evaluation and remote publication hook
+remain to be integrated.
