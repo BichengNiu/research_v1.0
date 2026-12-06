@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app.search import filter_information, institutions, publication_date
 from research_app import workflow as app
 
@@ -292,7 +292,7 @@ def anonymous_workspace():
 
 def credential_secret():
     if not chatgpt.local_mode():
-        return anonymous_workspace()
+        return config_value("RESEARCH_ACCESS_KEY") if shared_online() else anonymous_workspace()
     if sys.platform == "win32":
         return None
     secret = os.environ.get("RESEARCH_LOCAL_KEY", "").strip()
@@ -304,7 +304,7 @@ def credential_secret():
 def credential(provider, folder):
     if provider == "deepseek":
         try:
-            return app.read_project_key(folder, credential_secret())
+            return app.read_project_key(folder, credential_secret()) or (config_value("RESEARCH_DEEPSEEK_API_KEY") if shared_online() else None)
         except (ValueError, OSError, Timeout):
             return None
 
@@ -345,13 +345,18 @@ def sidebar():
                       icon=":material/dashboard:", width="stretch",
                       on_click=lambda: st.session_state.update(route="home"))
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
-                      width="stretch", on_click=lambda: st.session_state.update(route="new"))
-        if chatgpt.local_mode():
+                      width="stretch", on_click=lambda: st.session_state.update(route="shared-projects" if shared_online() else "new"))
+        if shared_enabled():
             for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search"), ("资料入库", "shared-intake"), ("研究项目", "shared-projects")):
                 st.button(label, key="nav-"+page, width="stretch",
                           on_click=st.session_state.update, kwargs={"route": page})
-        if not chatgpt.local_mode():
-            st.caption("免登录会话：项目仅在当前会话可访问。请及时下载成果，关闭或刷新页面可能无法恢复项目。")
+        if shared_online():
+            st.caption("在线统一资料库 · GitHub LFS")
+            if st.button("退出资料库"):
+                st.session_state.clear()
+                st.rerun()
+        elif not chatgpt.local_mode():
+            st.caption("在线统一资料库尚未配置；当前为旧版隔离会话。")
 
 
 def transition(folder, state, phase, **changes):
@@ -368,7 +373,8 @@ def transition(folder, state, phase, **changes):
         except (ValueError, OSError, Timeout) as exc:
             st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
             return
-        st.rerun()
+        sync_and_rerun()
+        return
     try:
         app.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
     except (ValueError, Timeout) as exc:
@@ -1150,7 +1156,7 @@ def synthesis_setup_form(folder, state):
     catalog = state.get("catalog_run")
     with st.container(border=True):
         st.markdown("#### 综合设置")
-        st.caption("从冻结原子资料库按研究问题逐项选证，再综合写作。")
+        st.caption("使用已冻结研究证据进行综合写作。" if state.get("shared_library") else "从冻结原子资料库按研究问题逐项选证，再综合写作。")
         with st.form("synthesis-setup-" + folder.name, border=False):
             question = (state["objective"] if state.get("shared_library") else
                         st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip())
@@ -1380,7 +1386,7 @@ def analysis_page(folder, state):
             return
         if phase in app.JOBS:
             return
-    st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页正式导入后提取新增资料。")
+    st.caption("分析使用已冻结证据。新增资料请先入统一资料库。" if state.get("shared_library") else "分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页正式导入后提取新增资料。")
     if not state.get("shared_library"):
         information_review_controls(folder, state)
     if phase in {"analysis_review","published","analysis_published","evidence_review"} and state["online"] and not state.get("shared_library"):
@@ -1711,8 +1717,83 @@ def workbench(owner, project_paths):
                         delete_project_dialog(owner, project_id, state["name"])
 
 
+def config_value(name):
+    if name in os.environ:
+        return os.environ[name]
+    try:
+        return str(st.secrets.get(name, ""))
+    except (FileNotFoundError, KeyError):
+        return ""
+
+
+def shared_online():
+    return not chatgpt.local_mode() and any(config_value(k) for k in
+        ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN", "RESEARCH_ACCESS_KEY"))
+
+
+def shared_enabled():
+    return chatgpt.local_mode() or shared_online()
+
+
+@st.cache_resource
+def open_library_host(data_root, repository="", token=""):
+    remote = library_host.github_remote(data_root, repository, token) if repository else None
+    deployment = library_host.LibraryHost(data_root, remote)
+    deployment.open()
+    return deployment
+
+
+def shared_host():
+    if chatgpt.local_mode():
+        return open_library_host(str(app.data_root()))
+    if not library_host.authorized(config_value("RESEARCH_ACCESS_KEY"), st.session_state.get("_library_access")):
+        raise ValueError("未授权访问统一资料库")
+    return open_library_host(str(app.data_root()), config_value("RESEARCH_DATA_REPO"), config_value("RESEARCH_DATA_TOKEN"))
+
+
 def shared_root():
-    return library_host.LibraryHost(app.data_root()).open()
+    return shared_host().root
+
+
+def sync_and_rerun(page=None):
+    if page:
+        st.session_state["route"] = page
+    try:
+        deployment = shared_host()
+        if deployment.has_local_changes():
+            deployment.sync()
+    except (library_sync.SyncError, OSError, Timeout, ValueError):
+        st.error("本地事务已保存，但远端同步失败；请在工作台重试同步。")
+        return
+    st.rerun()
+
+
+def online_library_access():
+    repository, token, secret = (config_value(k) for k in
+        ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN", "RESEARCH_ACCESS_KEY"))
+    if not repository or not token or len(secret) < 24:
+        st.error("在线统一资料库配置不完整：需要私有数据仓库、授权令牌和至少 24 字符的访问密钥。")
+        return False
+    if not library_host.authorized(secret, st.session_state.get("_library_access")):
+        with st.form("library-access"):
+            supplied = st.text_input("资料库访问密钥", type="password")
+            if st.form_submit_button("进入工作台"):
+                if library_host.authorized(secret, supplied):
+                    st.session_state["_library_access"] = supplied
+                    st.rerun()
+                st.error("访问密钥无效。")
+        return False
+    try:
+        deployment = shared_host()
+        if deployment.has_local_changes():
+            st.warning("有本地事务尚未同步至远端。")
+            if st.button("重试同步", type="primary"):
+                sync_and_rerun()
+            return False
+    except (library_sync.SyncError, OSError, Timeout, ValueError):
+        st.error("在线资料库无法打开，请检查私有仓库、Git LFS 和授权配置。")
+        return False
+    return True
 
 
 def shared_intake_page(owner):
@@ -1735,8 +1816,7 @@ def intake_batch_page(folder):
     if phase == "library_committed":
         st.success("资料已入统一库。")
         if st.button("返回资料库", type="primary"):
-            st.session_state["route"] = "shared-library"
-            st.rerun()
+            sync_and_rerun("shared-library")
         return
     if phase == "evidence_review":
         _, _, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
@@ -1753,7 +1833,7 @@ def intake_batch_page(folder):
             except (ValueError, OSError, Timeout) as exc:
                 st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
                 return
-            st.rerun()
+            sync_and_rerun()
         return
     project_job_status(folder, state)
     if phase == "bibliography_review":
@@ -1769,15 +1849,14 @@ def shared_projects_page():
     with st.form("shared-new-project"):
         name = st.text_input("项目名称", max_chars=120)
         objective = st.text_area("研究问题")
-        provider = st.selectbox("AI 服务", list(AI_LABELS), format_func=AI_LABELS.get)
+        provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"], format_func=AI_LABELS.get)
         if st.form_submit_button("创建研究项目", type="primary"):
             try:
                 pid = library_projects.create(root, name, objective, provider=provider)
             except ValueError as exc:
                 st.error(str(exc))
             else:
-                st.session_state["route"] = "shared-project/" + pid
-                st.rerun()
+                sync_and_rerun("shared-project/" + pid)
     with closing(storage.open_library(root / "research.db")) as db:
         for row in library_projects.list_projects(db):
             with st.container(border=True):
@@ -1801,6 +1880,8 @@ def shared_project_page(pid):
         return
     st.title(state["name"])
     st.text(state["objective"])
+    if state["provider"] == "chatgpt":
+        chatgpt_connection("shared-" + pid)
     phase = state["phase"]
     tabs = ("研究选证", "信息综合", "情报分析")
     default = tabs[2] if phase.startswith("analysis_") or state.get("retry", "").startswith("analysis_") else (
@@ -1825,7 +1906,7 @@ def shared_project_page(pid):
                         except (ValueError, OSError, Timeout) as exc:
                             st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
                         else:
-                            st.rerun()
+                            sync_and_rerun()
             if run := state.get("catalog_run"):
                 _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
                 st.caption(f"已选入 {len(atoms)} 条冻结证据")
@@ -1907,6 +1988,9 @@ def shared_catalog_page(page):
         st.dataframe(results, hide_index=True, width="stretch")
 
 
+if shared_online() and not online_library_access():
+    st.stop()
+
 owner = owner_identity()
 sidebar()
 if in_project and st.session_state.get("last_route") != route:
@@ -1923,16 +2007,18 @@ st.session_state["last_route"] = route
 
 if route == "welcome":
     welcome_page()
-elif route == "shared-intake" and chatgpt.local_mode():
+elif route == "shared-intake" and shared_enabled():
     shared_intake_page(owner)
-elif route.startswith("intake/") and chatgpt.local_mode() and app.UUID.fullmatch(route[7:]):
+elif route.startswith("intake/") and shared_enabled() and app.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
-elif route == "shared-projects" and chatgpt.local_mode():
+elif route == "shared-projects" and shared_enabled():
     shared_projects_page()
-elif route.startswith("shared-project/") and chatgpt.local_mode() and app.UUID.fullmatch(route[15:]):
+elif route.startswith("shared-project/") and shared_enabled() and app.UUID.fullmatch(route[15:]):
     shared_project_page(route[15:])
-elif route in {"shared-library", "shared-search"} and chatgpt.local_mode():
+elif route in {"shared-library", "shared-search"} and shared_enabled():
     shared_catalog_page(route)
+elif shared_online():
+    shared_projects_page()
 elif route in {"new", "setup"}:
     new_project(owner)
 else:

@@ -135,3 +135,56 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
+
+
+    def test_configured_online_library_requires_access_before_opening(self):
+        from research_app import library_host
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
+                "RESEARCH_DATA_REPO": "example/private", "RESEARCH_DATA_TOKEN": "fixture-token",
+                "RESEARCH_ACCESS_KEY": "test-access-secret-123456789"}), patch.object(
+                    library_host, "github_remote", side_effect=AssertionError("unauthorized connection")) as connect:
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(any(b.key == "nav-shared-projects" for b in ui.button))
+            next(w for w in ui.text_input if w.label == "资料库访问密钥").set_value("wrong")
+            next(b for b in ui.button if b.label == "进入工作台").click().run()
+            self.assertEqual(ui.error[0].value, "访问密钥无效。")
+            connect.assert_not_called()
+            self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
+
+    def test_configured_online_project_is_synced_and_recovered(self):
+        from research_app import library_host, library_sync
+        from test_library_sync import git
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
+                "RESEARCH_DATA_REPO": "example/private", "RESEARCH_DATA_TOKEN": "fixture-token",
+                "RESEARCH_ACCESS_KEY": "test-access-secret-123456789"}):
+            root = Path(scratch)
+            remote = root/"remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "--initial-branch=main")
+            checkout = root/"checkout"
+            git(root, "clone", remote.as_uri(), str(checkout))
+            git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "--allow-empty", "-m", "Initialize")
+            git(checkout, "push", "origin", "HEAD:main")
+            store = library_sync.GitLibrary(checkout)
+            with patch.object(library_host, "github_remote", return_value=store):
+                ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                next(w for w in ui.text_input if w.label == "资料库访问密钥").set_value(os.environ["RESEARCH_ACCESS_KEY"])
+                next(b for b in ui.button if b.label == "进入工作台").click().run()
+                self.assertFalse(ui.exception)
+                next(w for w in ui.text_input if w.label == "项目名称").set_value("持久项目")
+                next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
+                next(b for b in ui.button if b.label == "创建研究项目").click().run()
+                self.assertFalse(ui.exception)
+                self.assertFalse(ui.error)
+                self.assertEqual(store.manifest()["seq"], 1)
+                self.assertEqual(len(git(remote, "ls-tree", "-r", "--name-only", "main").split("base/research.db"))-1, 1)
+                with patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch+"/cold"}):
+                    restored = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20)
+                    restored.session_state["_library_access"] = os.environ["RESEARCH_ACCESS_KEY"]
+                    restored.run()
+                    self.assertFalse(restored.exception)
+                    self.assertTrue(any(x.value == "持久项目" for x in restored.subheader))

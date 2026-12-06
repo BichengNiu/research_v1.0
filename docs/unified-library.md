@@ -107,3 +107,14 @@ at selection time. Reuse the original explicit verification/origin validation
 and context rules, with indexed version targets in the SQLite ledger. Copies
 of the same body cannot count as independent corroboration. A correction's
 increment relation is pending rather than silently inherited.
+
+## Online application configuration
+
+Configure the dedicated private LFS repository and repository-scoped token as
+RESEARCH_DATA_REPO and RESEARCH_DATA_TOKEN in Streamlit secrets; configure
+RESEARCH_ACCESS_KEY (at least 24 characters) before opening the shared library.
+An optional RESEARCH_DEEPSEEK_API_KEY is server-side only. Access is checked
+before Git or SQLite connections. A committed transaction is synchronized before
+reporting durable remote success; failed pushes preserve local data and require
+retry. The local application needs no access gate. A real deployment still needs
+an authorized data repository and secrets configured by its owner.
