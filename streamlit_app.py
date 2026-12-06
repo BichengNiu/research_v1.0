@@ -674,7 +674,6 @@ def project_materials(folder, state, *, select=False):
                 for name in source_names.values():
                     st.text(name, width="content")
         if folder.parent.name != ".intake":
-            if folder.parent.name != '.intake':
             add_project_materials(folder, state)
     return source
 
