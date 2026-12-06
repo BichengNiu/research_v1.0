@@ -1,20 +1,11 @@
 """One fresh persistent library per deployment, with explicit remote authorization."""
 from contextlib import closing
 from pathlib import Path
-import hashlib
-import hmac
 import subprocess
 
 from filelock import FileLock
 
 from research_app import library_changes, library_sync, storage
-
-
-def authorized(secret, supplied):
-    if not isinstance(secret,str) or not secret or not isinstance(supplied,str):
-        return False
-    return hmac.compare_digest(hashlib.sha256(secret.encode()).digest(),
-                               hashlib.sha256(supplied.encode()).digest())
 
 
 def github_remote(data_root, repository, token):

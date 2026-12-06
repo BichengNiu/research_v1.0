@@ -32,8 +32,7 @@ Only committed intake may be cleared, after durable publication in hosted mode.
 ## Local and hosted persistence
 
 Local storage is under RESEARCH_DATA_DIR (default .research-data), in the
-unified subdirectory. On Windows, start with Start-Jinxuan.bat. Local mode does
-not require the hosted access key.
+unified subdirectory. On Windows, start with Start-Jinxuan.bat. Local mode requires no hosted configuration.
 
 The hosted application uses a separate **private** GitHub LFS data repository,
 not the code repository. Install Git and Git LFS on the host. Configure these
@@ -41,13 +40,16 @@ values in Streamlit secrets or the server environment:
 
 - RESEARCH_DATA_REPO: owner/private-data-repository, initialized with main.
 - RESEARCH_DATA_TOKEN: repository-scoped credential with content write access.
-- RESEARCH_ACCESS_KEY: independent access key of at least 24 characters.
 - RESEARCH_DEEPSEEK_API_KEY: optional server-side AI credential.
 
-The access gate is checked before connecting to the repository or opening its
-library. This is a single authorized library, not a public multi-user service.
-The server verifies repository privacy and both Git URLs. Credentials are never
-part of the data journal. Unconfigured hosted deployments fail closed.
+Use Streamlit's private app permissions (or equivalent host access control);
+the application has no separate login or access password. Do not expose this
+single shared library as a public writable service. The server verifies
+repository privacy and both Git URLs. The existing per-project credential
+cipher uses the server token to protect local DeepSeek credentials; after
+token rotation or upgrading from the old access password, re-enter them if
+needed. Credentials are never part of the data journal. Missing repository
+configuration fails closed.
 
 ## Incremental publication and recovery
 
