@@ -60,6 +60,43 @@ class AuditFixes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unfinished web import'): r.plan(self.root,'bad')
         result=self.web(host=f,refresh=True); self.assertEqual(result['status'],'parsed'); self.assertFalse((self.root/'library/web/pending.json').exists())
         self.assertEqual(common.file_digest(self.root/'sources'/result['path'])[0],result['source_hash'])
+    def test_refresh_preserves_previous_snapshot_and_blocks_failed_current_capture(self):
+        first = self.web(host=self.host())
+        target = self.root/'sources'/first['path']
+        original = target.read_bytes()
+        store = self.root/'library/web'
+        same = self.web(host=self.host(), refresh=True)
+        self.assertEqual(same['source_hash'], first['source_hash'])
+        self.assertFalse((store/'snapshots').exists())
+        def fail(_):
+            # The current snapshot is still intact while acquisition is attempted.
+            self.assertEqual(target.read_bytes(), original)
+            raise OSError('network unavailable')
+        failed = self.web(refresh=True, fetcher=fail)
+        self.assertEqual(failed['status'], 'failed')
+        self.assertEqual(failed['previous_hash'], first['source_hash'])
+        archived = store/'snapshots'/(first['source_hash'][7:]+'.json')
+        self.assertEqual(archived.read_bytes(), original)
+        self.assertEqual(common.file_digest(archived)[0], first['source_hash'])
+        plan = r.plan(self.root, 'failed-refresh')
+        web_job = next(j for j in plan['jobs'] if j['source'] == 'sources/'+first['path'])
+        self.assertEqual(web_job['action'], 'blocked')
+        recovered = self.web(host=self.host(), refresh=True)
+        self.assertEqual(recovered['source_hash'], first['source_hash'])
+        self.assertEqual(archived.read_bytes(), original)
+    def test_changed_web_snapshot_preserves_exact_previous_bytes(self):
+        first = self.web(host=self.host())
+        target = self.root/'sources'/first['path']
+        original = target.read_bytes()
+        fixture = self.host()
+        data = common.read_json(fixture)
+        data['units'][0]['text'] = 'A revised weather report.'
+        common.write_json(fixture, data, overwrite=True)
+        changed = self.web(host=fixture, refresh=True)
+        self.assertNotEqual(changed['source_hash'], first['source_hash'])
+        self.assertEqual(changed['previous_hash'], first['source_hash'])
+        self.assertEqual((self.root/'library/web/snapshots'/(first['source_hash'][7:]+'.json')).read_bytes(), original)
+        self.assertEqual(common.file_digest(target)[0], changed['source_hash'])
     def test_P0_08_claim_group(self):
         _,es=self.baseline(); c,md=candidate(es); md=md.replace(']；机构B预计2026年石油GDP增长7.2%[','][')
         with self.assertRaises(ValueError): validate_s(c,md,es,TASK)
