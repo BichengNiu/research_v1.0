@@ -2029,8 +2029,6 @@ def retrieve_job(folder, state, generate):
     if not work.exists():
         save(adapter, state["adapters"])
     if plan is None:
-        if not (lib / "sources.json").exists():
-            retrieve.migrate_identities(folder)
         options = {"compact_visuals": True} if compact_visuals else {}
         plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []), **options)
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
@@ -2162,7 +2160,7 @@ def publication_view(folder, run, cache):
     return result
 
 
-def new_selection(folder, catalog_run, objective):
+def new_selection(folder, catalog_run, objective, *, policy=None):
     catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
     audit_hash = common.file_digest(catalog_path / "audit.json")[0]
     objective = objective.strip()
@@ -2173,7 +2171,8 @@ def new_selection(folder, catalog_run, objective):
         if (plan.get("selection_version") == selection.VERSION_SELECTION
                 and plan.get("catalog_run") == catalog_run
                 and plan.get("catalog_audit_hash") == audit_hash
-                and plan.get("objective") == objective):
+                and plan.get("objective") == objective
+                and (policy is None or plan.get("policy") == policy)):
             return dict(run=path.parent.name, catalog_run=catalog_run,
                         catalog_audit_hash=audit_hash, objective=objective)
     return dict(run=uuid4().hex, catalog_run=catalog_run, catalog_audit_hash=audit_hash,
@@ -2263,6 +2262,11 @@ def selection_batches(rows, *, max_bytes=None):
         yield start, len(rows)
 
 
+def selection_policy(execution_identity):
+    return common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
+                       execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+
+
 def selection_prior(folder, request, atoms, policy):
     """Reuse only exact unchanged records from a verified, same-policy selection."""
     best = ({}, [])
@@ -2274,6 +2278,9 @@ def selection_prior(folder, request, atoms, policy):
                 or previous.get("objective") != request["objective"]
                 or previous.get("policy") != policy
                 or not previous.get("review_receipts")):
+            continue
+        possible = len(atoms.keys() & previous["decisions"].keys())
+        if possible <= len(best[0]) and possible < len(atoms):
             continue
         plan, _, _, _ = retrieve.read_publication(folder, path.parent.name)
         frozen = plan["selection"]
@@ -2302,8 +2309,7 @@ def prepare_selection(folder, request, generate):
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
-    policy = common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
-                         getattr(generate, "execution_identity", None), ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+    policy = selection_policy(getattr(generate, "execution_identity", None))
     prior, prior_receipts = selection_prior(folder, request, atoms, policy)
     if prior_receipts:
         verified = selection.publish(folder, run, catalog_run, request["objective"], prior,
@@ -2688,6 +2694,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         section_payload = {key: payload[key] for key in ("task", "scope")}
         section_payload.update(evidence=subset, feedback=[], section=section["title"],
                                outline=[row["title"] for row in outline["sections"]])
+        if verification := information.restrict_context(payload.get("verification", {}), subset):
+            section_payload["verification"] = verification
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
@@ -2752,6 +2760,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         "do not claim the body is repaired by merely changing the abstract. "
         "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
         "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
+        "When supplied, respect scoped researcher verification and explicit same-origin relationships. "
         "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract."
         + ABSTRACT_CITATION_RULE)
     for round_index in range(3):
@@ -2766,6 +2775,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
                      for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
 
+        if payload.get("verification"):
+            global_payload["verification"] = payload["verification"]
         def check_global(result):
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
@@ -2993,6 +3004,8 @@ def synthesis_job(folder, state, generate):
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
             raise ValueError("修订原稿与当前冻结任务不一致")
+        if previous_request.get("verification", {}) != verification:
+            raise ValueError("核验记录已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
             "candidate": read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}

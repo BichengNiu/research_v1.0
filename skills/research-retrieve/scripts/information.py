@@ -88,7 +88,8 @@ def register_sources(library, inventory, documents, *, books=None, captures=()):
         if entry["source_id"] != sid or entry["source"] != source:
             raise ValueError("source identity collision")
         book = (books or {}).get(source, {})
-        fields = {k: v["value"] for k, v in book.get("fields", {}).items()
+        fields = {k: {name: v[name] for name in ("value", "source", "status") if name in v}
+                  for k, v in book.get("fields", {}).items()
                   if isinstance(v, dict) and nonempty(v.get("value"))}
         web = documents[source].get("web", {})
         previous = entry["current_hash"]
@@ -97,6 +98,7 @@ def register_sources(library, inventory, documents, *, books=None, captures=()):
         if book:
             version["bibliography"] = fields
             version["source_type"] = book.get("source_type")
+            version["bibliography_confirmed"] = bool(book.get("confirmed"))
         if web:
             version["web"] = web
         if source in captures:
@@ -202,13 +204,21 @@ def record_origin(project, run, evidence_ids, origin_reference, reason):
     """Group explicitly documented same-origin claims; no inferred independence."""
     atoms, audit_hash = _catalog(project, run)
     refs = _refs(atoms, evidence_ids)
-    if (len({atoms[eid]["source"] for eid in refs}) < 2
-            or not nonempty(origin_reference) or not nonempty(reason)):
-        raise ValueError("same-origin grouping requires distinct sources, original reference and reason")
-    reference = origin_reference.strip()
+    if not nonempty(reason):
+        raise ValueError("origin judgement requires a reason")
+    records = verification_records(project)
+    if origin_reference is None:
+        existing = _context(records, atoms).get("origins", {})
+        if not refs or not refs.keys() <= existing.keys():
+            raise ValueError("only documented origin assignments may be withdrawn")
+        reference, origin = None, None
+    else:
+        if len({atoms[eid]["source"] for eid in refs}) < 2 or not nonempty(origin_reference):
+            raise ValueError("same-origin grouping requires distinct sources and original reference")
+        reference = origin_reference.strip()
+        origin = "O" + key(["origin-1", reference])[:24]
     return _append(project, dict(kind="origin", catalog_run=run, catalog_audit_hash=audit_hash,
-                   evidence=refs, origin_id="O" + key(["origin-1", reference])[:24],
-                   origin_reference=reference, reason=reason.strip()))
+                   evidence=refs, origin_id=origin, origin_reference=reference, reason=reason.strip()), records=records)
 
 
 def qualifying_reference(evidence, target, status, supporting, contradicting, origins):
@@ -242,15 +252,26 @@ def _context(records, evidence):
                 continue
             judgments.pop(eid, None)
             refs = row["supporting_evidence"] | row["contradicting_evidence"]
-            if all(versions.get(k) == v for k, v in refs.items()):
+            if (all(versions.get(k) == v for k, v in refs.items())
+                    and qualifying_reference(evidence, eid, row["status"], row["supporting_evidence"],
+                                             row["contradicting_evidence"], origins)):
                 judgments[eid] = row
         else:
+            affected = set()
             for eid, version in row["evidence"].items():
-                if versions.get(eid) == version:
+                if versions.get(eid) != version:
+                    continue
+                affected.add(eid)
+                if row["origin_id"] is None:
+                    origins.pop(eid, None)
+                else:
                     origins[eid] = {k: row[k] for k in ("id", "origin_id", "origin_reference", "reason")}
-    judgments = {eid: row for eid, row in judgments.items()
-                 if qualifying_reference(evidence, eid, row["status"], row["supporting_evidence"],
-                                         row["contradicting_evidence"], origins)}
+            if affected:
+                # Do not silently revive an earlier judgement after a later origin correction.
+                for eid, judgement in list(judgments.items()):
+                    if not qualifying_reference(evidence, eid, judgement["status"], judgement["supporting_evidence"],
+                                                judgement["contradicting_evidence"], origins):
+                        del judgments[eid]
     return {"judgments": judgments, "origins": origins} if judgments or origins else {}
 
 
@@ -271,6 +292,21 @@ def validate_context(context, evidence):
             raise ValueError("verification context evidence changed")
     if not context["origins"].keys() <= versions.keys():
         raise ValueError("origin context outside evidence scope")
+    for row in context["origins"].values():
+        if (not nonempty(row.get("origin_reference")) or not nonempty(row.get("reason"))
+                or row.get("origin_id") != "O" + key(["origin-1", row["origin_reference"]])[:24]):
+            raise ValueError("invalid frozen origin assignment")
+
+
+def restrict_context(context, evidence):
+    """Scope frozen researcher records to a section without re-reading the ledger."""
+    if not context:
+        return {}
+    judgments = {eid: row for eid, row in context["judgments"].items()
+                 if eid in evidence and (row["supporting_evidence"].keys()
+                     | row["contradicting_evidence"].keys()) <= evidence.keys()}
+    origins = {eid: row for eid, row in context["origins"].items() if eid in evidence}
+    return {"judgments": judgments, "origins": origins} if judgments or origins else {}
 
 
 def source_books(project, evidence):
@@ -292,6 +328,7 @@ def source_books(project, evidence):
         fields = {key: value for key, value in (("title", web.get("title")),
                    ("publisher", web.get("publisher")), ("date", web.get("publication_date")),
                    ("url", web.get("url")), ("language", web.get("language"))) if nonempty(value)}
+        fields = {k: {"value": v} for k, v in fields.items()}
         fields.update(version.get("bibliography", {}))
-        books[source] = {"fields": {k: {"value": v} for k, v in fields.items()}}
+        books[source] = {"fields": fields}
     return books

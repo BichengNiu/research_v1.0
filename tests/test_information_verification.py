@@ -75,6 +75,23 @@ class VerificationRecords(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same origin"):
             self.record("verified")
 
+    def test_withdraw_origin_does_not_restore_invalidated_judgement(self):
+        self.record("verified")
+        information.record_origin(self.root, "R-catalog", [self.target, self.support],
+                                  "Common origin", "Known same origin")
+        information.record_origin(self.root, "R-catalog", [self.target], None, "Attribution was incorrect")
+        context = information.verification_context(self.root, self.atoms)
+        self.assertNotIn(self.target, context["origins"])
+        self.assertNotIn(self.target, context["judgments"])
+        self.record("verified")
+        self.assertIn(self.target, information.verification_context(self.root, self.atoms)["judgments"])
+
+    def test_section_receives_only_applicable_frozen_records(self):
+        self.record()
+        full = information.verification_context(self.root, self.atoms)
+        self.assertEqual(information.restrict_context(full, self.atoms), full)
+        self.assertEqual(information.restrict_context(full, {self.target: self.atoms[self.target]}), {})
+
     def test_app_submission_uses_current_catalog_and_revision(self):
         state = dict(revision=2, phase="evidence_review", catalog_run="R-catalog")
         app.save(self.root / "state.json", state)

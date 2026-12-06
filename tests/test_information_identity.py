@@ -32,6 +32,15 @@ class InformationIdentity(unittest.TestCase):
             self.assertEqual(atom["id"], validate.evidence_id(atom))
         self.assertEqual(len({e["claim_id"] for e in self.atoms.values()}), len(self.atoms))
 
+    def test_accepted_bibliography_preserves_provenance(self):
+        doc = retrieve.read_parse(self.lib, self.job)
+        source = doc["source"]
+        metadata = {"fields": {"title": {"value": "Original title", "source": "line 1", "status": "已确认"}},
+                    "confirmed": True, "source_type": "report"}
+        information.register_sources(self.lib, self.plan["inventory"], {source: doc}, books={source: metadata})
+        books = information.source_books(self.root, self.atoms)
+        self.assertEqual(books[source]["fields"]["title"], metadata["fields"]["title"])
+
     def test_source_version_change_retains_identity(self):
         sid = information.source_id("sources/a.txt")
         before = common.load_record(self.lib / "sources.json")["sources"][sid]["current_hash"]

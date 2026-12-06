@@ -123,6 +123,8 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     provided=read_json(adapter_path) if adapter_path else {}
     ensure_available(project,run_id)
+    if not (lib/'sources.json').exists() and (lib/'atoms').is_dir():
+        migrate_identities(project)
     entries=list(read_inventory(root))
     rows=[row for row,_ in entries]
     if not rows: raise ValueError('empty corpus')
@@ -308,7 +310,8 @@ def finish(project,run_id,*,allow_partial=False,books=None):
         audit['files']=publication_files(staged)
         write_json(staged/'audit.json',seal(audit))
         if final.exists(): raise ValueError('output already exists')
-        if audit['status']!='blocked': information.register_sources(lib,current,docs,books=books,captures=p['web_captures'])
+        if audit['status']!='blocked' and all(information.IDENTITY_FIELDS <= e.keys() for e in evidence.values()):
+            information.register_sources(lib,current,docs,books=books,captures=p['web_captures'])
         staged.rename(final)
     try:
         for j in p['jobs']:

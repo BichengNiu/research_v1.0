@@ -1116,7 +1116,8 @@ def synthesis_setup_form(folder, state):
                 else:
                     task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
-                    selection = app.new_selection(folder, catalog, question)
+                    policy = app.selection_policy([state["provider"], state["ai_settings"]])
+                    selection = app.new_selection(folder, catalog, question, policy=policy)
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                synthesis_selection=selection,
                                retrieve_run=selection["run"],
@@ -1291,7 +1292,8 @@ def information_review_controls(folder, state):
             else:
                 members = st.multiselect("同源信息", list(atoms), format_func=label)
                 reference = st.text_input("明确的原始来源（报告、网址或原始声明）")
-                record = dict(evidence_ids=members, origin_reference=reference)
+                retract = st.checkbox("撤回所选信息的旧同源关联（不删除历史记录）")
+                record = dict(evidence_ids=members, origin_reference=None if retract else reference)
             record["reason"] = st.text_area("判断依据（说明来源、适用范围和独立性）")
             if st.form_submit_button("确认并保存记录"):
                 try:
@@ -1418,7 +1420,8 @@ def analysis_page(folder, state):
                             scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
                 selection = None
                 if retrieval == state.get("catalog_run"):
-                    selection = app.new_selection(folder, retrieval, task["objective"])
+                    policy = app.selection_policy([state["provider"], state["ai_settings"]])
+                    selection = app.new_selection(folder, retrieval, task["objective"], policy=policy)
                     retrieval = selection["run"]
                 transition(folder, state, "analysis_explore_queued", analysis_run=uuid4().hex,
                            analysis_request=dict(retrieve_run=retrieval, synthesis_run=synthesis,

@@ -335,6 +335,8 @@ class AtomWorkflow(unittest.TestCase):
             exact = app.new_selection(folder, "unchanged-catalog", "Oil")
             app.prepare_selection(folder, exact, model)
             self.assertEqual(calls, [])
+            different = app.new_selection(folder, "unchanged-catalog", "Oil", policy=app.selection_policy(["other-model"]))
+            self.assertNotEqual(different["run"], exact["run"])
 
     def test_invalid_research_decisions_do_not_publish(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
