@@ -48,6 +48,9 @@ def printed_value(literal):
     match = VALUE.search(literal)
     return (match.group(), literal[match.end():].strip()) if match else (None, '')
 FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四分之三':'3/4','二分之一':'1/2'}
+_FRACTION_DIGITS = r'\d零〇一二两三四五六七八九十百千万亿'
+FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re.escape, FRACTIONS))
+                              + rf')(?![{_FRACTION_DIGITS}])')
 
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
@@ -188,6 +191,7 @@ def numeric_spans(chunk, *, merge_ranges=True):
     matches=[]
     for offset,value in cells:
         found=[(m.start(),m.end(),m.group()) for m in (PAT if merge_ranges else LEGACY_PAT).finditer(value)]
+        found.extend((m.start(),m.end(),m.group()) for m in FRACTION_PATTERN.finditer(value))
         if bare:
             m=re.fullmatch(rf'\s*({NUMBER})\s*',value)
             if m and not found: found.append((m.start(1),m.end(1),m.group(1)))
@@ -199,7 +203,9 @@ def visual_segments(text, *, compact=False):
     """Split oversized charts on row boundaries without duplicating or altering source text."""
     start = size = count = 0
     for line in text.splitlines(keepends=True):
-        numbers = len(numeric_spans(dict(text=line, kind="visual_transcription"),merge_ranges=compact))
+        # Keep existing Word chart segments and chunk IDs stable.
+        numbers = sum(token not in FRACTIONS for _, _, token in
+                      numeric_spans(dict(text=line, kind="visual_transcription"), merge_ranges=compact))
         if size and line.strip() and text[start:start+size].strip() and (
             size+len(line)>2500 or count+numbers>(18 if compact else 96)
         ):
@@ -288,6 +294,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     # Keep lexical checks and local qualifiers within the same cell.
     # No numeric conversions, except documented common exact Chinese fractions and explicit direction.
     if literal in FRACTIONS:
+        match = FRACTION_PATTERN.match(text, start)
+        if not match or match.group() != literal:
+            bad('partial numeric token')
         if value!=FRACTIONS[literal] or unit!='比例': bad('fraction mismatch')
         check_qualifier(e,text,bad,lo,hi)
         return
@@ -319,7 +328,7 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
         negative=not raw.startswith(('-', '+')) and len(expected)==1 and actual==[-expected[0]] and (re.search(r'(下降|下跌|减少|收缩|降低|负增长)(约|近|了|逾|超过)?\s*(?:\d+(?:\.\d+)?\s*[%％]\s*[和及、与]\s*)?$',left) or re.match(r'(的)?财政赤字',right))
         if not negative: bad('numeric magnitude/sign mismatch')
     literal_unit=re.sub(r'(?:以上|以下|左右|或更多|或更少)$','',suffix).strip()
-    base=literal_unit if literal_unit in UNITS else None
+    base='基点' if literal_unit=='个基点' else literal_unit if literal_unit in UNITS else None
     context=text[max(a,lo):min(b,hi)]
     # A quoted row/header anchor can establish a compound unit, not a numeric token.
     anchors=[x['quote'] for x in e.get('relation_anchors',[]) if isinstance(x,dict) and isinstance(x.get('quote'),str)]
@@ -421,7 +430,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or v!=e.get('qualifier') or e.get('unit') is not None or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('invalid qualitative value anchor')
-                elif re.search(r'\d',v) or v in FRACTIONS: bad('numeric token cannot be a qualitative value anchor')
+                elif re.search(r'\d',v) or FRACTION_PATTERN.search(v): bad('numeric token cannot be a qualitative value anchor')
         except Exception as ex: bad(str(ex))
     anchors=e.get('relation_anchors',[])
     if not isinstance(anchors,list): bad('missing relation anchors')

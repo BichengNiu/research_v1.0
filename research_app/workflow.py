@@ -46,7 +46,7 @@ ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-6"
+ATOM_CHECKPOINT_VERSION = "atom-direct-7"
 # Planning estimates; explicit output truncation still triggers local splitting.
 ATOM_INPUT_BYTES = 128000
 ATOM_OUTPUT_TOKENS = 14000
@@ -67,29 +67,28 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-2"
-COMPACT_ATOM_OUTPUT_LIMIT = 2600
+COMPACT_ATOM_PROTOCOL = "compact-atoms-4"
+COMPACT_ATOM_OUTPUT_LIMIT = 3600
+COMPACT_DENSE_NUMBER_COUNT = 12
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
+COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
                         "geography", "original_institution", "publication_date", "basis", "qualifier")
 COMPACT_ATOM_FIELDS = (
-    'An atom is {"block":"key","quote":"verbatim text","claim":"one claim in source language",'
-    '"subjects":["entity"],"class":"subtype","why":"short classification reason"}. '
-    "Preserve attribution, direction, conditions and uncertainty. For a number listed under numbers, give its "
-    'key as "number" and give reference_period (unknown if absent); quote text containing the whole token. '
-    "For a bare table cell, use the explicit unit in its row or column heading and quote that heading as "
-    "an anchor. If no unit is printed, use unknown and preserve the bare number in the claim, even for a "
-    "growth or ratio row. Use unknown when prose also leaves the unit unstated. "
-    "Keep compound units only when a verbatim same-clause phrase or source heading supports them. "
-    "For unlisted numbers give value, unit, reference_period "
-    "and value_literal as JSON strings. "
-    "Use the printed sign only; express verbally stated direction in the claim. "
-    "Use one atom per independent value and never calculate. Keep optional attribution, indicator, "
-    "geography, original_institution, publication_date, basis, qualifier and relation_anchors "
-    "only when supported. Use the number key to identify repeated numeric values and a longer quote "
-    "to identify repeated phrases. A relation anchor uses {chunk_id,quote} with a visible block key. "
-    "Allowed subtypes: " + ", ".join(ATOM_PRIMARY_TYPES) + ". "
+    'Use a source excerpt ID for "quote" and, only for necessary supporting facts outside that excerpt, '
+    'use excerpt IDs in "relation_anchors". Do not copy the excerpt. Use class codes from taxonomy and a '
+    'brief why (one short phrase). Make the claim understandable on its own. Preserve attribution, dates, '
+    'direction, conditions, comparisons, limits and uncertainty. Retain independent qualitative claims and '
+    'also exact numerical claims not listed under numbers, such as indices without a unit. '
+    'For a listed number, use its number key and select its own quote excerpt. '
+    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
+    'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
+    'A bare chart number may use the unit in its column header; include the header anchor if needed. '
+    'Treat 翻倍, 加倍 and 两位数 without a printed numeral as qualitative; preserve the wording and omit '
+    'value, unit and value_literal. Do not calculate. Use one atom per independent source claim.'
 )
+
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
@@ -796,66 +795,104 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     return done
 
 
-def compact_extraction_schema(target_keys, number_keys, *, review=False):
+def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys=None):
     string = {"type": "string"}
 
     def closed(properties):
         return {"type": "object", "properties": properties, "required": list(properties),
                 "additionalProperties": False}
 
-    number = {"type": "null"}
-    if number_keys:
-        number = {"anyOf": [{"type": "string", "enum": list(number_keys)}, number]}
-    atom = closed({
-        "block": {"type": "string", "enum": list(target_keys)},
-        "quote": string, "claim": string, "subjects": {"type": "array", "items": string},
-        "class": {"type": "string", "enum": list(ATOM_PRIMARY_TYPES)}, "why": string, "number": number,
-        "details": {"type": "array", "items": closed({
-            "field": {"type": "string", "enum": list(COMPACT_ATOM_DETAILS)}, "value": string})},
-        "relation_anchors": {"type": "array", "items": closed({"chunk_id": string, "quote": string})},
-    })
-    if review:
-        row = closed({
-            "reason": string,
-            "reject": {"type": "array", "items": closed({"id": string, "reason": string})},
-            "add": {"type": "array", "items": atom},
-            "numbers": {"type": "array", "items": closed({
-                "id": string, "decision": {"type": "string", "enum": ["metadata", "context_only"]},
-                "reason": string})},
-            "unresolved": {"type": "array", "items": string},
+    def key_schema(keys):
+        return {"type": "string", "enum": list(keys)} if keys else {"type": "null"}
+
+    def items_schema(items, enabled=True):
+        return {"type": "array", "items": items, **({} if enabled else {"maxItems": 0})}
+
+    def atom_schema(blocks, numbers):
+        number = {"type": "null"}
+        if numbers:
+            number = {"anyOf": [key_schema(numbers), number]}
+        return closed({
+            "block": key_schema(blocks),
+            "quote": key_schema([key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]),
+            "claim": string, "subjects": items_schema(string),
+            "class": key_schema(COMPACT_SUBTYPES), "why": string, "number": number,
+            "details": items_schema(closed({"field": key_schema(COMPACT_ATOM_DETAILS), "value": string})),
+            "relation_anchors": items_schema(key_schema(excerpts)),
         })
-        return closed({"reviews": closed(dict.fromkeys(target_keys, row))})
+
+    if review_keys is not None:
+        rows = {}
+        for block, (candidates, numbers) in review_keys.items():
+            rows[block] = closed({
+                "reason": string,
+                "reject": items_schema(closed({"id": key_schema(candidates), "reason": string}), candidates),
+                "add": items_schema(atom_schema([block], numbers)),
+                "numbers": items_schema(closed({
+                    "id": key_schema(numbers), "decision": key_schema(["metadata", "context_only"]),
+                    "reason": string}), numbers),
+                "unresolved": items_schema(string),
+            })
+        return closed({"reviews": closed(rows)})
     return closed({"reasons": closed(dict.fromkeys(target_keys, string)),
-                   "evidence": {"type": "array", "items": atom}})
+                   "evidence": items_schema(atom_schema(target_keys, number_keys))})
+
+
+def source_excerpts(text, kind):
+    """Return verbatim sentences or table rows with their original offsets."""
+    separators = r"\n+" if kind in ("table_row", "visual_text", "visual_transcription", "csv_row", "tsv_row") else r"[。！？；\n]+"
+    boundaries = [0, *(match.end() for match in re.finditer(separators, text)), len(text)]
+    for start, end in zip(boundaries, boundaries[1:]):
+        raw = text[start:end]
+        if raw.strip():
+            yield start + len(raw) - len(raw.lstrip()), raw.strip()
 
 
 def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **options):
     extracting = instructions == EXTRACT_PROMPT
     target_key = "target" if extracting else "chunks"
     blocks = payload[target_key] + payload["adjacent"]
-    short_ids = {row["chunk_id"]: str(index) for index, row in enumerate(blocks, 1)}
+    source_blocks = {row["chunk_id"]: row for row in blocks}
+    short_ids = {cid: str(index) for index, cid in enumerate(source_blocks, 1)}
     original_ids = {key: cid for cid, key in short_ids.items()}
+    excerpts = {}
+    excerpt_ids = {}
+    excerpt_ranges = defaultdict(list)
+    for cid, row in source_blocks.items():
+        block = short_ids[cid]
+        for index, (start, quote) in enumerate(source_excerpts(row["text"], row["kind"]), 1):
+            key = f"{block}.{index}"
+            excerpts[key] = dict(block=block, quote=quote, start=start)
+            excerpt_ids[cid, start, quote] = key
+            excerpt_ranges[cid].append((start, start + len(quote), key))
 
     def compact_blocks(rows):
-        return {short_ids[row["chunk_id"]]: {"text": row["text"], "kind": row["kind"]} for row in rows}
+        return {short_ids[row["chunk_id"]]: {"kind": row["kind"],
+                "excerpts": {key: excerpts[key]["quote"] for _, _, key in excerpt_ranges[row["chunk_id"]]}}
+                for row in rows}
 
-    compact = dict(target=compact_blocks(payload[target_key]), context=compact_blocks(payload["adjacent"]))
+    compact = dict(target=compact_blocks(payload[target_key]), context=compact_blocks(payload["adjacent"]),
+                   taxonomy=COMPACT_SUBTYPES)
     if payload["human_feedback"]:
         compact["feedback"] = payload["human_feedback"]
+    candidate_ids = {row["id"]: f"e{index}" for index, row in enumerate(payload.get("first", []), 1)}
+    candidate_keys = {key: eid for eid, key in candidate_ids.items()}
     if payload["validation_feedback"]:
-        compact["fix"] = {short_ids[cid]: error for cid, error in payload["validation_feedback"].items()}
+        compact["fix"] = {short_ids[cid]: re.sub(r"E[a-f0-9]{24}", lambda m: candidate_ids.get(m[0], m[0]), error)
+                          for cid, error in payload["validation_feedback"].items()}
     if extracting:
-        tokens = [dict(chunk_id=row["chunk_id"], start=start, token=token)
-                  for row in payload[target_key] for start, _, token in validate.numeric_spans(row)]
+        tokens = payload.get("numeric_tokens")
+        if tokens is None:
+            tokens = [dict(chunk_id=row["chunk_id"], start=start, token=token)
+                      for row in payload[target_key] for start, _, token in validate.numeric_spans(row)]
         numeric_tokens = {str(index): token for index, token in enumerate(tokens, 1)}
         prompt = (
             'Extract all distinct substantive facts, forecasts, judgments and explanations from target, using context '
             'only for attribution and meaning. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
-            'Give every target a reason, including headings and blocks with no claims. '
+            'Give every target a reason, including headings and blocks with no claims. Cover substantive numbered '
+            'values in this pass; dates and labels alone do not require atoms. Keep the reason and why brief. '
             'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
-            'Use a longer unique verbatim quote when a phrase repeats. '
         )
-        options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens)
     else:
         numeric_tokens = payload["numeric_tokens"]
         prompt = (
@@ -864,8 +901,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **
             '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
             '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
             'Return one review per target. Keep supported candidates by leaving them out of reject. '
-            'Do not repeat a retained candidate in add. Put an old candidate ID in reject when correcting it. '
-            'Resolve every candidate_issues entry. If a candidate assigns a number to wording such as 加倍 '
+            'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
+            'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
+            'A number with kept_by is already covered if at least one of those candidates is retained. '
+            'Resolve every candidate_issues entry. If fix lists invalid_additions, use its quote and numeric '
+            'fields to correct those previous additions in this response. If a candidate assigns a number to wording such as 加倍 '
             'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
             'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
             'For every number in numbers that has no final atom, either add an atom or record a supported '
@@ -873,27 +913,52 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **
             'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
             'numeric atoms or replace them with corrected numeric atoms. Metadata includes dates, IDs and labels. '
         )
-        compact["first"] = [dict(row, chunk_id=short_ids[row["chunk_id"]], relation_anchors=[
-            dict(anchor, chunk_id=short_ids[anchor["chunk_id"]]) for anchor in row.get("relation_anchors", [])
-        ]) for row in payload["first"]]
+        compact["first"] = [dict({key: value for key, value in row.items()
+                                  if key not in {"quote_start", "value_start", "information_type"}},
+                                 id=candidate_ids[row["id"]], chunk_id=short_ids[row["chunk_id"]],
+                                 quote=excerpt_ids.get((row["chunk_id"], row.get("quote_start"), row["quote"]), row["quote"]),
+                                 relation_anchors=[excerpt_ids.get((anchor["chunk_id"], anchor["quote_start"], anchor["quote"]),
+                                                                  {"chunk_id": short_ids[anchor["chunk_id"]], "quote": anchor["quote"]})
+                                                   for anchor in row.get("relation_anchors", [])])
+                            for row in payload["first"]]
         if payload.get("candidate_issues"):
-            compact["candidate_issues"] = payload["candidate_issues"]
+            compact["candidate_issues"] = {candidate_ids[eid]: issues
+                                           for eid, issues in payload["candidate_issues"].items()}
         if payload.get("numeric_only"):
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
             prompt += ('For numeric_only blocks, the semantic review is already recorded. Address only the '
                        'listed numbers with additions or dispositions; return empty reject. ')
     if numeric_tokens:
-        compact["numbers"] = {key: dict(token, chunk_id=short_ids[token["chunk_id"]])
+        compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
+                                       start=token["start"],
+                                       excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
+                                                     if start <= token["start"] and token["start"] + len(token["token"]) <= end), None),
+                                       **({"kept_by": [candidate_ids[eid] for eid in token["evidence_ids"]
+                                                       if eid in candidate_ids and eid not in payload.get("candidate_issues", {})]}
+                                          if token.get("evidence_ids") else {}))
                               for key, token in numeric_tokens.items()}
+    review_keys = None
     if not extracting:
-        options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens, review=True)
+        review_keys = {key: ([], []) for key in compact["target"]}
+        for atom in compact["first"]:
+            review_keys[atom["chunk_id"]][0].append(atom["id"])
+        for key, token in compact.get("numbers", {}).items():
+            review_keys[token["chunk_id"]][1].append(key)
+    options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
+                                                         excerpts=excerpts, review_keys=review_keys)
     response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
                                model_name=model_name, reasoning_effort=reasoning_effort, **options)
 
     def expand_atom(row, block=None):
         atom = dict(row)
         cid = original_ids[str(atom.pop("block", block))]
-        subtype = atom.pop("class")
+        class_code = atom.pop("class")
+        subtype = COMPACT_SUBTYPES.get(class_code, class_code)
+        excerpt = excerpts.get(atom.get("quote"))
+        if excerpt is not None:
+            if original_ids[excerpt["block"]] != cid:
+                raise ValueError("quote excerpt belongs to a different block")
+            atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
         for detail in atom.pop("details", []):
             field = detail["field"]
             if field not in COMPACT_ATOM_DETAILS or field in atom:
@@ -922,36 +987,96 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, **
         if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
             year = atom.get("reference_period")
             atom["reference_period"] = str(year) if type(year) is int else "unknown"
-        if "relation_anchors" in atom:
-            atom["relation_anchors"] = [dict(anchor, chunk_id=original_ids[anchor["chunk_id"]])
-                                        for anchor in atom["relation_anchors"]]
+        anchors = []
+        for anchor in atom.get("relation_anchors", []):
+            if isinstance(anchor, str):
+                excerpt = excerpts[anchor]
+                anchors.append(dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
+                                    quote_start=excerpt["start"]))
+            else:
+                anchors.append(dict(anchor, chunk_id=original_ids[anchor["chunk_id"]]))
+        if anchors:
+            atom["relation_anchors"] = anchors
+        block = source_blocks[cid]
+        if number is not None and not common.nonempty(atom.get("quote")):
+            anchor_number_sentence(atom, block["text"])
+        if block["kind"] == "visual_transcription":
+            anchor_visual_quote(atom, block["text"])
         return atom
 
     try:
         if extracting:
             return dict(reasons={original_ids[key]: reason for key, reason in response["reasons"].items()},
                         evidence=[expand_atom(row) for row in response["evidence"]])
-        reviews = {}
+        reviews, issues = {}, {}
         for key, row in response["reviews"].items():
-            numbers = row["numbers"]
-            if isinstance(numbers, list):
-                indexed = {item["id"]: dict(decision=item["decision"], reason=item["reason"]) for item in numbers}
-                if len(indexed) != len(numbers):
-                    raise ValueError("duplicate numeric dispositions")
-            else:
-                indexed = {number: dict(decision=decision, reason=reason)
-                           for number, (decision, reason) in numbers.items()}
-            reject = row["reject"]
-            if isinstance(reject, list):
-                by_id = {item["id"]: item["reason"] for item in reject}
-                if len(by_id) != len(reject):
-                    raise ValueError("duplicate rejected candidates")
-                reject = by_id
-            reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in row["add"]],
-                                              numbers=indexed, reject=reject)
-        return {"reviews": reviews}
+            if key not in review_keys:
+                continue
+            try:
+                numbers = row["numbers"]
+                if isinstance(numbers, list):
+                    indexed = {item["id"]: dict(decision=item["decision"], reason=item["reason"]) for item in numbers}
+                    if len(indexed) != len(numbers):
+                        raise ValueError("duplicate numeric dispositions")
+                else:
+                    indexed = {number: dict(decision=decision, reason=reason)
+                               for number, (decision, reason) in numbers.items()}
+                reject = row["reject"]
+                if isinstance(reject, list):
+                    by_id = {item["id"]: item["reason"] for item in reject}
+                    if len(by_id) != len(reject):
+                        raise ValueError("duplicate rejected candidates")
+                    reject = by_id
+                reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in row["add"]],
+                                                  numbers=indexed,
+                                                  reject={candidate_keys[eid]: why for eid, why in reject.items()})
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                issues[original_ids[key]] = f"invalid review response for this block: {exc}"
+        return {"reviews": reviews, "review_errors": issues}
     except (AttributeError, KeyError, TypeError, ValueError):
         raise host.InvalidModelOutput("AI 返回的精简提取记录格式不正确。") from None
+
+
+def anchor_number_sentence(atom, text):
+    """Use the exact sentence containing the supplied original numeric occurrence."""
+    start = atom["value_start"]
+    end = start + len(atom["value_literal"])
+    left = max(text.rfind(separator, 0, start) for separator in "。！？；\n") + 1
+    right = min((position + 1 for separator in "。！？；\n"
+                 if (position := text.find(separator, end)) >= 0), default=len(text))
+    quote = text[left:right]
+    atom.update(quote=quote, quote_start=left)
+
+
+def anchor_visual_quote(atom, text):
+    """Recover an exact chart row from a numeric position or unique verbatim cells."""
+    start, literal, quote = atom.get("value_start"), atom.get("value_literal"), atom.get("quote")
+    try:
+        exact_offset(text, quote, None, value_start=start, value_literal=literal)
+        return
+    except ValueError:
+        pass
+    rows = [(match.start(), match.group()) for match in re.finditer(r"^[ \t]*\|[^\n]*\|[ \t]*$", text, re.M)]
+    if type(start) is int and common.nonempty(literal) and text.startswith(literal, start):
+        for row_start, row in rows:
+            if row_start <= start and start + len(literal) <= row_start + len(row):
+                atom.update(quote=row, quote_start=row_start)
+                return
+    if not common.nonempty(quote) or type(start) is int:
+        return
+    cells = [cell.strip() for cell in quote.strip().strip("|").split("|")]
+    if len(cells) < 2 or not all(cells):
+        return
+    matching = []
+    for row_start, row in rows:
+        label, *values = [cell.strip() for cell in row.strip().strip("|").split("|")]
+        if cells[0] == label:
+            remaining = iter(values)
+            if all(cell in remaining for cell in cells[1:]):
+                matching.append((row_start, row))
+    if len(matching) == 1:
+        row_start, row = matching[0]
+        atom.update(quote=row, quote_start=row_start)
 
 
 def uses_compact_atom_protocol(generate):
@@ -960,7 +1085,7 @@ def uses_compact_atom_protocol(generate):
 
 
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
-                   accepted=None, save_partial=None, on_timeout_split=None):
+                   accepted=None, save_partial=None, on_timeout_split=None, spans=None):
     instructions = EXTRACT_PROMPT
     related = required_context(chunks)
     compact = uses_compact_atom_protocol(generate)
@@ -974,6 +1099,9 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             "adjacent": [model_block(row) for row in nearby],
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
             "coverage_feedback": {"missing_chunk_ids": [row["chunk_id"] for row in pending]} if attempt else None,
+            **({"numeric_tokens": [dict(chunk_id=row["chunk_id"], start=start, token=token)
+                                   for row in pending for start, _, token in spans[row["chunk_id"]]]}
+               if compact and spans is not None else {}),
         }, **request_options)
         if not isinstance(obj, dict):
             return {}
@@ -995,13 +1123,15 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
                 if compact and by_target[cid]:
                     candidates = {}
                     rejected = 0
+                    first_error = None
                     for row in by_target[cid]:
                         try:
                             candidates.update(attach_candidates([row], document, request_visible, report_label))
-                        except (KeyError, TypeError, ValueError):
+                        except (KeyError, TypeError, ValueError) as exc:
+                            first_error = first_error or str(exc)
                             rejected += 1
                     if not candidates:
-                        raise ValueError("候选引文均无法定位，请从原文逐字截取。")
+                        raise ValueError(f"候选引文均无法定位，请从原文逐字截取。首个错误：{first_error}")
                     if rejected:
                         reason += f"；{rejected} 条候选引文无法定位，交原文复查补录。"
                 else:
@@ -1055,7 +1185,8 @@ def attach_candidates(raw_candidates, document, visible, report_label):
         literal = item.get("value_literal")
         item["quote_start"] = exact_offset(chunk["text"], item.get("quote"), item.get("quote_start"),
                                            value_start=item.get("value_start"), value_literal=literal)
-        if isinstance(literal, str) and literal and item["quote"].count(literal) == 1:
+        if (type(item.get("value_start")) is not int and isinstance(literal, str) and literal
+                and item["quote"].count(literal) == 1):
             item["value_start"] = item["quote_start"] + item["quote"].index(literal)
         start = item.get("value_start")
         if item.get("value") is not None and isinstance(literal, str) and type(start) is int:
@@ -1068,6 +1199,8 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                     item["relation_anchors"].append(anchor)
             if printed_unit in ("%", "％") and item["value"] in (literal, value):
                 item["value"], item["unit"] = value, "%"
+            if printed_unit == "万桶" and item["unit"] == "桶/日" and item["value"] == value:
+                item["unit"] = "万桶/日"
             if not printed_unit and item["unit"] is None:
                 item["unit"] = "unknown"
         start = item.get("value_start")
@@ -1101,8 +1234,11 @@ def exact_offset(text, quote, offset, *, value_start=None, value_literal=None):
                 if start >= 0 and text.find(quote, start + 1, hi) < 0:
                     return start
             start = text.find(quote)
-            if start >= 0 and text.find(quote, start + 1) == -1:
+            if start < 0:
+                raise ValueError(f"quote is absent from the source block: {quote[:120]!r}") from None
+            if text.find(quote, start + 1) == -1:
                 return start
+            raise ValueError(f"quote repeats in the source block; copy a longer exact excerpt: {quote[:120]!r}") from None
         raise
 
 
@@ -1156,9 +1292,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             if cid in numeric_repairs:
                 number_ids[cid] = numeric_repairs[cid][4]
             else:
-                number_ids[cid] = [index for index, token in tokens_by_chunk[cid].items()
-                                   if not compact or attempt or not any(
-                                       eid not in candidate_issues for eid in token["evidence_ids"])]
+                number_ids[cid] = list(tokens_by_chunk[cid])
         response = generate(instructions, {
             "chunks": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in nearby],
@@ -1176,6 +1310,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         }, **request_options)
         if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
             return {}
+        response_errors = response.get("review_errors", {})
         response = response["reviews"]
         show_stage("validate_batch")
         completed = {}
@@ -1183,6 +1318,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             cid = chunk["chunk_id"]
             current = first_by_chunk[cid]
             try:
+                if cid in response_errors:
+                    raise ValueError(response_errors[cid])
                 review = response[cid]
                 reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
                 if (not common.nonempty(reason) or not isinstance(reject, dict)
@@ -1263,8 +1400,15 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                     ]):
                         numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
                         omitted = [tokens_by_chunk[cid][index] for index in missing]
-                    raise ValueError(json.dumps({"issues": audit["issues"], "unmapped": omitted,
-                                                 "unresolved": row["unresolved"]}, ensure_ascii=False))
+                    detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
+                    if compact:
+                        bad_ids = {issue.split(":", 1)[0] for issue in audit["issues"]}
+                        invalid = [{field: added[eid][field] for field in
+                                    ("id", "summary", "quote", "value", "unit", "value_literal", "relation_anchors")
+                                    if field in added[eid]} for eid in sorted(added.keys() & bad_ids)]
+                        if invalid:
+                            detail["invalid_additions"] = invalid
+                    raise ValueError(json.dumps(detail, ensure_ascii=False))
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
@@ -1317,16 +1461,21 @@ def atom_output_estimate(chunk, number_count):
     return 40 + 2 * len(chunk["text"]) + 120 * number_count
 
 
-def planned_batches(chunks, required, sizes, outputs, *, output_limit=None):
+def planned_batches(chunks, required, sizes, outputs, *, output_limit=None, isolated=frozenset(),
+                    prefer_headings=True):
     """Keep whole documents when they fit; prefer headings only when splitting."""
     output_limit = ATOM_OUTPUT_TOKENS if output_limit is None else output_limit
     start = 0
     while start < len(chunks):
+        if start in isolated:
+            yield start, start + 1
+            start += 1
+            continue
         end = start
         target_bytes = output = 0
         context = set()
         heading = None
-        while end < len(chunks):
+        while end < len(chunks) and end not in isolated:
             next_context = context | required[end]
             # Budget adjacent context as well as the first-pass candidate payload.
             visible = next_context | {i for i in (start - 1, end + 1) if 0 <= i < len(chunks)}
@@ -1334,7 +1483,7 @@ def planned_batches(chunks, required, sizes, outputs, *, output_limit=None):
             next_bytes = target_bytes + sizes[end] + sum(sizes[i] for i in visible if not start <= i <= end)
             if end > start and (next_output > output_limit or next_bytes + 4 * next_output > ATOM_INPUT_BYTES):
                 break
-            if end > start and chunks[end]["kind"] == "heading":
+            if prefer_headings and end > start and chunks[end]["kind"] == "heading":
                 heading = end
             target_bytes += sizes[end]
             output = next_output
@@ -1401,12 +1550,14 @@ def pending_context(chunks, required, ids, linked=()):
     return [chunks[i] for i in sorted(nearby) if chunks[i]["chunk_id"] not in ids]
 
 
-def batch_context(chunks, *, spans=None, output_limit=None):
+def batch_context(chunks, *, spans=None, output_limit=None, compact=False):
     required = required_context(chunks)
     sizes = [len(common.canonical(model_block(row))) for row in chunks]
-    outputs = [atom_output_estimate(row, len(validate.numeric_spans(row) if spans is None
-                                            else spans[row["chunk_id"]])) for row in chunks]
-    for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit):
+    counts = [len(validate.numeric_spans(row) if spans is None else spans[row["chunk_id"]]) for row in chunks]
+    outputs = [atom_output_estimate(row, count) for row, count in zip(chunks, counts)]
+    isolated = {index for index, count in enumerate(counts) if compact and count >= COMPACT_DENSE_NUMBER_COUNT}
+    for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit,
+                                       isolated=isolated, prefer_headings=not compact):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
@@ -1455,8 +1606,10 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
     tasks = []
     spans = {row["chunk_id"]: validate.numeric_spans(row, merge_ranges=document["parse_version"] != "docx-4")
              for row in document["chunks"]}
-    output_limit = COMPACT_ATOM_OUTPUT_LIMIT if uses_compact_atom_protocol(generate) else None
-    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans, output_limit=output_limit):
+    compact = uses_compact_atom_protocol(generate)
+    output_limit = COMPACT_ATOM_OUTPUT_LIMIT if compact else None
+    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans,
+                                                       output_limit=output_limit, compact=compact):
         if affected is not None:
             targets = [row for row in group if row["chunk_id"] in affected]
             if not targets:
@@ -1502,6 +1655,11 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 task["number"] = index + 1
                 if len(task["record"]["accepted"]) != len(task["group"]):
                     waiting.append((work, task))
+    if uses_compact_atom_protocol(generate):
+        # Start the longest estimated remaining requests early; publish in source order.
+        waiting = deque(sorted(waiting, key=lambda pair: -sum(
+            atom_output_estimate(row, len(pair[1]["spans"][row["chunk_id"]]))
+            for row in pair[1]["group"] if row["chunk_id"] not in pair[1]["record"]["accepted"])))
 
     def report(work):
         on_progress(work["job"], "batches",
@@ -1544,7 +1702,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                     report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
                     on_timeout_split=lambda count, part: stage(
                         "extract_timeout_split", split_blocks=count, split_part=part),
-                    accepted=record.get("first_partial"),
+                    accepted=record.get("first_partial"), spans=task["spans"],
                     save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
                 first = dict(candidates=candidates, reasons=reasons)
                 checkpoint(dict(first=first, accepted=record["accepted"]))
@@ -1659,7 +1817,15 @@ def retrieve_job(folder, state, generate):
     if compact_visuals and state.get("correct") and state.get("catalog_run"):
         catalog, _, _, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
         compact_visuals = catalog["parse_versions"].get("docx") == common.COMPACT_DOCX_VERSION
-    plan = retrieve.load_plan(work) if work.exists() else None
+    try:
+        plan = retrieve.load_plan(work) if work.exists() else None
+    except retrieve.RetrieveRulesChanged:
+        if state.get("correct"):
+            raise
+        run = uuid4().hex
+        state["retrieve_run"] = run
+        _, lib, _, work = retrieve.roots(folder, run)
+        plan = None
     if (compact_visuals and plan and not state.get("correct")
             and plan["parse_versions"].get("docx") == "docx-4"):
         run = uuid4().hex

@@ -557,7 +557,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(schema["properties"]["reasons"]["required"], ["1"])
         review_schema = transport.call_args_list[1].kwargs["output_schema"]
         self.assertEqual(review_schema["properties"]["reviews"]["required"], ["1"])
-        self.assertNotIn("numbers", transport.call_args_list[1].args[1])
+        self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["1"]["kept_by"], ["e1"])
         self.assertEqual(state["ai_settings"]["reasoning_effort"], "max")
         atom, = bundle["evidence"]
         self.assertEqual((atom["chunk_id"], atom["information_type"], atom["quote_start"]),
@@ -566,6 +566,85 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(atom["classification_reason"], "Observed source rate")
         self.assertEqual(bundle["reviews"][0]["final_ids"], [atom["id"]])
 
+    def test_compact_numeric_atom_can_use_exact_sentence_from_selected_occurrence(self):
+        text = "甲减少4%。乙达到4%。"
+        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        chunk, = doc["chunks"]
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        atom = dict(block="1", quote="", claim="乙达到4%。", subjects=["乙"], number="2",
+                    why="原文水平", details=[], relation_anchors=[], **{"class": "水平数据"})
+
+        def transport(_instructions, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "两个主体的数据"}, evidence=[atom])
+            self.assertEqual(payload["numbers"]["2"]["kept_by"], ["e1"])
+            self.assertNotIn("kept_by", payload["numbers"]["1"])
+            review = _options["output_schema"]["properties"]["reviews"]["properties"]["1"]["properties"]
+            self.assertEqual(review["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
+            self.assertEqual(review["numbers"]["items"]["properties"]["id"]["enum"], ["1", "2"])
+            other = dict(atom, number="1", claim="甲减少4%。", subjects=["甲"])
+            return dict(reviews={"1": dict(reason="已复核", reject=[], add=[other], numbers=[], unresolved=[])})
+
+        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
+                patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "quote-by-number"}, [], Path(scratch),
+                                    app.job_generator(state, None), report_label="Report", on_progress=Mock())
+        by_claim = {row["summary"]: row for row in bundle["evidence"]}
+        self.assertEqual(by_claim["乙达到4%。"]["quote"], "乙达到4%。")
+        self.assertEqual(by_claim["乙达到4%。"]["value_start"], text.rindex("4%"))
+        self.assertEqual(by_claim["甲减少4%。"]["quote_start"], 0)
+        self.assertTrue(all(row["chunk_id"] == chunk["chunk_id"] for row in by_claim.values()))
+
+    def test_compact_excerpt_ids_restore_verbatim_quotes_and_context_anchors(self):
+        text = "甲减少4%。乙达到4%。"
+        target = dict(chunk_id="body", location="body/2", kind="paragraph", text=text)
+        context = dict(chunk_id="heading", location="body/1", kind="heading", text="行业数据")
+        payload = dict(target=[target], adjacent=[context], human_feedback=[], validation_feedback={})
+        atom = dict(block="1", quote="1.2", claim="乙达到4%。", subjects=["乙"], number="2",
+                    why="原文水平", details=[], relation_anchors=["2.1"],
+                    **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")})
+
+        def transport(_instructions, data, *, output_schema, **_options):
+            self.assertEqual(data["target"]["1"]["excerpts"], {"1.1": "甲减少4%。", "1.2": "乙达到4%。"})
+            self.assertEqual(data["numbers"]["2"]["excerpt"], "1.2")
+            schema = output_schema["properties"]["evidence"]["items"]["properties"]
+            self.assertEqual(schema["quote"]["enum"], ["1.1", "1.2"])
+            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "2.1"])
+            return dict(reasons={"1": "两项指标"}, evidence=[atom])
+
+        with patch.object(app.chatgpt, "generate", side_effect=transport):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, **app.resolve_ai_settings("chatgpt"))
+        actual, = result["evidence"]
+        self.assertEqual(actual["quote"], "乙达到4%。")
+        self.assertEqual(actual["quote_start"], text.index("乙"))
+        self.assertEqual(actual["value_start"], text.rindex("4%"))
+        self.assertEqual(actual["relation_anchors"], [dict(chunk_id="heading", quote="行业数据", quote_start=0)])
+        chart = "| 项目 | 3.2%；初值 |"
+        self.assertEqual(list(app.source_excerpts(chart, "visual_transcription")), [(0, chart)])
+
+    def test_compact_review_restricts_choices_per_block_and_keeps_valid_peer(self):
+        chunks = [dict(chunk_id=key, location=key, kind="paragraph", text=key) for key in ("a", "b")]
+        payload = dict(chunks=chunks, adjacent=[], human_feedback=[], validation_feedback={},
+                       first=[dict(id="original-a", chunk_id="a", quote="a")],
+                       numeric_tokens={"1": dict(chunk_id="a", start=0, token="4%"),
+                                       "2": dict(chunk_id="b", start=0, token="6%")})
+
+        def transport(_instructions, _payload, *, output_schema, **_options):
+            rows = output_schema["properties"]["reviews"]["properties"]
+            first, second = (rows[key]["properties"] for key in ("1", "2"))
+            self.assertEqual(first["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
+            self.assertEqual(second["reject"]["maxItems"], 0)
+            self.assertEqual(second["add"]["items"]["properties"]["block"]["enum"], ["2"])
+            self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["2"])
+            valid = dict(reason="Checked", add=[], reject=[], numbers=[], unresolved=[])
+            invalid = dict(valid, reject=[dict(id="unlisted", reason="Invalid ID")])
+            return {"reviews": {"1": valid, "2": invalid}}
+
+        with patch.object(app.chatgpt, "generate", side_effect=transport):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, **app.resolve_ai_settings("chatgpt"))
+        self.assertEqual(list(result["reviews"]), ["a"])
+        self.assertIn("unlisted", result["review_errors"]["b"])
+
     def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):
         passages = [
             ("非石油PMI已回升至55.3", "55.3", "55.3", None, "unknown", None),
@@ -573,7 +652,8 @@ class StreamlitWorkflow(unittest.TestCase):
             ("预计通胀为1.7%—1.8%", "1.7%—1.8%", "1.7—1.8", "%", "%", None),
             ("赤字占GDP的0.7%", "0.7%", "0.7", "占GDP的%", "%", None),
             ("相当于全国GDP的3%—4%", "3%—4%", "3—4", "全国GDP的百分比", "%", None),
-            ("石油日产能预计达到500万桶", "500万桶", "500", "万桶/日", "万桶/日", "日产能"),
+            ("石油日产能预计达到500万桶", "500万桶", "500", "桶/日", "万桶/日", "日产能"),
+            ("累计降息50个基点。", "50个基点", "50", "基点", "基点", None),
         ]
         for passage, literal, value, unit, expected, anchor in passages:
             with self.subTest(passage=passage):
@@ -664,8 +744,8 @@ class StreamlitWorkflow(unittest.TestCase):
             if "first" not in payload:
                 return {"reasons": {"1": "Two rates"}, "evidence": atoms}
             if "numeric_only" not in payload:
-                self.assertNotIn("numbers", payload)
                 old = next(row for row in payload["first"] if row["value"] == "6")
+                self.assertEqual(payload["numbers"]["2"]["kept_by"], [old["id"]])
                 return {"reviews": {"1": dict(reason="B needs revision", reject={old["id"]: "Revise B"},
                                                add=[], numbers={})}}
             self.assertEqual(payload["numeric_only"], ["1"])

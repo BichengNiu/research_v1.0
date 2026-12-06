@@ -162,7 +162,11 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
 def load_plan(out):
     return validate_plan(load_record(out/'plan.json'))
 
-def validate_plan(p):
+class RetrieveRulesChanged(ValueError):
+    pass
+
+
+def validate_plan(p, *, frozen=False):
     if p.get('atom_version') != ATOM_VERSION:
         raise ValueError('unsupported extraction plan: create a new atom run from the sources')
     fields(p, ('skill_version','parse_versions','retrieval_version','taxonomy_version','required_review',
@@ -171,7 +175,9 @@ def validate_plan(p):
         fields(j, ('source','source_hash','size','action'),
                ('error','reason','parse_key','parse_checksum','parse_status','backend','parse_version',
                 'key','record_checksum','validated_coverage','correction'), label='atom job')
-    if p.get('skill_version')!=VERSION or any(not supported_parse_version(k,v) for k,v in p.get('parse_versions',{}).items()) or p.get('retrieval_version')!=RETRIEVE_VERSION or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
+    if p.get('skill_version')!=VERSION or any(not supported_parse_version(k,v) for k,v in p.get('parse_versions',{}).items()) or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
+    if p.get('retrieval_version') != RETRIEVE_VERSION and not (frozen and p.get('retrieval_version') == 'retrieve-7'):
+        raise RetrieveRulesChanged('rules changed during run; new plan required')
     if p['required_review'] not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     if any(j.get('action') not in ('reuse','scan','blocked') for j in p['jobs']): raise ValueError('invalid job action')
     return p
@@ -324,7 +330,7 @@ def read_publication(project,run_id,*,allow_selection=True):
     if any(n not in ('plan.json','evidence.jsonl','report.html') and not re.fullmatch(r'attachments/[a-f0-9]{20}(?:\.[a-z0-9]{1,12})?',n) for n in files): raise ValueError('invalid publication path')
     captured={'plan.json':None,'evidence.jsonl':None}
     if files!=publication_files(final,captured=captured): raise ValueError('published file hash mismatch')
-    plan=validate_plan(record_payload(decode(captured['plan.json'])))
+    plan=validate_plan(record_payload(decode(captured['plan.json'])), frozen=True)
     report=audit['report']; status=audit['status']
     if status not in ('passed','provisional','blocked') or report['report_status'] not in ('passed','blocked') or audit['source_truth']!='unverified': raise ValueError('invalid publication status')
     if status!=('blocked' if report['report_status']=='blocked' else report['retrieval_status']): raise ValueError('inconsistent upstream status')

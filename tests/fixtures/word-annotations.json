@@ -1,6 +1,6 @@
 {
   "parse_checksum": "sha256:c95d7aeac0ce861a5f88ab622515a2f3c410bfb48835d6ed528ea5e04f9b821d",
-  "retrieval_version": "retrieve-7",
+  "retrieval_version": "retrieve-8",
   "review_method": "same_context",
   "review_provenance": {
     "origin": "Engineering fixture transformed for storage and publication tests; no new semantic extraction."
@@ -7602,6 +7602,13 @@
           "reason": "Engineering fixture disposition; simulated coverage only.",
           "start": 66,
           "token": "11.5%"
+        },
+        {
+          "start": 101,
+          "end": 105,
+          "token": "四分之三",
+          "decision": "context_only",
+          "reason": "工程回放仅测试冻结目录和选证；此段的出口构成比例不在模拟证据范围内。"
         }
       ],
       "unresolved": [],

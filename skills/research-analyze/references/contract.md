@@ -1,6 +1,6 @@
 # analysis-2 数据契约
 
-现行同包 Retrieve 0.9.1 / retrieve-7 / taxonomy-1，Synthesize 0.5.1 / synthesis-9。沿用 common.py、Retrieve 正式读入口及 Synthesize reuse；不解析 HTML，不复制证据。正式输入可为 Retrieve 选证 Run，或与之精确匹配的 Synthesize 正式成果。新的原子目录先按当前研究问题发布选证 Run。补充资料经授权后由 Retrieve 导入、增量提取和重新选证，新输入另建 Analyze Run。原冻结成果不变。不得把搜索预览或未经导入的网页作为正式证据。
+现行同包 Retrieve 0.9.1 / retrieve-8 / taxonomy-1，Synthesize 0.5.1 / synthesis-9。沿用 common.py、Retrieve 正式读入口及 Synthesize reuse；不解析 HTML，不复制证据。正式输入可为 Retrieve 选证 Run，或与之精确匹配的 Synthesize 正式成果。新的原子目录先按当前研究问题发布选证 Run。补充资料经授权后由 Retrieve 导入、增量提取和重新选证，新输入另建 Analyze Run。原冻结成果不变。不得把搜索预览或未经导入的网页作为正式证据。
 
 CLI（在项目根目录执行，脚本路径 skills/research-analyze/scripts/analyze.py）：
 - prepare --project PROJECT --retrieve-run R --synthesis-run S --run A --task TASK.json。S 可省略；task 仅含 objective, language, scope_confirmation（真实授权范围确认）。先冻结上游身份与任务，严禁修改 request.json。

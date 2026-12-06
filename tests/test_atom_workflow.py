@@ -66,6 +66,88 @@ class AtomWorkflow(unittest.TestCase):
                     text, 0, len(text), issues.append, kind)
                 self.assertEqual(not issues, allowed, issues)
 
+    def test_supported_fraction_is_scanned_with_exact_offset_and_audited(self):
+        text = "全年均价较上年上涨约三分之一。二十三分之一。"
+        chunk = dict(kind="paragraph", text=text)
+        offset = text.index("三分之一")
+        self.assertEqual(app.validate.numeric_spans(chunk), [(offset, offset + 4, "三分之一")])
+        base = dict(value="1/3", unit="比例", value_literal="三分之一")
+        for start, qualifier, expected in ((offset, "约", []),
+                                           (text.rindex("三分之一"), None, ["partial numeric token"])):
+            with self.subTest(start=start):
+                issues = []
+                app.validate.check_numeric(dict(base, value_start=start, qualifier=qualifier),
+                                           text, 0, len(text), issues.append, chunk["kind"])
+                self.assertEqual(issues, expected)
+
+    def test_numeric_source_offset_cannot_move_to_another_identical_literal(self):
+        text = "行业增速为4%。全市增速也为4%。"
+        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        chunk, = doc["chunks"]
+        cid = chunk["chunk_id"]
+        raw = dict(chunk_id=cid, quote="全市增速也为4%。", summary="全市增速为4%。",
+                   information_type="事实数据", information_subtype="水平数据", classification_reason="原文数值",
+                   subjects=["全市"], value="4", unit="%", reference_period="unknown",
+                   value_literal="4%", value_start=text.index("4%"))
+        atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+        issues = app.validate.atom_issues(doc, atom, chunk, {cid: chunk})
+        self.assertIn("value span mismatch", issues)
+
+    def test_chart_number_recovers_exact_row_from_selected_occurrence(self):
+        row = "| 医疗卫生与社会工作 | +14.3% |"
+        text = "| 行业 | 同比变化 |\n" + row
+        atom = dict(quote="医疗卫生与社会工作：14.3%", value_literal="+14.3%",
+                    value_start=text.index("+14.3%"))
+        app.anchor_visual_quote(atom, text)
+        start, end = app.validate.locate(text, atom["quote"], atom["quote_start"])
+        self.assertEqual(text[start:end], row)
+        self.assertEqual(atom["value_start"], text.index("+14.3%"))
+
+        unbound = dict(quote="医疗卫生与社会工作：14.3%", value_literal="-14.3%",
+                       value_start=text.index("+14.3%"))
+        app.anchor_visual_quote(unbound, text)
+        self.assertNotIn("quote_start", unbound)
+
+    def test_chart_cell_quote_recovers_only_a_unique_original_row(self):
+        row = "| 2026年全年石油GDP增速 | 0.8% | 两位数负增长 |"
+        text = "| 指标 | 阿联酋 | 沙特 |\n" + row
+        quote = "2026年全年石油GDP增速 | 两位数负增长"
+        atom = dict(quote=quote)
+        app.anchor_visual_quote(atom, text)
+        self.assertEqual(atom["quote"], row)
+        app.validate.locate(text, atom["quote"], atom["quote_start"])
+
+        ambiguous = dict(quote=quote)
+        app.anchor_visual_quote(ambiguous, text + "\n" + row)
+        self.assertEqual(ambiguous, {"quote": quote})
+
+    def test_compact_plan_groups_short_blocks_and_isolates_numeric_blocks(self):
+        blocks = [
+            ("heading", "背景"),
+            ("paragraph", "政策措施已公布。"),
+            ("heading", "行业"),
+            ("paragraph", "报告预计需求上升。"),
+            ("paragraph", "、".join(f"{i}%" for i in range(1, 13))),
+            ("heading", "预期"),
+            ("paragraph", "预测取决于外部环境。"),
+        ]
+        chunks = [dict(chunk_id=str(i), location=f"paragraph/{i}", text=text, kind=kind)
+                  for i, (kind, text) in enumerate(blocks)]
+        plan = list(app.batch_context(chunks, output_limit=app.COMPACT_ATOM_OUTPUT_LIMIT, compact=True))
+        self.assertEqual([(start, end) for start, end, _, _ in plan], [(0, 4), (4, 5), (5, 7)])
+        self.assertIn(chunks[2], plan[1][3])
+
+    def test_frozen_previous_retrieval_plan_remains_readable(self):
+        with TemporaryDirectory() as scratch:
+            project = Path(scratch)
+            (project / "sources").mkdir()
+            (project / "sources" / "note.txt").write_text("Oil output increased.", encoding="utf8")
+            plan = app.retrieve.plan(project, "fraction-scan")
+        previous = dict(plan, retrieval_version="retrieve-7")
+        self.assertEqual(app.retrieve.validate_plan(previous, frozen=True), previous)
+        with self.assertRaises(app.retrieve.RetrieveRulesChanged):
+            app.retrieve.validate_plan(previous)
+
     def extraction(self, instructions, payload):
         self.assertNotIn("topic", payload)
         if "extraction pass" not in instructions:

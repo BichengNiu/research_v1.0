@@ -5,7 +5,7 @@ VERSION = '0.9.1'
 PARSE_VERSIONS = {'text':'text-3','docx':'docx-4','web':'web-4','pdf-local':'pdf-local-2',
                   'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
 COMPACT_DOCX_VERSION = 'docx-5'
-RETRIEVE_VERSION = 'retrieve-7'
+RETRIEVE_VERSION = 'retrieve-8'
 TAXONOMY_VERSION = 'taxonomy-1'
 
 
