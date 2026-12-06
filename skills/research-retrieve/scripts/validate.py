@@ -4,7 +4,7 @@ from information import IDENTITY_FIELDS, source_id
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
-from common import (COMPACT_DOCX_VERSION, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
+from common import (RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location, supported_parse_version)
 
 # The same normative table supplies both the model's rules and the allowed classes.
@@ -37,7 +37,6 @@ PERCENT_RANGE = re.compile(rf'({NUM})\s*[%％]\s*[-—–]\s*({NUM})\s*[%％]')
 UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
 _UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')'
-LEGACY_PAT = re.compile(_BOUNDARY+_UNIT_NUMBER)
 PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER})')
 
 
@@ -144,7 +143,7 @@ def validate_parse(doc):
     for c in chunks:
         if c['kind']=='visual_transcription':
             visual_groups[visual_location(c['location'])].append(c)
-            if len(list(visual_segments(c['text'], compact=doc['parse_version']==COMPACT_DOCX_VERSION)))!=1:
+            if len(list(visual_segments(c['text'])))!=1:
                 raise ValueError('oversized visual transcription must be split')
     if set(visual_groups)!={v['location'] for v in doc['visuals'] if v['resolved'] and v.get('status')=='transcribed'}:
         raise ValueError('visual transcription/record mismatch')
@@ -185,13 +184,13 @@ def numeric_cells(text,kind):
         cells=[(0,text)]
     return cells
 
-def numeric_spans(chunk, *, merge_ranges=True):
+def numeric_spans(chunk):
     text=chunk['text']; kind=chunk['kind']
     cells=numeric_cells(text,kind)
     bare=kind in ('csv_row','tsv_row','table_row','visual_text','visual_transcription')
     matches=[]
     for offset,value in cells:
-        found=[(m.start(),m.end(),m.group()) for m in (PAT if merge_ranges else LEGACY_PAT).finditer(value)]
+        found=[(m.start(),m.end(),m.group()) for m in PAT.finditer(value)]
         found.extend((m.start(),m.end(),m.group()) for m in FRACTION_PATTERN.finditer(value))
         if bare:
             m=re.fullmatch(rf'\s*({NUMBER})\s*',value)
@@ -200,15 +199,14 @@ def numeric_spans(chunk, *, merge_ranges=True):
     return sorted(matches)
 
 
-def visual_segments(text, *, compact=False):
+def visual_segments(text):
     """Split oversized charts on row boundaries without duplicating or altering source text."""
     start = size = count = 0
     for line in text.splitlines(keepends=True):
-        # Keep existing Word chart segments and chunk IDs stable.
         numbers = sum(token not in FRACTIONS for _, _, token in
-                      numeric_spans(dict(text=line, kind="visual_transcription"), merge_ranges=compact))
+                      numeric_spans(dict(text=line, kind="visual_transcription")))
         if size and line.strip() and text[start:start+size].strip() and (
-            size+len(line)>2500 or count+numbers>(18 if compact else 96)
+            size+len(line)>2500 or count+numbers>18
         ):
             yield start,text[start:start+size]
             start += size
@@ -274,7 +272,7 @@ def visual_column_unit(chunk, start, end, visible):
     return matches[0] if len(matches)==1 else None
 
 
-def number_candidates(chunks,evidence,*,spans=None,merge_ranges=True):
+def number_candidates(chunks,evidence,*,spans=None):
     """Enumerate unit-bearing numbers and exact bare cell spans."""
     by=defaultdict(list)
     for e in evidence:
@@ -284,7 +282,7 @@ def number_candidates(chunks,evidence,*,spans=None,merge_ranges=True):
     rows=[]
     for c in chunks:
         cid=c['chunk_id']
-        for a,b,token in (numeric_spans(c,merge_ranges=merge_ranges) if spans is None else spans[cid]):
+        for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
             mapped=[eid for start,end,eid in by[cid] if start<=a and b<=end]
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
@@ -595,7 +593,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
     numbers=(checked_numbers if checked_numbers is not None else
-             number_candidates(list(chunks.values()),es,merge_ranges=doc.get('parse_version')!='docx-4'))
+             number_candidates(list(chunks.values()),es))
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
     if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
     status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')

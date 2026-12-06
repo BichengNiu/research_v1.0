@@ -485,7 +485,7 @@ class BusinessProfile(unittest.TestCase):
                 plan = app.retrieve.plan(folder, "word", adapter_path=adapters)
                 job, = plan["jobs"]
                 document = app.retrieve.read_parse(folder / "library", job)
-                self.assertEqual(len(document["chunks"]), 77)
+                self.assertEqual(len(document["chunks"]), 83)
 
                 def respond(prompt, payload):
                     first = "extraction pass" in prompt
@@ -527,12 +527,12 @@ class BusinessProfile(unittest.TestCase):
                 _, audit, atoms, _ = app.retrieve.read_publication(folder, "word")
                 self.assertEqual(audit["status"], "provisional")
                 self.assertEqual(set(atoms), set(gold))
-                self.assertEqual(len(bundle["reviews"]), 77)
+                self.assertEqual(len(bundle["reviews"]), 83)
                 for eid, row in atoms.items():
                     for field in ("quote", "summary", "value", "unit", "information_type", "information_subtype"):
                         self.assertEqual(row[field], gold[eid][field], (eid, field))
                 self.assertEqual(model.calls, batches * 2)
-                metric("word_replay", elapsed, batches=batches, chunks=77, evidence=len(atoms),
+                metric("word_replay", elapsed, batches=batches, chunks=83, evidence=len(atoms),
                        **model.metrics(), **scores(set(gold), set(atoms)))
                 return batches, model.calls, model.bytes, elapsed
 

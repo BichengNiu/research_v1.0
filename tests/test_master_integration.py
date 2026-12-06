@@ -106,7 +106,7 @@ class MasterContracts(unittest.TestCase):
         s = read(self.out / NEW_S / 'synthesis.json')
         self.assertEqual((a['status'], s['audit']['status']), ('provisional', 'provisional'))
         self.assertEqual(self.catalog_audit['metrics']['submitted'], 1)
-        self.assertEqual((self.catalog_audit['chunks'], a['evidence_count'], s['audit']['disposition_count']), (77, 136, 136))
+        self.assertEqual((self.catalog_audit['chunks'], a['evidence_count'], s['audit']['disposition_count']), (83, 136, 136))
         self.assertEqual(s['input']['retrieve_run'], NEW_R)
         for file, field in [('plan.json','plan_hash'), ('audit.json','audit_hash'), ('evidence.jsonl','evidence_hash')]:
             self.assertEqual(digest(self.out / NEW_R / file), s['input'][field])

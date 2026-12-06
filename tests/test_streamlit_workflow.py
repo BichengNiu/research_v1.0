@@ -916,9 +916,8 @@ class StreamlitWorkflow(unittest.TestCase):
         key = f"sources/{source.name}"
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
         raw = source.read_bytes()
-        original = app.ingest.parse_document(raw, key, adapter)
-        compact = app.ingest.parse_document(raw, key, adapter, compact_visuals=True)
-        self.assertEqual(original["source_hash"], compact["source_hash"])
+        compact = app.ingest.parse_document(raw, key, adapter)
+        self.assertEqual(compact["source_hash"], app.common.digest(raw))
         self.assertEqual(compact["parse_version"], "docx-5")
         app.validate.validate_parse(compact)
 
@@ -930,12 +929,9 @@ class StreamlitWorkflow(unittest.TestCase):
                     grouped[location] = grouped.get(location, "") + chunk["text"]
             return grouped
 
-        self.assertEqual(figures(original), figures(compact))
-        old_counts = [len(app.validate.numeric_spans(row)) for row in original["chunks"]
-                      if row["kind"] == "visual_transcription"]
+        self.assertEqual(figures(compact), {image["location"]: image["text"] for image in adapter["images"] if image["status"] == "transcribed"})
         compact_counts = [len(app.validate.numeric_spans(row)) for row in compact["chunks"]
                           if row["kind"] == "visual_transcription"]
-        self.assertGreater(max(old_counts), 18)
         self.assertLessEqual(max(compact_counts), 18)
 
         location = "word/document.xml/image 1/word/media/image.png"

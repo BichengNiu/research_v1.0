@@ -4,7 +4,7 @@ First run is simply a plan with all cache misses.
 import argparse, re, tempfile, shutil
 import json
 from pathlib import Path
-from common import (VERSION, PARSE_VERSIONS, COMPACT_DOCX_VERSION, RETRIEVE_VERSION, TAXONOMY_VERSION,
+from common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
                     atomic, canonical, digest, decode, inventory, key, load_record, nonempty,
                     parser_backend, quarantine, read_json, save_record, source_name, supported_parse_version,
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, sequence, record_payload, read_bytes)
@@ -49,10 +49,9 @@ def read_parse(lib,j):
     # The plan freezes a fully validated parse checksum; no second structure scan.
     return doc
 
-def prepare_parse(lib,row,source_file,adapter,metrics,*,retry_parse=False,compact_visuals=False):
+def prepare_parse(lib,row,source_file,adapter,metrics,*,retry_parse=False):
     backend=parser_backend(row['source'])
-    compact=compact_visuals and backend=='docx'
-    version=COMPACT_DOCX_VERSION if compact else PARSE_VERSIONS[backend]
+    version=PARSE_VERSIONS[backend]
     selected=key([row['source'],row['source_hash'],version])
     path=parsed_path(lib,selected)
     prior=None
@@ -71,8 +70,7 @@ def prepare_parse(lib,row,source_file,adapter,metrics,*,retry_parse=False,compac
             if not changed and not retry:
                 metrics['parse_reused']+=1
                 return selected,prior,checksum,None
-    doc=(ingest.parse_document(source_file.read_bytes(),row['source'],adapter,compact_visuals=True)
-         if compact else ingest.parse_document(source_file.read_bytes(),row['source'],adapter))
+    doc=ingest.parse_document(source_file.read_bytes(),row['source'],adapter)
     if doc['source_hash']!=row['source_hash'] or doc['size']!=row['size']: raise ValueError('source changed during parsing')
     if adapter is not None and doc['parse_status']=='failed': raise ValueError('invalid visual adapter or document: '+str(doc['issues']))
     validate_parse(doc)
@@ -120,7 +118,7 @@ def reusable(lib,j,doc,required,metrics):
         return 'scan'
 
 
-def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=False,correct=(),compact_visuals=False):
+def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=False,correct=()):
     root,lib,final,out=roots(project,run_id)
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     provided=read_json(adapter_path) if adapter_path else {}
@@ -133,14 +131,14 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
     jobs=[]
     metrics=dict(inventory_passes=1,files_hashed=0,parsed=0,parse_reused=0,quarantined=0)
     # Validate every supplied visual adapter against its document before any cache write.
-    staged={row['source']:prepare_parse(lib,row,path,provided[row['source']],metrics,retry_parse=retry_parse,compact_visuals=compact_visuals)
+    staged={row['source']:prepare_parse(lib,row,path,provided[row['source']],metrics,retry_parse=retry_parse)
             for row,path in entries if row['source'] in provided}
     for row,source_file in entries:
         if source_file is None:
             jobs.append(dict(row,action='blocked',reason=row['error']))
             continue
         metrics['files_hashed']+=1
-        prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse,compact_visuals=compact_visuals)
+        prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse)
         pk,doc,checksum=publish_parse(lib,prepared,metrics)
         j=dict(row,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
         j['key']=record_key(j)
@@ -365,7 +363,6 @@ def main():
     a.add_argument('--adapter')
     a.add_argument('--require-independent',action='store_true')
     a.add_argument('--retry-parse',action='store_true')
-    a.add_argument('--compact-visuals',action='store_true',help='Use the compact Word chart parse profile.')
     a.add_argument('--correct',action='append',default=[],metavar='EVIDENCE_KEY')
     for name in ('submit','numbers','finish','verify'):
         a=sub.add_parser(name)
@@ -378,13 +375,13 @@ def main():
             if name=='submit': a.add_argument('--claim-links')
     a=p.parse_args()
     def operation():
-        if a.cmd=='plan': r=plan(a.project,a.run,adapter_path=a.adapter,required='independent_context' if a.require_independent else 'same_context',retry_parse=a.retry_parse,correct=a.correct,compact_visuals=a.compact_visuals)
+        if a.cmd=='plan': r=plan(a.project,a.run,adapter_path=a.adapter,required='independent_context' if a.require_independent else 'same_context',retry_parse=a.retry_parse,correct=a.correct)
         elif a.cmd=='submit': r=commit(a.project,a.run,a.key,read_json(a.result),claim_links=read_json(a.claim_links) if a.claim_links else None)
         elif a.cmd=='numbers':
             _,lib,_,out=roots(a.project,a.run)
             j=get_job(load_plan(out),a.key)
             doc=read_parse(lib,j)
-            r=number_candidates(doc['chunks'],read_json(a.result)['evidence'],merge_ranges=doc['parse_version']!='docx-4')
+            r=number_candidates(doc['chunks'],read_json(a.result)['evidence'])
         elif a.cmd=='finish': r=finish(a.project,a.run,allow_partial=a.allow_partial)
         elif a.cmd=='verify': r=verify_run(a.project,a.run)
         return r
