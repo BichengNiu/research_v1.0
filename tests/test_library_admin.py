@@ -63,6 +63,33 @@ class SharedAdministration(unittest.TestCase):
         self.assertIn(corrected, storage.current_atoms(self.db))
         self.assertEqual(self.db.execute("SELECT count(*) FROM atom_revisions").fetchone(), (3,))
 
+    def test_manual_supplement_and_restore_guard(self):
+        version, atom = self.first
+        from copy import deepcopy
+        candidate = deepcopy(atom)
+        candidate["summary"] = "机构A对2026年石油GDP给出增长预测6.5%。"
+        with self.assertRaises(ValueError):
+            admin.add_atom(self.db, atom["source_hash"], atom, "重复补录")
+        new = admin.add_atom(self.db, atom["source_hash"], candidate, "人工补录")
+        self.assertNotEqual(new, version)
+        self.assertIn(admin.read_atom(self.db, new), storage.current_atoms(self.db))
+        revised = admin.revise_atom(self.db, version, {"summary": "机构A预测2026年石油GDP增长6.5%。"}, "修订")
+        admin.withdraw_atom(self.db, revised, "撤回新版本")
+        with self.assertRaises(ValueError):
+            admin.restore_atom(self.db, version, "不得恢复被替代旧版")
+        admin.restore_atom(self.db, revised, "恢复撤回版本")
+
+    def test_copied_body_cannot_verify(self):
+        first, a = self.first
+        second, b = self.second
+        _, _, metadata = admin.source_version(self.db, b["source_hash"])
+        metadata["body_hash"] = admin.source_version(self.db, a["source_hash"])[2]["body_hash"]
+        with storage.transaction(self.db):
+            self.db.execute("UPDATE source_versions SET metadata=? WHERE hash=?",
+                            (storage.encode(metadata), b["source_hash"]))
+        with self.assertRaisesRegex(ValueError, "copied"):
+            admin.record_verification(self.db, first, "verified", [second], [], "副本不是独立证据")
+
     def test_origin_invalidates_verification_and_survives_replay(self):
         first, a = self.first
         second, b = self.second

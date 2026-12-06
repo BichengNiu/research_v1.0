@@ -108,6 +108,29 @@ def validate_manual(db, digest, candidate, previous=None):
     return atom
 
 
+def pending_increment(db, version, atom):
+    db.execute("INSERT INTO increments VALUES (?,?) ON CONFLICT(target_hash) DO NOTHING",
+               (version, storage.encode({"evidence_hash": information.evidence_version(atom),
+                "relation": "pending", "related_ids": [], "increment": "",
+                "reason": "人工补录或修订，需重新评估增量关系", "compared": 0, "eligible": 0, "method": "human"})))
+
+
+def add_atom(db, digest, candidate, reason):
+    """Supplement a retained source with explicitly anchored evidence."""
+    require_reason(reason)
+    with storage.transaction(db):
+        sid, _, _ = source_version(db, digest)
+        if db.execute("SELECT current_hash FROM sources WHERE id=?", (sid,)).fetchone() != (digest,):
+            raise ValueError("source version is not active")
+        atom = validate_manual(db, digest, candidate)
+        if db.execute("SELECT 1 FROM atom_versions WHERE claim_id=?", (atom["claim_id"],)).fetchone():
+            raise ValueError("claim already exists; revise or restore it")
+        version = storage.put_atom(db, digest, atom)
+        revision(db, None, version, reason)
+        pending_increment(db, version, atom)
+        return version
+
+
 def revise_atom(db, version, changes, reason):
     """Preserve the original and only allow source-anchored human corrections."""
     require_reason(reason)
@@ -129,10 +152,7 @@ def revise_atom(db, version, changes, reason):
         revision(db, version, new, reason)
         # A human correction is not a new publication. Do not silently inherit
         # a possibly obsolete semantic increment decision.
-        db.execute("INSERT INTO increments VALUES (?,?) ON CONFLICT(target_hash) DO NOTHING",
-                   (new, storage.encode({"evidence_hash": information.evidence_version(corrected),
-                    "relation": "pending", "related_ids": [], "increment": "",
-                    "reason": "人工修订，需重新评估增量关系", "compared": 0, "eligible": 0, "method": "human"})))
+        pending_increment(db, new, corrected)
         return new
 
 
@@ -150,6 +170,11 @@ def restore_atom(db, version, reason):
         atom = read_atom(db, version)
         if db.execute("SELECT 1 FROM atoms WHERE claim_id=?", (atom["claim_id"],)).fetchone():
             raise ValueError("claim already has an active version")
+        latest = db.execute(
+            "SELECT old_hash,new_hash FROM atom_revisions WHERE old_hash=? OR new_hash=? "
+            "ORDER BY changed_at DESC,rowid DESC LIMIT 1", (version, version)).fetchone()
+        if latest != (version, None):
+            raise ValueError("only explicitly withdrawn evidence can be restored")
         db.execute("INSERT INTO atoms VALUES (?,?)", (atom["claim_id"], version))
         revision(db, None, version, reason)
 
@@ -209,17 +234,9 @@ def record_verification(db, version, status, supporting, contradicting, reason):
             # Copies of the same underlying text cannot corroborate each other.
             body = source_version(db, target["source_hash"])[2].get("body_hash")
             relevant = contradicting if status == "contradicted" else supporting
-            origins = information._context(records, atoms).get("origins", {})
-            valid = False
             for key in relevant:
                 other = refs[key]
                 other_body = source_version(db, other["source_hash"])[2].get("body_hash")
                 if body and body == other_body:
-                    continue
-                if information.qualifying_reference(atoms, target["id"], status,
-                        [other["id"]], [other["id"]], origins):
-                    valid = True
-                    break
-            if not valid:
-                raise ValueError("verification requires different-source evidence, not copied text")
+                    raise ValueError("verification cannot use copied source text")
         return append_verification(db, event, [version])
