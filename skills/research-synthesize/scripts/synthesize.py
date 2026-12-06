@@ -359,6 +359,114 @@ def check_claim_group(cited,evidence,label):
             + ' (' + ', '.join(cited) + ')')
 
 
+
+# The model supplies each substantive claim once; numbering and citations are derived.
+def draft_text(value, label):
+    require(nonempty(value) and '\n' not in value and '\r' not in value and
+            not re.search(r'<!--|-->|[\[\]<>|]|^#', value), 'invalid plain text: ' + label)
+    return value.strip()
+
+
+def render_claims(claims, evidence, zh, *, add_unit=None):
+    parts = []
+    for claim in sequence(claims, 'claims'):
+        fields(claim, ('text','evidence_ids') if add_unit is None else ('text','evidence_ids','relation'),
+               () if add_unit is None else ('note',), label='claim')
+        statement = draft_text(claim['text'], 'claim')
+        text = statement.rstrip('。！？；;!?.，,：:').rstrip()
+        require(substantive(text), 'empty claim')
+        refs = ids(claim['evidence_ids'], EID, 'claim')
+        require(refs <= evidence.keys(), 'unknown claim evidence')
+        marker = add_unit(claim, statement) if add_unit is not None else ''
+        parts.append(text + ''.join('[' + eid + ']' for eid in claim['evidence_ids']) + marker)
+    if not parts:
+        return ''
+    return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')
+
+
+def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offset=0):
+    """Create a single mapped block; each claim is used exactly once."""
+    kind = block.get('kind') if isinstance(block, dict) else None
+    def add_unit(claim, text):
+        uid = f'S{unit_offset + len(units)+1:03}'
+        units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids'],
+                          relation=draft_text(claim['relation'], 'relation')))
+        if 'note' not in claim:
+            return ''
+        nid = f'N{note_offset + len(notes)+1:03}'
+        notes.append(dict(id=nid, text=draft_text(claim['note'], 'note')))
+        return '[!' + nid + ']'
+
+    def render(claims):
+        value = render_claims(claims, evidence, zh, add_unit=add_unit)
+        require(bool(value), 'body block needs a claim')
+        return value
+
+    if kind == 'paragraph':
+        fields(block, ('kind','claims'), label='paragraph')
+        return render(block['claims'])
+    if kind in {'ul','ol'}:
+        fields(block, ('kind','items'), label='list')
+        return '\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
+                         for i,item in enumerate(sequence(block['items'],'items'),1))
+    if kind == 'table':
+        fields(block, ('kind','headers','rows'), label='table')
+        headers = [draft_text(v,'table header') for v in sequence(block['headers'],'headers')]
+        require(bool(headers), 'table needs headers')
+        rows = [headers, ['---']*len(headers)]
+        for row in sequence(block['rows'],'rows'):
+            require(isinstance(row,list) and len(row)==len(headers), 'table column count mismatch')
+            rows.append([draft_text(cell,'table label') if isinstance(cell,str) else render(cell)
+                         for cell in row])
+        return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
+    raise ValueError('invalid draft block kind')
+
+
+def compile_draft(draft, evidence, task, review):
+    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
+    zh = task['language'].lower().startswith('zh')
+    title = draft_text(draft['title'],'title')
+    lines, units, paragraphs, notes = ['# ' + title], [], [], []
+    counts = [0,0,0]
+    for block in sequence(draft['blocks'],'blocks'):
+        if isinstance(block,dict) and block.get('kind') == 'heading':
+            fields(block, ('kind','level','title'), label='heading')
+            level = block['level']
+            require(type(level) is int and 2<=level<=4, 'invalid heading level')
+            text = draft_text(block['title'],'heading')
+            if zh:
+                index = level-2
+                counts[index] += 1
+                counts[index+1:] = [0]*(2-index)
+                prefix = (chinese_number(counts[index])+'、', '（'+chinese_number(counts[index])+'）',
+                          str(counts[index])+'. ')[index]
+                text = prefix + text
+            lines.append('#'*level+' '+text)
+            continue
+        start = len(units)
+        body = compile_block(block,evidence,zh,units,notes)
+        require(len(units)>start, 'empty mapped body block')
+        pid = f'P{len(paragraphs)+1:03}'
+        paragraphs.append(dict(id=pid,unit_ids=[u['id'] for u in units[start:]]))
+        lines.append('<!-- '+pid+' -->\n'+body)
+    used = {}
+    for unit in units:
+        for eid in unit['evidence_ids']:
+            used[eid] = max(used.get(eid,0),len(unit['evidence_ids']))
+    important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
+    require(important <= evidence.keys(), 'unknown important evidence')
+    omissions = draft['omissions']
+    require(isinstance(omissions,dict) and set(omissions)==set(evidence)-set(used) and
+            all(nonempty(v) for v in omissions.values()), 'omissions must explain every unused evidence ID')
+    dispositions = {eid: dict(status='merged' if used[eid]>1 else 'included',important=eid in important)
+                    if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
+                    for eid in evidence}
+    abstract = render_claims(draft['abstract'], evidence, zh)
+    candidate = dict(abstract=abstract,units=units,paragraphs=paragraphs,notes=notes,
+                     dispositions=dispositions,limitations=draft['limitations'],review=review,references=[])
+    return candidate, '\n\n'.join(lines)+'\n'
+
+
 def validate_candidate(candidate, document, evidence, task):
     fields(candidate, ('units','dispositions','paragraphs','review','limitations','references','notes','abstract'), label='candidate')
     units = {}

@@ -141,6 +141,40 @@ class Tests(unittest.TestCase):
         c,md=mutate(c,md)
         with self.assertRaises(ValueError): validate(c,md,self.es,TASK)
 
+
+    def test_structured_draft_compiles_one_source_of_truth(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claim = lambda eid: dict(text=evidence[eid]['quote'], evidence_ids=[eid], relation='来源主张')
+        draft = dict(title='研究材料', blocks=[
+            dict(kind='heading',level=2,title='关键事实'),
+            dict(kind='paragraph',claims=[claim(first),claim(second)]),
+            dict(kind='table',headers=['说明','证据'],rows=[['第二项',[claim(second)]]])],
+            abstract=[{k:v for k,v in claim(first).items() if k!='relation'},
+                      {k:v for k,v in claim(second).items() if k!='relation'}],
+            important_evidence=[first,second], omissions={eid:'不在测试范围' for eid in evidence if eid not in (first,second)},
+            limitations=[])
+        compiled, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        compiled['references'] = [{**row,'evidence_ids':[eid for eid in row['evidence_ids'] if eid in (first,second)]}
+                                  for row in self.c['references'] if any(eid in (first,second) for eid in row['evidence_ids'])]
+        doc = s.parse_document(md,zh=True)
+        stats = s.validate_candidate(compiled,doc,evidence,TASK)
+        self.assertEqual(stats['paragraph_count'],2)
+        self.assertEqual(stats['unit_count'],3)
+        self.assertEqual(stats['disposition_coverage'],1.0)
+        self.assertIn('## 一、关键事实',md)
+        self.assertIn('；',compiled['abstract'])
+        self.assertEqual(s.block_claim_groups(doc['blocks']['P001'],'P001'),[[first],[second]])
+        self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
+        bad = copy.deepcopy(draft)
+        bad['abstract'][0]['evidence_ids'] = ['E'+'f'*24]
+        with self.assertRaisesRegex(ValueError,'unknown claim evidence'):
+            s.compile_draft(bad,evidence,TASK,self.c['review'])
+        bad = copy.deepcopy(draft)
+        bad['omissions'] = {}
+        with self.assertRaisesRegex(ValueError,'omissions'):
+            s.compile_draft(bad,evidence,TASK,self.c['review'])
+
     def test_strict_json_both_readers(self):
         from common import decode
         for data in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}'):
