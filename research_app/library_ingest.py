@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
+import json
 import shutil
 
 from research_app import library_artifacts, library_changes, library_increments, storage, workflow
@@ -205,5 +206,5 @@ def finish_batch(root, folder):
                 if not row or row[0] != source["source"] or common.file_digest(
                         common.safe_path(root / row[0]))[0] != source["hash"]:
                     raise ValueError("accepted source missing or changed; preserve intake")
-                capture_object(root, folder / "library/web", storage.decode(row[1])["acceptance"].get("capture"))
+                capture_object(root, folder / "library/web", json.loads(row[1])["acceptance"].get("capture"))
         shutil.rmtree(folder)

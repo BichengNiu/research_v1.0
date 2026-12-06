@@ -64,7 +64,7 @@ class SharedIntake(unittest.TestCase):
 
     def test_web_intake_scoped_capture_and_duplicate(self):
         url = "https://example.org/research"
-        raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands.</p></article></body></html>"
+        raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers increase investment and improve the reliability of electricity supplies across the region.</p></article></body></html>"
         with patch.object(workflow.host, "public_html", return_value=(raw, url, {})):
             folder, duplicates = library_ingest.initialize_web_batch(self.root, url,
                 provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
