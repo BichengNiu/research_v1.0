@@ -536,7 +536,7 @@ class StreamlitWorkflow(unittest.TestCase):
         first = dict(reasons={"1": "Quantitative fact"}, evidence=[{
             "block": "1", "quote": chunk["text"], "claim": "The unemployment rate was 4%.",
             "subjects": ["unemployment"], "class": "水平数据", "why": "Observed level",
-            "number": "1", "details": [], "relation_anchors": [],
+            "number": "n1", "details": [], "relation_anchors": [],
         }])
         revised = dict(first["evidence"][0], why="Observed source rate")
         del revised["number"]
@@ -557,7 +557,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(schema["properties"]["reasons"]["required"], ["1"])
         review_schema = transport.call_args_list[1].kwargs["output_schema"]
         self.assertEqual(review_schema["properties"]["reviews"]["required"], ["1"])
-        self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["1"]["kept_by"], ["e1"])
+        self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["n1"]["kept_by"], ["e1"])
         self.assertEqual(state["ai_settings"]["reasoning_effort"], "max")
         atom, = bundle["evidence"]
         self.assertEqual((atom["chunk_id"], atom["information_type"], atom["quote_start"]),
@@ -571,7 +571,7 @@ class StreamlitWorkflow(unittest.TestCase):
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         first = dict(reasons={"1": "数据"}, evidence=[dict(block="1", quote="1.1",
-            claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"], number="1",
+            claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"], number="n1",
             why="增速", details=[dict(field="geography", value="阿联酋")],
             relation_anchors=[], **{"class": code})])
         second = dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
@@ -585,7 +585,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(call.kwargs["api_key"], "test-key")
                 self.assertNotIn("output_schema", call.kwargs)
                 self.assertIn("taxonomy", call.args[1])
-            self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["1"]["kept_by"], ["e1"])
+            self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["n1"]["kept_by"], ["e1"])
             self.assertFalse(app.uses_compact_atom_protocol(app.job_generator(dict(state, phase="evidence_review"), "test-key")))
         atom, = bundle["evidence"]
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
@@ -596,9 +596,9 @@ class StreamlitWorkflow(unittest.TestCase):
                   for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]
         payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-        valid = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="1",
+        valid = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="n1",
                      why="增速", details=[], relation_anchors=[], **{"class": code})
-        invalid = dict(valid, block="2", quote="2.1", number="99", claim="乙增长6%。", subjects=["乙"])
+        invalid = dict(valid, block="2", quote="2.1", number="n99", claim="乙增长6%。", subjects=["乙"])
         with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
                                                                evidence=[valid, invalid])):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
@@ -611,7 +611,7 @@ class StreamlitWorkflow(unittest.TestCase):
         context = dict(chunk_id="heading", location="body/1", kind="paragraph", text="背景材料。")
         payload = dict(target=[target], adjacent=[target, context], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-        atom = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="1",
+        atom = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="n1",
                     why="增速", details=[], relation_anchors=["c1.1"], **{"class": code})
         extra = dict(atom, block="c1", quote="c1.1", number=None, claim="背景材料。", relation_anchors=[])
         def transport(_prompt, data, **_options):
@@ -642,7 +642,7 @@ class StreamlitWorkflow(unittest.TestCase):
                               item["qualifier"]), ("4", "%", "2026", "甲机构", "约"))
             self.assertTrue({"classification_reason", "value_start", "value_literal", "geography", "attribute_tags",
                              "information_type"}.isdisjoint(item))
-            self.assertEqual(data["numbers"]["1"]["kept_by"], ["e1"])
+            self.assertEqual(data["numbers"]["n1"]["kept_by"], ["e1"])
             return dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
@@ -670,18 +670,18 @@ class StreamlitWorkflow(unittest.TestCase):
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
         chunk, = doc["chunks"]
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
-        atom = dict(block="1", quote="", claim="乙达到4%。", subjects=["乙"], number="2",
+        atom = dict(block="1", quote="", claim="乙达到4%。", subjects=["乙"], number="n2",
                     why="原文水平", details=[], relation_anchors=[], **{"class": "水平数据"})
 
         def transport(_instructions, payload, **_options):
             if "first" not in payload:
                 return dict(reasons={"1": "两个主体的数据"}, evidence=[atom])
-            self.assertEqual(payload["numbers"]["2"]["kept_by"], ["e1"])
-            self.assertNotIn("kept_by", payload["numbers"]["1"])
+            self.assertEqual(payload["numbers"]["n2"]["kept_by"], ["e1"])
+            self.assertNotIn("kept_by", payload["numbers"]["n1"])
             review = _options["output_schema"]["properties"]["reviews"]["properties"]["1"]["properties"]
             self.assertEqual(review["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
-            self.assertEqual(review["numbers"]["items"]["properties"]["id"]["enum"], ["1", "2"])
-            other = dict(atom, number="1", claim="甲减少4%。", subjects=["甲"])
+            self.assertEqual(review["numbers"]["items"]["properties"]["id"]["enum"], ["n1", "n2"])
+            other = dict(atom, number="n1", claim="甲减少4%。", subjects=["甲"])
             return dict(reviews={"1": dict(reason="已复核", reject=[], add=[other], numbers=[], unresolved=[])})
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
@@ -699,13 +699,13 @@ class StreamlitWorkflow(unittest.TestCase):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text=text)
         context = dict(chunk_id="heading", location="body/1", kind="heading", text="行业数据")
         payload = dict(target=[target], adjacent=[context], human_feedback=[], validation_feedback={})
-        atom = dict(block="1", quote="1.2", claim="乙达到4%。", subjects=["乙"], number="2",
+        atom = dict(block="1", quote="1.2", claim="乙达到4%。", subjects=["乙"], number="n2",
                     why="原文水平", details=[], relation_anchors=["c1.1"],
                     **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")})
 
         def transport(_instructions, data, *, output_schema, **_options):
             self.assertEqual(data["target"]["1"]["excerpts"], {"1.1": "甲减少4%。", "1.2": "乙达到4%。"})
-            self.assertEqual(data["numbers"]["2"]["excerpt"], "1.2")
+            self.assertEqual(data["numbers"]["n2"]["excerpt"], "1.2")
             schema = output_schema["properties"]["evidence"]["items"]["properties"]
             self.assertEqual(schema["quote"]["enum"], ["1.1", "1.2"])
             self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1"])
@@ -735,7 +735,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(first["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
             self.assertEqual(second["reject"]["maxItems"], 0)
             self.assertEqual(second["add"]["items"]["properties"]["block"]["enum"], ["2"])
-            self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["2"])
+            self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["n2"])
             valid = dict(reason="Checked", add=[], reject=[], numbers=[], unresolved=[])
             invalid = dict(valid, reject=[dict(id="unlisted", reason="Invalid ID")])
             return {"reviews": {"1": valid, "2": invalid}}
@@ -837,7 +837,7 @@ class StreamlitWorkflow(unittest.TestCase):
         job = {"parse_checksum": "numeric-repair-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
         atoms = [dict(block="1", quote=f"{subject} was {rate}%", claim=f"{subject} was {rate}%.",
-                      subjects=[subject], number=str(index), why="Observed rate", **{"class": "水平数据"})
+                      subjects=[subject], number=f"n{index}", why="Observed rate", **{"class": "水平数据"})
                  for index, (subject, rate) in enumerate((("A", 4), ("B", 6)), 1)]
 
         def transport(_prompt, payload, **_options):
@@ -845,13 +845,13 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"reasons": {"1": "Two rates"}, "evidence": atoms}
             if "numeric_only" not in payload:
                 old = next(row for row in payload["first"] if row["value"] == "6")
-                self.assertEqual(payload["numbers"]["2"]["kept_by"], [old["id"]])
+                self.assertEqual(payload["numbers"]["n2"]["kept_by"], [old["id"]])
                 return {"reviews": {"1": dict(reason="B needs revision", reject={old["id"]: "Revise B"},
                                                add=[], numbers={})}}
             self.assertEqual(payload["numeric_only"], ["1"])
             self.assertEqual(payload["first"], [])
-            self.assertEqual(list(payload["numbers"]), ["2"])
-            corrected = dict(atoms[1], claim="B's reported rate was 6%.")
+            self.assertEqual(list(payload["numbers"]), ["n1"])
+            corrected = dict(atoms[1], number="n1", claim="B's reported rate was 6%.")
             return {"reviews": {"1": dict(reason="Restored reported B rate", reject={}, add=[corrected], numbers={})}}
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
@@ -862,6 +862,37 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(model.call_count, 3)
         self.assertEqual({atom["summary"] for atom in bundle["evidence"]},
                          {"A was 4%.", "B's reported rate was 6%."})
+
+    def test_numeric_repair_preserves_corrected_same_id_and_receipts(self):
+        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        atoms = [dict(block="1", quote="1.1", claim=f"{subject} was {rate}%.", subjects=[subject],
+                      number=f"n{index}", why="Observed rate", details=[], relation_anchors=[], **{"class": code})
+                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8)), 1)]
+        review_calls = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "Three rates"}, evidence=atoms)
+            review_calls.append(payload)
+            if "numeric_only" not in payload:
+                b, c = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8"))
+                return dict(reviews={"1": dict(reason="Revise B and C",
+                            reject=[dict(id=b["id"], reason="Refine B"), dict(id=c["id"], reason="Refine C")],
+                            add=[dict(atoms[1], why="Corrected B")], numbers=[], unresolved=[])})
+            self.assertEqual(list(payload["numbers"]), ["n1"])
+            self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
+            return dict(reviews={"1": dict(reason="Restore C", reject=[],
+                         add=[dict(atoms[2], number="n1", why="Corrected C")], numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(review_calls), 2)
+        by_value = {row["value"]: row for row in bundle["evidence"]}
+        self.assertEqual(set(by_value), {"4", "6", "8"})
+        self.assertEqual(by_value["6"]["classification_reason"], "Corrected B")
+        self.assertEqual(by_value["8"]["classification_reason"], "Corrected C")
+        self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
 
     def test_chatgpt_passes_output_schema_to_cli(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},

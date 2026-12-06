@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-7"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-8"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -887,7 +887,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if tokens is None:
             tokens = [dict(chunk_id=row["chunk_id"], start=start, token=token)
                       for row in payload[target_key] for start, _, token in validate.numeric_spans(row)]
-        numeric_tokens = {str(index): token for index, token in enumerate(tokens, 1)}
+        numeric_tokens = {f"n{index}": token for index, token in enumerate(tokens, 1)}
         prompt = (
             'Extract all distinct substantive facts, forecasts, judgments and explanations from target, using context '
             'only for attribution and meaning. Target block IDs are digits; context IDs start with c and are never extraction targets. '
@@ -897,7 +897,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
         )
     else:
-        numeric_tokens = payload["numeric_tokens"]
+        # Request-local, typed numeric keys. Retain the original host indices for receipts.
+        number_keys = {f"n{index}": key for index, key in enumerate(payload["numeric_tokens"], 1)}
+        numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
             'Directly recheck each target against first, repairing mistakes and adding omissions. Return '
             '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
@@ -961,7 +963,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         prompt += (
             ' Each atom is {"block":"1","quote":"1.1","claim":"source claim","subjects":["subject"],'
             '"class":"t1","why":"brief reason","number":null,"details":[],"relation_anchors":[]}. '
-            'All IDs must be copied exactly from the input. Never output a numeric value as its number ID. '
+            'All IDs must be copied exactly from the current input. Number IDs start with n (for example n1); '
+            'candidate IDs start with e; context IDs start with c. Never output a numeric value as its number ID. '
             'Quote is an excerpt ID, not source text. The class is a taxonomy key. '
             'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
             'Include geography, indicator, reference_period, institution and qualifiers when supported. '
@@ -1092,6 +1095,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 else:
                     indexed = {number: dict(decision=decision, reason=reason)
                                for number, (decision, reason) in numbers.items()}
+                if not set(indexed) <= set(review_keys[key][1]):
+                    raise ValueError("number disposition ID must belong to this target and current request")
+                indexed = {number_keys[number]: decision for number, decision in indexed.items()}
                 reject = row["reject"]
                 if isinstance(reject, list):
                     by_id = {item["id"]: item["reason"] for item in reject}
@@ -1464,7 +1470,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if current.keys() != final.keys() or reject:
                     row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
                 rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
-                            | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in added]
+                            | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in final]
                 if rejected:
                     row["rejected_candidates"] = rejected
                 result = dict(evidence=list(final.values()), reviews=[row])
