@@ -265,6 +265,8 @@ class SharedCatalogUI(unittest.TestCase):
                 next(w for w in ui.text_input if w.label == "项目名称").set_value("持久项目")
                 next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
                 next(b for b in ui.button if b.label == "创建研究项目").click().run()
+                self.assertFalse(ui.exception)
+                self.assertTrue(any(b.label == "检查发布结果" for b in ui.button))
                 library_sync.promote(store, store.incoming())
                 next(b for b in ui.button if b.label == "检查发布结果").click().run()
                 self.assertFalse(ui.exception)
