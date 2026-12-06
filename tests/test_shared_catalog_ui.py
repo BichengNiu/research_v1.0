@@ -36,6 +36,20 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
 
+    def test_intake_is_independent_of_project(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-intake").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.file_uploader)
+            self.assertFalse(any(w.label == "项目名称" for w in ui.text_input))
+            next(b for b in ui.button if b.label == "初始化入库批次").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("API Key" in e.value for e in ui.error))
+            with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
+
     def test_cloud_session_cannot_open_shared_local_library(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):

@@ -674,6 +674,7 @@ def project_materials(folder, state, *, select=False):
                 for name in source_names.values():
                     st.text(name, width="content")
         if folder.parent.name != ".intake":
+            if folder.parent.name != '.intake':
             add_project_materials(folder, state)
     return source
 
@@ -1751,6 +1752,71 @@ def intake_batch_page(folder):
         extraction_form(folder, state)
 
 
+def shared_intake_page():
+    root = library_host.LibraryHost(app.data_root()).open()
+    st.title("资料入库")
+    st.caption("独立入库，不需要新建研究项目。")
+    batches = [(p.parent, app.read(p)) for p in sorted((root / ".intake").glob("*/state.json"))
+               if app.UUID.fullmatch(p.parent.name)]
+    pending = [(folder, state) for folder, state in batches if state["phase"] != "library_committed"]
+    if pending:
+        folder, state = pending[0]
+        phase = state["phase"]
+        project_job_status(folder, state)
+        if phase == "bibliography_review":
+            bibliography_page(folder, state)
+            extraction_form(folder, state)
+        elif phase == "blocked":
+            extraction_form(folder, state)
+        elif phase == "evidence_review":
+            _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+            st.caption(f"{len(atoms)} 条已验收信息")
+            st.dataframe([{"信息": atom["summary"], "原文": atom["quote"]} for atom in atoms.values()],
+                         hide_index=True, width="stretch")
+            if st.button("确认入库", type="primary"):
+                key = credential(state["provider"], folder)
+                if state["provider"] == "deepseek" and not key:
+                    project_key_dialog(folder)
+                    return
+                try:
+                    with st.spinner("正在核对增量关系……"):
+                        library_ingest.publish_batch(root, folder, app.job_generator(state, key, compact=False))
+                except (ValueError, OSError, Timeout):
+                    st.error("入库失败，未确认提交，请检查资料与 AI 连接后重试。")
+                else:
+                    st.session_state["route"] = "shared-library"
+                    st.rerun()
+        return
+    files = upload_materials("shared-intake")
+    provider = st.selectbox("AI 服务", list(AI_LABELS), format_func=AI_LABELS.get, key="intake-provider")
+    if provider == "deepseek":
+        st.warning("DeepSeek 无法识别图片，请在提取前核对并手动转录需要的图表。")
+    else:
+        chatgpt_connection("intake")
+    service = app.AI_PROVIDERS[provider]
+    with st.form("shared-intake"):
+        model = st.selectbox("AI 模型", service.MODELS)
+        effort = st.selectbox("推理强度", service.REASONING_EFFORTS,
+                              index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT))
+        key = st.text_input("DeepSeek API Key", type="password") if provider == "deepseek" else None
+        if st.form_submit_button("初始化入库批次", type="primary"):
+            if provider == "deepseek" and not valid_key(key):
+                st.error("请填写有效的 DeepSeek API Key。")
+                return
+            try:
+                folder, duplicates = library_ingest.initialize_batch(root,
+                    [(file.name, file.getvalue()) for file in files or []], provider=provider,
+                    api_key=key, credential_secret=credential_secret() if key else None,
+                    ai_settings={"model_name": model, "reasoning_effort": effort})
+            except (ValueError, OSError, Timeout):
+                st.error("初始化失败，请核对资料和 AI 连接。")
+                return
+            if duplicates:
+                st.info("已跳过重复资料：" + "、".join(duplicates))
+            if folder:
+                st.rerun()
+
+
 def shared_catalog_page(page):
     root = shared_root()
     with closing(storage.open_library(root / "research.db")) as db:
@@ -1822,6 +1888,8 @@ elif route == "shared-intake" and chatgpt.local_mode():
     shared_intake_page(owner)
 elif route.startswith("intake/") and chatgpt.local_mode() and app.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
+elif route == "shared-intake" and chatgpt.local_mode():
+    shared_intake_page()
 elif route in {"shared-library", "shared-search"} and chatgpt.local_mode():
     shared_catalog_page(route)
 elif route in {"new", "setup"}:
