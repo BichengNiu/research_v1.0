@@ -707,6 +707,8 @@ jobs:
                       old = self.add(first, meta)
                   second, second_meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
                   third, third_meta = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
+                  second["publication_date"] = "2027-01-01"
+                  third["publication_date"] = "2028-01-01"
                   atoms = {a["id"]: a for a in (second, third)}
                   entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
                              for a, m in ((second, second_meta), (third, third_meta))}
@@ -744,6 +746,14 @@ jobs:
           ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_library_increments.py
           sha256sum -c SHA256SUMS.txt
           python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py --test test_library_ingest
+      - name: Preserve tested source changes before real model acceptance
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -u
+          git diff --cached --check
+          git commit -m 'Repair increment candidate scoping and source-anchored English percentages'
+          git push origin HEAD:ci/fix-increment-contract
       - name: Validate all real model incremental relation examples
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
