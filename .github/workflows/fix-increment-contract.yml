@@ -238,255 +238,7 @@ jobs:
           PY
           # Original diagnostic confirmed invalid candidate references in run 47696119530.
           # Reuse the exact harness without spending additional tokens on the failed baseline.
-      - name: Repair reference protocol and run related regression
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path("skills/research-retrieve/scripts/increments.py")
-          s=p.read_text(encoding="utf-8")
-          def replace(old,new):
-              global s
-              assert s.count(old)==1,(old[:120],s.count(old))
-              s=s.replace(old,new)
-          replace('''{decisions:{target_key:{relation,related_ids:[candidate keys],increment,reason}}}.''','''{"decisions":{"T1":{"relation":"new","related_ids":[],"increment":"具体新增内容","reason":"与已有候选均无实质关联"}}}.
-          Target IDs (T1, T2, ...) and candidate IDs (C1, C2, ...) are local labels.
-          Return exactly the supplied target IDs as decision keys. For each target, copy only
-          candidate IDs listed in that target's candidates, never target IDs, source paths,
-          hashes, or IDs listed only for other targets. Use each related ID at most once.
-          The relation must be one of these exact English strings: duplicate, corroboration,
-          correction, update, conflict, supplement, new, pending. All fields are required.
-          Use strings for increment and reason, never null; reason must not be empty.''')
-          replace('''These are advisory comparisons, not fact verification. Exactly one decision per target.''','''For new, related_ids must be []; for pending, [] is allowed. All other relations
-          require at least one allowed candidate ID. Only duplicate or pending may have an
-          empty increment. These are advisory comparisons, not fact verification.
-          Exactly one decision per target. If validation_feedback is nonempty, correct the
-          reported target's error and still return all target decisions.''')
-          replace('''    if (not isinstance(relation, str) or relation not in LABELS or not isinstance(ids, list) or not all(isinstance(x, str) for x in ids)
-                      or len(ids) != len(set(ids)) or not set(ids) <= set(allowed)
-                      or not isinstance(row["increment"], str) or not nonempty(row["reason"])):
-                  raise ValueError("invalid increment relation, references or reason")''','''    if not isinstance(relation, str) or relation not in LABELS:
-                  raise ValueError("relation must be an allowed English label")
-              if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
-                  raise ValueError("related_ids must be an array of candidate ID strings")
-              if len(ids) != len(set(ids)):
-                  raise ValueError("related_ids contains duplicate candidate IDs")
-              if not set(ids) <= set(allowed):
-                  raise ValueError("related_ids contains IDs outside this target's candidates; allowed: "
-                                   + ", ".join(allowed))
-              if not isinstance(row["increment"], str):
-                  raise ValueError("increment must be a string")
-              if not nonempty(row["reason"]):
-                  raise ValueError("reason must be a nonempty string")''')
-          replace('''        targets = {}
-                  pool = {}
-                  for eid, atom, candidates, count in pending:
-                      targets[eid] = {"atom": compact(atom), "candidates": list(candidates),
-                                      "complete": len(candidates) == count}
-                      for k, (_, row) in candidates.items():
-                          pool[k] = compact(row)
-                      copied = [k for k, (_, row) in candidates.items() if same_body(entries, atom, row)]
-                      shared = [k for k, (_, row) in candidates.items() if same_origin(atom, row, origins)]
-                      if copied:
-                          targets[eid]["same_body"] = copied
-                      if shared:
-                          targets[eid]["same_origin"] = shared
-                  payload = {"targets": targets, "candidates": pool}
-                  batch_path = checkpoint / (key(payload) + ".json")
-                  def check(response):
-                      fields(response, ("decisions",), label="increment response")
-                      rows = response["decisions"]
-                      if not isinstance(rows, dict) or rows.keys() != targets.keys():
-                          raise ValueError("increment decisions must cover each target exactly")
-                      for eid, atom, candidates, count in pending:
-                          decision(rows[eid], candidates, len(candidates) == count, target=atom,
-                                   candidates=candidates, entries=entries, origins=origins)
-                      return rows''','''        targets, pool = {}, {}
-                  target_ids = {eid: f"T{i}" for i, (eid, _, _, _) in enumerate(pending, 1)}
-                  candidate_ids = {}
-                  for eid, atom, candidates, count in pending:
-                      for k, (_, row) in candidates.items():
-                          if k not in candidate_ids:
-                              alias = candidate_ids[k] = f"C{len(candidate_ids) + 1}"
-                              pool[alias] = compact(row)
-                      alias = target_ids[eid]
-                      targets[alias] = {"atom": compact(atom), "candidates": [candidate_ids[k] for k in candidates],
-                                        "complete": len(candidates) == count}
-                      copied = [candidate_ids[k] for k, (_, row) in candidates.items() if same_body(entries, atom, row)]
-                      shared = [candidate_ids[k] for k, (_, row) in candidates.items() if same_origin(atom, row, origins)]
-                      if copied:
-                          targets[alias]["same_body"] = copied
-                      if shared:
-                          targets[alias]["same_origin"] = shared
-                  payload = {"targets": targets, "candidates": pool}
-                  # Bind short, request-local labels to the actual immutable evidence versions.
-                  batch_path = checkpoint / (key([payload, target_ids, candidate_ids]) + ".json")
-          
-                  def check(response):
-                      fields(response, ("decisions",), label="increment response")
-                      rows = response["decisions"]
-                      if not isinstance(rows, dict) or rows.keys() != targets.keys():
-                          raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(targets))
-                      validated = {}
-                      for eid, atom, candidates, count in pending:
-                          alias = target_ids[eid]
-                          originals = {candidate_ids[k]: k for k in candidates}
-                          local = {k: candidates[v] for k, v in originals.items()}
-                          try:
-                              row = decision(rows[alias], local, len(local) == count, target=atom,
-                                             candidates=local, entries=entries, origins=origins)
-                          except (ValueError, KeyError, TypeError) as exc:
-                              raise ValueError(f"{alias}: {exc}") from exc
-                          validated[eid] = dict(row, related_ids=[originals[k] for k in row["related_ids"]])
-                      return validated''')
-          p.write_text(s,encoding="utf-8")
-          p=Path("tests/test_information_increments.py")
-          s=p.read_text(encoding="utf-8")
-          replace('''        self.assertEqual(set().union(*(set(p["targets"]) for p in calls)), model_targets)''','''        self.assertEqual(sorted(common.canonical(row["atom"]) for payload in calls
-                                          for row in payload["targets"].values()),
-                                   sorted(common.canonical(increments.compact(expected[eid])) for eid in model_targets))
-                  self.assertTrue(all(eid.startswith("T") and eid[1:].isdigit()
-                                      for payload in calls for eid in payload["targets"]))
-                  self.assertTrue(all(cid.startswith("C") and cid[1:].isdigit()
-                                      for payload in calls for cid in payload["candidates"]))''')
-          p.write_text(s,encoding="utf-8")
-          p=Path("tests/test_library_increments.py")
-          s=p.read_text(encoding="utf-8")
-          replace('''            self.assertIn(old, target["candidates"])
-                      return {"decisions": {eid: {"relation": "update", "related_ids": [old],
-                                                 "increment": "新增2027年观测", "reason": "期间更新"}}}''','''            self.assertEqual(eid, "T1")
-                      self.assertEqual(target["candidates"], ["C1"])
-                      self.assertNotIn(old, payload["candidates"])
-                      self.assertEqual(payload["candidates"]["C1"]["summary"], first["summary"])
-                      return {"decisions": {eid: {"relation": "update", "related_ids": ["C1"],
-                                                 "increment": "新增2027年观测", "reason": "期间更新"}}}''')
-          replace('''        self.assertEqual(next(iter(decisions.values()))["relation"], "update")
-                  self.assertEqual(metrics["model_calls"], 1)''','''        row = next(iter(decisions.values()))
-                  self.assertEqual(row["relation"], "update")
-                  self.assertEqual(row["related_ids"], [{"version_hash": old, "evidence_id": first["id"]}])
-                  self.assertEqual(metrics["model_calls"], 1)
-          
-              def test_invalid_alias_rejected_and_precise_feedback_repairs(self):
-                  first, meta = self.atom("one", "2026年石油GDP增速6.5%")
-                  with storage.transaction(self.db):
-                      old = self.add(first, meta)
-                  second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
-                  feedback = []
-                  def generate(prompt, payload):
-                      feedback.append(payload["validation_feedback"])
-                      reference = "C999" if len(feedback) == 1 else "C1"
-                      return {"decisions": {"T1": dict(relation="update", related_ids=[reference],
-                                                      increment="新增2027年观测", reason="期间更新")}}
-                  decisions, metrics = self.assess(second, meta, generate)
-                  self.assertEqual(feedback[0], "")
-                  self.assertIn("T1: related_ids contains IDs outside", feedback[1])
-                  self.assertIn("allowed: C1", feedback[1])
-                  self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
-                  self.assertEqual(metrics["model_calls"], 2)
-          
-              def test_invalid_alias_never_persists(self):
-                  first, meta = self.atom("one", "2026年石油GDP增速6.5%")
-                  with storage.transaction(self.db):
-                      self.add(first, meta)
-                  second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
-                  def generate(prompt, payload):
-                      return {"decisions": {"T1": dict(relation="update", related_ids=["C999"],
-                                                      increment="新增2027年观测", reason="期间更新")}}
-                  with self.assertRaisesRegex(ValueError, "T1: related_ids"):
-                      self.assess(second, meta, generate)
-                  self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
-                  self.assertFalse(list((self.root / "checkpoint").glob("*.json")))''')
-          p.write_text(s,encoding="utf-8")
-          manifest=Path("SHA256SUMS.txt")
-          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
-              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
-          
-          PY
-          git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_information_increments.py tests/test_library_increments.py
-          sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_information_increments.py tests/test_library_increments.py --test test_library_ingest --test test_library_projects --test test_shared_catalog_ui --test test_library_sync
-      - name: Repair English percent numeric anchors and run related tests
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path("skills/research-retrieve/scripts/validate.py")
-          s=p.read_text(encoding="utf-8")
-          def replace(a,b):
-              global s
-              assert s.count(a)==1,(a[:100],s.count(a))
-              s=s.replace(a,b)
-          replace("PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER})')",
-                  "PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\\s+(?i:percent)\\b)')")
-          p.write_text(s,encoding="utf-8")
-          p=Path("research_app/workflow.py")
-          s=p.read_text(encoding="utf-8")
-          replace("COMPACT_ATOM_PROTOCOL = \"compact-atoms-13\"", "COMPACT_ATOM_PROTOCOL = \"compact-atoms-14\"")
-          replace("    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '",
-                  """    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
-              'For example, \"decreased at an annual rate of 0.2 percent\" has printed value 0.2, '
-              'literal \"0.2 percent\", unit %, and a claim expressing decrease. Never add a minus sign '
-              'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '""")
-          replace("""                atom["value"] = value
-                          if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):""",
-                  """                atom["value"] = value
-                          if unit.casefold() == "percent":
-                              unit = "%"
-                          if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):""")
-          p.write_text(s,encoding="utf-8")
-          p=Path("skills/research-retrieve/references/atoms.md")
-          s=p.read_text(encoding="utf-8")
-          replace("Anchor each entire printed range and never invent computed values.", "Anchor each entire printed range and never invent computed values. For a verbal decrease of 0.2 percent, preserve value 0.2 and literal 0.2 percent, with decline in the claim; never insert an unprinted minus sign into the literal.")
-          p.write_text(s,encoding="utf-8")
-          p=Path("tests/test_streamlit_workflow.py")
-          s=p.read_text(encoding="utf-8")
-          replace("    def test_plain_visual_table_header_supplies_exact_unit(self):",'''    def test_english_percent_uses_exact_number_id_and_printed_sign(self):
-                  text = "GDP decreased at an annual rate of 0.2 percent. Output changed -0.3 percent."
-                  target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
-                  tokens = app.validate.numeric_spans(target)
-                  self.assertEqual([token for _, _, token in tokens], ["0.2 percent", "-0.3 percent"])
-                  self.assertFalse(app.validate.numeric_spans(dict(target, text="The survey contains 2 percentage categories.")))
-                  payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
-                  code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-                  def transport(prompt, data, **_options):
-                      self.assertEqual([row["token"] for row in data["numbers"].values()],
-                                       ["0.2 percent", "-0.3 percent"])
-                      self.assertIn("Never add a minus sign", prompt)
-                      return dict(reasons={"1": "原文变化数据"}, evidence=[
-                          dict(block="1", quote=data["numbers"][key]["excerpt"], claim=claim,
-                               subjects=[subject], number=key, why="变化数据", details=[],
-                               relation_anchors=[], **{"class": code})
-                          for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
-                                                      ("n2", "Output changed -0.3 percent", "Output"))])
-                  with patch.object(app.host, "model", side_effect=transport):
-                      result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                                     **app.resolve_ai_settings("deepseek"))
-                  self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
-                                   [("0.2", "%", "0.2 percent"), ("-0.3", "%", "-0.3 percent")])
-                  for atom in result["evidence"]:
-                      self.assertEqual(atom["value_start"], text.index(atom["value_literal"]))
-                      issues = []
-                      app.validate.check_numeric(atom | {"qualifier": None}, text, atom["quote_start"],
-                                                 atom["quote_start"] + len(atom["quote"]), issues.append, "paragraph")
-                      self.assertFalse(issues)
-                  issues = []
-                  app.validate.check_numeric(result["evidence"][0] | {"value": "-0.2", "qualifier": None},
-                                             text, 0, len(text), issues.append, "paragraph")
-                  self.assertIn("numeric magnitude/sign mismatch", issues)
-          
-              def test_plain_visual_table_header_supplies_exact_unit(self):''')
-          p.write_text(s,encoding="utf-8")
-          manifest=Path("SHA256SUMS.txt")
-          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
-              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
-          
-          PY
-          git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py skills/research-retrieve/scripts/validate.py tests/test_streamlit_workflow.py
-          sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py research_app/workflow.py skills/research-retrieve/scripts/validate.py tests/test_streamlit_workflow.py
-      - name: Prevent repeated revisions and verify comparison semantics
+      - name: Enforce exact response envelope for scoped repair
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -497,243 +249,60 @@ jobs:
               global s
               assert s.count(a)==1,(a[:100],s.count(a))
               s=s.replace(a,b)
-          edit("Reference the matching latest version, not a superseded earlier value. If equivalent",
-               """Before considering correction or update, compare the target's current assertion
-          against ALL eligible candidates, including same-day candidates. If any candidate
-          already reports the target's current estimate from the same original release,
-          classify duplicate and cite that candidate, even if the target explicitly mentions
-          a revision and other candidates contain older estimates. A media outlet describing
-          a revision already in the corpus does not create a second revision. For each target,
-          same_statement lists candidates whose structured numeric assertion, summary,
-          original issuer and publication date exactly match. Examine these first; do not
-          mistake the older value for a new correction. This is a comparison hint, not proof
-          of independent origin. Use pending if the release/meaning remains ambiguous.
-          Reference the matching latest version, not a superseded earlier value. If equivalent""")
-          edit('def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):', '''def same_statement(first, second):
-              """Narrow identity hint: same explicit issuer/date and same quantitative assertion."""
-              required = ("summary", "original_institution", "publication_date", "reference_period",
-                          "indicator", "value", "unit", "basis")
-              fields = (*required, "subjects", "geography", "qualifier", "event_time",
-                        "information_type", "information_subtype")
-              return (all(nonempty(first.get(k)) and first[k] != "unknown" for k in required)
-                      and all(first.get(k) == second.get(k) for k in fields))
-          
-          
-          def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):''')
-          # Reject a repeated assertion incorrectly interpreted as a new revision, without
-          # treating matching structured fields as evidence of independent provenance.
-          edit('''    if relation == "new" and (ids or not complete):''','''    matching = [k for k, (_, atom) in candidates.items() if same_statement(target, atom)] if candidates else []
-              if matching and relation in {"new", "correction", "update"}:
-                  raise ValueError("current assertion already appears in matching candidates: "
-                                   + ", ".join(matching) + "; compare these before classifying a revision")
-              if relation == "new" and (ids or not complete):''')
-          edit('''            if shared:
-                          targets[alias]["same_origin"] = shared
-                  payload =''','''            if shared:
-                          targets[alias]["same_origin"] = shared
-                      matching = [candidate_ids[k] for k, (_, row) in candidates.items() if same_statement(atom, row)]
-                      if matching:
-                          targets[alias]["same_statement"] = matching
-                  payload =''')
-          # Checkpoint identity includes the prompt; otherwise shared intake may reuse old
-          # prompt's response if the short-label payload is unchanged.
-          edit('batch_path = checkpoint / (key([payload, target_ids, candidate_ids]) + ".json")',
-               'batch_path = checkpoint / (key([PROMPT, payload, target_ids, candidate_ids]) + ".json")')
-          p.write_text(s,encoding="utf-8")
-          p=Path("tests/test_library_increments.py")
-          s=p.read_text(encoding="utf-8")
-          edit('    def test_invalid_alias_never_persists(self):', '''    def test_same_release_repeated_report_is_not_another_revision(self):
-                  older, meta = self.atom("old", "BEA advance estimate: GDP decreased 0.2%", period="2025Q1", value="0.2")
-                  current, current_meta = self.atom("current", "BEA third estimate: GDP decreased 0.5%", period="2025Q1", value="0.5")
-                  for row in (older, current):
-                      row.update(original_institution="BEA", basis="annualized rate", unit="%",
-                                 publication_date="2025-05-29" if row is older else "2025-06-26")
-                  with storage.transaction(self.db):
-                      self.add(older, meta)
-                      known = self.add(current, current_meta)
-                  copy, copy_meta = self.atom("reprint", current["summary"], period="2025Q1", value="0.5")
-                  copy.update(original_institution="BEA", publication_date="2025-06-26",
-                              basis="annualized rate", unit="%", attribution="Media reports BEA third estimate")
-                  feedback = []
-                  def generate(prompt, payload):
-                      target = payload["targets"]["T1"]
-                      matching, = target["same_statement"]
-                      stale, = [ref for ref in target["candidates"] if ref != matching]
-                      feedback.append(payload["validation_feedback"])
-                      if len(feedback) == 1:
-                          return {"decisions": {"T1": dict(relation="correction", related_ids=[stale],
-                                                          increment="修订为0.5%", reason="较旧值修订")}}
-                      return {"decisions": {"T1": dict(relation="duplicate", related_ids=[matching],
-                                                      increment="", reason="同一原始发布已记录")}}
-                  decisions, metrics = self.assess(copy, copy_meta, generate)
-                  result, = decisions.values()
-                  self.assertEqual(result["relation"], "duplicate")
-                  self.assertEqual(result["related_ids"][0]["version_hash"], known)
-                  self.assertIn("current assertion already appears", feedback[1])
-                  self.assertEqual(metrics["model_calls"], 2)
-                  self.assertFalse(library_increments.increments.same_statement(copy, dict(current, original_institution="Other")))
-                  self.assertFalse(library_increments.increments.same_statement(copy, dict(current, publication_date="2025-06-27")))
-          
-              def test_invalid_alias_never_persists(self):''')
-          p.write_text(s,encoding="utf-8")
-          # The live fixture must use the full literal now recognized by the common numeric grammar.
-          p=Path("tests/live_increment_profile.py")
-          s=p.read_text(encoding="utf-8")
-          edit('literal = magnitude + "%" if magnitude + "%" in text else magnitude',
-               'literal = magnitude + "%" if magnitude + "%" in text else magnitude + " percent"')
-          p.write_text(s,encoding="utf-8")
-          manifest=Path("SHA256SUMS.txt")
-          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
-              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
-          
-          PY
-          git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/live_increment_profile.py
-          sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py
-      - name: Isolate invalid target references and test selective repair
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p=Path("skills/research-retrieve/scripts/increments.py")
-          s=p.read_text(encoding="utf-8")
-          def edit(a,b):
-              global s
-              assert s.count(a)==1,(a[:100],s.count(a))
-              s=s.replace(a,b)
-          edit('''        def check(response):
-                      fields(response, ("decisions",), label="increment response")
-                      rows = response["decisions"]
-                      if not isinstance(rows, dict) or rows.keys() != targets.keys():
-                          raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(targets))
-                      validated = {}
-                      for eid, atom, candidates, count in pending:
-                          alias = target_ids[eid]
-                          originals = {candidate_ids[k]: k for k in candidates}
-                          local = {k: candidates[v] for k, v in originals.items()}
-                          try:
-                              row = decision(rows[alias], local, len(local) == count, target=atom,
-                                             candidates=local, entries=entries, origins=origins)
-                          except (ValueError, KeyError, TypeError) as exc:
-                              raise ValueError(f"{alias}: {exc}") from exc
-                          validated[eid] = dict(row, related_ids=[originals[k] for k in row["related_ids"]])
-                      return validated''','''        def response_rows(response, expected):
-                      fields(response, ("decisions",), label="increment response")
-                      rows = response["decisions"]
-                      if not isinstance(rows, dict) or rows.keys() != expected.keys():
-                          raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(expected))
-                      return rows
-          
-                  def check_target(raw, item):
-                      eid, atom, candidates, count = item
-                      alias = target_ids[eid]
-                      originals = {candidate_ids[k]: k for k in candidates}
-                      local = {k: candidates[v] for k, v in originals.items()}
-                      try:
-                          row = decision(raw, local, len(local) == count, target=atom,
-                                         candidates=local, entries=entries, origins=origins)
-                      except (ValueError, KeyError, TypeError) as exc:
-                          raise ValueError(f"{alias}: {exc}") from exc
-                      return dict(row, related_ids=[originals[k] for k in row["related_ids"]])
-          
-                  def check(response):
-                      rows = response_rows(response, targets)
-                      return {item[0]: check_target(rows[target_ids[item[0]]], item) for item in pending}''')
-          edit('''            error = ""
-                      before = (calls, input_bytes, output_bytes)
-                      for _ in range(2):
-                          response = generate(PROMPT, dict(payload, validation_feedback=error))
+          edit('''PROMPT = """Compare each target atom against its eligible earlier atoms. Return JSON
+          {"decisions":{"T1":{"relation":"new","related_ids":[],"increment":"具体新增内容","reason":"与已有候选均无实质关联"}}}.''','''PROMPT = """Compare each target atom against its eligible earlier atoms.
+          Return one JSON object with exactly one top-level key "decisions".
+          The value is an object keyed by the exact supplied target IDs, even for one target.
+          Each decision has exactly four fields: relation, related_ids, increment, reason.''')
+          edit('''                response = generate(PROMPT, data)
                           calls += 1
-                          input_bytes += len(canonical(payload)) + len(PROMPT.encode("utf-8"))
-                          output_bytes += len(canonical(response))
-                          try:
-                              rows = check(response)
-                          except (ValueError, KeyError, TypeError) as exc:
-                              error = str(exc)
-                          else:
-                              break
-                      else:
-                          raise ValueError("增量评估响应未通过校验：" + error)
-                      save_record(batch_path, {"response": response, "metrics": dict(calls=calls-before[0],
-                                  input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})''','''            before = (calls, input_bytes, output_bytes)
-          
-                      def request(data, error=""):
-                          nonlocal calls, input_bytes, output_bytes
-                          data = dict(data, validation_feedback=error)
-                          response = generate(PROMPT, data)
+                          input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))''','''                shape = {"decisions": {alias: {"relation": "<allowed label>", "related_ids": [],
+                                                           "increment": "<increment>", "reason": "<reason>"}
+                                                 for alias in data["targets"]}}
+                          prompt = PROMPT + "\\nReturn the following exact JSON structure, replacing placeholders and choosing valid references: " + canonical(shape).decode("utf-8")
+                          response = generate(prompt, data)
                           calls += 1
-                          input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
-                          output_bytes += len(canonical(response))
-                          return response
-          
-                      response = request(payload)
-                      try:
-                          raw = response_rows(response, targets)
-                      except (ValueError, KeyError, TypeError) as exc:
-                          # A malformed envelope has no independently usable decisions.
-                          try:
-                              raw = response_rows(request(payload, str(exc)), targets)
-                          except (ValueError, KeyError, TypeError) as exc:
-                              raise ValueError("增量评估响应未通过校验：" + str(exc)) from exc
-                      rows = {}
-                      for item in pending:
-                          eid = item[0]
-                          alias = target_ids[eid]
-                          try:
-                              rows[eid] = check_target(raw[alias], item)
-                          except ValueError as exc:
-                              # Isolate only the invalid target. No unrelated candidate is
-                              # visible in the retry; keep all already validated decisions.
-                              target = targets[alias]
-                              isolated = {"targets": {alias: target},
-                                          "candidates": {k: pool[k] for k in target["candidates"]}}
-                              try:
+                          input_bytes += len(canonical(data)) + len(prompt.encode("utf-8"))''')
+          edit('''                    try:
                                   repaired = response_rows(request(isolated, str(exc)), isolated["targets"])
                                   rows[eid] = check_target(repaired[alias], item)
                               except (ValueError, KeyError, TypeError) as exc:
                                   raise ValueError("增量评估响应未通过校验：" + str(exc)) from exc
-                              raw[alias] = repaired[alias]
-                      save_record(batch_path, {"response": {"decisions": raw}, "metrics": dict(calls=calls-before[0],
-                                  input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})''')
-          edit('batch_path = checkpoint / (key([PROMPT, payload, target_ids, candidate_ids]) + ".json")',
-               'batch_path = checkpoint / (key([PROMPT, payload, target_ids, candidate_ids]) + ".json")')
+                              raw[alias] = repaired[alias]''','''                    error = str(exc)
+                              for _ in range(2):
+                                  try:
+                                      repaired = response_rows(request(isolated, error), isolated["targets"])
+                                      rows[eid] = check_target(repaired[alias], item)
+                                  except (ValueError, KeyError, TypeError) as exc:
+                                      error = str(exc)
+                                  else:
+                                      raw[alias] = repaired[alias]
+                                      break
+                              else:
+                                  raise ValueError("增量评估响应未通过校验：" + error)''')
           p.write_text(s,encoding="utf-8")
           p=Path("tests/test_library_increments.py")
           s=p.read_text(encoding="utf-8")
-          edit('    def test_invalid_alias_never_persists(self):', '''    def test_cross_target_reference_repairs_only_invalid_target(self):
+          edit('    def test_invalid_alias_never_persists(self):', '''    def test_isolated_repair_keeps_strict_decisions_envelope(self):
                   first, meta = self.atom("one", "2026年石油GDP增速6.5%")
                   with storage.transaction(self.db):
                       old = self.add(first, meta)
-                  second, second_meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
-                  third, third_meta = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
-                  second["publication_date"] = "2027-01-01"
-                  third["publication_date"] = "2028-01-01"
-                  atoms = {a["id"]: a for a in (second, third)}
-                  entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
-                             for a, m in ((second, second_meta), (third, third_meta))}
+                  second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
                   calls = []
                   def generate(prompt, payload):
                       calls.append(payload)
+                      self.assertIn('"decisions":{"T1":', prompt)
+                      row = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
                       if len(calls) == 1:
-                          first_target, second_target = payload["targets"].values()
-                          foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
-                          valid = second_target["candidates"][0]
-                          return {"decisions": {
-                              "T1": dict(relation="update", related_ids=[foreign], increment="新增观测", reason="期间更新"),
-                              "T2": dict(relation="update", related_ids=[valid], increment="新增观测", reason="期间更新")}}
-                      self.assertEqual(list(payload["targets"]), ["T1"])
+                          return {"decisions": {"T1": dict(row, related_ids=["C999"])}}
+                      if len(calls) == 2:
+                          return {"T1": row}
+                      self.assertIn("missing fields", payload["validation_feedback"])
                       self.assertEqual(list(payload["candidates"]), ["C1"])
-                      self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
-                      return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
-                                                      increment="新增观测", reason="期间更新")}}
-                  decisions, metrics = library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
-                  self.assertEqual(metrics["model_calls"], 2)
-                  self.assertEqual(len(decisions), 2)
-                  self.assertEqual(decisions[storage.atom_version(second["source_hash"], second)]["related_ids"][0]["version_hash"], old)
-                  replay, _ = library_increments.assess(self.db, atoms, entries,
-                      lambda *_: self.fail("validated checkpoint should be reused"), self.root / "checkpoint")
-                  self.assertEqual(replay, decisions)
+                      return {"decisions": {"T1": row}}
+                  decisions, metrics = self.assess(second, meta, generate)
+                  self.assertEqual(metrics["model_calls"], 3)
+                  self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
           
               def test_invalid_alias_never_persists(self):''')
           p.write_text(s,encoding="utf-8")
@@ -745,14 +314,11 @@ jobs:
           git diff --check
           ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_library_increments.py
           sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py --test test_library_ingest
-      - name: Preserve tested source changes before real model acceptance
-        run: |
+          python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py --test test_library_ingest --test test_library_projects --test test_shared_catalog_ui
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -u
-          git diff --cached --check
-          git commit -m 'Repair increment candidate scoping and source-anchored English percentages'
+          git commit -m 'Require exact scoped increment decisions envelope'
           git push origin HEAD:ci/fix-increment-contract
       - name: Validate all real model incremental relation examples
         env:
