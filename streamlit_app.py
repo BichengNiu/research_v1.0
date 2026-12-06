@@ -16,13 +16,12 @@ from filelock import Timeout
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app import workflow as app
 
-route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
+route = st.session_state.get("route", "home")
 in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
 
 BRAND_IMAGE = app.ROOT / "assets" / "jinxuan-brand.webp"
-WELCOME_IMAGE = app.ROOT / "assets" / "welcome-ink.webp"
 
 SIDEBAR_STYLE = """
 <style>
@@ -62,90 +61,6 @@ SIDEBAR_STYLE = """
     font-weight: 600;
 }
 .st-key-jinxuan-nav button[kind="secondary"]:hover { background: #dfeaf6; }
-</style>
-"""
-
-WELCOME_STYLE = """
-<style>
-.st-key-welcome {
-    max-width: 1120px;
-    margin-inline: auto;
-    padding: clamp(2rem, 3.3vw, 3.5rem) clamp(1.1rem, 5vw, 4rem) 1.2rem;
-}
-.st-key-welcome h1, .welcome-features h3 {
-    color: #1a5284;
-}
-.st-key-welcome h1 {
-    font-size: clamp(1.95rem, 4.7vw, 3.65rem);
-    line-height: 1.22;
-    letter-spacing: .055em;
-    text-align: center;
-    margin: .1em 0 .28em;
-    padding: 0;
-    text-wrap: balance;
-}
-.welcome-rule {
-    display: flex;
-    align-items: center;
-    gap: .85rem;
-    width: min(55%, 29rem);
-    margin: 0 auto clamp(2rem, 4vw, 3.25rem);
-}
-.welcome-rule::before, .welcome-rule::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, #3074b4);
-}
-.welcome-rule::after { transform: rotate(180deg); }
-.welcome-rule span {
-    display: grid;
-    place-items: center;
-    width: 1rem;
-    height: 1rem;
-    color: #1a5284;
-    border: 1px solid currentColor;
-}
-.welcome-rule span::after {
-    content: "";
-    width: .45rem;
-    height: .45rem;
-    border: 1px solid currentColor;
-}
-.welcome-developers {
-    margin: clamp(2.75rem, 5vw, 4.5rem) auto 0;
-    text-align: center;
-    color: #626b73;
-    font-size: clamp(1rem, 1.65vw, 1.2rem);
-    font-weight: 600;
-    line-height: 1.55;
-}
-.welcome-feature-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1rem clamp(1.75rem, 5vw, 4rem);
-}
-.welcome-feature-grid h3 {
-    font-size: clamp(1.12rem, 2.25vw, 1.42rem);
-    width: fit-content;
-    padding: 0 0 .4rem;
-    margin: 0 0 .45rem;
-    border-bottom: 2px solid #3074b4;
-}
-.welcome-feature-grid p { margin: 0; line-height: 1.65; font-size: .94rem; }
-.welcome-art {
-    display: block;
-    width: min(100%, 32rem);
-    height: auto;
-    margin: .35rem auto 0;
-    pointer-events: none;
-}
-@media (max-width: 740px) {
-    .welcome-feature-grid { grid-template-columns: minmax(0, 1fr); gap: .95rem; }
-    .st-key-welcome { padding-top: 2rem; }
-    .st-key-welcome h1 { font-size: clamp(1.15rem, 6vw, 1.9rem); letter-spacing: .01em; }
-    .welcome-rule { width: 72%; }
-}
 </style>
 """
 
@@ -260,14 +175,12 @@ def sidebar():
                 f'<img class="jinxuan-brand" src="data:image/webp;base64,{brand}" alt="金轩写作">'
                 '<hr class="jinxuan-brand-divider">')
         with st.container(key="jinxuan-nav"):
-            for label, page, key in (("工作台", "home", "nav-home"), ("新建项目", "new", "nav-new"),
-                    ("资料库", "shared-library", "nav-shared-library"),
-                    ("信息检索", "shared-search", "nav-shared-search"),
-                    ("资料入库", "shared-intake", "nav-shared-intake")):
-                st.button(label, key=key, width="stretch", type="primary" if page=="new" else "secondary",
+            library = route == "shared-library" or route == "shared-intake" or route.startswith("intake/")
+            for label, page, key, active in (
+                    ("研究项目", "home", "nav-home", not library),
+                    ("共享资料库", "shared-library", "nav-shared-library", library)):
+                st.button(label, key=key, width="stretch", type="primary" if active else "secondary",
                           on_click=st.session_state.update, kwargs={"route": page})
-        if shared_online():
-            st.caption("在线统一资料库 · GitHub LFS")
 
 
 def transition(folder, state, phase, **changes):
@@ -1153,26 +1066,6 @@ def analysis_page(folder, state):
                            analysis_revision=0, analysis_reply=None)
 
 
-def welcome_page():
-    descriptions = (
-        "在上传的文档、网页文件和表格中查找相关资料，定位原文，并辅助核对书目信息。",
-        "归并不同来源的证据，比较一致与分歧之处，形成可追溯原文的综合材料。",
-        "基于原始证据发现分析方向，通过研究对话聚焦问题，并形成可追溯的综合研判。",
-    )
-    cards = "".join(f"<article><h3>{html.escape(title)}</h3><p>{html.escape(description)}</p></article>"
-                    for title, description in zip(("信息提取", "信息综合", "情报分析"), descriptions, strict=True))
-    artwork = "data:image/webp;base64," + b64encode(WELCOME_IMAGE.read_bytes()).decode("ascii")
-    with st.container(key="welcome"):
-        st.html(WELCOME_STYLE)
-        st.title("欢迎使用金轩写作系统", anchor=False)
-        st.html('<div class="welcome-rule" aria-hidden="true"><span></span></div>'
-                '<section class="welcome-features" aria-label="功能介绍">'
-                f'<div class="welcome-feature-grid">{cards}</div></section>')
-        st.html('<p class="welcome-developers">中国驻阿联酋大使馆经商处 | 国家发展改革委国家信息中心</p>'
-                f'<img class="welcome-art" src="{artwork}" alt="" width="1440" height="480">')
-
-
-
 def config_value(name):
     if name in os.environ:
         return os.environ[name]
@@ -1344,7 +1237,7 @@ def intake_batch_page(folder):
 
 def shared_projects_page(*, create=False):
     root = shared_root()
-    st.title("新建项目" if create else "工作台")
+    st.title("新建研究项目" if create else "研究项目")
     if create:
         st.caption("项目仅引用统一资料库，不再上传或复制资料。")
         provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
@@ -1365,6 +1258,9 @@ def shared_projects_page(*, create=False):
                 else:
                     sync_and_rerun("shared-project/" + pid)
         return
+    st.caption("围绕研究问题，利用共享资料开展信息综合与情报分析。")
+    st.button("新建项目", key="nav-new", type="primary", on_click=st.session_state.update,
+              kwargs={"route": "new"})
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
@@ -1473,19 +1369,29 @@ def shared_project_page(pid):
             analysis_page(folder, state)
 
 
-def shared_catalog_page(page):
+def shared_catalog_page():
     root = shared_root()
+    st.title("共享资料库")
+    st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
+    st.button("添加资料", key="nav-shared-intake", type="primary", on_click=st.session_state.update,
+              kwargs={"route": "shared-intake"})
     with closing(storage.open_library(root / "research.db")) as db:
-        st.title("资料库" if page == "shared-library" else "信息检索")
+        source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
+        atom_count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
+        first, second = st.columns(2)
+        first.metric("已启用资料", source_count)
+        second.metric("有效信息", atom_count)
+        manage = st.radio("查看方式", ("信息检索", "资料管理"), horizontal=True,
+                          key="library-view", label_visibility="collapsed") == "资料管理"
         sql = ("SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
                "nullif(json_extract(s.metadata,'$.label'),''),s.path),d.current_hash=s.hash "
                "FROM source_versions s JOIN sources d ON d.id=s.source_id")
-        if page == "shared-search":
+        if not manage:
             sql += " WHERE d.current_hash=s.hash"
         sources = db.execute(sql + " ORDER BY s.path").fetchall()
-        if page == "shared-library":
+        if manage:
             if not sources:
-                st.info("尚无已验收资料。")
+                st.info("资料库尚无资料。请点击上方「添加资料」开始。")
                 return
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
@@ -1524,7 +1430,7 @@ def shared_catalog_page(page):
         rows = search.query_library(db, query=query, source=source, category=category or "全部",
                                     relation=relation, limit=100, offset=(page_number-1)*100)
         if not rows:
-            st.info("没有匹配的信息。")
+            st.info("没有匹配的信息，请调整搜索条件。" if atom_count else "资料库尚无有效信息。请点击上方「添加资料」。")
             return
         deltas = {v: json.loads(payload) for v, payload in db.execute(
             "SELECT target_hash,payload FROM increments WHERE target_hash IN (" +
@@ -1590,16 +1496,14 @@ if in_project and st.session_state.get("last_route") != route:
     """, unsafe_allow_javascript=True)
 st.session_state["last_route"] = route
 
-if route == "welcome":
-    welcome_page()
-elif route == "shared-intake":
+if route == "shared-intake":
     shared_intake_page()
 elif route.startswith("intake/") and app.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
 elif route.startswith("shared-project/") and app.UUID.fullmatch(route[15:]):
     shared_project_page(route[15:])
-elif route in {"shared-library", "shared-search"}:
-    shared_catalog_page(route)
+elif route == "shared-library":
+    shared_catalog_page()
 elif route == "new":
     shared_projects_page(create=True)
 else:

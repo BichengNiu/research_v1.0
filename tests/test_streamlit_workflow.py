@@ -154,6 +154,7 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.BackgroundWorker, "submit"), \
                 patch.object(app.host, "model", return_value={"fields": {}}) as generate:
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertIn("#### AI 相关设置", [heading.value for heading in ui.markdown])
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
@@ -1383,13 +1384,14 @@ class StreamlitWorkflow(unittest.TestCase):
             pid = library_projects.create(Path(scratch)/"unified", "新研究", "研究问题")
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
-            self.assertEqual([heading.value for heading in ui.title], ["欢迎使用金轩写作系统"])
-            ui.button(key="nav-home").click().run()
-            self.assertEqual([heading.value for heading in ui.title], ["工作台"])
+            self.assertEqual([heading.value for heading in ui.title], ["研究项目"])
+            self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
+            self.assertEqual(ui.button(key="nav-home").proto.type, "primary")
             self.assertTrue(any(p.label=="历史项目（独立归档）" for p in ui.expander))
             ui.button(key="shared-open-"+pid).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs], ["研究选证","信息综合","情报分析"])
+            ui.button(key="nav-home").click().run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
             self.assertEqual((old/"state.json").read_bytes(), before)
@@ -1702,6 +1704,7 @@ class StreamlitWorkflow(unittest.TestCase):
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertEqual({w.label for w in ui.checkbox}, {"确认仅发送上述公开搜索词", "确认获取该公开网页"})
             self.assertFalse(any(w.value for w in ui.checkbox))
@@ -1753,6 +1756,7 @@ class StreamlitWorkflow(unittest.TestCase):
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             ui.radio(key="project-upload-mode").set_value("文件夹").run()
             uploader = ui.file_uploader[0]

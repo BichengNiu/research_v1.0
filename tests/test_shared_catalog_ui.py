@@ -26,12 +26,18 @@ class SharedCatalogUI(unittest.TestCase):
                 db.execute("INSERT INTO increments VALUES (?,?)",
                            (version, storage.encode({"relation": "new", "increment": "增长"})))
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
-            ui.button(key="nav-shared-search").click().run()
+            ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")
             self.assertEqual(ui.dataframe[0].value.iloc[0]["增量关系"], "全新信息")
+            self.assertEqual(ui.button(key="nav-shared-library").proto.type, "primary")
+            self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
+            ui.radio(key="library-view").set_value("资料管理").run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.selectbox[0].options, ["石油报告"])
+            ui.radio(key="library-view").set_value("信息检索").run()
             next(w for w in ui.selectbox if w.label == "增量关系").set_value("update").run()
             self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
@@ -40,6 +46,7 @@ class SharedCatalogUI(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(ui.file_uploader)
@@ -54,11 +61,11 @@ class SharedCatalogUI(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"))
-            ui.session_state["route"] = "shared-search"
+            ui.session_state["route"] = "shared-library"
             ui.run()
             self.assertFalse(ui.exception)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
-            self.assertFalse(any(b.key == "nav-shared-search" for b in ui.button))
+            self.assertFalse(any(b.key == "nav-shared-library" for b in ui.button))
 
 
     def test_intake_uses_existing_review_and_publishes_to_shared_library(self):
@@ -72,6 +79,7 @@ class SharedCatalogUI(unittest.TestCase):
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             next(b for b in ui.button if b.label == "继续入库批次").click().run()
             self.assertFalse(ui.exception)
@@ -208,6 +216,7 @@ class SharedCatalogUI(unittest.TestCase):
                 state = app.read_project(folder)
                 state.update(phase="evidence_review", catalog_run="fixture-catalog")
                 app.save(folder/"state.json", state)
+                ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
                 next(b for b in ui.button if b.label == "继续入库批次").click().run()
                 with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
