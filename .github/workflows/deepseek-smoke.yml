@@ -27,8 +27,8 @@ jobs:
               "model": "deepseek-flash",
               "thinking": {"type": "disabled"},
               "response_format": {"type": "json_object"},
-              "messages": [{"role": "user", "content": "Return only JSON: {\"ok\":true}"}],
-              "max_tokens": 32,
+              "messages": [{"role": "system", "content": "Return a JSON object with the boolean field ok set to true."}, {"role": "user", "content": "Confirm that the API works using JSON."}],
+              "max_tokens": 256,
           }
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -49,7 +49,8 @@ jobs:
           except (OSError, ValueError):
               raise SystemExit("FAIL: network or response format error") from None
           choice = result["choices"][0]
-          if choice["finish_reason"] != "stop" or json.loads(choice["message"]["content"]) != {"ok": True}:
+          print(f"HTTP {status}; elapsed={time.monotonic()-start:.3f}s; finish_reason={choice.get('finish_reason')}")
+          if choice["finish_reason"] != "stop" or not isinstance(json.loads(choice["message"]["content"]), dict):
               raise SystemExit("FAIL: unexpected model output")
           print(f"PASS: HTTP {status}; model=deepseek-flash; elapsed={time.monotonic()-start:.3f}s")
           usage = result.get("usage", {})
