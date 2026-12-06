@@ -50,6 +50,8 @@ class SharedAdministration(unittest.TestCase):
         version, atom = self.first
         with self.assertRaises(ValueError):
             admin.revise_atom(self.db, version, {"value": "99"}, "invalid")
+        with self.assertRaises(ValueError):
+            admin.revise_atom(self.db, version, {"quote": "未经原件核验的引文"}, "不可修改原始引文")
         new = admin.revise_atom(self.db, version, {"summary": "机构A预测2026年石油GDP增长6.5%。"}, "措辞修订")
         self.assertNotEqual(new, version)
         corrected = admin.read_atom(self.db, new)

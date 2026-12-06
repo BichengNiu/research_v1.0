@@ -24,10 +24,14 @@ implicit migration or deletion of historical projects is performed.
 SQLite FTS5 provides a derived trigram index; short Chinese terms retain exact
 matching. Large increment assessments recall bounded candidates; incomplete
 candidate coverage cannot establish that information is new. SQLite stores
-accepted sources, chunks, atom versions, assessments, verification events,
-project selections and result references. Immutable original files, raw web
-captures and content-addressed result objects are kept outside SQLite.
-Only committed intake may be cleared, after durable publication in hosted mode.
+source metadata, atom versions (including exact quotes and location),
+assessments, verification events, project selections and result references.
+Original documents, complete parsed chunks and raw web captures are temporary
+intake inputs, not published data. Only content-addressed research result objects
+are kept outside SQLite. After durable acceptance, committed intake can be
+cleared. Previously saved original files are not destructively migrated.
+Corrections use existing accepted quotations; new original-text evidence
+requires the source again.
 
 ## Local and hosted persistence
 
@@ -60,8 +64,8 @@ rewritten. A failed push does not count as durable publication; retain local
 data and retry. A competing writer is rejected, not force-pushed.
 
 Cold recovery verifies the base, replays the contiguous transaction history,
-checks SQLite integrity and foreign keys, verifies every referenced original
-and result object, and restores into a new directory. A fresh base for
+checks SQLite integrity and foreign keys, verifies every referenced
+result object, and restores into a new directory. A fresh base for
 compaction would be a separate explicit maintenance operation, not a daily save.
 
 Integration tests use deterministic model fixtures and an isolated local

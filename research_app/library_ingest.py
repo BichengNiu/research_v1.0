@@ -1,17 +1,16 @@
 """Independent, temporary intake batches using the established Retrieve workflow.
 
-The only published shared data are accepted SQLite records and immutable raw
-files. A batch is not a research project. Historical projects are not imported.
+Only accepted atomic evidence and provenance enter the shared library.
+Original files and full parsed text exist only in intake staging.
 """
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-import json
 import shutil
 
-from research_app import library_artifacts, library_changes, library_increments, storage, workflow
+from research_app import library_changes, library_increments, storage, workflow
 
 common = workflow.common
 retrieve = workflow.retrieve
@@ -77,25 +76,6 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
         return destination, []
 
 
-def capture_object(root, store, receipt, created=None):
-    """Preserve raw HTML independently of its normalized web snapshot."""
-    digest = (receipt or {}).get("raw_hash")
-    if not digest:
-        return
-    destination = common.safe_path(root / library_artifacts.object_path(digest))
-    if destination.exists():
-        if common.file_digest(destination)[0] != digest:
-            raise ValueError("raw capture object corruption")
-        return
-    if created is None:
-        raise ValueError("accepted raw capture missing")
-    raw = common.read_bytes(common.safe_path(store / "raw" / (digest[7:] + ".html")))
-    if common.digest(raw) != digest:
-        raise ValueError("raw capture changed")
-    common.atomic(destination, raw)
-    created.append(destination)
-
-
 def publish_batch(root, folder, generate):
     """Import a fully accepted batch once. Never scan the existing corpus."""
     root, folder = Path(root).resolve(), Path(folder).resolve()
@@ -120,7 +100,6 @@ def publish_batch(root, folder, generate):
             if atom["source"] not in jobs:
                 raise ValueError("evidence outside accepted intake")
             by_source[atom["source"]].append(atom)
-        created = []
         prepared = []
         entries = {}
         new_atoms = {}
@@ -131,14 +110,10 @@ def publish_batch(root, folder, generate):
                     raise ValueError("intake source identity is not globally scoped")
                 digest = job["source_hash"]
                 sid = information.source_id(source)
-                destination = common.safe_path(root / source)
                 existing = db.execute("SELECT source_id,path FROM source_versions WHERE hash=?", (digest,)).fetchone()
                 if existing:
                     if existing != (sid, source):
                         raise ValueError("source was accepted by another batch; refresh intake")
-                    if common.file_digest(destination)[0] != digest:
-                        raise ValueError("accepted library source changed")
-                    capture_object(root, lib / "web", captures.get(source))
                     continue
                 document = retrieve.read_parse(lib, job)
                 version = registry[sid]["versions"][digest]
@@ -146,7 +121,7 @@ def publish_batch(root, folder, generate):
                 if common.digest(raw) != digest:
                     raise ValueError("accepted source file changed")
                 metadata = dict(version, label=next(row["label"] for row in state["sources"] if row["source"] == source),
-                                document={k: v for k, v in document.items() if k != "chunks"},
+                                retention="atoms_only",
                                 acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
                                             "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
                 chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
@@ -156,32 +131,20 @@ def publish_batch(root, folder, generate):
                         raise ValueError("accepted evidence does not match original source")
                     new_atoms[atom["id"]] = atom
                 entries.setdefault(sid, {"versions": {}})["versions"][digest] = metadata
-                prepared.append((sid, digest, source, destination, raw, metadata, document["chunks"]))
+                prepared.append((sid, digest, source, metadata))
             if prepared:
                 identity = common.key([head, audit_hash, library_increments.increments.RULE,
                                        library_increments.increments.PROMPT, getattr(generate, "execution_identity", None)])
                 assessments, _ = library_increments.assess(db, new_atoms, entries, generate,
                                      folder / "checkpoints" / run / "shared-increments" / identity)
-                try:
-                    with storage.transaction(db):
-                        if library_changes.head(db) != head:
-                            raise ValueError("library changed during assessment; retry intake")
-                        for sid, digest, source, destination, raw, metadata, chunks in prepared:
-                            if destination.exists():
-                                if common.file_digest(destination)[0] != digest:
-                                    raise ValueError("immutable library source path conflict")
-                            else:
-                                common.atomic(destination, raw)
-                                created.append(destination)
-                            capture_object(root, lib / "web", metadata["acceptance"]["capture"], created)
-                            storage.add_source(db, sid, digest, source, metadata, chunks)
-                            for atom in by_source[source]:
-                                storage.put_atom(db, digest, atom)
-                        library_increments.save(db, assessments)
-                except BaseException:
-                    for destination in created:
-                        destination.unlink(missing_ok=True)
-                    raise
+                with storage.transaction(db):
+                    if library_changes.head(db) != head:
+                        raise ValueError("library changed during assessment; retry intake")
+                    for sid, digest, source, metadata in prepared:
+                        storage.add_source(db, sid, digest, source, metadata, [])
+                        for atom in by_source[source]:
+                            storage.put_atom(db, digest, atom)
+                    library_increments.save(db, assessments)
         inserted = len(prepared)
         if state["phase"] != "library_committed":
             state.update(phase="library_committed", revision=state["revision"] + 1)
@@ -203,8 +166,12 @@ def finish_batch(root, folder):
         with closing(storage.open_library(root / "research.db")) as db:
             for source in state["sources"]:
                 row = db.execute("SELECT path,metadata FROM source_versions WHERE hash=?", (source["hash"],)).fetchone()
-                if not row or row[0] != source["source"] or common.file_digest(
-                        common.safe_path(root / row[0]))[0] != source["hash"]:
-                    raise ValueError("accepted source missing or changed; preserve intake")
-                capture_object(root, folder / "library/web", json.loads(row[1])["acceptance"].get("capture"))
+                if not row or row[0] != source["source"]:
+                    raise ValueError("accepted source metadata missing; preserve intake")
+            _, _, atoms, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+            for atom in atoms.values():
+                version = storage.atom_version(atom["source_hash"], atom)
+                if db.execute("SELECT 1 FROM atom_versions WHERE hash=? AND payload=?",
+                              (version, storage.encode(atom))).fetchone() is None:
+                    raise ValueError("accepted atom missing or changed; preserve intake")
         shutil.rmtree(folder)

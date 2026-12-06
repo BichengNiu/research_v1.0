@@ -1466,11 +1466,7 @@ def shared_catalog_page(page):
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
             source_id, _, metadata = library_admin.source_version(db, digest)
-            path = app.common.safe_path(root / relative)
-            if app.common.file_digest(path)[0] != digest:
-                st.error("原件校验失败。")
-                return
-            st.download_button("下载原件", path.read_bytes, file_name=metadata.get("label", path.name))
+            st.caption("资料验收入库后仅保留原子信息、引文和来源信息，不再保存或提供原件下载。")
             st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
                           for k, v in metadata.get("bibliography", {}).items()],
                          hide_index=True, width="stretch")

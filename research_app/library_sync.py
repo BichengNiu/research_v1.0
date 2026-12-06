@@ -87,11 +87,7 @@ def batch_path(seq):
 
 
 def asset_rows(db):
-    return db.execute("SELECT path,hash FROM source_versions UNION "
-                      "SELECT 'artifacts/' || substr(hash,8),hash FROM project_files UNION "
-                      "SELECT 'artifacts/' || substr(json_extract(metadata,'$.acceptance.capture.raw_hash'),8),"
-                      "json_extract(metadata,'$.acceptance.capture.raw_hash') FROM source_versions "
-                      "WHERE json_extract(metadata,'$.acceptance.capture.raw_hash') IS NOT NULL ORDER BY hash").fetchall()
+    return db.execute("SELECT DISTINCT 'artifacts/' || substr(hash,8),hash FROM project_files ORDER BY hash").fetchall()
 
 
 def digest_from_source(value):
@@ -198,7 +194,7 @@ class GitLibrary:
         with self._tree() as (root, _):
             if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes", "artifacts")):
                 raise SyncError("data repository is already initialized")
-            self._git(root, "lfs", "track", "base/*.db", "sources/**", "artifacts/**")
+            self._git(root, "lfs", "track", "base/*.db", "artifacts/**")
             base = storage.backup_library(db, root / BASE)
             snapshot = storage.open_library(base)
             try:
@@ -248,26 +244,17 @@ class GitLibrary:
                         asset = row["after"]
                         if asset is None:
                             continue
-                        if row["table"] == "source_versions" and row["before"] is None:
-                            path = asset["path"]
-                        elif row["table"] == "project_files":
-                            path = "artifacts/" + digest_from_source(asset["hash"])
-                        else:
+                        if row["table"] != "project_files":
                             continue
-                        referenced = [(path, asset["hash"])]
-                        if row["table"] == "source_versions":
-                            capture = (json.loads(asset["metadata"]).get("acceptance", {}).get("capture") or {})
-                            if raw_hash := capture.get("raw_hash"):
-                                referenced.append(("artifacts/" + digest_from_source(raw_hash), raw_hash))
-                        for path, digest in referenced:
-                            expected = digest_from_source(digest)
-                            if path in objects:
-                                if objects[path] != expected:
-                                    raise SyncError("asset path conflicts within transaction batch")
-                                continue
-                            result = self._asset(root, asset_root, path, digest)
-                            if result is not None:
-                                objects[result[0]] = result[1]
+                        path = "artifacts/" + digest_from_source(asset["hash"])
+                        expected = digest_from_source(asset["hash"])
+                        if path in objects:
+                            if objects[path] != expected:
+                                raise SyncError("asset path conflicts within transaction batch")
+                            continue
+                        result = self._asset(root, asset_root, path, asset["hash"])
+                        if result is not None:
+                            objects[result[0]] = result[1]
                 if previous != head or pending[-1]["seq"] != seq:
                     raise SyncError("local transaction history is incomplete")
             finally:
@@ -285,7 +272,7 @@ class GitLibrary:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with self._tree() as (root, _):
             manifest = read_manifest(root)
-            self._git(root, "lfs", "pull", "origin", "--include=base/*.db,sources/**,artifacts/**", "--exclude=", smudge=True)
+            self._git(root, "lfs", "pull", "origin", "--include=base/*.db,artifacts/**", "--exclude=", smudge=True)
             if file_hash(root / BASE) != manifest["base_hash"]:
                 raise SyncError("base checksum mismatch")
             with TemporaryDirectory(prefix=".library-restore-", dir=destination.parent) as tmp:

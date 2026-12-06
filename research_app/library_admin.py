@@ -86,11 +86,20 @@ def revision(db, previous, current, reason):
 
 def validate_manual(db, digest, candidate, previous=None):
     sid, _, metadata = source_version(db, digest)
-    document = metadata.get("document")
-    if not isinstance(document, dict):
-        raise ValueError("accepted original parse is missing")
-    chunks = {cid: json.loads(payload) for cid, payload in db.execute(
-        "SELECT chunk_id,payload FROM chunks WHERE source_hash=?", (digest,))}
+    # After intake, corrections may use accepted evidence, not discarded source text.
+    # No new quotation, value, or original-source context can be asserted here.
+    retained = {k: v for k, v in candidate.items() if k not in information.IDENTITY_FIELDS | {"id", "summary"}}
+    if previous is not None:
+        references = [previous]
+    else:
+        references = (json.loads(payload) for (payload,) in db.execute(
+            "SELECT payload FROM atom_versions WHERE source_hash=?", (digest,)))
+    if not any(retained == {k: v for k, v in reference.items()
+                            if k not in information.IDENTITY_FIELDS | {"id", "summary"}}
+               for reference in references):
+        raise ValueError("原件已不保留；只能基于已验收引文修订摘要，新增证据须重新提供原件")
+    if not common.nonempty(candidate.get("summary")):
+        raise ValueError("信息摘要不能为空")
     bare = {k: v for k, v in candidate.items() if k not in information.IDENTITY_FIELDS}
     bare["id"] = validate.evidence_id(bare)
     links = {}
@@ -102,9 +111,6 @@ def validate_manual(db, digest, candidate, previous=None):
                                   {"evidence": [previous]} if previous else None, links)["evidence"]
     if atom["source_id"] != sid:
         raise ValueError("evidence belongs to another source")
-    problems = validate.atom_issues(document, atom, chunks.get(atom["chunk_id"]), chunks)
-    if problems:
-        raise ValueError("invalid evidence correction: " + "; ".join(problems))
     return atom
 
 

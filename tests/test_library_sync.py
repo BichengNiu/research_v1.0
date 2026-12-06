@@ -32,12 +32,9 @@ class GitLfsLibrary(unittest.TestCase):
 
     def source(self, name, raw):
         path = "sources/" + name
-        original = self.assets / path
-        original.parent.mkdir(exist_ok=True)
-        original.write_bytes(raw)
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         with storage.transaction(self.db):
-            storage.add_source(self.db, name, digest, path, {}, [{"chunk_id": "B1", "text": raw.decode()}])
+            storage.add_source(self.db, name, digest, path, {"retention": "atoms_only"}, [])
             storage.put_atom(self.db, digest, {"source_id": name, "claim_id": name, "summary": raw.decode()})
 
     def test_lfs_base_once_delta_only_and_cold_restore(self):
@@ -48,13 +45,13 @@ class GitLfsLibrary(unittest.TestCase):
         first = self.store.publish(self.db, self.assets)
         self.assertNotEqual(first, initial)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", initial, first).splitlines()),
-                         {"manifest.json", "changes/000000000001.jsonl", "sources/one.txt"})
-        self.assertTrue(git(self.remote, "show", "main:sources/one.txt").startswith(sync.LFS_HEADER))
+                         {"manifest.json", "changes/000000000001.jsonl"})
+        self.assertNotIn("sources/", git(self.remote, "ls-tree", "-r", "--name-only", "main"))
         self.assertEqual(self.store.publish(self.db, self.assets), first)
         self.source("two.txt", b"artificial intelligence")
         second = self.store.publish(self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", first, second).splitlines()),
-                         {"manifest.json", "changes/000000000002.jsonl", "sources/two.txt"})
+                         {"manifest.json", "changes/000000000002.jsonl"})
         self.assertEqual(git(self.remote, "show", "main:base/research.db"),
                          git(self.remote, "show", initial + ":base/research.db"))
         cold = self.root / "cold-checkout"
@@ -66,31 +63,24 @@ class GitLfsLibrary(unittest.TestCase):
             self.assertEqual(changes.head(restored), changes.head(self.db))
         finally:
             restored.close()
-        self.assertEqual((restored_path.parent / "sources/two.txt").read_bytes(), b"artificial intelligence")
+        self.assertFalse((restored_path.parent / "sources").exists())
         with self.assertRaises(FileExistsError):
             self.store.restore(restored_path.parent)
 
-    def test_web_raw_capture_is_an_incremental_lfs_asset(self):
+    def test_web_capture_metadata_requires_no_raw_object(self):
         self.store.initialize(self.db, self.assets)
         base = git(self.remote, "rev-parse", "main")
-        raw = b"<article>Original HTML</article>"
-        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
-        path = "artifacts/" + digest[7:]
-        (self.assets / "artifacts").mkdir()
-        (self.assets / path).write_bytes(raw)
-        snapshot = b"normalized web snapshot"
-        snap_hash = "sha256:" + hashlib.sha256(snapshot).hexdigest()
-        (self.assets / "sources").mkdir()
-        (self.assets / "sources/page.web.json").write_bytes(snapshot)
+        raw_hash = "sha256:" + hashlib.sha256(b"<article>Original HTML</article>").hexdigest()
+        snap_hash = "sha256:" + hashlib.sha256(b"normalized web snapshot").hexdigest()
         with storage.transaction(self.db):
             storage.add_source(self.db, "page", snap_hash, "sources/page.web.json",
-                               {"acceptance": {"capture": {"raw_hash": digest}}}, [])
+                               {"retention": "atoms_only", "acceptance": {"capture": {"raw_hash": raw_hash}}}, [])
         head = self.store.publish(self.db, self.assets)
-        self.assertIn(path, git(self.remote, "diff", "--name-only", base, head).splitlines())
-        self.assertEqual(git(self.remote, "show", "main:" + sync.BASE),
-                         git(self.remote, "show", base + ":" + sync.BASE))
+        self.assertEqual(set(git(self.remote, "diff", "--name-only", base, head).splitlines()),
+                         {"manifest.json", "changes/000000000001.jsonl"})
         restored = self.store.restore(self.root / "restored")
-        self.assertEqual((restored.parent / path).read_bytes(), raw)
+        self.assertFalse((restored.parent / "sources").exists())
+        self.assertFalse((restored.parent / "artifacts").exists())
 
     def test_project_artifacts_are_content_addressed_and_restore(self):
         from research_app import library_artifacts
@@ -155,8 +145,10 @@ class GitLfsLibrary(unittest.TestCase):
     def test_invalid_asset_never_publishes(self):
         self.store.initialize(self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
-        self.source("one.txt", b"first")
-        (self.assets / "sources/one.txt").write_bytes(b"corrupted")
+        with storage.transaction(self.db):
+            self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
+            self.db.execute("INSERT INTO project_files VALUES ('P','output/R/result.md',?)",
+                            ("sha256:" + hashlib.sha256(b"missing result").hexdigest(),))
         with self.assertRaises(sync.SyncError):
             self.store.publish(self.db, self.assets)
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)

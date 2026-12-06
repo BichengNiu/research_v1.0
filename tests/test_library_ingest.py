@@ -58,9 +58,11 @@ class SharedIntake(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
             for row in rows:
-                self.assertTrue((self.root / row["source"]).is_file())
-                self.assertIsNotNone(db.execute("SELECT 1 FROM chunks WHERE source_hash=? AND chunk_id=?",
-                                                (row["source_hash"], row["chunk_id"])).fetchone())
+                self.assertFalse((self.root / row["source"]).exists())
+                self.assertTrue(row["quote"])
+            self.assertEqual(db.execute("SELECT count(*) FROM chunks").fetchone(), (0,))
+            self.assertNotIn("chunks", {row["table"] for batch in library_changes.batches_after(db, 0)
+                                       for row in batch["changes"]})
 
     def test_web_intake_scoped_capture_and_duplicate(self):
         url = "https://example.org/research"
@@ -76,13 +78,8 @@ class SharedIntake(unittest.TestCase):
         captures = workflow.ingest.capture_receipts(folder / "library/web",
             [{"source": source["source"], "source_hash": source["hash"]}])
         self.assertEqual(captures[0]["raw_hash"], workflow.common.digest(raw))
-        created = []
-        library_ingest.capture_object(self.root, folder / "library/web", captures[0], created)
-        self.assertEqual(created[0].read_bytes(), raw)
-        library_ingest.capture_object(self.root, folder / "library/web", captures[0])
-        created[0].unlink()
-        with self.assertRaises(ValueError):
-            library_ingest.capture_object(self.root, folder / "library/web", captures[0])
+        self.assertFalse((self.root / "artifacts").exists())
+        self.assertFalse((self.root / source["source"]).exists())
 
     def test_cleanup_preserves_only_accepted_shared_data(self):
         raw = "机构A认为石油增产是增长动力。".encode()
@@ -92,17 +89,24 @@ class SharedIntake(unittest.TestCase):
         self.accepted(folder)
         library_ingest.publish_batch(self.root, folder, self.compare)
         source = workflow.read_project(folder)["sources"][0]["source"]
-        accepted = self.root / source
-        accepted.write_bytes(b"tampered")
-        with self.assertRaises(ValueError):
-            library_ingest.finish_batch(self.root, folder)
-        self.assertTrue(folder.exists())
-        accepted.write_bytes(raw)
+        self.assertFalse((self.root / source).exists())
+        self.assertTrue((folder / source).exists())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            atom, = storage.current_atoms(db)
+            version = storage.atom_version(atom["source_hash"], atom)
+            with storage.transaction(db):
+                db.execute("UPDATE atom_versions SET payload='{}' WHERE hash=?", (version,))
+            with self.assertRaises(ValueError):
+                library_ingest.finish_batch(self.root, folder)
+            self.assertTrue(folder.exists())
+            with storage.transaction(db):
+                db.execute("UPDATE atom_versions SET payload=? WHERE hash=?", (storage.encode(atom), version))
         library_ingest.finish_batch(self.root, folder)
         self.assertFalse(folder.exists())
-        self.assertEqual(accepted.read_bytes(), raw)
+        self.assertFalse((self.root / source).exists())
         with closing(storage.open_library(self.root / "research.db")) as db:
-            self.assertEqual(len(storage.current_atoms(db)), 1)
+            self.assertEqual(storage.current_atoms(db), [atom])
+            self.assertEqual(db.execute("SELECT count(*) FROM chunks").fetchone(), (0,))
 
     def test_failed_batch_does_not_leave_new_source_files(self):
         folder, _ = self.initialize([
