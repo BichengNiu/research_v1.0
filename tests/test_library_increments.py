@@ -159,6 +159,27 @@ class SharedIncrements(unittest.TestCase):
             lambda *_: self.fail("validated checkpoint should be reused"), self.root / "checkpoint")
         self.assertEqual(replay, decisions)
 
+    def test_isolated_repair_keeps_strict_decisions_envelope(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        def generate(prompt, payload):
+            calls.append(payload)
+            self.assertIn('"decisions":{"T1":', prompt)
+            row = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
+            if len(calls) == 1:
+                return {"decisions": {"T1": dict(row, related_ids=["C999"])}}
+            if len(calls) == 2:
+                return {"T1": row}
+            self.assertIn("missing fields", payload["validation_feedback"])
+            self.assertEqual(list(payload["candidates"]), ["C1"])
+            return {"decisions": {"T1": row}}
+        decisions, metrics = self.assess(second, meta, generate)
+        self.assertEqual(metrics["model_calls"], 3)
+        self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
+
     def test_invalid_alias_never_persists(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):

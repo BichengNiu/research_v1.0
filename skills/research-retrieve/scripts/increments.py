@@ -13,8 +13,10 @@ RULE = "increment-1"
 MAX_CANDIDATES = 24
 MAX_BYTES = 48000
 MAX_TARGETS = 12
-PROMPT = """Compare each target atom against its eligible earlier atoms. Return JSON
-{"decisions":{"T1":{"relation":"new","related_ids":[],"increment":"具体新增内容","reason":"与已有候选均无实质关联"}}}.
+PROMPT = """Compare each target atom against its eligible earlier atoms.
+Return one JSON object with exactly one top-level key "decisions".
+The value is an object keyed by the exact supplied target IDs, even for one target.
+Each decision has exactly four fields: relation, related_ids, increment, reason.
 Target IDs (T1, T2, ...) and candidate IDs (C1, C2, ...) are local labels.
 Return exactly the supplied target IDs as decision keys. For each target, copy only
 candidate IDs listed in that target's candidates, never target IDs, source paths,
@@ -261,9 +263,13 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             def request(data, error=""):
                 nonlocal calls, input_bytes, output_bytes
                 data = dict(data, validation_feedback=error)
-                response = generate(PROMPT, data)
+                shape = {"decisions": {alias: {"relation": "<allowed label>", "related_ids": [],
+                                                 "increment": "<increment>", "reason": "<reason>"}
+                                       for alias in data["targets"]}}
+                prompt = PROMPT + "\nReturn the following exact JSON structure, replacing placeholders and choosing valid references: " + canonical(shape).decode("utf-8")
+                response = generate(prompt, data)
                 calls += 1
-                input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+                input_bytes += len(canonical(data)) + len(prompt.encode("utf-8"))
                 output_bytes += len(canonical(response))
                 return response
 
@@ -288,12 +294,18 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     target = targets[alias]
                     isolated = {"targets": {alias: target},
                                 "candidates": {k: pool[k] for k in target["candidates"]}}
-                    try:
-                        repaired = response_rows(request(isolated, str(exc)), isolated["targets"])
-                        rows[eid] = check_target(repaired[alias], item)
-                    except (ValueError, KeyError, TypeError) as exc:
-                        raise ValueError("增量评估响应未通过校验：" + str(exc)) from exc
-                    raw[alias] = repaired[alias]
+                    error = str(exc)
+                    for _ in range(2):
+                        try:
+                            repaired = response_rows(request(isolated, error), isolated["targets"])
+                            rows[eid] = check_target(repaired[alias], item)
+                        except (ValueError, KeyError, TypeError) as exc:
+                            error = str(exc)
+                        else:
+                            raw[alias] = repaired[alias]
+                            break
+                    else:
+                        raise ValueError("增量评估响应未通过校验：" + error)
             save_record(batch_path, {"response": {"decisions": raw}, "metrics": dict(calls=calls-before[0],
                         input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})
         for eid, atom, candidates, count in pending:
