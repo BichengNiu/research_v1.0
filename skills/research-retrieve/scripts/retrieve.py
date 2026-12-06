@@ -308,7 +308,7 @@ def finish(project,run_id,*,allow_partial=False,books=None):
         audit['files']=publication_files(staged)
         write_json(staged/'audit.json',seal(audit))
         if final.exists(): raise ValueError('output already exists')
-        if audit['status']!='blocked': information.register_sources(lib,current,docs,books=books)
+        if audit['status']!='blocked': information.register_sources(lib,current,docs,books=books,captures=p['web_captures'])
         staged.rename(final)
     try:
         for j in p['jobs']:

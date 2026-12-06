@@ -3,7 +3,9 @@
 The evidence ID and the actual review stay unchanged. Identity fields are
 assigned by the host after semantic acceptance; no AI call or fuzzy merge.
 """
-from common import key, load_record, save_record, safe_path, nonempty
+from datetime import datetime, timezone
+from common import (key, load_record, save_record, safe_path, nonempty, atomic,
+                    canonical, decode, seal, unseal, read_bytes, project_root)
 
 IDENTITY_FIELDS = frozenset({"source_id", "claim_id", "origin_id"})
 PRESENTATION_FIELDS = frozenset({"id", "report_label", "classification_reason",
@@ -62,7 +64,7 @@ def identify(bundle, previous=None, links=None):
     return dict(bundle, evidence=result)
 
 
-def register_sources(library, inventory, documents, *, books=None):
+def register_sources(library, inventory, documents, *, books=None, captures=()):
     """One accepted-source directory; editable book drafts remain in the application.
 
     History is keyed by content hash and never depends on a model's guessed title.
@@ -72,7 +74,9 @@ def register_sources(library, inventory, documents, *, books=None):
     directory = load_record(path) if path.exists() else {"schema": "source-directory-1", "sources": {}}
     if directory.get("schema") != "source-directory-1" or not isinstance(directory.get("sources"), dict):
         raise ValueError("invalid source directory")
+    before = key(directory)
     entries = directory["sources"]
+    captures = {row["source"]: row for row in captures}
     current = set()
     for item in inventory:
         source, digest = item["source"], item["source_hash"]
@@ -95,13 +99,149 @@ def register_sources(library, inventory, documents, *, books=None):
             version["source_type"] = book.get("source_type")
         if web:
             version["web"] = web
+        if source in captures:
+            version["captured_at"] = captures[source]["last_access"]
+            version["raw_hash"] = captures[source]["raw_hash"]
         if digest not in entry["versions"]:
-            version["supersedes"] = previous
+            version["supersedes"] = previous if previous != digest else None
+            version["registered_at"] = datetime.now(timezone.utc).isoformat()
         entry["versions"][digest] = version
         entry["current_hash"] = digest
     for sid, entry in entries.items():
         if sid not in current:
             entry["current_hash"] = None
-    if not path.exists() or load_record(path) != directory:
+    if not path.exists() or key(directory) != before:
         save_record(path, directory, overwrite=path.exists())
     return directory
+
+
+STATUSES = {"unverified", "partially_verified", "verified", "contradicted"}
+
+
+def evidence_version(atom):
+    """Selection roles are not part of the underlying evidence version."""
+    return key({k: v for k, v in atom.items() if k not in {"relevance", "relevance_reason"}})
+
+
+def verification_records(project):
+    """Read the append-only, checksummed judgement and explicit origin ledger."""
+    path = safe_path(project_root(project) / "library/verification.jsonl")
+    if not path.exists():
+        return []
+    records = []
+    previous = None
+    for line in read_bytes(path).splitlines():
+        row = unseal(decode(line))
+        if row.get("previous") != previous or row.get("id") != "V" + key(
+                {k: v for k, v in row.items() if k != "id"})[:24]:
+            raise ValueError("verification ledger chain mismatch")
+        if row.get("kind") not in {"verification", "origin"}:
+            raise ValueError("unknown verification record type")
+        records.append(row)
+        previous = row["id"]
+    return records
+
+
+def _append(project, event):
+    records = verification_records(project)
+    event = dict(event, previous=records[-1]["id"] if records else None,
+                 checked_at=datetime.now(timezone.utc).isoformat())
+    event["id"] = "V" + key(event)[:24]
+    # The existing project single-writer contract applies. Preserve all old rows;
+    # atomic replacement avoids a torn JSON line on interrupted writes.
+    path = project_root(project) / "library/verification.jsonl"
+    atomic(path, b"".join(canonical(seal(row)) + b"\n" for row in [*records, event]))
+    return event
+
+
+def _catalog(project, run):
+    from selection import catalog
+    _, _, atoms, audit_hash = catalog(project, run)
+    return atoms, audit_hash
+
+
+def _refs(atoms, ids):
+    if (not isinstance(ids, list) or not all(isinstance(eid, str) for eid in ids)
+            or len(set(ids)) != len(ids) or not set(ids) <= atoms.keys()):
+        raise ValueError("unknown or duplicate evidence reference")
+    return {eid: evidence_version(atoms[eid]) for eid in sorted(ids)}
+
+
+def record_verification(project, run, evidence_id, status, supporting, contradicting, reason):
+    """Record a researcher's explicit verification, not an automated truth certificate."""
+    atoms, audit_hash = _catalog(project, run)
+    if evidence_id not in atoms or status not in STATUSES or not nonempty(reason):
+        raise ValueError("invalid verification target, status or reason")
+    support, counter = _refs(atoms, supporting), _refs(atoms, contradicting)
+    if evidence_id in support or evidence_id in counter or support.keys() & counter.keys():
+        raise ValueError("self-reference or contradictory evidence dispositions")
+    if status in {"verified", "partially_verified"} and not support:
+        raise ValueError("verification requires supporting evidence")
+    if status == "contradicted" and not counter:
+        raise ValueError("contradiction requires counterevidence")
+    if status == "unverified" and (support or counter):
+        raise ValueError("unverified status cannot certify evidence")
+    atom = atoms[evidence_id]
+    version = evidence_version(atom)
+    previous = next((row["id"] for row in reversed(verification_records(project))
+                     if row["kind"] == "verification" and row["evidence_id"] == evidence_id
+                     and row["evidence_hash"] == version), None)
+    return _append(project, dict(kind="verification", catalog_run=run, catalog_audit_hash=audit_hash,
+                 evidence_id=evidence_id, evidence_hash=version,
+                 claim_id=atom.get("claim_id") or initial_claim_id(atom),
+                 status=status, supporting_evidence=support, contradicting_evidence=counter,
+                 reason=reason.strip(), supersedes=previous))
+
+
+def record_origin(project, run, evidence_ids, origin_reference, reason):
+    """Group explicitly documented same-origin claims; no inferred independence."""
+    atoms, audit_hash = _catalog(project, run)
+    refs = _refs(atoms, evidence_ids)
+    if (len({atoms[eid]["source"] for eid in refs}) < 2
+            or not nonempty(origin_reference) or not nonempty(reason)):
+        raise ValueError("same-origin grouping requires distinct sources, original reference and reason")
+    reference = origin_reference.strip()
+    return _append(project, dict(kind="origin", catalog_run=run, catalog_audit_hash=audit_hash,
+                   evidence=refs, origin_id="O" + key(["origin-1", reference])[:24],
+                   origin_reference=reference, reason=reason.strip()))
+
+
+def verification_context(project, evidence):
+    """Latest applicable records, restricted to the exact supplied evidence versions.
+
+    A later record supersedes an earlier one even if its corroboration falls
+    outside the present scope. Never substitute a stale earlier conclusion.
+    """
+    versions = {eid: evidence_version(atom) for eid, atom in evidence.items()}
+    judgments, origins = {}, {}
+    for row in verification_records(project):
+        if row["kind"] == "verification":
+            eid = row["evidence_id"]
+            if versions.get(eid) != row["evidence_hash"]:
+                continue
+            judgments.pop(eid, None)
+            refs = row["supporting_evidence"] | row["contradicting_evidence"]
+            if all(versions.get(k) == v for k, v in refs.items()):
+                judgments[eid] = row
+        else:
+            for eid, version in row["evidence"].items():
+                if versions.get(eid) == version:
+                    origins[eid] = {k: row[k] for k in ("id", "origin_id", "origin_reference", "reason")}
+    return {"judgments": judgments, "origins": origins} if judgments or origins else {}
+
+
+def validate_context(context, evidence):
+    """Validate a frozen subset of the ledger without re-reading current records."""
+    if not context:
+        return
+    versions = {eid: evidence_version(atom) for eid, atom in evidence.items()}
+    if set(context) != {"judgments", "origins"}:
+        raise ValueError("invalid frozen verification context")
+    for eid, row in context["judgments"].items():
+        if (row["evidence_id"] != eid or versions.get(eid) != row["evidence_hash"]
+                or row["status"] not in STATUSES or not nonempty(row["reason"])
+                or not all(versions.get(k) == v for k, v in
+                           (row["supporting_evidence"] | row["contradicting_evidence"]).items())):
+            raise ValueError("verification context evidence changed")
+    if not context["origins"].keys() <= versions.keys():
+        raise ValueError("origin context outside evidence scope")

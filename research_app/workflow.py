@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
 import common
 from research_app import collaboration
 import ingest
+import information
 import retrieve
 import selection
 import synthesize
@@ -2940,6 +2941,7 @@ def synthesis_job(folder, state, generate):
     else:
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
+    verification = information.verification_context(folder, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
         for row in reversed(state.get("history", [])):
@@ -2952,9 +2954,10 @@ def synthesis_job(folder, state, generate):
                     return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, run, task, snapshot)
+        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification)
     else:
         frozen = common.load_record(work / "request.json")
+        verification = frozen.get("verification", {})
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     instructions = (
@@ -2964,6 +2967,9 @@ def synthesis_job(folder, state, generate):
         "report review honestly.\n" + SYNTHESIS)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
+    if verification:
+        payload["verification"] = verification
+        instructions += "\nVerification records are researcher judgments, not additional source evidence. Respect scope, cite original evidence, and do not count documented same-origin records as independent corroboration."
     if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
@@ -3037,7 +3043,7 @@ def analysis_payload(folder, request, research, evidence):
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
     return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
-                web_search_available=False)
+                web_search_available=False, **({"verification": request["verification"]} if request.get("verification") else {}))
 
 
 def analysis_dialogue_job(folder, state, generate):
