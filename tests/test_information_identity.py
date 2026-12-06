@@ -1,0 +1,99 @@
+"""Identity, provenance directory and one-time migration regressions."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from test_synthesize import project, retrieval
+import common
+import information
+import retrieve
+import validate
+
+
+class InformationIdentity(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = project(Path(self.tmp.name) / "project")
+        retrieval(self.root, "old")
+        self.plan, _, self.atoms, _ = retrieve.read_publication(self.root, "old-catalog")
+        self.job = self.plan["jobs"][0]
+        self.lib = self.root / "library"
+        self.path = retrieve.evidence_path(self.lib, self.job)
+
+    def test_ids_and_directory(self):
+        directory = common.load_record(self.lib / "sources.json")["sources"]
+        for atom in self.atoms.values():
+            sid = information.source_id(atom["source"])
+            self.assertEqual(atom["source_id"], sid)
+            self.assertIn(atom["source_hash"], directory[sid]["versions"])
+            self.assertEqual(directory[sid]["current_hash"], atom["source_hash"])
+            self.assertIsNone(atom["origin_id"])
+            self.assertEqual(atom["id"], validate.evidence_id(atom))
+        self.assertEqual(len({e["claim_id"] for e in self.atoms.values()}), len(self.atoms))
+
+    def test_source_version_change_retains_identity(self):
+        sid = information.source_id("sources/a.txt")
+        before = common.load_record(self.lib / "sources.json")["sources"][sid]["current_hash"]
+        path = self.root / "sources/a.txt"
+        path.write_text(path.read_text(encoding="utf-8").replace("6.5%", "7.2%"), encoding="utf-8")
+        retrieval(self.root, "new")
+        entry = common.load_record(self.lib / "sources.json")["sources"][sid]
+        self.assertNotEqual(entry["current_hash"], before)
+        self.assertIn(before, entry["versions"])
+        self.assertEqual(entry["versions"][entry["current_hash"]]["supersedes"], before)
+        self.assertEqual(retrieve.read_publication(self.root, "old-catalog")[2], self.atoms)
+
+    def test_explicit_wording_correction(self):
+        prior = common.load_record(self.path)
+        atom = prior["evidence"][0]
+        changed = {k: v for k, v in atom.items() if k not in information.IDENTITY_FIELDS}
+        changed["summary"] = "机构A预测石油GDP在2026年增长6.5%。"
+        changed["id"] = validate.evidence_id(changed)
+        bundle = dict(prior, evidence=[changed, *prior["evidence"][1:]])
+        bundle["reviews"] = [
+            dict(row, first_pass=dict(row["first_pass"], candidates=[changed["id"] if x == atom["id"] else x for x in row["first_pass"]["candidates"]]),
+                 second_pass=dict(row["second_pass"], candidates=[changed["id"] if x == atom["id"] else x for x in row["second_pass"]["candidates"]]),
+                 final_ids=[changed["id"] if x == atom["id"] else x for x in row["final_ids"]])
+            for row in prior["reviews"]
+        ]
+        j = next(j for j in retrieve.plan(self.root, "correct", correct=[self.job["key"]])["jobs"] if j["key"] == self.job["key"])
+        links = {changed["id"]: atom["id"]}
+        retrieve.commit(self.root, "correct", j["key"], bundle, claim_links=links)
+        retrieve.finish(self.root, "correct")
+        result = retrieve.read_publication(self.root, "correct")[2][changed["id"]]
+        self.assertEqual(result["claim_id"], atom["claim_id"])
+        self.assertNotEqual(result["id"], atom["id"])
+        self.assertEqual(retrieve.read_publication(self.root, "old-catalog")[2], self.atoms)
+
+    def test_ambiguous_or_changed_claims_not_merged(self):
+        prior = common.load_record(self.path)
+        old = prior["evidence"][0]
+        new = {k: v for k, v in old.items() if k not in information.IDENTITY_FIELDS}
+        new["summary"] = "A different assertion from the same source quotation."
+        new["id"] = validate.evidence_id(new)
+        fresh = information.identify({"evidence": [new]}, prior)["evidence"][0]
+        self.assertNotEqual(fresh["claim_id"], old["claim_id"])
+        with self.assertRaisesRegex(ValueError, "anchored semantic"):
+            information.identify({"evidence": [dict(new, value="8")]}, prior, {new["id"]: old["id"]})
+        with self.assertRaisesRegex(ValueError, "nonexclusive"):
+            information.identify({"evidence": [new, old]}, prior, {new["id"]: old["id"]})
+
+    def test_one_time_migration_never_rewrites_frozen_outputs(self):
+        bundle = common.load_record(self.path)
+        bare = dict(bundle, evidence=[{k: v for k, v in e.items() if k not in information.IDENTITY_FIELDS}
+                                      for e in bundle["evidence"]])
+        common.save_record(self.path, bare, overwrite=True)
+        checksum = common.read_record(self.path)[1]
+        frozen = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
+        self.assertEqual(retrieve.migrate_identities(self.root), {"migrated": 1})
+        self.assertEqual(common.load_record(self.path), bundle)
+        archive = self.lib / "atom-revisions" / (checksum[7:] + ".json")
+        self.assertEqual(common.load_record(archive), bare)
+        self.assertEqual(retrieve.migrate_identities(self.root), {"migrated": 0})
+        self.assertEqual(common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0], frozen)
+        self.assertTrue(all(j["action"] == "reuse" for j in retrieve.plan(self.root, "reuse")["jobs"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

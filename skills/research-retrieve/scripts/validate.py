@@ -1,5 +1,6 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
+from information import IDENTITY_FIELDS, source_id
 from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
@@ -417,7 +418,7 @@ def check_qualifier(e,text,bad,lo,hi):
 def review_record_hash(row,evidence):
     """Bind the actual accepted block judgment to its complete evidence."""
     return key([dict((k,v) for k,v in row.items() if k!='review_receipt'),
-                sorted(evidence,key=lambda e:e['id'])])
+                sorted(({k:v for k,v in e.items() if k not in IDENTITY_FIELDS} for e in evidence),key=lambda e:e['id'])])
 
 
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
@@ -425,7 +426,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     problems=[]
     bad=problems.append
     eid=e.get('id')
-    allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'}
+    allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
     if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
     if e.get('event_time') is not None:
@@ -433,6 +434,12 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
         if not nonempty(event_time): bad('invalid event time')
         elif not (event_time in e.get('quote','') or any(event_time in anchor.get('quote','') for anchor in e.get('relation_anchors',[]) if isinstance(anchor,dict))):
             bad('event time must be supported by an exact source quote')
+    if IDENTITY_FIELDS & e.keys():
+        if not IDENTITY_FIELDS <= e.keys(): bad('incomplete information identity')
+        if e.get('source_id')!=source_id(e.get('source')): bad('invalid source ID')
+        if not isinstance(e.get('claim_id'),str) or not re.fullmatch(r'C[0-9a-f]{24}',e['claim_id']): bad('invalid claim ID')
+        if e.get('origin_id') is not None and (not isinstance(e['origin_id'],str) or not re.fullmatch(r'O[0-9a-f]{24}',e['origin_id'])):
+            bad('invalid origin ID')
     if ch is None: bad('unknown chunk')
     else:
         if any(e.get(k)!=doc.get(k) for k in ('source','source_hash')) or e.get('location')!=ch['location']: bad('source/version/location mismatch')

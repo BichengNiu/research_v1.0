@@ -8,6 +8,7 @@
 PROJECT/
   sources/                # 原始本地文件与规范化网页快照（只读）
   library/
+    sources.json           # 按来源身份和内容哈希登记已验收来源版本
     parsed/<parse-key>.json   # 每个源版本与解析后端的当前记录
     atoms/<job-key>.json
     atom-revisions/<checksum>.json
@@ -20,6 +21,8 @@ PROJECT/
     report.html           # 小文件自包含；大附件使用相对路径
     attachments/          # 附件总量超过16 MiB时生成
 ```
+
+来源 ID 由项目相对来源路径确定，作用域为本项目；同路径版本按 source_hash 区分。已验收来源目录以来源 ID 为键，保留 current_hash、versions 和原件路径；书目编辑仍在应用草稿中，发布时登记其已确认快照。`claim_id` 标识逻辑主张，分类或展示字段改变不改变主张身份；明确同义修订通过 `submit --claim-links` 继承，不能仅因引文相同自动合并。`origin_id` 初始为 null，不推测独立性。原子复查凭据只绑定实质语义字段，程序后置身份字段由正式记录校验和绑定。旧缓存可在无待处理 Retrieve 运行时执行 `retrieve.py --project PROJECT migrate-identities` 一次性补充身份，保留旧缓存于历史目录，冻结成果不重写；不重新调用 AI。
 
 JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为 `{ "payload": {...}, "checksum": "sha256:..." }`；checksum 是 payload 的规范化 UTF-8 JSON 哈希（字段排序、紧凑分隔符、禁止 NaN）。校验值用于检测意外损坏，不防持有本地写权限的攻击者重新计算。项目单写入者。`sources/` 全目录即授权范围；子集使用独立项目，不能靠研究选证排除未经授权的文件。计划与最终清点各一次，流式计算原件哈希，缓存未命中才加载原件解析；新解析时再次确认加载的字节匹配冻结版本。提交校验当前文件及冻结计划身份；应用单写入者可复用已加载的冻结计划，CLI 独立调用仍读计划，finish 再核对磁盘。没有工作区复制。计划先核对适配器字段及原图身份，再写入解析缓存。证据导出与原文 HTML 是交付物，不属于重复的内部缓存。
 

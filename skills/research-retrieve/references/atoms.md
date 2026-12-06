@@ -10,13 +10,13 @@ Atom: chunk_id, exact quote, summary (one independent claim in source language),
 
 ## 宿主记录
 
-正式证据的字段和精确偏移见 [数据契约](schema.md)。应用宿主填充 `id, source, source_hash, location, taxonomy_version, status`、网页来源、稳定的上传文件名 `report_label`、必要的字符偏移和缺失字段；外部宿主按契约自行提供。`status` 为 `unverified`；主体去重，未知地理和指标写 `unknown`，未说明的可空字段写 null。关联依据为空时记录空数组，不把原文未陈述的因果关系补入。书目标题从冻结书目记录读取。
+正式证据的字段和精确偏移见 [数据契约](schema.md)。应用宿主填充 `id, source, source_hash, location, taxonomy_version, status`、网页来源、稳定的上传文件名 `report_label`、必要的字符偏移和缺失字段；外部宿主按契约自行提供。`status` 为 `unverified`；正式提交时程序填充项目内稳定的 `source_id`、`claim_id` 和 `origin_id`（未知为 null），不由模型生成。主体去重，未知地理和指标写 `unknown`，未说明的可空字段写 null。关联依据为空时记录空数组，不把原文未陈述的因果关系补入。书目标题从冻结书目记录读取。
 
 提取对象无主题相关性字段。每个块记录首轮候选、对照原文直接复查后的结果及理由、保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`。应用生成的逐块审查记录包含 review_receipt 哈希，覆盖审计绑定该哈希；选证 plan 的 review_receipts 绑定批次 ID 与处置结果。CLI 宿主自行声明真实复核方法，不伪造应用凭据。其余复查和数值格式见 [数据契约](schema.md)。
 
 ## 目录与下游独立选证
 
-运行 `retrieve.py --project PROJECT plan --run R`。按计划提交，每个文档的 bundle 使用 `atom_version: "atom-1"`。原子缓存写入 `library/atoms/`。缓存键由文档解析身份、解析校验和、提取版本、分类版本及校验规则版本组成。相同资料供不同研究引用同一原子 ID。正式目录封存原文附件、信息点和覆盖审计。显式纠错通过新运行和 `--correct KEY` 执行。旧文档记录按校验和存入 `library/atom-revisions/`，发布审计以 `supersedes_record_checksum` 标记替代关系。
+运行 `retrieve.py --project PROJECT plan --run R`。按计划提交，每个文档的 bundle 使用 `atom_version: "atom-1"`。原子缓存写入 `library/atoms/`。缓存键由文档解析身份、解析校验和、提取版本、分类版本及校验规则版本组成。相同资料供不同研究引用同一原子 ID。正式目录封存原文附件、信息点和覆盖审计。显式纠错通过新运行和 `--correct KEY` 执行。旧文档记录按校验和存入 `library/atom-revisions/`，发布审计以 `supersedes_record_checksum` 标记替代关系。证据 ID 不变；主张身份仅在语义内容不变或显式确认的同义修订中继承。CLI `submit --claim-links FILE` 仅用于授权纠错，FILE 为新证据 ID 到旧证据 ID 的一对一映射；须保持原文锚点和其他语义字段一致。不明确时创建新主张，不推测同源。
 
 Retrieve 在全量目录发布后结束。综合或分析任务需要特定研究范围时，独立执行研究选证，逐项审查同项目冻结目录中的所有信息点。每个 ID 对应一个 `{role,reason}`，角色为 `direct`、`indirect`、`necessary_context` 或 `exclude`，理由应说明本次任务的范围判断及与研究问题的关系。保留相反证据、条件及必要解释。最终清单复制已验收信息点并附本次相关性，ID 保持一致。应用选证容量允许时整体处理，超限才分批并行；使用短编号，程序还原正式 ID。首轮逐条判断，第二轮直接检查每条信息的遗漏、误选和反证，仅返回发生变更的处置及完整已复查 ID；程序合并后执行全量验收。选证为常规质量 `provisional`，不能把原文提取复查视为对本研究选证的独立复查。
 

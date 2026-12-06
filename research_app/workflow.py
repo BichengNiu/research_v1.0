@@ -2010,6 +2010,8 @@ def retrieve_job(folder, state, generate):
     if not work.exists():
         save(adapter, state["adapters"])
     if plan is None:
+        if not (lib / "sources.json").exists():
+            retrieve.migrate_identities(folder)
         options = {"compact_visuals": True} if compact_visuals else {}
         plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []), **options)
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
@@ -2061,7 +2063,7 @@ def retrieve_job(folder, state, generate):
     extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     state["progress"]["stage"] = "finish"
     save(folder / "state.json", state)
-    audit = retrieve.finish(folder, run)
+    audit = retrieve.finish(folder, run, books=state.get("frozen_books", state["books"]))
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
