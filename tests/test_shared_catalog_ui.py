@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from research_app import storage, workflow as app
+from research_app import library_projects, storage, workflow as app
 from streamlit.testing.v1 import AppTest
 
 
@@ -92,3 +92,46 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             next(b for b in ui.button if b.label == "返回资料库").click().run()
             self.assertFalse(ui.exception)
+
+
+    def test_shared_project_creation_and_selection_need_no_project_upload(self):
+        from research_app import library_ingest
+        from test_synthesize import retrieval
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            root = Path(scratch) / "unified"
+            with patch.object(app.host, "model", return_value={"fields": {}}):
+                batch, _ = library_ingest.initialize_batch(root, [
+                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                    provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+            retrieval(batch, "fixture")
+            state = app.read_project(batch)
+            state.update(phase="evidence_review", catalog_run="fixture-catalog")
+            app.save(batch/"state.json", state)
+            library_ingest.publish_batch(root, batch, lambda *_: {})
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-projects").click().run()
+            self.assertFalse(ui.file_uploader)
+            next(w for w in ui.text_input if w.label == "项目名称").set_value("石油研究")
+            next(w for w in ui.text_area if w.label == "研究问题").set_value("石油GDP")
+            with patch.object(app.host, "model", side_effect=AssertionError("creation must not call AI")):
+                next(b for b in ui.button if b.label == "创建研究项目").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                pid = library_projects.list_projects(db)[0]["id"]
+            folder = library_projects.folder_for(root, pid)
+            app.save_project_key(folder, "fixture-key", "fixture-secret")
+            def model(prompt, payload):
+                ids = [row["id"] for row in payload["atoms"]]
+                return ({"reviewed_ids": ids, "changes": {}} if "first" in payload else
+                        {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
+            next(w for w in ui.checkbox if w.label == "确认研究范围").check()
+            with patch.object(app, "job_generator", return_value=model):
+                next(b for b in ui.button if b.label == "开始选证").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root/"research.db")) as db:
+                state = library_projects.read_state(db, pid)
+                self.assertEqual(state["phase"], "evidence_review")
+                self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
+            self.assertFalse((folder/"sources").exists())
+            self.assertFalse((folder/"library").exists())

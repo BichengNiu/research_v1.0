@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, search, storage
 from research_app.search import filter_information, institutions, publication_date
 from research_app import workflow as app
 
@@ -347,7 +347,7 @@ def sidebar():
             st.button("新建项目", key="nav-new", type="primary", icon=":material/add:",
                       width="stretch", on_click=lambda: st.session_state.update(route="new"))
         if chatgpt.local_mode():
-            for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search"), ("资料入库", "shared-intake")):
+            for label, page in (("资料库", "shared-library"), ("信息检索", "shared-search"), ("资料入库", "shared-intake"), ("研究项目", "shared-projects")):
                 st.button(label, key="nav-"+page, width="stretch",
                           on_click=st.session_state.update, kwargs={"route": page})
         if not chatgpt.local_mode():
@@ -361,6 +361,14 @@ def transition(folder, state, phase, **changes):
         if provider == "deepseek" and not key:
             project_key_dialog(folder)
             return
+    if state.get("shared_library"):
+        try:
+            with st.spinner("正在执行研究任务并保存成果……"):
+                library_projects.run_job(shared_root(), folder.name, state["revision"], phase, api_key=key, **changes)
+        except (ValueError, OSError, Timeout) as exc:
+            st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+            return
+        st.rerun()
     try:
         app.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
     except (ValueError, Timeout) as exc:
@@ -1144,7 +1152,8 @@ def synthesis_setup_form(folder, state):
         st.markdown("#### 综合设置")
         st.caption("从冻结原子资料库按研究问题逐项选证，再综合写作。")
         with st.form("synthesis-setup-" + folder.name, border=False):
-            question = st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip()
+            question = (state["objective"] if state.get("shared_library") else
+                        st.text_input("研究问题与纳入范围", key="synthesis-selection-question").strip())
             objective = st.text_area("综合目标与用途", value=previous.get("objective", "")).strip()
             language_column, method_column = st.columns(2)
             with language_column:
@@ -1163,11 +1172,11 @@ def synthesis_setup_form(folder, state):
                 else:
                     task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
-                    policy = app.selection_policy([state["provider"], state["ai_settings"]])
-                    selection = app.new_selection(folder, catalog, question, policy=policy)
+                    selection = None if state.get("shared_library") else app.new_selection(
+                        folder, catalog, question, policy=app.selection_policy([state["provider"], state["ai_settings"]]))
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                synthesis_selection=selection,
-                               retrieve_run=selection["run"],
+                               retrieve_run=selection["run"] if selection else catalog,
                                feedback=[])
 
 
@@ -1372,8 +1381,9 @@ def analysis_page(folder, state):
         if phase in app.JOBS:
             return
     st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页正式导入后提取新增资料。")
-    information_review_controls(folder, state)
-    if phase in {"analysis_review","published","analysis_published","evidence_review"} and state["online"]:
+    if not state.get("shared_library"):
+        information_review_controls(folder, state)
+    if phase in {"analysis_review","published","analysis_published","evidence_review"} and state["online"] and not state.get("shared_library"):
         analysis_web_controls(folder,state)
     if phase == "analysis_review":
         try:
@@ -1470,7 +1480,7 @@ def analysis_page(folder, state):
                 task = dict(objective=objective.strip(), language="zh-CN",
                             scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
                 selection = None
-                if retrieval == state.get("catalog_run"):
+                if retrieval == state.get("catalog_run") and not state.get("shared_library"):
                     policy = app.selection_policy([state["provider"], state["ai_settings"]])
                     selection = app.new_selection(folder, retrieval, task["objective"], policy=policy)
                     retrieval = selection["run"]
@@ -1753,6 +1763,99 @@ def intake_batch_page(folder):
         extraction_form(folder, state)
 
 
+def shared_projects_page():
+    root = shared_root()
+    st.title("研究项目")
+    with st.form("shared-new-project"):
+        name = st.text_input("项目名称", max_chars=120)
+        objective = st.text_area("研究问题")
+        provider = st.selectbox("AI 服务", list(AI_LABELS), format_func=AI_LABELS.get)
+        if st.form_submit_button("创建研究项目", type="primary"):
+            try:
+                pid = library_projects.create(root, name, objective, provider=provider)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.session_state["route"] = "shared-project/" + pid
+                st.rerun()
+    with closing(storage.open_library(root / "research.db")) as db:
+        for row in library_projects.list_projects(db):
+            with st.container(border=True):
+                st.subheader(row["name"])
+                st.text(row["objective"])
+                st.button("打开研究项目", key="shared-open-" + row["id"],
+                          on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
+
+
+def shared_project_page(pid):
+    root = shared_root()
+    try:
+        folder = library_projects.folder_for(root, pid)
+        with closing(storage.open_library(root / "research.db")) as db:
+            state = library_projects.read_state(db, pid)
+        folder.mkdir(parents=True, exist_ok=True)
+        if state.get("catalog_run") and not (folder / "output").is_dir():
+            state = library_projects.restore_project(root, pid)
+    except (ValueError, OSError, Timeout) as exc:
+        st.error(str(exc))
+        return
+    st.title(state["name"])
+    st.text(state["objective"])
+    phase = state["phase"]
+    tabs = ("研究选证", "信息综合", "情报分析")
+    default = tabs[2] if phase.startswith("analysis_") or state.get("retry", "").startswith("analysis_") else (
+        tabs[1] if phase in {"draft_review", "published"} or state.get("retry") in {"synthesis_queued", "publish_queued"} else tabs[0])
+    views = st.tabs(tabs, default=default, on_change="rerun", key="shared-tabs-" + pid + "-" + phase)
+    if views[0].open:
+        with views[0]:
+            query = st.text_input("研究范围关键词", help="留空表示全部已启用信息，AI 逐项选证。")
+            confirmed = st.checkbox("确认研究范围")
+            if st.button("开始选证", type="primary"):
+                if not confirmed:
+                    st.warning("请先确认研究范围。")
+                else:
+                    key = credential(state["provider"], folder)
+                    if state["provider"] == "deepseek" and not key:
+                        project_key_dialog(folder)
+                    else:
+                        try:
+                            with st.spinner("正在逐项审查共享证据……"):
+                                library_projects.select(root, pid, {"query": query}, "研究者确认范围",
+                                    app.job_generator(state, key, compact=False))
+                        except (ValueError, OSError, Timeout) as exc:
+                            st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
+                        else:
+                            st.rerun()
+            if run := state.get("catalog_run"):
+                _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
+                st.caption(f"已选入 {len(atoms)} 条冻结证据")
+                st.dataframe([{"信息": a["summary"], "原文": a["quote"], "来源": a["source"]}
+                              for a in atoms.values()], hide_index=True, width="stretch")
+                report = folder / "output" / run / "report.html"
+                st.download_button("下载选证报告", report.read_bytes, file_name="selection.html", mime="text/html")
+    if views[1].open:
+        with views[1]:
+            if not state.get("catalog_run"):
+                st.info("请先完成研究选证。")
+            elif phase == "draft_review":
+                draft_view(folder, state)
+            elif phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"}:
+                project_job_status(folder, state)
+                if st.button("继续此运行"):
+                    transition(folder, state, state["retry"], error=None)
+                if st.button("返回冻结证据"):
+                    transition(folder, state, "evidence_review", error=None)
+            elif phase in {"evidence_review", "published", "analysis_published"}:
+                synthesis_setup_form(folder, state)
+            if state["history"] and phase != "draft_review":
+                historical = st.selectbox("已交付运行", state["history"], index=len(state["history"])-1,
+                                          format_func=lambda row: row["synth_run"])
+                draft_view(folder, dict(state, **historical), published=True)
+    if views[2].open:
+        with views[2]:
+            analysis_page(folder, state)
+
+
 def shared_catalog_page(page):
     root = shared_root()
     with closing(storage.open_library(root / "research.db")) as db:
@@ -1824,6 +1927,10 @@ elif route == "shared-intake" and chatgpt.local_mode():
     shared_intake_page(owner)
 elif route.startswith("intake/") and chatgpt.local_mode() and app.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
+elif route == "shared-projects" and chatgpt.local_mode():
+    shared_projects_page()
+elif route.startswith("shared-project/") and chatgpt.local_mode() and app.UUID.fullmatch(route[15:]):
+    shared_project_page(route[15:])
 elif route in {"shared-library", "shared-search"} and chatgpt.local_mode():
     shared_catalog_page(route)
 elif route in {"new", "setup"}:
