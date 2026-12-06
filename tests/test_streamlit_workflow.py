@@ -947,10 +947,16 @@ class StreamlitWorkflow(unittest.TestCase):
                             add=[dict(atoms[1], why="Corrected B")], numbers=[], unresolved=[])})
             self.assertEqual(list(payload["numbers"]), ["n1"])
             self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
+            self.assertNotIn("kept_by", payload["numbers"]["n1"])
+            self.assertNotIn("1", payload.get("fix", {}))
             return dict(reviews={"1": dict(reason="Restore C", reject=[],
                          add=[dict(atoms[1], number="n2", why="Unrequested revision"),
                               dict(atoms[0], number=None, why="Unrequested claim"),
-                              dict(atoms[2], number="n1", why="Corrected C")], numbers=[], unresolved=[])})
+                              dict(atoms[1], number=None, why="Unrequested numeric revision",
+                                   details=[dict(field="value", value="6"), dict(field="unit", value="%")]),
+                              dict(atoms[2], number=None, why="Corrected C",
+                                   details=[dict(field="value", value="8"), dict(field="unit", value="%")])],
+                         numbers=[], unresolved=[])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())

@@ -881,7 +881,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
     if payload["validation_feedback"]:
         compact["fix"] = {short_ids[cid]: re.sub(r"E[a-f0-9]{24}|CH[a-f0-9]{24}",
                           lambda match: candidate_ids.get(match[0], short_ids.get(match[0], "invalid prior record")), error)
-                          for cid, error in payload["validation_feedback"].items()}
+                          for cid, error in payload["validation_feedback"].items()
+                          if cid not in payload.get("numeric_only", [])}
     if extracting:
         tokens = payload.get("numeric_tokens")
         if tokens is None:
@@ -905,7 +906,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
             '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
             '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
-            'Review every target, including targets with no first candidates. Context IDs start with c and are anchors only. '
+            'Review every target except numeric_only blocks as a full review, including ordinary targets with no first candidates. '
+            'Context IDs start with c and are anchors only. '
             'Return one review per target. Keep supported candidates by leaving them out of reject. '
             'If first_warnings is supplied, recheck the indicated target especially for omitted claims. '
             'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
@@ -941,9 +943,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                            for eid, issues in payload["candidate_issues"].items()}
         if payload.get("numeric_only"):
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
-            prompt += ('For numeric_only blocks, the semantic review is already recorded. Address only the '
-                       'listed numbers with additions or dispositions; every added atom must use one of the requested n IDs. '
-                       'Do not add other atoms, repeat previous claims or change any already reviewed evidence; return empty reject. ')
+            prompt += ('For numeric_only blocks the full semantic review is already recorded. Every listed number for '
+                       'those blocks is currently uncovered, even if it appeared in an earlier review. For EACH listed n ID, '
+                       'add a source-supported numeric atom using that ID or explicitly give a supported disposition in numbers. '
+                       'Return empty reject and do not repeat previous claims or change reviewed evidence. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -1151,7 +1154,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 additions = row["add"]
                 if numeric_only:
                     additions = [atom for atom in additions if isinstance(atom, dict)
-                                 and str(atom.get("number")) in review_keys[key][1]]
+                                 and (str(atom.get("number")) in review_keys[key][1]
+                                      or (atom.get("number") is None and
+                                          (atom.get("value") is not None or any(
+                                              detail.get("field") == "value" for detail in atom.get("details", [])
+                                              if isinstance(detail, dict)))))]
                 reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()})
@@ -1442,10 +1449,13 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
                        and value is not None}
                       for row in candidates],
-            "numeric_tokens": {index: tokens_by_chunk[cid][index] for cid in number_ids for index in number_ids[cid]},
+            "numeric_tokens": {index: (dict(tokens_by_chunk[cid][index], evidence_ids=[])
+                                        if cid in numeric_repairs else tokens_by_chunk[cid][index])
+                               for cid in number_ids for index in number_ids[cid]},
             **({"first_warnings": {cid: first_reasons[cid].split("；首轮待复查：", 1)[1] for cid in ids
-                                   if "；首轮待复查：" in first_reasons[cid]}}
-               if compact and any("；首轮待复查：" in first_reasons[cid] for cid in ids) else {}),
+                                   if cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]}}
+               if compact and any(cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]
+                                  for cid in ids) else {}),
             **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
                if ids & numeric_repairs.keys() else {}),
             **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
@@ -1543,7 +1553,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
                     ]):
                         numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
-                        omitted = [tokens_by_chunk[cid][index] for index in missing]
+                        omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
                     detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
                     if compact:
                         bad_ids = {issue.split(":", 1)[0] for issue in audit["issues"]}
