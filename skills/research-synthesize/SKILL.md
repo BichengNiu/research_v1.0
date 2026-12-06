@@ -12,7 +12,7 @@ AI 作语义综合及审查，Python 作确定性验收。先读 [综合规范�
 
 ## 1. 输入验收
 
-先由 Retrieve 按研究问题发布选证 Run。核对任务、选证范围、快照和质量，按契约填写四字段 TASK.json。现行选证的质量状态为 provisional。
+验收 Retrieve 已发布的无主题全量目录，按本次研究问题调用共享选证契约（research-retrieve 的 references/atoms.md、scripts/selection.py）发布独立选证 Run。核对任务、选证范围、快照和质量，按契约填写四字段 TASK.json。现行选证的质量状态为 provisional。
 
 有候选正式成果先 `reuse`（参数同 prepare，`--run` 为已有综合 Run）；符合则直接交付。`not_applicable` 表示任务、输入变化或可升级的质量要求，具备能力才建立新 Run；`blocked` 先处理原因。无适用成果时：
 

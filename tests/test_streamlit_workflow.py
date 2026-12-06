@@ -943,6 +943,42 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(by_value["8"]["classification_reason"], "Corrected C")
         self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
 
+    def test_compact_issue_repair_keeps_reviewed_atoms_and_only_sends_invalid_atom(self):
+        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        atoms = [dict(block="1", quote="1.1", claim=f"{subject} was {rate}%.", subjects=[subject],
+                      number=f"n{index}", why="Observed rate", details=[], relation_anchors=[], **{"class": code})
+                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8)), 1)]
+        review_calls = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "Three rates"}, evidence=[atoms[0]])
+            review_calls.append(payload)
+            if "repair_only" not in payload:
+                return dict(reviews={"1": dict(reason="Reviewed all claims", reject=[],
+                             add=[dict(atoms[1], subjects=[]), atoms[2]], numbers=[], unresolved=[])})
+            self.assertEqual(payload["repair_only"], ["1"])
+            self.assertNotIn("numeric_only", payload)
+            invalid, = payload["first"]
+            self.assertEqual(invalid["summary"], "B was 6%.")
+            self.assertEqual(list(payload["numbers"]), ["n1"])
+            self.assertEqual(payload["numbers"]["n1"]["token"], "6%")
+            self.assertIn("missing subject labels", payload["candidate_issues"][invalid["id"]])
+            return dict(reviews={"1": dict(reason="Correct B's subject", reject=[dict(id=invalid["id"], reason="Fix subject")],
+                         add=[dict(atoms[1], number="n1", why="Corrected subject")], numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport) as model:
+            bundle = extract_bundle(doc, {"parse_checksum": "issue-repair"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(len(review_calls), 2)
+        by_value = {row["value"]: row for row in bundle["evidence"]}
+        self.assertEqual(set(by_value), {"4", "6", "8"})
+        self.assertEqual(by_value["4"]["subjects"], ["A"])
+        self.assertEqual(by_value["6"]["subjects"], ["B"])
+        self.assertEqual(by_value["8"]["subjects"], ["C"])
+        self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
+
     def test_chatgpt_passes_output_schema_to_cli(self):
         schema = {"type": "object", "properties": {"answer": {"type": "string"}},
                   "required": ["answer"], "additionalProperties": False}

@@ -1,6 +1,10 @@
 name: Retrieve live profile
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/retrieve-live-profile.yml'
 permissions:
   contents: read
 jobs:
@@ -21,7 +25,7 @@ jobs:
         shell: bash
         run: |
           python -u - <<'PY'
-          import json, os, secrets, threading, time, traceback
+          import json, os, secrets, threading, time
           from pathlib import Path
           from tempfile import TemporaryDirectory
           from functools import wraps
@@ -67,7 +71,6 @@ jobs:
               (app.retrieve, "commit", "document_commit"),
               (app.retrieve, "finish", "catalog_finish"),
               (app.retrieve, "read_publication", "read_verify_publication"),
-              (app.selection, "publish", "selection_publish"),
           ]:
               measured(module, name, label)
 
@@ -78,14 +81,11 @@ jobs:
                   label = "extract"
               elif instructions == app.REVIEW_PROMPT or ("taxonomy" in payload and "first" in payload):
                   label = "review"
-              elif instructions == app.SELECTION_PROMPT:
-                  label = "selection"
-              elif instructions == app.SELECTION_REVIEW:
-                  label = "selection_review"
               elif "bibliographic metadata" in instructions:
                   label = "bibliography"
               else:
-                  label = "other"
+                  raise AssertionError("Non-Retrieve model request in topic-free profile")
+              assert "objective" not in payload and "topic" not in payload
               feedback = bool(payload.get("validation_feedback") or payload.get("coverage_feedback") or payload.get("fix"))
               local.label = label + ("_repair" if feedback else "")
               local.targets = len(payload.get("target", payload.get("chunks", payload.get("atoms", []))))
@@ -137,7 +137,6 @@ jobs:
               adapters = app.common.read_json(fixtures / "word-visuals.json")
               source, = adapters
               raw = (app.ROOT / "project" / source).read_bytes()
-              task = app.common.read_json(app.ROOT / "project" / "task.json")
               with TemporaryDirectory() as scratch:
                   os.environ["RESEARCH_DATA_DIR"] = scratch
                   folder = step("initialization_total", lambda: app.initialize(
@@ -184,19 +183,17 @@ jobs:
                                                                    published=len(actual))
                       emit("historical_numeric_anchors", **results["historical_numeric_anchors"])
                       assert audit["status"] != "blocked"
-                      phase = "selection"
-                      request = app.new_selection(folder, "live-catalog", task["objective"])
-                      select_generate = app.job_generator(dict(state, phase="evidence_review"), key)
-                      _, sel_audit, chosen, _ = step("selection_total", lambda: app.prepare_selection(folder, request, select_generate))
-                      results["selection"] = dict(status=sel_audit["status"], evidence=len(chosen), run=request["run"])
-                      emit("selection", **results["selection"])
-                      assert sel_audit["status"] != "blocked"
+                      assert state["phase"] == "evidence_review" and state["catalog_run"] == "live-catalog"
+                      assert "selection" not in plan
+                      assert all("relevance" not in atom for atom in atoms.values())
                       phase = "reuse"
                       before = len(calls)
                       step("catalog_reuse", lambda: app.retrieve_job(folder, state, generate))
-                      step("selection_reuse", lambda: app.prepare_selection(folder, request, select_generate))
                       results["reuse_calls"] = len(calls)-before
                       assert results["reuse_calls"] == 0
+                      publications = [p.name for p in (folder / "output").iterdir() if p.is_dir() and not p.name.startswith(".")]
+                      assert publications == ["live-catalog"]
+                      results["topic_free"] = True
                       status = "completed"
                   finally:
                       # Only frozen publications, not state, credentials or internal checkpoint data.
