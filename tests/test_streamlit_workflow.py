@@ -801,6 +801,24 @@ class StreamlitWorkflow(unittest.TestCase):
                     partial = dict(atom, value_literal="1.7%", value="1.7")
                     self.assertTrue(app.validate.atom_issues(doc, partial, chunk, original))
 
+    def test_unit_without_value_is_normalized_without_hiding_numeric_anchor_errors(self):
+        text = "产量小幅增长。另有4%的增幅。"
+        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        chunk, = doc["chunks"]
+        cid = chunk["chunk_id"]
+        raw = dict(chunk_id=cid, quote="产量小幅增长。", summary="产量小幅增长。",
+                   subjects=["产量"], information_type="事实数据", information_subtype="客观状态",
+                   classification_reason="原文定性描述", unit="%")
+        visible = {cid: chunk}
+        atom, = app.attach_candidates([raw], doc, visible, "Report").values()
+        self.assertIsNone(atom["value"])
+        self.assertIsNone(atom["unit"])
+        self.assertEqual(app.validate.atom_issues(doc, atom, chunk, visible), [])
+        # A numeric anchor with no value must still fail the unchanged validator.
+        invalid = dict(raw, quote="另有4%的增幅。", summary="另有4%的增幅。", value_literal="4%")
+        atom, = app.attach_candidates([invalid], doc, visible, "Report").values()
+        self.assertIn("invalid qualitative value anchor", app.validate.atom_issues(doc, atom, chunk, visible))
+
     def test_bare_index_unit_is_not_invented_but_explicit_unit_is_preserved(self):
         for text, literal, unit, expected in (
             ("8月非石油PMI回升至55.3。", "55.3", "点", "unknown"),
@@ -941,42 +959,6 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(set(by_value), {"4", "6", "8"})
         self.assertEqual(by_value["6"]["classification_reason"], "Corrected B")
         self.assertEqual(by_value["8"]["classification_reason"], "Corrected C")
-        self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
-
-    def test_compact_issue_repair_keeps_reviewed_atoms_and_only_sends_invalid_atom(self):
-        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%.", "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
-        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
-        atoms = [dict(block="1", quote="1.1", claim=f"{subject} was {rate}%.", subjects=[subject],
-                      number=f"n{index}", why="Observed rate", details=[], relation_anchors=[], **{"class": code})
-                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8)), 1)]
-        review_calls = []
-        def transport(_prompt, payload, **_options):
-            if "first" not in payload:
-                return dict(reasons={"1": "Three rates"}, evidence=[atoms[0]])
-            review_calls.append(payload)
-            if "repair_only" not in payload:
-                return dict(reviews={"1": dict(reason="Reviewed all claims", reject=[],
-                             add=[dict(atoms[1], subjects=[]), atoms[2]], numbers=[], unresolved=[])})
-            self.assertEqual(payload["repair_only"], ["1"])
-            self.assertNotIn("numeric_only", payload)
-            invalid, = payload["first"]
-            self.assertEqual(invalid["summary"], "B was 6%.")
-            self.assertEqual(list(payload["numbers"]), ["n1"])
-            self.assertEqual(payload["numbers"]["n1"]["token"], "6%")
-            self.assertIn("missing subject labels", payload["candidate_issues"][invalid["id"]])
-            return dict(reviews={"1": dict(reason="Correct B's subject", reject=[dict(id=invalid["id"], reason="Fix subject")],
-                         add=[dict(atoms[1], number="n1", why="Corrected subject")], numbers=[], unresolved=[])})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport) as model:
-            bundle = extract_bundle(doc, {"parse_checksum": "issue-repair"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
-        self.assertEqual(model.call_count, 3)
-        self.assertEqual(len(review_calls), 2)
-        by_value = {row["value"]: row for row in bundle["evidence"]}
-        self.assertEqual(set(by_value), {"4", "6", "8"})
-        self.assertEqual(by_value["4"]["subjects"], ["A"])
-        self.assertEqual(by_value["6"]["subjects"], ["B"])
-        self.assertEqual(by_value["8"]["subjects"], ["C"])
         self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
 
     def test_chatgpt_passes_output_schema_to_cli(self):

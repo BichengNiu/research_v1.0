@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-12"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-13"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -901,17 +901,18 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         number_keys = {f"n{index}": key for index, key in enumerate(payload["numeric_tokens"], 1)}
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
-            'Unless marked repair_only, directly recheck each target against first, correcting mistakes and adding omissions. Return '
+            'Directly recheck each target against first, repairing mistakes and adding omissions. Return '
             '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
             '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
             '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
-            'Review every ordinary target, including targets with no first candidates. Context IDs start with c and are anchors only. '
+            'Review every target, including targets with no first candidates. Context IDs start with c and are anchors only. '
             'Return one review per target. Keep supported candidates by leaving them out of reject. '
             'If first_warnings is supplied, recheck the indicated target especially for omitted claims. '
             'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
             'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
             'A number with kept_by is already covered if at least one of those candidates is retained. '
-            'Resolve every candidate_issues entry. If a candidate assigns a number to wording such as 加倍 '
+            'Resolve every candidate_issues entry. If fix lists invalid_additions, use its quote and numeric '
+            'fields to correct those previous additions in this response. If a candidate assigns a number to wording such as 加倍 '
             'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
             'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
             'For every number in numbers that has no final atom, either add an atom or record a supported '
@@ -938,12 +939,6 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if payload.get("candidate_issues"):
             compact["candidate_issues"] = {candidate_ids[eid]: issues
                                            for eid, issues in payload["candidate_issues"].items()}
-        if payload.get("repair_only"):
-            compact["repair_only"] = [short_ids[cid] for cid in payload["repair_only"]]
-            prompt += ('For repair_only targets, full semantic review is complete. The first list contains only '
-                       'defective candidates; all other evidence is preserved by the host. Correct or explicitly '
-                       'reject only those candidates, resolve the listed issues and adjudicate only the supplied numbers. '
-                       'Do not repeat the full review or reproduce already accepted evidence. ')
         if payload.get("numeric_only"):
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
             prompt += ('For numeric_only blocks, the semantic review is already recorded. Address only the '
@@ -1300,6 +1295,9 @@ def attach_candidates(raw_candidates, document, visible, report_label):
         for field in ("original_institution", "publication_date", "reference_period",
                       "value", "unit", "basis", "qualifier"):
             item.setdefault(field, None)
+        # Units describe numeric values, not qualitative claims. Numeric anchors still require validation.
+        if item["value"] is None:
+            item["unit"] = None
         item.setdefault("geography", "unknown")
         item.setdefault("indicator", "unknown")
         item.setdefault("attribute_tags", [])
@@ -1401,7 +1399,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
     # Flag machine-detectable problems before the reviewer responds, without
     # making another model call or treating the first pass as accepted.
     candidate_issues = {}
-    repair_drafts = {}
+    numeric_repairs = {}
     cells_by_chunk = {}
     for eid, item in first.items():
         cid = item["chunk_id"]
@@ -1423,26 +1421,20 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
 
     def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
-        reviewable = {cid: ({eid: repair_drafts[cid]["final"][eid] for eid in repair_drafts[cid]["issues"]}
-                           if cid in repair_drafts else first_by_chunk[cid]) for cid in ids}
-        candidates = [row for chunk in pending for row in reviewable[chunk["chunk_id"]].values()]
-        visible_atoms = candidates + [atom for cid in ids if cid in repair_drafts
-                                      for atom in repair_drafts[cid]["final"].values()]
-        issues = {eid: problems for cid in ids for eid, problems in
-                  (repair_drafts[cid]["issues"] if cid in repair_drafts else candidate_issues).items()
-                  if eid in reviewable[cid]}
+        candidates = [row for chunk in pending if chunk["chunk_id"] not in numeric_repairs
+                      for row in first_by_chunk[chunk["chunk_id"]].values()]
+        visible_atoms = candidates + [atom for cid in ids if cid in numeric_repairs
+                                      for atom in numeric_repairs[cid][0].values()]
         linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
         nearby = adjacent + pending_context(group, related, ids, linked)
         request_visible = {row["chunk_id"]: row for row in nearby + pending}
         number_ids = {}
         for chunk in pending:
             cid = chunk["chunk_id"]
-            if cid in repair_drafts:
-                number_ids[cid] = repair_drafts[cid]["numbers"]
+            if cid in numeric_repairs:
+                number_ids[cid] = numeric_repairs[cid][4]
             else:
                 number_ids[cid] = list(tokens_by_chunk[cid])
-        repairs = [cid for cid in number_ids if cid in repair_drafts]
-        numeric_only = [cid for cid in repairs if not repair_drafts[cid]["issues"]]
         response = generate(instructions, {
             "chunks": [model_block(row) for row in pending],
             "adjacent": [model_block(row) for row in nearby],
@@ -1452,11 +1444,13 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                       for row in candidates],
             "numeric_tokens": {index: tokens_by_chunk[cid][index] for cid in number_ids for index in number_ids[cid]},
             **({"first_warnings": {cid: first_reasons[cid].split("；首轮待复查：", 1)[1] for cid in ids
-                                   if cid not in repair_drafts and "；首轮待复查：" in first_reasons[cid]}}
+                                   if "；首轮待复查：" in first_reasons[cid]}}
                if compact and any("；首轮待复查：" in first_reasons[cid] for cid in ids) else {}),
-            **({"repair_only": repairs} if repairs else {}),
-            **({"numeric_only": numeric_only} if numeric_only else {}),
-            **({"candidate_issues": issues} if issues else {}),
+            **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
+               if ids & numeric_repairs.keys() else {}),
+            **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
+                                     if row["id"] in candidate_issues}}
+               if any(row["id"] in candidate_issues for row in candidates) else {}),
             "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
         }, **request_options)
         if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
@@ -1474,34 +1468,29 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 review = response[cid]
                 reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
                 if (not common.nonempty(reason) or not isinstance(reject, dict)
-                        or not set(reject) <= reviewable[cid].keys() or not all(map(common.nonempty, reject.values()))
+                        or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
                         or not isinstance(additions, list) or not isinstance(dispositions, dict)):
                     raise ValueError("invalid review decisions")
-                draft = repair_drafts.get(cid)
+                draft = numeric_repairs.get(cid)
                 if draft:
-                    if not set(dispositions) <= set(number_ids[cid]):
-                        raise ValueError("补查数值处置超出指定范围")
-                    retained = {eid: item for eid, item in draft["final"].items() if eid not in reject}
-                    reason = draft["reason"] + "\n" + reason
-                    reject = draft["reject"] | reject
-                    dispositions = draft["dispositions"] | dispositions
+                    if reject or review.get("unresolved") or not set(dispositions) <= set(number_ids[cid]):
+                        raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
+                    kept, previous_reason, reject, earlier_dispositions, _ = draft
+                    retained = dict(kept)
+                    reason = previous_reason + "\n" + reason
+                    dispositions = earlier_dispositions | dispositions
                 else:
                     retained = {eid: item for eid, item in current.items() if eid not in reject}
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
                                           request_visible, report_label)
-                if draft and cid in numeric_only:
+                if draft:
+                    # A numeric repair is a scoped patch, not another semantic review.
                     # Only new evidence anchored to requested occurrences may be merged.
                     target_positions = {tokens_by_chunk[cid][index]["start"] for index in number_ids[cid]}
                     added = {eid: atom for eid, atom in added.items() if eid not in retained
                              and atom.get("value_start") in target_positions}
-                elif draft:
-                    # Previously validated evidence is immutable during an issue-only repair.
-                    for eid in retained.keys() & added.keys() - draft["issues"].keys():
-                        if retained[eid] != added[eid]:
-                            raise ValueError("局部补查不得改动已经验收的其他证据")
-                        del added[eid]
                 overlap = retained.keys() & added.keys()
                 if overlap and not compact:
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
@@ -1538,8 +1527,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 if current.keys() != final.keys() or reject:
                     row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
                 rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
-                            | dict(decision="exclude", reason=why) for eid, why in reject.items()
-                            if eid in current and eid not in final]
+                            | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in final]
                 if rejected:
                     row["rejected_candidates"] = rejected
                 result = dict(evidence=list(final.values()), reviews=[row])
@@ -1548,39 +1536,28 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                                           parsed_checksum=bundle["parse_checksum"], anchor_chunks=anchor_chunks,
                                           checked_numbers=numbers)
                 if audit["status"] == "blocked":
-                    bad = defaultdict(list)
-                    localizable = compact and not row["unresolved"]
-                    for issue in audit["issues"]:
-                        eid, _, problem = issue.partition(": ")
-                        if eid in final:
-                            bad[eid].append(problem)
-                        elif not issue.startswith(("unadjudicated or extra numeric dispositions:",
-                                                   "invalid/unresolved numeric disposition ")):
-                            localizable = False
-                    if localizable:
-                        # Keep the complete review decision. Re-send only invalid atoms and unresolved
-                        # numeric occurrences; the host will verify the merged result, not ask AI again.
-                        valid_dispositions = {index: decision for index, decision in dispositions.items()
-                                              if decision.get("decision") in ("metadata", "context_only")
-                                              and common.nonempty(decision.get("reason"))}
-                        mapped = {(token["start"], token["end"]): set(token["evidence_ids"]) for token in numbers}
-                        missing = [index for index, token in tokens_by_chunk[cid].items()
-                                   if mapped[token["start"], token["end"]] & bad.keys()
-                                   or (not mapped[token["start"], token["end"]] and index not in valid_dispositions)]
-                        if bad or missing:
-                            repair_drafts[cid] = dict(final=final, reason=reason, reject=reject,
-                                                      dispositions=valid_dispositions, issues=dict(bad), numbers=missing)
-                            raise ValueError(json.dumps({"issues": audit["issues"]}, ensure_ascii=False))
-                    # Without an isolatable decision (e.g. an unresolved semantic issue), only the
-                    # affected block needs to complete its original review.
-                    repair_drafts.pop(cid, None)
-                    raise ValueError(json.dumps({"issues": audit["issues"], "unresolved": row["unresolved"]},
-                                                ensure_ascii=False))
+                    omitted = [token for token in numbers if not token["evidence_ids"]]
+                    missing = [index for index, token in tokens_by_chunk[cid].items()
+                               if (token["start"], token["end"]) in unmapped and index not in dispositions]
+                    if (compact and missing and audit["issues"] == [
+                        f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
+                    ]):
+                        numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
+                        omitted = [tokens_by_chunk[cid][index] for index in missing]
+                    detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
+                    if compact:
+                        bad_ids = {issue.split(":", 1)[0] for issue in audit["issues"]}
+                        invalid = [{field: added[eid][field] for field in
+                                    ("id", "summary", "quote", "value", "unit", "value_literal", "relation_anchors")
+                                    if field in added[eid]} for eid in sorted(added.keys() & bad_ids)]
+                        if invalid:
+                            detail["invalid_additions"] = invalid
+                    raise ValueError(json.dumps(detail, ensure_ascii=False))
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
                 completed[cid] = result
-                repair_drafts.pop(cid, None)
+                numeric_repairs.pop(cid, None)
                 errors.pop(cid, None)
         return completed
 
