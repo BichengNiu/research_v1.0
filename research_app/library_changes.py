@@ -14,6 +14,7 @@ TABLES = {
     "verification_targets": (("event_id", "version_hash"), ("event_id", "version_hash")),
     "atom_revisions": (("id",), ("id", "old_hash", "new_hash", "reason", "changed_at")),
     "projects": (("id",), ("id", "name", "objective")),
+    "selection_runs": (("project_id", "run_id"), ("project_id", "run_id", "audit_hash")),
     "selections": (("project_id", "run_id", "version_hash"), ("project_id", "run_id", "version_hash")),
 }
 GENESIS = "0" * 64

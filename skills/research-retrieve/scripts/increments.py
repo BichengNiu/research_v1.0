@@ -349,6 +349,9 @@ def context(project, run, evidence):
     """Read immutable assessment for the selected catalog; never count it as evidence."""
     path, _ = run_paths(project, run, "retrieve")
     plan = load_record(path / "plan.json")
+    from selection import SHARED_SELECTION
+    if plan.get("selection_version") == SHARED_SELECTION:
+        return restrict_context(plan["increments"], evidence)
     catalog_run = plan.get("catalog_run", run)
     if not path_for(project, catalog_run).exists():
         return {}

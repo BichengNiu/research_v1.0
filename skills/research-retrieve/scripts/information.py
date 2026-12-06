@@ -244,12 +244,20 @@ def qualifying_reference(evidence, target, status, supporting, contradicting, or
                for eid in refs)
 
 
-def verification_context(project, evidence):
+def verification_context(project, evidence, *, run=None):
     """Latest applicable records, restricted to the exact supplied evidence versions.
 
     A later record supersedes an earlier one even if its corroboration falls
     outside the present scope. Never substitute a stale earlier conclusion.
     """
+    if run is not None:
+        from common import run_paths
+        from selection import SHARED_SELECTION
+        final, _ = run_paths(project, run, 'retrieve')
+        plan = load_record(final / 'plan.json')
+        if plan.get('selection_version') == SHARED_SELECTION:
+            validate_context(plan['verification'], evidence)
+            return plan['verification']
     return _context(verification_records(project), evidence)
 
 

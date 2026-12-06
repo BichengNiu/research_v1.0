@@ -10,6 +10,7 @@ from common import (VERSION, atomic, canonical, cli_result, decode, digest, ensu
                     run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
+SHARED_SELECTION = 'shared-selection-1'
 ROLES = {'direct', 'indirect', 'necessary_context', 'exclude'}
 FILES = {'plan.json', 'evidence.jsonl', 'report.html'}
 
@@ -85,7 +86,7 @@ def render(plan, chosen):
 def selection_audit(plan, upstream, chosen, files):
     count = len(chosen)
     status = 'provisional'
-    return dict(skill_version=VERSION, selection_version=VERSION_SELECTION, status=status,
+    return dict(skill_version=VERSION, selection_version=plan['selection_version'], status=status,
                 source_truth='unverified', issues=[], documents=upstream['documents'],
                 objective=plan['objective'],
                 profiles=upstream['profiles'], evidence_count=count,
@@ -134,6 +135,8 @@ def read_selection(project, run, final, audit, audit_bytes):
     if files != audit['files'] or files.keys() != FILES:
         raise ValueError('selection publication file mismatch')
     snapshot = record_payload(decode(captured['plan.json']))
+    if snapshot.get('selection_version') == SHARED_SELECTION:
+        return read_shared(snapshot, captured, audit, audit_bytes, files)
     fields(snapshot, ('selection_version', 'catalog_run', 'catalog_audit_hash', 'atom_version',
                       'objective', 'method', 'decisions'), ('review_receipts','policy'), label='selection plan')
     if snapshot['catalog_run'] == run:
@@ -150,6 +153,75 @@ def read_selection(project, run, final, audit, audit_bytes):
         raise ValueError('selection audit differs from frozen input')
     view = dict(plan, selection=snapshot)
     return view, audit, chosen, digest(audit_bytes)
+
+
+def shared_audit(plan, chosen, files):
+    return selection_audit(plan, {'documents': len(plan['inventory']), 'profiles': plan['profiles'],
+                                  'status': 'provisional'}, chosen, files)
+
+
+def check_shared(plan, chosen):
+    from information import evidence_version, validate_context
+    fields(plan, ('selection_version','atom_version','objective','method','scope','scope_confirmation',
+                  'candidate_versions','decisions','review_receipts','policy','inventory','jobs','profiles',
+                  'web_captures','books','verification','increments'), label='shared selection')
+    if (plan['selection_version'] != SHARED_SELECTION or plan['method'] != 'shared_scope'
+            or not nonempty(plan['objective']) or not nonempty(plan['scope_confirmation'])
+            or not isinstance(plan['scope'],dict)):
+        raise ValueError('invalid shared selection scope')
+    versions = plan['candidate_versions']
+    if not isinstance(versions,dict) or any(not re.fullmatch(r'E[0-9a-f]{24}',eid)
+            or not isinstance(v,str) or not re.fullmatch(r'[0-9a-f]{64}',v) for eid,v in versions.items()):
+        raise ValueError('invalid frozen candidate versions')
+    validate_decisions(plan['decisions'], versions)
+    validate_receipts(plan['review_receipts'], plan['decisions'])
+    included = {eid for eid,row in plan['decisions'].items() if row['role'] != 'exclude'}
+    if not included or chosen.keys() != included:
+        raise ValueError('shared selection coverage mismatch')
+    for eid,atom in chosen.items():
+        bare = {k:v for k,v in atom.items() if k not in {'relevance','relevance_reason'}}
+        if (atom['id'] != eid or key([atom['source_hash'],bare]) != versions[eid]
+                or atom.get('relevance') != plan['decisions'][eid]['role']
+                or atom.get('relevance_reason') != plan['decisions'][eid]['reason']):
+            raise ValueError('selected evidence differs from frozen version')
+    inventory = {r['source']:r['source_hash'] for r in plan['inventory']}
+    if inventory != {a['source']:a['source_hash'] for a in chosen.values()} or set(plan['books']) != set(inventory):
+        raise ValueError('shared selection source coverage mismatch')
+    validate_context(plan['verification'],chosen)
+    delta = plan['increments']
+    if delta and (set(delta) != {'decisions'} or not delta['decisions'].keys() <= chosen.keys()
+            or any(row['evidence_hash'] != evidence_version(chosen[eid]) for eid,row in delta['decisions'].items())):
+        raise ValueError('shared selection increment context mismatch')
+
+
+def publish_shared(project, run, plan, chosen):
+    """Export only the selected immutable evidence, never a whole-library catalog."""
+    check_shared(plan,chosen)
+    final,_ = run_paths(project,run,'retrieve')
+    ensure_available(project,run)
+    final.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.selection-',dir=final.parent) as area:
+        staged = Path(area)
+        save_record(staged/'plan.json',plan)
+        write_jsonl(staged/'evidence.jsonl',chosen.values())
+        atomic(staged/'report.html',render(plan,chosen))
+        write_json(staged/'audit.json',seal(shared_audit(plan,chosen,publication_files(staged))))
+        staged.rename(final)
+    from retrieve import read_publication
+    return read_publication(project,run)
+
+
+def read_shared(plan,captured,audit,audit_bytes,files):
+    chosen = {}
+    for line in captured['evidence.jsonl'].splitlines():
+        atom = decode(line)
+        if atom['id'] in chosen:
+            raise ValueError('duplicate frozen evidence ID')
+        chosen[atom['id']] = atom
+    check_shared(plan,chosen)
+    if audit != shared_audit(plan,chosen,files):
+        raise ValueError('shared selection audit mismatch')
+    return dict(plan,selection=plan),audit,chosen,digest(audit_bytes)
 
 
 def main():

@@ -2350,6 +2350,17 @@ def prepare_selection(folder, request, generate):
                                      policy=policy, return_publication=True)
         clear_run_checkpoints(folder, run)
         return verified
+    decisions, receipts = review_selection(folder, request, generate, atoms, prior, policy)
+    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
+                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
+                      return_publication=True, policy=policy)
+    clear_run_checkpoints(folder, run)
+    return verified
+
+
+def review_selection(folder, request, generate, atoms, prior, policy):
+    """Shared two-pass review of an explicitly frozen candidate set."""
+    run = request["run"]
     # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
     rows = [dict({key: value for key, value in atoms[eid].items()
@@ -2446,11 +2457,7 @@ def prepare_selection(folder, request, generate):
         for result, receipt in batches:
             decisions.update(result)
             receipts.append(receipt)
-    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
-                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
-                      return_publication=True, policy=policy)
-    clear_run_checkpoints(folder, run)
-    return verified
+    return decisions, receipts
 
 
 ABSTRACT_CITATION_RULE = (
@@ -3007,7 +3014,7 @@ def synthesis_job(folder, state, generate):
     else:
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
-    verification = information.verification_context(folder, evidence)
+    verification = information.verification_context(folder, evidence, run=retrieval)
     delta = increments.context(folder, retrieval, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
