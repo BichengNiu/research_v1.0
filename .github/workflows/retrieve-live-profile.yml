@@ -1,0 +1,212 @@
+name: Retrieve live profile
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/retrieve-live-profile.yml'
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-app.txt
+      - name: Run production Retrieve with real DeepSeek
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          PYTHONUTF8: '1'
+          RESEARCH_RETRIEVAL_WORKERS: '4'
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import json, os, secrets, threading, time, traceback
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from functools import wraps
+          from research_app import workflow as app
+
+          key = os.environ["DEEPSEEK_API_KEY"]
+          if not key:
+              raise SystemExit("Missing API secret")
+          out = Path("live-profile").resolve()
+          out.mkdir()
+          calls, spans = [], []
+          lock = threading.Lock()
+          local = threading.local()
+          t0 = time.monotonic()
+          phase = "initialization"
+          status = "failed"
+          folder = None
+          results = {}
+          def emit(kind, **fields):
+              print("LIVE_PROFILE " + json.dumps(dict(kind=kind, **fields), ensure_ascii=False), flush=True)
+          def measured(module, name, label):
+              original = getattr(module, name)
+              @wraps(original)
+              def wrapper(*args, **kwargs):
+                  begin = time.monotonic()
+                  ok = False
+                  try:
+                      result = original(*args, **kwargs)
+                      ok = True
+                      return result
+                  finally:
+                      row = dict(stage=label, start=begin-t0, end=time.monotonic()-t0, ok=ok)
+                      with lock:
+                          spans.append(row)
+                      emit("stage", **row)
+              setattr(module, name, wrapper)
+          for module, name, label in [
+              (app, "initial_scan", "metadata_scan"),
+              (app, "bibliography", "bibliography"),
+              (app, "candidate_pass", "first_pass_wall"),
+              (app, "review_atoms", "review_wall"),
+              (app.retrieve, "plan", "parse_and_plan"),
+              (app.retrieve, "commit", "document_commit"),
+              (app.retrieve, "finish", "catalog_finish"),
+              (app.retrieve, "read_publication", "read_verify_publication"),
+              (app.selection, "publish", "selection_publish"),
+          ]:
+              measured(module, name, label)
+
+          original_model = app.host.model
+          @wraps(original_model)
+          def observed_model(instructions, payload, **kwargs):
+              if instructions == app.EXTRACT_PROMPT:
+                  label = "extract"
+              elif instructions == app.REVIEW_PROMPT:
+                  label = "review"
+              elif instructions == app.SELECTION_PROMPT:
+                  label = "selection"
+              elif instructions == app.SELECTION_REVIEW:
+                  label = "selection_review"
+              elif "bibliographic metadata" in instructions:
+                  label = "bibliography"
+              else:
+                  label = "other"
+              feedback = bool(payload.get("validation_feedback") or payload.get("coverage_feedback"))
+              local.label = label + ("_repair" if feedback else "")
+              local.targets = len(payload.get("target", payload.get("chunks", payload.get("atoms", []))))
+              try:
+                  return original_model(instructions, payload, **kwargs)
+              finally:
+                  local.label = "other"
+          app.host.model = observed_model
+          original_post = app.host.requests.Session.post
+          @wraps(original_post)
+          def observed_post(self, url, *args, **kwargs):
+              if url != app.host.API_URL:
+                  return original_post(self, url, *args, **kwargs)
+              begin = time.monotonic()
+              row = dict(stage=getattr(local, "label", "other"), targets=getattr(local, "targets", 0),
+                         start=begin-t0, model=kwargs.get("json", {}).get("model"))
+              try:
+                  response = original_post(self, url, *args, **kwargs)
+                  row["http"] = response.status_code
+                  if response.status_code == 200:
+                      data = response.json()
+                      row["usage"] = data.get("usage", {})
+                      row["returned_model"] = data.get("model")
+                      row["finish"] = data.get("choices", [{}])[0].get("finish_reason")
+                  return response
+              except Exception as exc:
+                  row["error_type"] = type(exc).__name__
+                  raise
+              finally:
+                  row["end"] = time.monotonic()-t0
+                  row["seconds"] = row["end"]-row["start"]
+                  with lock:
+                      calls.append(row)
+                  emit("api", **row)
+          app.host.requests.Session.post = observed_post
+
+          def step(label, fn):
+              begin = time.monotonic()
+              try:
+                  return fn()
+              finally:
+                  row = dict(stage=label, start=begin-t0, end=time.monotonic()-t0)
+                  spans.append(row)
+                  emit("wall", **row)
+
+          def run():
+              global folder, phase, status
+              fixtures = app.ROOT / "tests" / "fixtures"
+              adapters = app.common.read_json(fixtures / "word-visuals.json")
+              source, = adapters
+              raw = (app.ROOT / "project" / source).read_bytes()
+              task = app.common.read_json(app.ROOT / "project" / "task.json")
+              with TemporaryDirectory() as scratch:
+                  os.environ["RESEARCH_DATA_DIR"] = scratch
+                  folder = step("initialization_total", lambda: app.initialize(
+                      "live-profile", "Retrieve live profile", [(Path(source).name, raw)],
+                      provider="deepseek", api_key=key, credential_secret=secrets.token_hex(32),
+                      ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"}))
+                  state = app.read_project(folder)
+                  actual_source, = [x["source"] for x in state["sources"]]
+                  book = state["books"][actual_source]
+                  app.validate_visual_confirmation(folder, state, actual_source, adapters[source])
+                  results["preparation"] = dict(
+                      image_count=len(book["images"]), historical_image_fixture=True,
+                      bibliography_auto_confirmed=book["confirmed"], metadata_fields=list(book["fields"]))
+                  emit("preparation", **results["preparation"])
+                  # Test-only equivalent of human confirmation; no invented bibliographic fields.
+                  state["adapters"] = {actual_source: adapters[source]}
+                  book["confirmed"] = True
+                  state.update(phase="retrieve_queued", retrieve_run="live-catalog", feedback=[], correct=[])
+                  assert app.extraction_readiness(state) == ([], {})
+                  app.save(folder / "state.json", state)
+                  generate = app.job_generator(state, key)
+                  phase = "catalog"
+                  try:
+                      step("retrieve_total", lambda: app.retrieve_job(folder, state, generate))
+                      plan, audit, atoms, _ = step("catalog_verify", lambda: app.retrieve.read_publication(folder, "live-catalog"))
+                      results["catalog"] = dict(status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]),
+                                               progress=state.get("progress"))
+                      emit("catalog", status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]))
+                      assert audit["status"] != "blocked"
+                      phase = "selection"
+                      request = app.new_selection(folder, "live-catalog", task["objective"])
+                      _, sel_audit, chosen, _ = step("selection_total", lambda: app.prepare_selection(folder, request, generate))
+                      results["selection"] = dict(status=sel_audit["status"], evidence=len(chosen), run=request["run"])
+                      emit("selection", **results["selection"])
+                      assert sel_audit["status"] != "blocked"
+                      phase = "reuse"
+                      before = len(calls)
+                      step("catalog_reuse", lambda: app.retrieve_job(folder, state, generate))
+                      step("selection_reuse", lambda: app.prepare_selection(folder, request, generate))
+                      results["reuse_calls"] = len(calls)-before
+                      assert results["reuse_calls"] == 0
+                      status = "completed"
+                  finally:
+                      # Only frozen publications, not state, credentials or internal checkpoint data.
+                      import shutil
+                      for p in (folder / "output").glob("*"):
+                          if p.is_dir() and not p.name.startswith("."):
+                              shutil.copytree(p, out / "publications" / p.name)
+                      if status != "completed":
+                          results["progress"] = state.get("progress")
+          try:
+              run()
+          except Exception as exc:
+              results["failure"] = dict(phase=phase, type=type(exc).__name__, message=str(exc)[:3500].replace(key, "[REDACTED]"))
+              emit("failure", **results["failure"])
+              raise
+          finally:
+              summary = dict(status=status, elapsed=time.monotonic()-t0, calls=calls, spans=spans, results=results)
+              (out / "metrics.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+              emit("summary", status=status, elapsed=summary["elapsed"], calls=len(calls), results=results)
+          PY
+      - name: Save metrics and published evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieve-live-profile
+          path: live-profile/
+          retention-days: 7
