@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-9"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-10"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -1291,7 +1291,7 @@ def attach_candidates(raw_candidates, document, visible, report_label):
             # A bare, explicitly named index has no printed unit. Do not turn an
             # inferred index-point label into a source unit; preserve actual printed units.
             if (not printed_unit and not column and item["unit"] in ("点", "指数点", "index points")
-                    and re.search(r"\bPMI\b|指数|\bindex\b", item["quote"], re.I)
+                    and re.search(r"(?<![A-Za-z])(?:PMI|index)(?![A-Za-z])|指数", item["quote"], re.I)
                     and not re.match(r"\s*(?:指数)?点|\s*index points", chunk["text"][start + len(literal):], re.I)
                     and not any(anchor["quote"].strip() == item["unit"] for anchor in item["relation_anchors"])):
                 item["unit"] = "unknown"
