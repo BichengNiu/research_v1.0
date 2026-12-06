@@ -1,12 +1,6 @@
 name: Retrieve live profile
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/retrieve-live-profile.yml'
-      - 'research_app/workflow.py'
-      - 'skills/research-retrieve/scripts/validate.py'
 permissions:
   contents: read
 jobs:
