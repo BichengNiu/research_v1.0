@@ -248,8 +248,11 @@ class AnalyzeContracts(unittest.TestCase):
         state=dict(online=True,provider='chatgpt',ai_settings=app.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
                    analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
         result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
-        with patch.object(app.chatgpt,'local_mode',return_value=True), patch.object(app.chatgpt,'generate',return_value=result) as generate:
+        with patch.object(app.chatgpt,'local_mode',return_value=True), \
+                patch.object(app.chatgpt,'check_login') as login, \
+                patch.object(app.chatgpt,'generate',return_value=result) as generate:
             app.analysis_search_job(self.root,state,None)
+            login.assert_called_once()
         self.assertEqual(generate.call_args.args[1],{'public_query':'UAE public statistics'})
         self.assertTrue(generate.call_args.kwargs['public_search'])
         self.assertEqual(state['phase'],'analysis_review')

@@ -142,8 +142,9 @@ def verification_records(project):
     return records
 
 
-def _append(project, event):
-    records = verification_records(project)
+def _append(project, event, *, records=None):
+    if records is None:
+        records = verification_records(project)
     event = dict(event, previous=records[-1]["id"] if records else None,
                  checked_at=datetime.now(timezone.utc).isoformat())
     event["id"] = "V" + key(event)[:24]
@@ -183,14 +184,18 @@ def record_verification(project, run, evidence_id, status, supporting, contradic
         raise ValueError("unverified status cannot certify evidence")
     atom = atoms[evidence_id]
     version = evidence_version(atom)
-    previous = next((row["id"] for row in reversed(verification_records(project))
+    records = verification_records(project)
+    origins = _context(records, atoms).get("origins", {})
+    if not qualifying_reference(atoms, evidence_id, status, support, counter, origins):
+        raise ValueError("verification requires another source not documented as the same origin")
+    previous = next((row["id"] for row in reversed(records)
                      if row["kind"] == "verification" and row["evidence_id"] == evidence_id
                      and row["evidence_hash"] == version), None)
     return _append(project, dict(kind="verification", catalog_run=run, catalog_audit_hash=audit_hash,
                  evidence_id=evidence_id, evidence_hash=version,
                  claim_id=atom.get("claim_id") or initial_claim_id(atom),
                  status=status, supporting_evidence=support, contradicting_evidence=counter,
-                 reason=reason.strip(), supersedes=previous))
+                 reason=reason.strip(), supersedes=previous), records=records)
 
 
 def record_origin(project, run, evidence_ids, origin_reference, reason):
@@ -206,15 +211,31 @@ def record_origin(project, run, evidence_ids, origin_reference, reason):
                    origin_reference=reference, reason=reason.strip()))
 
 
+def qualifying_reference(evidence, target, status, supporting, contradicting, origins):
+    if status == "unverified":
+        return True
+    refs = contradicting if status == "contradicted" else supporting
+    target_origin = origins.get(target, {}).get("origin_id")
+    return any(evidence[eid]["source"] != evidence[target]["source"]
+               and (target_origin is None or origins.get(eid, {}).get("origin_id") != target_origin)
+               for eid in refs)
+
+
 def verification_context(project, evidence):
     """Latest applicable records, restricted to the exact supplied evidence versions.
 
     A later record supersedes an earlier one even if its corroboration falls
     outside the present scope. Never substitute a stale earlier conclusion.
     """
+    return _context(verification_records(project), evidence)
+
+
+def _context(records, evidence):
+    if not records:
+        return {}
     versions = {eid: evidence_version(atom) for eid, atom in evidence.items()}
     judgments, origins = {}, {}
-    for row in verification_records(project):
+    for row in records:
         if row["kind"] == "verification":
             eid = row["evidence_id"]
             if versions.get(eid) != row["evidence_hash"]:
@@ -227,6 +248,9 @@ def verification_context(project, evidence):
             for eid, version in row["evidence"].items():
                 if versions.get(eid) == version:
                     origins[eid] = {k: row[k] for k in ("id", "origin_id", "origin_reference", "reason")}
+    judgments = {eid: row for eid, row in judgments.items()
+                 if qualifying_reference(evidence, eid, row["status"], row["supporting_evidence"],
+                                         row["contradicting_evidence"], origins)}
     return {"judgments": judgments, "origins": origins} if judgments or origins else {}
 
 
@@ -241,7 +265,33 @@ def validate_context(context, evidence):
         if (row["evidence_id"] != eid or versions.get(eid) != row["evidence_hash"]
                 or row["status"] not in STATUSES or not nonempty(row["reason"])
                 or not all(versions.get(k) == v for k, v in
-                           (row["supporting_evidence"] | row["contradicting_evidence"]).items())):
+                           (row["supporting_evidence"] | row["contradicting_evidence"]).items())
+                or not qualifying_reference(evidence, eid, row["status"], row["supporting_evidence"],
+                                            row["contradicting_evidence"], context["origins"])):
             raise ValueError("verification context evidence changed")
     if not context["origins"].keys() <= versions.keys():
         raise ValueError("origin context outside evidence scope")
+
+
+def source_books(project, evidence):
+    """Use accepted version-specific metadata rather than live editable drafts."""
+    path = safe_path(project_root(project) / "library/sources.json")
+    if not path.exists():
+        return {}
+    entries = load_record(path)["sources"]
+    books = {}
+    for atom in evidence.values():
+        source = atom["source"]
+        if source in books:
+            continue
+        entry = entries.get(source_id(source), {})
+        version = entry.get("versions", {}).get(atom["source_hash"])
+        if version is None:
+            continue
+        web = version.get("web", {})
+        fields = {key: value for key, value in (("title", web.get("title")),
+                   ("publisher", web.get("publisher")), ("date", web.get("publication_date")),
+                   ("url", web.get("url")), ("language", web.get("language"))) if nonempty(value)}
+        fields.update(version.get("bibliography", {}))
+        books[source] = {"fields": {k: {"value": v} for k, v in fields.items()}}
+    return books

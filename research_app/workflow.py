@@ -390,6 +390,24 @@ def append_sources(folder, revision, uploads):
         save(path, state)
 
 
+def record_information_review(folder, revision, run, kind, record):
+    """Use the existing project writer lock; only explicit researcher submissions write."""
+    with project_lock(folder):
+        state = read_project(folder)
+        if (state is None or state["revision"] != revision or state.get("catalog_run") != run
+                or state["phase"] not in {"evidence_review", "published", "analysis_published"}):
+            raise ValueError("资料库或项目状态已更新，请刷新后重试")
+        if kind == "verification":
+            result = information.record_verification(folder, run, **record)
+        elif kind == "origin":
+            result = information.record_origin(folder, run, **record)
+        else:
+            raise ValueError("无效的核验记录类型")
+        state["revision"] += 1
+        save(folder / "state.json", state)
+        return result
+
+
 def mutate(folder, revision, expected, **changes):
     with project_lock(folder):
         path = folder / "state.json"

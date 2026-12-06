@@ -53,6 +53,16 @@ class InformationSearch(unittest.TestCase):
         self.assertEqual(self.find("", period="unknown"), ["E002"])
         self.assertEqual(self.find("", subtype="行动"), ["E002"])
 
+    def test_advanced_time_institution_origin_and_verification_filters(self):
+        context = {"judgments": {"E002": {"status": "verified"}},
+                   "origins": {"E002": {"origin_id": "O001", "origin_reference": "Original release"}}}
+        self.assertEqual(self.find("", event_time="2026-12-01"), ["E002"])
+        self.assertEqual(self.find("", institution="Example Author"), ["E001"])
+        self.assertEqual(self.find("", institution="Example Ministry", verification_status="verified",
+                                   origin="O001", verification=context), ["E002"])
+        self.assertEqual(self.find("Original release", verification=context), ["E002"])
+        self.assertEqual(self.find("", verification_status="unverified", verification=context), ["E001"])
+
     def test_empty_query_and_no_mutation(self):
         before = copy.deepcopy(self.rows)
         self.assertEqual(self.find("  "), ["E001", "E002"])

@@ -22,7 +22,8 @@ ROUTES = {
     "tests/run_related.py": ("test_related_runner",),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
     "research_app/collaboration.py": COLLAB,
-    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_initialization", "test_business_profile"),
+    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_initialization", "test_business_profile", "test_information_verification"),
+    "research_app/search.py": UI + ("test_information_search",),
     "streamlit_app.py": UI,
     "research_app/transcription.py": UI,
     "research_app/chatgpt.py": UI + COLLAB,
@@ -30,6 +31,7 @@ ROUTES = {
     "research_app/credentials.py": UI,
     "research_app/local.py": UI,
     "skills/research-retrieve/scripts/selection.py": ATOM + COLLAB + UPSTREAM,
+    "skills/research-retrieve/scripts/information.py": ATOM + UPSTREAM + ("test_information_identity", "test_information_verification"),
     "skills/research-retrieve/scripts/validate.py": ATOM + COLLAB + (
         "test_final_review.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
         "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",

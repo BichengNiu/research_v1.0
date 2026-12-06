@@ -66,6 +66,28 @@ class VerificationRecords(unittest.TestCase):
         with self.assertRaises(ValueError):
             information.verification_records(self.root)
 
+    def test_same_origin_invalidates_prior_corroboration_and_rejects_recertification(self):
+        first = self.record("verified")
+        information.record_origin(self.root, "R-catalog", [self.target, self.support],
+                                  "Explicit common report", "Both reproduce the same original.")
+        self.assertNotIn(self.target, information.verification_context(self.root, self.atoms)["judgments"])
+        self.assertEqual(information.verification_records(self.root)[0]["id"], first["id"])
+        with self.assertRaisesRegex(ValueError, "same origin"):
+            self.record("verified")
+
+    def test_app_submission_uses_current_catalog_and_revision(self):
+        state = dict(revision=2, phase="evidence_review", catalog_run="R-catalog")
+        app.save(self.root / "state.json", state)
+        record = dict(evidence_id=self.target, status="partially_verified", supporting=[self.support],
+                      contradicting=[], reason="Explicit researcher judgement")
+        with self.assertRaises(ValueError):
+            app.record_information_review(self.root, 1, "R-catalog", "verification", record)
+        with self.assertRaises(ValueError):
+            app.record_information_review(self.root, 2, "other", "verification", record)
+        result = app.record_information_review(self.root, 2, "R-catalog", "verification", record)
+        self.assertEqual(app.read_project(self.root)["revision"], 3)
+        self.assertEqual(information.verification_records(self.root), [result])
+
     def test_downstream_freezes_current_context(self):
         first = self.record()
         s.prepare(self.root, "R", "s", TASK)
