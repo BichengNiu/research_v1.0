@@ -2,7 +2,6 @@
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import json
 import unittest
 
 from research_app import library_changes, library_increments, storage

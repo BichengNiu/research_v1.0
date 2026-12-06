@@ -4,7 +4,6 @@ The gold answers are manually specified; simulated reviewers deliberately identi
 injected errors. These tests measure engineering correctness and repair paths,
 not the accuracy of a real model.
 """
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory

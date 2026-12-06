@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 
 class SharedCatalogUI(unittest.TestCase):
-    def test_search_reads_shared_atoms_and_keeps_legacy_data(self):
+    def test_search_reads_shared_atoms_without_touching_unrelated_files(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
             root = Path(scratch)
