@@ -591,6 +591,159 @@ jobs:
           ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/live_increment_profile.py
           sha256sum -c SHA256SUMS.txt
           python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py
+      - name: Isolate invalid target references and test selective repair
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path("skills/research-retrieve/scripts/increments.py")
+          s=p.read_text(encoding="utf-8")
+          def edit(a,b):
+              global s
+              assert s.count(a)==1,(a[:100],s.count(a))
+              s=s.replace(a,b)
+          edit('''        def check(response):
+                      fields(response, ("decisions",), label="increment response")
+                      rows = response["decisions"]
+                      if not isinstance(rows, dict) or rows.keys() != targets.keys():
+                          raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(targets))
+                      validated = {}
+                      for eid, atom, candidates, count in pending:
+                          alias = target_ids[eid]
+                          originals = {candidate_ids[k]: k for k in candidates}
+                          local = {k: candidates[v] for k, v in originals.items()}
+                          try:
+                              row = decision(rows[alias], local, len(local) == count, target=atom,
+                                             candidates=local, entries=entries, origins=origins)
+                          except (ValueError, KeyError, TypeError) as exc:
+                              raise ValueError(f"{alias}: {exc}") from exc
+                          validated[eid] = dict(row, related_ids=[originals[k] for k in row["related_ids"]])
+                      return validated''','''        def response_rows(response, expected):
+                      fields(response, ("decisions",), label="increment response")
+                      rows = response["decisions"]
+                      if not isinstance(rows, dict) or rows.keys() != expected.keys():
+                          raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(expected))
+                      return rows
+          
+                  def check_target(raw, item):
+                      eid, atom, candidates, count = item
+                      alias = target_ids[eid]
+                      originals = {candidate_ids[k]: k for k in candidates}
+                      local = {k: candidates[v] for k, v in originals.items()}
+                      try:
+                          row = decision(raw, local, len(local) == count, target=atom,
+                                         candidates=local, entries=entries, origins=origins)
+                      except (ValueError, KeyError, TypeError) as exc:
+                          raise ValueError(f"{alias}: {exc}") from exc
+                      return dict(row, related_ids=[originals[k] for k in row["related_ids"]])
+          
+                  def check(response):
+                      rows = response_rows(response, targets)
+                      return {item[0]: check_target(rows[target_ids[item[0]]], item) for item in pending}''')
+          edit('''            error = ""
+                      before = (calls, input_bytes, output_bytes)
+                      for _ in range(2):
+                          response = generate(PROMPT, dict(payload, validation_feedback=error))
+                          calls += 1
+                          input_bytes += len(canonical(payload)) + len(PROMPT.encode("utf-8"))
+                          output_bytes += len(canonical(response))
+                          try:
+                              rows = check(response)
+                          except (ValueError, KeyError, TypeError) as exc:
+                              error = str(exc)
+                          else:
+                              break
+                      else:
+                          raise ValueError("增量评估响应未通过校验：" + error)
+                      save_record(batch_path, {"response": response, "metrics": dict(calls=calls-before[0],
+                                  input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})''','''            before = (calls, input_bytes, output_bytes)
+          
+                      def request(data, error=""):
+                          nonlocal calls, input_bytes, output_bytes
+                          data = dict(data, validation_feedback=error)
+                          response = generate(PROMPT, data)
+                          calls += 1
+                          input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+                          output_bytes += len(canonical(response))
+                          return response
+          
+                      response = request(payload)
+                      try:
+                          raw = response_rows(response, targets)
+                      except (ValueError, KeyError, TypeError) as exc:
+                          # A malformed envelope has no independently usable decisions.
+                          try:
+                              raw = response_rows(request(payload, str(exc)), targets)
+                          except (ValueError, KeyError, TypeError) as exc:
+                              raise ValueError("增量评估响应未通过校验：" + str(exc)) from exc
+                      rows = {}
+                      for item in pending:
+                          eid = item[0]
+                          alias = target_ids[eid]
+                          try:
+                              rows[eid] = check_target(raw[alias], item)
+                          except ValueError as exc:
+                              # Isolate only the invalid target. No unrelated candidate is
+                              # visible in the retry; keep all already validated decisions.
+                              target = targets[alias]
+                              isolated = {"targets": {alias: target},
+                                          "candidates": {k: pool[k] for k in target["candidates"]}}
+                              try:
+                                  repaired = response_rows(request(isolated, str(exc)), isolated["targets"])
+                                  rows[eid] = check_target(repaired[alias], item)
+                              except (ValueError, KeyError, TypeError) as exc:
+                                  raise ValueError("增量评估响应未通过校验：" + str(exc)) from exc
+                              raw[alias] = repaired[alias]
+                      save_record(batch_path, {"response": {"decisions": raw}, "metrics": dict(calls=calls-before[0],
+                                  input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})''')
+          edit('batch_path = checkpoint / (key([PROMPT, payload, target_ids, candidate_ids]) + ".json")',
+               'batch_path = checkpoint / (key([PROMPT, payload, target_ids, candidate_ids]) + ".json")')
+          p.write_text(s,encoding="utf-8")
+          p=Path("tests/test_library_increments.py")
+          s=p.read_text(encoding="utf-8")
+          edit('    def test_invalid_alias_never_persists(self):', '''    def test_cross_target_reference_repairs_only_invalid_target(self):
+                  first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+                  with storage.transaction(self.db):
+                      old = self.add(first, meta)
+                  second, second_meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+                  third, third_meta = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
+                  atoms = {a["id"]: a for a in (second, third)}
+                  entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
+                             for a, m in ((second, second_meta), (third, third_meta))}
+                  calls = []
+                  def generate(prompt, payload):
+                      calls.append(payload)
+                      if len(calls) == 1:
+                          first_target, second_target = payload["targets"].values()
+                          foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
+                          valid = second_target["candidates"][0]
+                          return {"decisions": {
+                              "T1": dict(relation="update", related_ids=[foreign], increment="新增观测", reason="期间更新"),
+                              "T2": dict(relation="update", related_ids=[valid], increment="新增观测", reason="期间更新")}}
+                      self.assertEqual(list(payload["targets"]), ["T1"])
+                      self.assertEqual(list(payload["candidates"]), ["C1"])
+                      self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
+                      return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
+                                                      increment="新增观测", reason="期间更新")}}
+                  decisions, metrics = library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
+                  self.assertEqual(metrics["model_calls"], 2)
+                  self.assertEqual(len(decisions), 2)
+                  self.assertEqual(decisions[storage.atom_version(second["source_hash"], second)]["related_ids"][0]["version_hash"], old)
+                  replay, _ = library_increments.assess(self.db, atoms, entries,
+                      lambda *_: self.fail("validated checkpoint should be reused"), self.root / "checkpoint")
+                  self.assertEqual(replay, decisions)
+          
+              def test_invalid_alias_never_persists(self):''')
+          p.write_text(s,encoding="utf-8")
+          manifest=Path("SHA256SUMS.txt")
+          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
+              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
+          
+          PY
+          git diff --check
+          ruff check --select F401,F601,F811,F821,F841,PLE skills/research-retrieve/scripts/increments.py tests/test_library_increments.py
+          sha256sum -c SHA256SUMS.txt
+          python tests/run_related.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py tests/test_information_increments.py --test test_library_ingest
       - name: Validate all real model incremental relation examples
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
