@@ -36,7 +36,13 @@ class InformationIncrements(TestCase):
         self.assertEqual(set(result["decisions"]), set(expected))
         self.assertTrue(calls)
         model_targets = {eid for eid, row in result["decisions"].items() if row["method"] == "model"}
-        self.assertEqual(set().union(*(set(p["targets"]) for p in calls)), model_targets)
+        self.assertEqual(sorted(common.canonical(row["atom"]) for payload in calls
+                                for row in payload["targets"].values()),
+                         sorted(common.canonical(increments.compact(expected[eid])) for eid in model_targets))
+        self.assertTrue(all(eid.startswith("T") and eid[1:].isdigit()
+                            for payload in calls for eid in payload["targets"]))
+        self.assertTrue(all(cid.startswith("C") and cid[1:].isdigit()
+                            for payload in calls for cid in payload["candidates"]))
         self.assertTrue(any(row["relation"] == "duplicate" and row["method"] == "exact" for row in result["decisions"].values()))
         previous = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
         self.assertEqual(increments.assess(self.root, "old-catalog", "new-catalog",

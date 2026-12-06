@@ -70,7 +70,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-13"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-14"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -84,6 +84,9 @@ COMPACT_ATOM_FIELDS = (
     'also exact numerical claims not listed under numbers, such as indices without a unit. '
     'For a listed number, use its number key and select its own quote excerpt. '
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'For example, "decreased at an annual rate of 0.2 percent" has printed value 0.2, '
+    'literal "0.2 percent", unit %, and a claim expressing decrease. Never add a minus sign '
+    'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '
     'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
     'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
     'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
@@ -1106,6 +1109,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 if value is None:
                     raise ValueError("unsupported numeric token")
                 atom["value"] = value
+                if unit.casefold() == "percent":
+                    unit = "%"
                 if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
                     atom["unit"] = unit
         if type(atom.get("value")) in (int, float):
