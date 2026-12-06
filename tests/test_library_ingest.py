@@ -1,0 +1,158 @@
+"""Real Retrieve publication -> shared SQLite, with deterministic model fixtures."""
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import unittest
+
+from research_app import library_changes, library_ingest, storage, workflow
+from test_synthesize import retrieval
+
+
+class SharedIntake(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(workflow.host, "model", return_value={"fields": {}}))
+
+    def initialize(self, uploads):
+        return library_ingest.initialize_batch(self.root, uploads, provider="deepseek",
+                    api_key="fixture-key", credential_secret="fixture-secret")
+
+    @staticmethod
+    def compare(prompt, payload):
+        return {"decisions": {eid: {"relation": "pending", "related_ids": [],
+                                   "increment": "", "reason": "模拟判断，待独立复核"}
+                              for eid in payload["targets"]}}
+
+    def accepted(self, folder):
+        # Existing deterministic annotations exercise the actual Retrieve plan/commit/finish.
+        retrieval(folder, "fixture")
+        state = workflow.read_project(folder)
+        state.update(phase="evidence_review", catalog_run="fixture-catalog")
+        workflow.save(folder / "state.json", state)
+
+    def test_two_independent_batches_and_pre_ai_dedup(self):
+        first = "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode()
+        second = "机构B认为生产配额放宽促进产出增长。\n".encode()
+        folder, duplicates = self.initialize([("first.txt", first)])
+        self.assertEqual(duplicates, [])
+        self.assertEqual(folder.parent, self.root / ".intake")
+        with self.assertRaises(ValueError):
+            self.initialize([("second.txt", second)])
+        self.accepted(folder)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 0)
+        with patch.object(workflow, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
+            self.assertEqual(self.initialize([("renamed.txt", first)]), (None, ["renamed.txt"]))
+        later, duplicates = self.initialize([("duplicate.txt", first), ("second.txt", second)])
+        self.assertEqual(duplicates, ["duplicate.txt"])
+        self.accepted(later)
+        self.assertEqual(library_ingest.publish_batch(self.root, later, self.compare), 1)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            rows = storage.current_atoms(db)
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(len({row["source_id"] for row in rows}), 2)
+            self.assertEqual(library_changes.head(db)[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
+            for row in rows:
+                self.assertTrue((self.root / row["source"]).is_file())
+                self.assertIsNotNone(db.execute("SELECT 1 FROM chunks WHERE source_hash=? AND chunk_id=?",
+                                                (row["source_hash"], row["chunk_id"])).fetchone())
+
+    def test_web_intake_scoped_capture_and_duplicate(self):
+        url = "https://example.org/research"
+        raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers increase investment and improve the reliability of electricity supplies across the region.</p></article></body></html>"
+        with patch.object(workflow.host, "public_html", return_value=(raw, url, {})):
+            folder, duplicates = library_ingest.initialize_web_batch(self.root, url,
+                provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+        self.assertEqual(duplicates, [])
+        state = workflow.read_project(folder)
+        self.assertEqual(state["phase"], "bibliography_review")
+        self.assertTrue(state["sources"][0]["source"].startswith("sources/" + folder.name + "/web/"))
+        source = state["sources"][0]
+        captures = workflow.ingest.capture_receipts(folder / "library/web",
+            [{"source": source["source"], "source_hash": source["hash"]}])
+        self.assertEqual(captures[0]["raw_hash"], workflow.common.digest(raw))
+        created = []
+        library_ingest.capture_object(self.root, folder / "library/web", captures[0], created)
+        self.assertEqual(created[0].read_bytes(), raw)
+        library_ingest.capture_object(self.root, folder / "library/web", captures[0])
+        created[0].unlink()
+        with self.assertRaises(ValueError):
+            library_ingest.capture_object(self.root, folder / "library/web", captures[0])
+
+    def test_cleanup_preserves_only_accepted_shared_data(self):
+        raw = "机构A认为石油增产是增长动力。".encode()
+        folder, _ = self.initialize([("first.txt", raw)])
+        with self.assertRaises(ValueError):
+            library_ingest.finish_batch(self.root, folder)
+        self.accepted(folder)
+        library_ingest.publish_batch(self.root, folder, self.compare)
+        source = workflow.read_project(folder)["sources"][0]["source"]
+        accepted = self.root / source
+        accepted.write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            library_ingest.finish_batch(self.root, folder)
+        self.assertTrue(folder.exists())
+        accepted.write_bytes(raw)
+        library_ingest.finish_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+        self.assertEqual(accepted.read_bytes(), raw)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(len(storage.current_atoms(db)), 1)
+
+    def test_failed_batch_does_not_leave_new_source_files(self):
+        folder, _ = self.initialize([
+            ("first.txt", "机构A认为石油增产是增长动力。".encode()),
+            ("second.txt", "机构B认为生产配额放宽促进产出增长。".encode()),
+        ])
+        self.accepted(folder)
+        state = workflow.read_project(folder)
+        second = state["sources"][1]["source"]
+        (folder / second).write_text("tampered", encoding="utf8")
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder, self.compare)
+        self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone(), (0,))
+            self.assertEqual(library_changes.head(db)[0], 0)
+
+    def test_assessment_failure_and_concurrent_write_do_not_publish(self):
+        folder, _ = self.initialize([("first.txt",
+            "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode())])
+        self.accepted(folder)
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder, lambda *_: {"invalid": True})
+        self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
+        def concurrent(prompt, payload):
+            with closing(storage.open_library(self.root / "research.db")) as db:
+                with storage.transaction(db):
+                    db.execute("INSERT INTO projects VALUES ('concurrent','Project','Question')")
+            return self.compare(prompt, payload)
+        with self.assertRaisesRegex(ValueError, "library changed"):
+            library_ingest.publish_batch(self.root, folder, concurrent)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(storage.current_atoms(db), [])
+            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (1,))
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
+
+    def test_unaccepted_and_tampered_source_never_publishes(self):
+        folder, _ = self.initialize([("first.txt", "机构A认为石油增产是增长动力。".encode())])
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder, self.compare)
+        self.accepted(folder)
+        source = workflow.read_project(folder)["sources"][0]["source"]
+        (folder / source).write_text("tampered", encoding="utf8")
+        with self.assertRaises(ValueError):
+            library_ingest.publish_batch(self.root, folder, self.compare)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(storage.current_atoms(db), [])
+            self.assertEqual(library_changes.head(db)[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

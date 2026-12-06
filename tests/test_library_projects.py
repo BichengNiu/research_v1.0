@@ -1,0 +1,136 @@
+"""Shared project scope and the existing Synthesize/Analyze publication gates."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import unittest
+
+from research_app import library_admin, library_ingest, library_projects as projects, storage, workflow
+from test_synthesize import retrieval, candidate, TASK
+
+
+class SharedProjects(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        with patch.object(workflow.host,"model",return_value={"fields":{}}):
+            folder,_ = library_ingest.initialize_batch(self.root,[
+                ("a.txt","机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。".encode()),
+                ("b.txt","机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。".encode()),
+            ],provider="deepseek",api_key="test",credential_secret="test")
+        retrieval(folder,"fixture")
+        state = workflow.read_project(folder)
+        state.update(phase="evidence_review",catalog_run="fixture-catalog")
+        workflow.save(folder/"state.json",state)
+        library_ingest.publish_batch(self.root,folder,lambda p,x: {"decisions":{
+            eid:dict(relation="pending",related_ids=[],increment="",reason="模拟") for eid in x["targets"]}})
+        self.db = storage.open_library(self.root/"research.db")
+        self.addCleanup(self.db.close)
+        self.project = projects.create(self.root,"石油","石油GDP预测")
+
+    def model(self,prompt,payload):
+        ids = [row["id"] for row in payload["atoms"]]
+        if "first" in payload:
+            return {"reviewed_ids":ids,"changes":{}}
+        return {"decisions":{eid:dict(role="direct",reason="测试选证") for eid in ids}}
+
+    def test_shared_selection_and_existing_downstream(self):
+        run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认预测范围",self.model)
+        folder = projects.folder_for(self.root,self.project)
+        self.assertFalse((folder/"sources").exists())
+        self.assertFalse((folder/"library").exists())
+        plan,audit,evidence,_ = projects.read_selection(self.root,self.project,run)
+        self.assertEqual(len(evidence),2)
+        self.assertEqual(audit["evidence_count"],2)
+        self.assertEqual(verified[3],projects.read_selection(self.root,self.project,run)[3])
+        self.assertEqual(len(storage.selected_atoms(self.db,self.project,run)),2)
+        self.assertEqual(plan["scope"]["query"],"预计")
+        original = next(iter(evidence.values()))
+        library_admin.set_source_active(self.db,original["source_id"],None)
+        library_admin.update_book(self.db,original["source_hash"],{"title":"新书目"},"report","核对")
+        self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
+        task = dict(TASK,objective=plan["objective"])
+        workflow.synthesize.prepare(folder,run,"S",task)
+        _,work = workflow.common.run_paths(folder,"S","synthesize")
+        c,md = candidate(evidence)
+        workflow.save(work/"candidate.json",c)
+        (work/"candidate.md").write_text(md,encoding="utf-8")
+        self.assertEqual(workflow.synthesize.finish(folder,"S")["status"],"provisional")
+        workflow.analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
+        _,_,analysis_evidence = workflow.analyze.context(folder,"A")
+        self.assertEqual(analysis_evidence,evidence)
+
+    def test_draft_and_publication_persist_only_changed_run_files(self):
+        run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        state = projects.read_state(self.db,self.project)
+        folder = projects.folder_for(self.root,self.project)
+        synth_run = "shared-synthesis"
+        task = dict(TASK,objective=verified[0]["objective"])
+        with patch.object(workflow,"reviewed_synthesis",return_value=candidate(verified[2])):
+            state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
+                generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
+        self.assertEqual(state["phase"],"draft_review",state.get("error"))
+        state = projects.run_job(self.root,self.project,state["revision"],"publish_queued")
+        self.assertEqual(state["phase"],"published",state.get("error"))
+        before = dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,)))
+        self.assertIn("output/shared-synthesis/synthesis.md",before)
+        self.assertFalse(any(p.startswith("checkpoints/"+run+"/") for p in before))
+        self.assertFalse(any(p.startswith("output/.synthesize-shared-synthesis/") for p in before))
+        import shutil
+        shutil.rmtree(folder)
+        restored = projects.restore_project(self.root,self.project)
+        self.assertEqual(restored,state)
+        self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
+        self.assertEqual(workflow.synthesize.reuse(folder,run,synth_run,task)["status"],"provisional")
+        self.assertEqual(dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),before)
+
+    def test_reuses_exact_review_without_model_calls(self):
+        first,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        def unavailable(*args,**kwargs):
+            raise AssertionError("identical review must not call the model")
+        second,reused = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
+        self.assertNotEqual(first,second)
+        self.assertEqual(verified[0]["decisions"],reused[0]["decisions"])
+        self.assertEqual(verified[0]["review_receipts"],reused[0]["review_receipts"])
+        for job in reused[0]["jobs"]:
+            source = next(row for row in reused[0]["inventory"] if row["source"]==job["source"])
+            meta = library_admin.source_version(self.db,source["source_hash"])[2]
+            self.assertEqual(job["parse_checksum"],meta["acceptance"]["parse_checksum"])
+
+    def test_delete_project_keeps_shared_evidence_and_other_project(self):
+        other = projects.create(self.root, "其他研究", "石油GDP")
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        before = storage.current_atoms(self.db)
+        with self.assertRaises(ValueError):
+            projects.delete(self.root, self.project, state["revision"] - 1)
+        projects.delete(self.root, self.project, state["revision"])
+        self.assertEqual(storage.current_atoms(self.db), before)
+        self.assertEqual([p["id"] for p in projects.list_projects(self.db)], [other])
+        self.assertFalse(projects.folder_for(self.root, self.project).exists())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM selections WHERE project_id=?", (self.project,)).fetchone(), (0,))
+
+    def test_reject_stale_selection_and_unconfirmed_scope(self):
+        with self.assertRaises(ValueError):
+            projects.select(self.root,self.project,{},"",self.model)
+        def changed(prompt,payload):
+            if "first" not in payload:
+                projects.create(self.root,"另一个项目","问题")
+            return self.model(prompt,payload)
+        with self.assertRaisesRegex(ValueError,"changed"):
+            projects.select(self.root,self.project,{},"确认全库",changed)
+        self.assertEqual(projects.runs(self.db,self.project),[])
+
+    def test_project_independent_and_tamper_detection(self):
+        second = projects.create(self.root,"第二项目","石油GDP预测")
+        r1,_ = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        r2,_ = projects.select(self.root,second,{"query":"预计"},"确认",self.model)
+        self.assertEqual(storage.selected_atoms(self.db,self.project,r1),storage.selected_atoms(self.db,second,r2))
+        path = projects.folder_for(self.root,self.project)/"output"/r1/"evidence.jsonl"
+        path.write_text("{}",encoding="utf-8")
+        with self.assertRaises(ValueError):
+            projects.read_selection(self.root,self.project,r1)
+
+
+if __name__ == "__main__":
+    unittest.main()

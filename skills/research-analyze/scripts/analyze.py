@@ -94,7 +94,7 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
     snapshot, evidence = upstream(project, retrieve_run, synthesis_run)
     request = dict(schema_version=SCHEMA, skill_version=VERSION, run=run, input=snapshot,
                    task=task_config(task))
-    if verification := information.verification_context(project, evidence):
+    if verification := information.verification_context(project, evidence, run=retrieve_run):
         request['verification'] = verification
     if delta := increments.context(project, retrieve_run, evidence):
         request['increments'] = delta
@@ -394,7 +394,7 @@ def reuse(project, retrieve_run, synthesis_run, run, task, contract):
     snapshot, evidence = upstream(project, retrieve_run, synthesis_run)
     if increments.context(project, retrieve_run, evidence) != body['request'].get('increments', {}):
         return {'status':'not_applicable','reason':'increments_changed'}
-    if information.verification_context(project, evidence) != body['request'].get('verification', {}):
+    if information.verification_context(project, evidence, run=retrieve_run) != body['request'].get('verification', {}):
         return {'status':'not_applicable','reason':'verification_changed'}
     if task_config(task) != body['request']['task'] or contract_config(contract) != body['research']['proposal']:
         return {'status':'not_applicable','reason':'task_changed'}

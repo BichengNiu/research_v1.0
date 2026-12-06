@@ -145,12 +145,16 @@ def verification_records(project):
     return records
 
 
+def stamp_event(event, previous):
+    event = dict(event, previous=previous, checked_at=datetime.now(timezone.utc).isoformat())
+    event["id"] = "V" + key(event)[:24]
+    return event
+
+
 def _append(project, event, *, records=None):
     if records is None:
         records = verification_records(project)
-    event = dict(event, previous=records[-1]["id"] if records else None,
-                 checked_at=datetime.now(timezone.utc).isoformat())
-    event["id"] = "V" + key(event)[:24]
+    event = stamp_event(event, records[-1]["id"] if records else None)
     # The existing project single-writer contract applies. Preserve all old rows;
     # atomic replacement avoids a torn JSON line on interrupted writes.
     path = project_root(project) / "library/verification.jsonl"
@@ -171,9 +175,8 @@ def _refs(atoms, ids):
     return {eid: evidence_version(atoms[eid]) for eid in sorted(ids)}
 
 
-def record_verification(project, run, evidence_id, status, supporting, contradicting, reason):
-    """Record a researcher's explicit verification, not an automated truth certificate."""
-    atoms, audit_hash = _catalog(project, run)
+def verification_event(atoms, records, evidence_id, status, supporting, contradicting, reason):
+    """Validate a researcher's explicit judgement independently of storage."""
     if evidence_id not in atoms or status not in STATUSES or not nonempty(reason):
         raise ValueError("invalid verification target, status or reason")
     support, counter = _refs(atoms, supporting), _refs(atoms, contradicting)
@@ -187,27 +190,30 @@ def record_verification(project, run, evidence_id, status, supporting, contradic
         raise ValueError("unverified status cannot certify evidence")
     atom = atoms[evidence_id]
     version = evidence_version(atom)
-    records = verification_records(project)
     origins = _context(records, atoms).get("origins", {})
     if not qualifying_reference(atoms, evidence_id, status, support, counter, origins):
         raise ValueError("verification requires another source not documented as the same origin")
     previous = next((row["id"] for row in reversed(records)
                      if row["kind"] == "verification" and row["evidence_id"] == evidence_id
                      and row["evidence_hash"] == version), None)
-    return _append(project, dict(kind="verification", catalog_run=run, catalog_audit_hash=audit_hash,
-                 evidence_id=evidence_id, evidence_hash=version,
+    return dict(kind="verification", evidence_id=evidence_id, evidence_hash=version,
                  claim_id=atom.get("claim_id") or initial_claim_id(atom),
                  status=status, supporting_evidence=support, contradicting_evidence=counter,
-                 reason=reason.strip(), supersedes=previous), records=records)
+                 reason=reason.strip(), supersedes=previous)
 
 
-def record_origin(project, run, evidence_ids, origin_reference, reason):
-    """Group explicitly documented same-origin claims; no inferred independence."""
+def record_verification(project, run, evidence_id, status, supporting, contradicting, reason):
     atoms, audit_hash = _catalog(project, run)
+    records = verification_records(project)
+    event = verification_event(atoms, records, evidence_id, status, supporting, contradicting, reason)
+    return _append(project, dict(event, catalog_run=run, catalog_audit_hash=audit_hash), records=records)
+
+
+def origin_event(atoms, records, evidence_ids, origin_reference, reason):
+    """Group explicitly documented same-origin claims; no inferred independence."""
     refs = _refs(atoms, evidence_ids)
     if not nonempty(reason):
         raise ValueError("origin judgement requires a reason")
-    records = verification_records(project)
     if origin_reference is None:
         existing = _context(records, atoms).get("origins", {})
         if not refs or not refs.keys() <= existing.keys():
@@ -218,8 +224,14 @@ def record_origin(project, run, evidence_ids, origin_reference, reason):
             raise ValueError("same-origin grouping requires distinct sources and original reference")
         reference = origin_reference.strip()
         origin = "O" + key(["origin-1", reference])[:24]
-    return _append(project, dict(kind="origin", catalog_run=run, catalog_audit_hash=audit_hash,
-                   evidence=refs, origin_id=origin, origin_reference=reference, reason=reason.strip()), records=records)
+    return dict(kind="origin", evidence=refs, origin_id=origin, origin_reference=reference, reason=reason.strip())
+
+
+def record_origin(project, run, evidence_ids, origin_reference, reason):
+    atoms, audit_hash = _catalog(project, run)
+    records = verification_records(project)
+    event = origin_event(atoms, records, evidence_ids, origin_reference, reason)
+    return _append(project, dict(event, catalog_run=run, catalog_audit_hash=audit_hash), records=records)
 
 
 def qualifying_reference(evidence, target, status, supporting, contradicting, origins):
@@ -232,12 +244,20 @@ def qualifying_reference(evidence, target, status, supporting, contradicting, or
                for eid in refs)
 
 
-def verification_context(project, evidence):
+def verification_context(project, evidence, *, run=None):
     """Latest applicable records, restricted to the exact supplied evidence versions.
 
     A later record supersedes an earlier one even if its corroboration falls
     outside the present scope. Never substitute a stale earlier conclusion.
     """
+    if run is not None:
+        from common import run_paths
+        from selection import SHARED_SELECTION
+        final, _ = run_paths(project, run, 'retrieve')
+        plan = load_record(final / 'plan.json')
+        if plan.get('selection_version') == SHARED_SELECTION:
+            validate_context(plan['verification'], evidence)
+            return plan['verification']
     return _context(verification_records(project), evidence)
 
 

@@ -141,33 +141,8 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     return row
 
 
-def assess(project, base_run, run, generate, rank, *, current=None):
-    """One comparison pass over new/revised atoms; validated batch checkpoints."""
-    if base_run == run:
-        raise ValueError("increment baseline must precede current catalog")
-    path = path_for(project, run)
-    if path.exists():
-        result = read_assessment(project, run, current=current)
-        if result["base_run"] != base_run:
-            raise ValueError("increment baseline changed")
-        return result
-    _, _, old, base_hash = catalog(project, base_run)
-    _, _, current_atoms, current_hash = current if current is not None else catalog(project, run)
-    additions = changed(old, current_atoms)
-    entries = source_details(project)
-    # Existing, explicit same-origin records only; model judgements never mutate the ledger.
-    origins = {}
-    for atoms in (old, current_atoms):
-        if atoms is old or any(eid not in old or old[eid] != row for eid, row in atoms.items()):
-            for eid, row in verification_context(project, atoms).get("origins", {}).items():
-                origins[eid, atoms[eid]["source_hash"]] = row
-    previous = read_assessment(project, base_run)
-    previous_hash = key(previous) if previous else None
-    identity = key([RULE, PROMPT, base_hash, current_hash, previous_hash, getattr(generate, "execution_identity", None),
-                    sorted((eid, version, row) for (eid, version), row in origins.items()),
-                    {sid: {h: v.get("body_hash") for h, v in row["versions"].items()}
-                              for sid, row in entries.items()}])
-    checkpoint = project_root(project) / "checkpoints" / run / "increments" / identity
+def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, reference=ref):
+    """Shared assessment engine: each row supplies eligible candidates and total coverage."""
     results = {}
     pending = []
     calls = 0
@@ -176,7 +151,7 @@ def assess(project, base_run, run, generate, rank, *, current=None):
 
     def store(eid, target, row, candidates, compared, eligible, method):
         results[eid] = dict(evidence_hash=evidence_version(target), relation=row["relation"],
-                            related_ids=[ref(*candidates[k]) for k in row["related_ids"]],
+                            related_ids=[reference(*candidates[k]) for k in row["related_ids"]],
                             increment=row["increment"], reason=row["reason"], compared=compared,
                             eligible=eligible, method=method)
 
@@ -236,23 +211,14 @@ def assess(project, base_run, run, generate, rank, *, current=None):
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model")
         pending.clear()
 
-    # Index exact signatures once. A matching body alone does not establish a shared origin.
-    signatures = {}
     rank_cache = {}
-    for eid, atom in old.items():
-        signatures.setdefault(comparable_signature(atom), []).append("b:" + eid)
-    for eid, atom, eligible in eligible_atoms(old, additions, base_run, run):
-        signature = comparable_signature(atom)
-        matching = signatures.setdefault(signature, [])
-        exact = next((k for k in matching if same_origin(atom, eligible[k][1], origins)
-                      or same_body(entries, atom, eligible[k][1])), None)
-        matching.append("n:" + eid)
+    for eid, atom, eligible, count, exact in rows:
         if exact is not None:
             row = dict(relation="duplicate", related_ids=[exact], increment="",
                        reason="实质字段一致且正文、来源或已确认起源相同")
-            store(eid, atom, row, eligible, 1, len(eligible), "exact")
+            store(eid, atom, row, eligible, 1, count, "exact")
             continue
-        if not eligible:
+        if count == 0:
             store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact")
             continue
@@ -267,7 +233,7 @@ def assess(project, base_run, run, generate, rank, *, current=None):
             size += length
         if not candidates:
             store(eid, atom, dict(relation="pending", related_ids=[], increment="",
-                                  reason="候选信息超出安全比对容量"), {}, 0, len(eligible), "capacity")
+                                  reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity")
             continue
         # Conservative byte budget, even if repeated candidates would be deduplicated.
         cost = size + 1000
@@ -275,14 +241,61 @@ def assess(project, base_run, run, generate, rank, *, current=None):
                    for _, a, c, _ in pending)
         if pending and (len(pending) >= MAX_TARGETS or used + cost > MAX_BYTES):
             flush()
-        pending.append((eid, atom, candidates, len(eligible)))
+        pending.append((eid, atom, candidates, count))
     flush()
+    return results, dict(model_calls=calls, input_bytes=input_bytes, output_bytes=output_bytes,
+                         counts=dict(Counter(row["relation"] for row in results.values())))
+
+
+def catalog_candidates(old, additions, base_run, run, entries, origins):
+    # Index exact signatures once. A matching body alone does not establish a shared origin.
+    signatures = {}
+    for eid, atom in old.items():
+        signatures.setdefault(comparable_signature(atom), []).append("b:" + eid)
+    for eid, atom, eligible in eligible_atoms(old, additions, base_run, run):
+        signature = comparable_signature(atom)
+        matching = signatures.setdefault(signature, [])
+        exact = next((k for k in matching if same_origin(atom, eligible[k][1], origins)
+                      or same_body(entries, atom, eligible[k][1])), None)
+        matching.append("n:" + eid)
+        yield eid, atom, eligible, len(eligible), exact
+
+
+def assess(project, base_run, run, generate, rank, *, current=None):
+    """One comparison pass over new/revised atoms; validated batch checkpoints."""
+    if base_run == run:
+        raise ValueError("increment baseline must precede current catalog")
+    path = path_for(project, run)
+    if path.exists():
+        result = read_assessment(project, run, current=current)
+        if result["base_run"] != base_run:
+            raise ValueError("increment baseline changed")
+        return result
+    _, _, old, base_hash = catalog(project, base_run)
+    _, _, current_atoms, current_hash = current if current is not None else catalog(project, run)
+    additions = changed(old, current_atoms)
+    entries = source_details(project)
+    # Existing, explicit same-origin records only; model judgements never mutate the ledger.
+    origins = {}
+    for atoms in (old, current_atoms):
+        if atoms is old or any(eid not in old or old[eid] != row for eid, row in atoms.items()):
+            for eid, row in verification_context(project, atoms).get("origins", {}).items():
+                origins[eid, atoms[eid]["source_hash"]] = row
+    previous = read_assessment(project, base_run)
+    previous_hash = key(previous) if previous else None
+    identity = key([RULE, PROMPT, base_hash, current_hash, previous_hash, getattr(generate, "execution_identity", None),
+                    sorted((eid, version, row) for (eid, version), row in origins.items()),
+                    {sid: {h: v.get("body_hash") for h, v in row["versions"].items()}
+                              for sid, row in entries.items()}])
+    checkpoint = project_root(project) / "checkpoints" / run / "increments" / identity
+    results, metrics = compare_candidates(
+        catalog_candidates(old, additions, base_run, run, entries, origins),
+        generate, rank, entries, origins, checkpoint)
     result = dict(rule=RULE, base_run=base_run, base_hash=base_hash, run=run, catalog_hash=current_hash,
                   identity=identity, previous_assessment_hash=previous_hash,
                   assessed_at=datetime.now(timezone.utc).isoformat(),
                   decisions={eid: results[eid] for eid in additions},
-                  metrics=dict(model_calls=calls, input_bytes=input_bytes, output_bytes=output_bytes,
-                               counts=dict(Counter(row["relation"] for row in results.values()))))
+                  metrics=metrics)
     _validate(result, old, current_atoms, base_hash, current_hash)
     save_record(path, result)
     return result
@@ -336,6 +349,9 @@ def context(project, run, evidence):
     """Read immutable assessment for the selected catalog; never count it as evidence."""
     path, _ = run_paths(project, run, "retrieve")
     plan = load_record(path / "plan.json")
+    from selection import SHARED_SELECTION
+    if plan.get("selection_version") == SHARED_SELECTION:
+        return restrict_context(plan["increments"], evidence)
     catalog_run = plan.get("catalog_run", run)
     if not path_for(project, catalog_run).exists():
         return {}

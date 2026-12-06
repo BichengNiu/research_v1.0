@@ -75,7 +75,7 @@ def task_config(task):
 
 def prepare(project, retrieve_run, run, task):
     snapshot, evidence = upstream(project, retrieve_run)
-    return prepare_snapshot(project, run, task, snapshot, verification=information.verification_context(project, evidence),
+    return prepare_snapshot(project, run, task, snapshot, verification=information.verification_context(project, evidence, run=retrieve_run),
                             increment_context=increments.context(project, retrieve_run, evidence))
 
 
@@ -751,7 +751,7 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     snapshot=origin_snapshot if original==retrieve_run else (verified[0] if verified is not None else upstream(project,retrieve_run)[0])
     if task != result['task']: return {'status':'not_applicable','reason':'task_changed','run':run}
     if snapshot['input_identity']!=result['input']['input_identity']: return {'status':'not_applicable','reason':'input_changed','run':run}
-    if not historical and information.verification_context(project, evidence) != result.get('verification', {}):
+    if not historical and information.verification_context(project, evidence, run=retrieve_run) != result.get('verification', {}):
         return {'status':'not_applicable','reason':'verification_changed','run':run}
     if not historical and increments.context(project, retrieve_run, evidence) != result.get('increments', {}):
         return {'status':'not_applicable','reason':'increments_changed','run':run}

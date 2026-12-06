@@ -269,10 +269,10 @@ def create_at(folder, name, uploads, online, *, provider, api_key, credential_se
 
 
 def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
-                  ai_settings=None, stage=nullcontext):
+                  ai_settings=None, stage=nullcontext, source_prefix="sources"):
     with stage("核验 AI 设置和上传资料"):
         settings = resolve_ai_settings(provider, ai_settings)
-        inventory = upload_inventory(uploads, "sources")
+        inventory = upload_inventory(uploads, source_prefix)
     with stage("创建资料目录"):
         (folder / "sources").mkdir(parents=True)
     for record, (_, raw) in zip(inventory, uploads, strict=True):
@@ -306,7 +306,13 @@ def initialization_stage(project_id, label):
 
 
 def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai_settings=None):
-    """Publish a new project only after its initial bibliography job succeeds."""
+    return initialize_workspace(owner_folder(owner), name, uploads, provider=provider, api_key=api_key,
+                                credential_secret=credential_secret, ai_settings=ai_settings)
+
+
+def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
+                         ai_settings=None, scoped_sources=False):
+    """Publish an intake workspace only after its bibliography job succeeds."""
     project_id = uuid4().hex
     stage = partial(initialization_stage, project_id)
     with stage(f"初始化项目 ({len(uploads)} 份资料)"):
@@ -316,14 +322,15 @@ def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai
                 raise ValueError("\n".join(errors))
             if provider == "deepseek" and not api_key:
                 raise ValueError("请填写项目的 DeepSeek API Key。")
-            workspace = owner_folder(owner)
+            workspace = Path(workspace).resolve()
             workspace.mkdir(parents=True, exist_ok=True)
             destination = workspace / project_id
         with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
             # The same owner and project basenames preserve the encryption context after rename.
             folder = Path(temporary) / workspace.name / destination.name
             state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
-                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage)
+                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
+                                  source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
             with stage(f"准备 AI 连接 ({state['provider']})"):
                 generate = job_generator(state, api_key)
             with stage("识别书目与图表"):
@@ -2343,6 +2350,17 @@ def prepare_selection(folder, request, generate):
                                      policy=policy, return_publication=True)
         clear_run_checkpoints(folder, run)
         return verified
+    decisions, receipts = review_selection(folder, request, generate, atoms, prior, policy)
+    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
+                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
+                      return_publication=True, policy=policy)
+    clear_run_checkpoints(folder, run)
+    return verified
+
+
+def review_selection(folder, request, generate, atoms, prior, policy):
+    """Shared two-pass review of an explicitly frozen candidate set."""
+    run = request["run"]
     # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
     rows = [dict({key: value for key, value in atoms[eid].items()
@@ -2439,11 +2457,7 @@ def prepare_selection(folder, request, generate):
         for result, receipt in batches:
             decisions.update(result)
             receipts.append(receipt)
-    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
-                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
-                      return_publication=True, policy=policy)
-    clear_run_checkpoints(folder, run)
-    return verified
+    return decisions, receipts
 
 
 ABSTRACT_CITATION_RULE = (
@@ -3000,7 +3014,7 @@ def synthesis_job(folder, state, generate):
     else:
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
-    verification = information.verification_context(folder, evidence)
+    verification = information.verification_context(folder, evidence, run=retrieval)
     delta = increments.context(folder, retrieval, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
@@ -3222,7 +3236,7 @@ def analysis_search_job(folder, state, _generate):
     state["phase"]=state["analysis_return_phase"]
 
 
-def analysis_web_job(folder, state, _generate):
+def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     if not state["online"]:
         raise ValueError("项目未授权网络访问")
     url=ingest.url_key(state["analysis_web_url"])
@@ -3238,7 +3252,7 @@ def analysis_web_job(folder, state, _generate):
     if len(state["sources"])>=20:
         raise ValueError("资料数量超过限制")
     if existing and existing["status"] == "parsed":
-        receipt = ingest.import_web(url, sources, store, fetcher=host.public_html)
+        receipt = ingest.import_web(url, sources, store, fetcher=host.public_html, path_prefix=path_prefix)
     else:
         # Preflight exact captured bytes before changing the corpus. Never fetch from private addresses.
         raw, final_url, http = host.public_html(url)
@@ -3249,7 +3263,7 @@ def analysis_web_job(folder, state, _generate):
         existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
         if existing_size+len(common.canonical(preview))+1>60*1024*1024:
             raise ValueError("资料总大小超过限制")
-        receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http))
+        receipt=ingest.import_web(url,sources,store,fetcher=lambda _:(raw,final_url,http),path_prefix=path_prefix)
     if receipt["status"]!="parsed":
         raise ValueError("网页正式导入失败")
     source="sources/"+receipt["path"]
