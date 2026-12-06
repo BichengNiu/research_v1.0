@@ -79,3 +79,14 @@ does not establish exhaustive semantic recall.
 Query audit: short terms prefilter normalized index text before decoding atom
 and source JSON. One derived index supports all fields and labels; no parallel
 vector database or separate domain-specific storage is required.
+
+## Shared incremental assessment
+
+Reuse the existing comparison prompt, exact duplicate rules, batching,
+validation and checkpoints. For small corpora compare all eligible atoms;
+for larger ones recall bounded indexed candidates plus exact same-body/source
+matches. A truncated candidate set cannot establish that information is new.
+Bind decisions to immutable SQLite atom versions. Evaluate before taking the
+writer transaction, then check the library revision and commit accepted
+sources, atoms and assessments together. Prior explicit origin records will
+be wired into this path when the common verification ledger is integrated.

@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS atoms (
     version_hash TEXT NOT NULL,
     FOREIGN KEY (claim_id, version_hash) REFERENCES atom_versions(claim_id, hash)
 );
+CREATE TABLE IF NOT EXISTS increments (
+    target_hash TEXT PRIMARY KEY REFERENCES atom_versions(hash),
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS atom_summary ON atom_versions(json_extract(payload,'$.summary'));
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -131,6 +136,10 @@ def add_source(db, source_id, source_hash, path, metadata, chunks):
     return source_id, True
 
 
+def atom_version(source_hash, atom):
+    return hashlib.sha256(encode([source_hash, atom]).encode("utf-8")).hexdigest()
+
+
 def put_atom(db, source_hash, atom):
     """Publish an accepted atom version without replacing its historical record."""
     require_transaction(db)
@@ -140,7 +149,7 @@ def put_atom(db, source_hash, atom):
     if source is None or source[0] != atom["source_id"]:
         raise ValueError("atom source does not match accepted source version")
     payload = encode(atom)
-    version = hashlib.sha256(encode([source_hash, atom]).encode("utf-8")).hexdigest()
+    version = atom_version(source_hash, atom)
     claim = atom["claim_id"]
     db.execute("INSERT INTO atom_versions VALUES (?,?,?,?) ON CONFLICT(hash) DO NOTHING",
                (version, claim, source_hash, payload))

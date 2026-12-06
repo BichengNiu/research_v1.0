@@ -7,7 +7,7 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from research_app import storage, workflow
+from research_app import library_changes, library_increments, storage, workflow
 
 common = workflow.common
 retrieve = workflow.retrieve
@@ -44,7 +44,7 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
         return folder, duplicates
 
 
-def publish_batch(root, folder):
+def publish_batch(root, folder, generate):
     """Import a fully accepted batch once. Never scan the existing corpus."""
     root, folder = Path(root).resolve(), Path(folder).resolve()
     intake = root / ".intake"
@@ -67,51 +67,65 @@ def publish_batch(root, folder):
             if atom["source"] not in jobs:
                 raise ValueError("evidence outside accepted intake")
             by_source[atom["source"]].append(atom)
-        inserted = 0
         created = []
-        try:
-            with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
-                for source, job in jobs.items():
-                    if not source.startswith(f"sources/{folder.name}/"):
-                        raise ValueError("intake source identity is not globally scoped")
-                    digest = job["source_hash"]
-                    sid = information.source_id(source)
-                    destination = common.safe_path(root / source)
-                    existing = db.execute("SELECT source_id,path FROM source_versions WHERE hash=?", (digest,)).fetchone()
-                    if existing:
-                        # A retry may encounter a previously committed batch; never change its data.
-                        if existing != (sid, source):
-                            raise ValueError("source was accepted by another batch; refresh intake")
-                        if common.file_digest(destination)[0] != digest:
-                            raise ValueError("accepted library source changed")
-                        continue
-                    document = retrieve.read_parse(lib, job)
-                    version = registry[sid]["versions"][digest]
-                    raw = common.read_bytes(common.source_path(folder / "sources", source))
-                    if common.digest(raw) != digest:
-                        raise ValueError("accepted source file changed")
-                    if destination.exists():
-                        if common.file_digest(destination)[0] != digest:
-                            raise ValueError("immutable library source path conflict")
-                    else:
-                        # Write immutable bytes first; a failed SQL transaction leaves no visible record.
-                        common.atomic(destination, raw)
-                        created.append(destination)
-                    metadata = dict(version, document={k: v for k, v in document.items() if k != "chunks"},
-                                    acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source]})
-                    storage.add_source(db, sid, digest, source, metadata, document["chunks"])
-                    chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
-                    for atom in by_source[source]:
-                        if (atom["source_id"] != sid or atom["source_hash"] != digest
-                                or atom["chunk_id"] not in chunk_ids):
-                            raise ValueError("accepted evidence does not match original source")
-                        storage.put_atom(db, digest, atom)
-                    inserted += 1
-        except BaseException:
-            # Only files created by the rolled-back batch can be removed here.
-            for destination in created:
-                destination.unlink(missing_ok=True)
-            raise
+        prepared = []
+        entries = {}
+        new_atoms = {}
+        with closing(storage.open_library(root / "research.db")) as db:
+            head = library_changes.head(db)
+            for source, job in jobs.items():
+                if not source.startswith(f"sources/{folder.name}/"):
+                    raise ValueError("intake source identity is not globally scoped")
+                digest = job["source_hash"]
+                sid = information.source_id(source)
+                destination = common.safe_path(root / source)
+                existing = db.execute("SELECT source_id,path FROM source_versions WHERE hash=?", (digest,)).fetchone()
+                if existing:
+                    if existing != (sid, source):
+                        raise ValueError("source was accepted by another batch; refresh intake")
+                    if common.file_digest(destination)[0] != digest:
+                        raise ValueError("accepted library source changed")
+                    continue
+                document = retrieve.read_parse(lib, job)
+                version = registry[sid]["versions"][digest]
+                raw = common.read_bytes(common.source_path(folder / "sources", source))
+                if common.digest(raw) != digest:
+                    raise ValueError("accepted source file changed")
+                metadata = dict(version, document={k: v for k, v in document.items() if k != "chunks"},
+                                acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source]})
+                chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
+                for atom in by_source[source]:
+                    if (atom["source_id"] != sid or atom["source_hash"] != digest
+                            or atom["chunk_id"] not in chunk_ids):
+                        raise ValueError("accepted evidence does not match original source")
+                    new_atoms[atom["id"]] = atom
+                entries.setdefault(sid, {"versions": {}})["versions"][digest] = metadata
+                prepared.append((sid, digest, source, destination, raw, metadata, document["chunks"]))
+            if prepared:
+                identity = common.key([head, audit_hash, library_increments.increments.RULE,
+                                       library_increments.increments.PROMPT, getattr(generate, "execution_identity", None)])
+                assessments, _ = library_increments.assess(db, new_atoms, entries, generate,
+                                     folder / "checkpoints" / run / "shared-increments" / identity)
+                try:
+                    with storage.transaction(db):
+                        if library_changes.head(db) != head:
+                            raise ValueError("library changed during assessment; retry intake")
+                        for sid, digest, source, destination, raw, metadata, chunks in prepared:
+                            if destination.exists():
+                                if common.file_digest(destination)[0] != digest:
+                                    raise ValueError("immutable library source path conflict")
+                            else:
+                                common.atomic(destination, raw)
+                                created.append(destination)
+                            storage.add_source(db, sid, digest, source, metadata, chunks)
+                            for atom in by_source[source]:
+                                storage.put_atom(db, digest, atom)
+                        library_increments.save(db, assessments)
+                except BaseException:
+                    for destination in created:
+                        destination.unlink(missing_ok=True)
+                    raise
+        inserted = len(prepared)
         if state["phase"] != "library_committed":
             state.update(phase="library_committed", revision=state["revision"] + 1)
             workflow.save(folder / "state.json", state)

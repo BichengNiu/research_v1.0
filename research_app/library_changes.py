@@ -9,6 +9,7 @@ TABLES = {
     "chunks": (("source_hash", "chunk_id"), ("source_hash", "chunk_id", "payload")),
     "atom_versions": (("hash",), ("hash", "claim_id", "source_hash", "payload")),
     "atoms": (("claim_id",), ("claim_id", "version_hash")),
+    "increments": (("target_hash",), ("target_hash", "payload")),
     "projects": (("id",), ("id", "name", "objective")),
     "selections": (("project_id", "run_id", "version_hash"), ("project_id", "run_id", "version_hash")),
 }

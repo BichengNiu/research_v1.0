@@ -20,6 +20,12 @@ class SharedIntake(unittest.TestCase):
         return library_ingest.initialize_batch(self.root, uploads, provider="deepseek",
                     api_key="fixture-key", credential_secret="fixture-secret")
 
+    @staticmethod
+    def compare(prompt, payload):
+        return {"decisions": {eid: {"relation": "pending", "related_ids": [],
+                                   "increment": "", "reason": "模拟判断，待独立复核"}
+                              for eid in payload["targets"]}}
+
     def accepted(self, folder):
         # Existing deterministic annotations exercise the actual Retrieve plan/commit/finish.
         retrieval(folder, "fixture")
@@ -36,19 +42,20 @@ class SharedIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.initialize([("second.txt", second)])
         self.accepted(folder)
-        self.assertEqual(library_ingest.publish_batch(self.root, folder), 1)
-        self.assertEqual(library_ingest.publish_batch(self.root, folder), 0)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 0)
         with patch.object(workflow, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
             self.assertEqual(self.initialize([("renamed.txt", first)]), (None, ["renamed.txt"]))
         later, duplicates = self.initialize([("duplicate.txt", first), ("second.txt", second)])
         self.assertEqual(duplicates, ["duplicate.txt"])
         self.accepted(later)
-        self.assertEqual(library_ingest.publish_batch(self.root, later), 1)
+        self.assertEqual(library_ingest.publish_batch(self.root, later, self.compare), 1)
         with closing(storage.open_library(self.root / "research.db")) as db:
             rows = storage.current_atoms(db)
             self.assertEqual(len(rows), 3)
             self.assertEqual(len({row["source_id"] for row in rows}), 2)
             self.assertEqual(library_changes.head(db)[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (0,))
             for row in rows:
                 self.assertTrue((self.root / row["source"]).is_file())
@@ -65,7 +72,7 @@ class SharedIntake(unittest.TestCase):
         second = state["sources"][1]["source"]
         (folder / second).write_text("tampered", encoding="utf8")
         with self.assertRaises(ValueError):
-            library_ingest.publish_batch(self.root, folder)
+            library_ingest.publish_batch(self.root, folder, self.compare)
         self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
         with closing(storage.open_library(self.root / "research.db")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone(), (0,))
@@ -74,12 +81,12 @@ class SharedIntake(unittest.TestCase):
     def test_unaccepted_and_tampered_source_never_publishes(self):
         folder, _ = self.initialize([("first.txt", "机构A认为石油增产是增长动力。".encode())])
         with self.assertRaises(ValueError):
-            library_ingest.publish_batch(self.root, folder)
+            library_ingest.publish_batch(self.root, folder, self.compare)
         self.accepted(folder)
         source = workflow.read_project(folder)["sources"][0]["source"]
         (folder / source).write_text("tampered", encoding="utf8")
         with self.assertRaises(ValueError):
-            library_ingest.publish_batch(self.root, folder)
+            library_ingest.publish_batch(self.root, folder, self.compare)
         with closing(storage.open_library(self.root / "research.db")) as db:
             self.assertEqual(storage.current_atoms(db), [])
             self.assertEqual(library_changes.head(db)[0], 0)
