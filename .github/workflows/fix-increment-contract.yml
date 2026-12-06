@@ -236,7 +236,8 @@ jobs:
               print("LIVE_SUMMARY "+json.dumps({k:v for k,v in summary.items() if k!="calls"},ensure_ascii=False),flush=True)
           
           PY
-          PYTHONPATH="$PWD" python -u /tmp/live-e2e.py || echo "Original failure reproduced; see diagnostic fields"
+          # Original diagnostic confirmed invalid candidate references in run 47696119530.
+          # Reuse the exact harness without spending additional tokens on the failed baseline.
       - name: Repair reference protocol and run related regression
         run: |
           python - <<'PY'
@@ -409,6 +410,86 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: python -u tests/live_increment_profile.py
+      - name: Repair English percent numeric anchors and run related tests
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p=Path("skills/research-retrieve/scripts/validate.py")
+          s=p.read_text(encoding="utf-8")
+          def replace(a,b):
+              global s
+              assert s.count(a)==1,(a[:100],s.count(a))
+              s=s.replace(a,b)
+          replace("PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER})')",
+                  "PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\\s+(?i:percent)\\b)')")
+          p.write_text(s,encoding="utf-8")
+          p=Path("research_app/workflow.py")
+          s=p.read_text(encoding="utf-8")
+          replace("COMPACT_ATOM_PROTOCOL = \"compact-atoms-13\"", "COMPACT_ATOM_PROTOCOL = \"compact-atoms-14\"")
+          replace("    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '",
+                  """    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+              'For example, \"decreased at an annual rate of 0.2 percent\" has printed value 0.2, '
+              'literal \"0.2 percent\", unit %, and a claim expressing decrease. Never add a minus sign '
+              'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '""")
+          replace("""                atom["value"] = value
+                          if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):""",
+                  """                atom["value"] = value
+                          if unit.casefold() == "percent":
+                              unit = "%"
+                          if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):""")
+          p.write_text(s,encoding="utf-8")
+          p=Path("skills/research-retrieve/references/atoms.md")
+          s=p.read_text(encoding="utf-8")
+          replace("Anchor each entire printed range and never invent computed values.", "Anchor each entire printed range and never invent computed values. For a verbal decrease of 0.2 percent, preserve value 0.2 and literal 0.2 percent, with decline in the claim; never insert an unprinted minus sign into the literal.")
+          p.write_text(s,encoding="utf-8")
+          p=Path("tests/test_streamlit_workflow.py")
+          s=p.read_text(encoding="utf-8")
+          replace("    def test_plain_visual_table_header_supplies_exact_unit(self):",'''    def test_english_percent_uses_exact_number_id_and_printed_sign(self):
+                  text = "GDP decreased at an annual rate of 0.2 percent. Output changed -0.3 percent."
+                  target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
+                  tokens = app.validate.numeric_spans(target)
+                  self.assertEqual([token for _, _, token in tokens], ["0.2 percent", "-0.3 percent"])
+                  self.assertFalse(app.validate.numeric_spans(dict(target, text="The survey contains 2 percentage categories.")))
+                  payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
+                  code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+                  def transport(prompt, data, **_options):
+                      self.assertEqual([row["token"] for row in data["numbers"].values()],
+                                       ["0.2 percent", "-0.3 percent"])
+                      self.assertIn("Never add a minus sign", prompt)
+                      return dict(reasons={"1": "原文变化数据"}, evidence=[
+                          dict(block="1", quote=data["numbers"][key]["excerpt"], claim=claim,
+                               subjects=[subject], number=key, why="变化数据", details=[],
+                               relation_anchors=[], **{"class": code})
+                          for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
+                                                      ("n2", "Output changed -0.3 percent", "Output"))])
+                  with patch.object(app.host, "model", side_effect=transport):
+                      result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                                     **app.resolve_ai_settings("deepseek"))
+                  self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
+                                   [("0.2", "%", "0.2 percent"), ("-0.3", "%", "-0.3 percent")])
+                  for atom in result["evidence"]:
+                      self.assertEqual(atom["value_start"], text.index(atom["value_literal"]))
+                      issues = []
+                      app.validate.check_numeric(atom | {"qualifier": None}, text, atom["quote_start"],
+                                                 atom["quote_start"] + len(atom["quote"]), issues.append, "paragraph")
+                      self.assertFalse(issues)
+                  issues = []
+                  app.validate.check_numeric(result["evidence"][0] | {"value": "-0.2", "qualifier": None},
+                                             text, 0, len(text), issues.append, "paragraph")
+                  self.assertIn("numeric magnitude/sign mismatch", issues)
+          
+              def test_plain_visual_table_header_supplies_exact_unit(self):''')
+          p.write_text(s,encoding="utf-8")
+          manifest=Path("SHA256SUMS.txt")
+          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name
+              for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
+          
+          PY
+          git diff --check
+          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py skills/research-retrieve/scripts/validate.py tests/test_streamlit_workflow.py
+          sha256sum -c SHA256SUMS.txt
+          python tests/run_related.py research_app/workflow.py skills/research-retrieve/scripts/validate.py tests/test_streamlit_workflow.py
       - name: Run actual DeepSeek end-to-end
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -431,7 +512,7 @@ jobs:
           git rm .github/workflows/fix-increment-contract.yml
           git add -u
           git diff --cached --check
-          git commit -m 'Use strict local reference labels in increment model requests'
+          git commit -m 'Use strict increment labels and source-anchored English percentages'
           git push origin HEAD:ci/fix-increment-contract
           echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "base=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
