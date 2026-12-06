@@ -225,7 +225,7 @@ class GitLibrary:
                     paths.append(relative)
                     previous = batch["hash"]
                     for row in batch["changes"]:
-                        if row["table"] == "source_versions" and row["after"] is not None:
+                        if row["table"] == "source_versions" and row["before"] is None and row["after"] is not None:
                             asset = row["after"]
                             result = self._asset(root, asset_root, asset["path"], asset["hash"])
                             if result is not None:

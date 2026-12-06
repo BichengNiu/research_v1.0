@@ -95,3 +95,15 @@ Increment assessment audit: cache a small baseline once per intake, fetch only
 candidate body hashes instead of complete source metadata, and compare
 signatures only when origin/body rules can establish an exact duplicate.
 Model failure and concurrent library revision changes cannot publish intake.
+
+## Shared administration and verification
+
+Retain original source and evidence versions. Deactivate sources or withdraw
+current atoms instead of deleting referenced history. Researcher corrections
+must pass the existing source/number/classification validator and retain a
+reason and old/new version references. Book corrections update the derived
+index and are journaled; frozen projects will retain the accepted book values
+at selection time. Reuse the original explicit verification/origin validation
+and context rules, with indexed version targets in the SQLite ledger. Copies
+of the same body cannot count as independent corroboration. A correction's
+increment relation is pending rather than silently inherited.

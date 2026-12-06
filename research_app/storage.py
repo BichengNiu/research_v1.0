@@ -47,6 +47,24 @@ CREATE TABLE IF NOT EXISTS increments (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS atom_summary ON atom_versions(json_extract(payload,'$.summary'));
+CREATE TABLE IF NOT EXISTS verification_events (
+    id TEXT PRIMARY KEY,
+    seq TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS verification_targets (
+    event_id TEXT NOT NULL REFERENCES verification_events(id),
+    version_hash TEXT NOT NULL REFERENCES atom_versions(hash),
+    PRIMARY KEY(event_id,version_hash)
+);
+CREATE INDEX IF NOT EXISTS verification_by_version ON verification_targets(version_hash);
+CREATE TABLE IF NOT EXISTS atom_revisions (
+    id TEXT PRIMARY KEY,
+    old_hash TEXT REFERENCES atom_versions(hash),
+    new_hash TEXT REFERENCES atom_versions(hash),
+    reason TEXT NOT NULL,
+    changed_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

@@ -10,6 +10,9 @@ TABLES = {
     "atom_versions": (("hash",), ("hash", "claim_id", "source_hash", "payload")),
     "atoms": (("claim_id",), ("claim_id", "version_hash")),
     "increments": (("target_hash",), ("target_hash", "payload")),
+    "verification_events": (("id",), ("id", "seq", "payload")),
+    "verification_targets": (("event_id", "version_hash"), ("event_id", "version_hash")),
+    "atom_revisions": (("id",), ("id", "old_hash", "new_hash", "reason", "changed_at")),
     "projects": (("id",), ("id", "name", "objective")),
     "selections": (("project_id", "run_id", "version_hash"), ("project_id", "run_id", "version_hash")),
 }
