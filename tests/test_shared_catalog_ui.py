@@ -119,6 +119,9 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             self.assertEqual(ui.session_state["route"], "shared-library")
             self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
+            ui.radio(key="library-view").set_value("资料管理").run()
+            next(b for b in ui.button if b.label == "查看入库信息").click().run()
+            self.assertEqual(ui.radio(key="library-view").value, "信息检索")
             self.assertFalse(folder.exists())
             self.assertFalse((root / "sources").exists())
             self.assertFalse(any(b.label == "下载原件" for b in ui.button))
@@ -144,6 +147,10 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.file_uploader)
             next(w for w in ui.text_input if w.label == "项目名称").set_value("石油研究")
             next(w for w in ui.text_area if w.label == "研究问题").set_value("石油GDP")
+            ui.selectbox(key="shared-project-provider").set_value("chatgpt").run()
+            self.assertEqual(next(w for w in ui.text_input if w.label == "项目名称").value, "石油研究")
+            self.assertEqual(next(w for w in ui.text_area if w.label == "研究问题").value, "石油GDP")
+            ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
             with patch.object(app.host, "model", side_effect=AssertionError("creation must not call AI")):
                 next(b for b in ui.button if b.label == "创建研究项目").click().run()
             self.assertFalse(ui.exception)
@@ -171,8 +178,12 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse((folder/"library").exists())
             from test_synthesize import candidate
             _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
-            ui.session_state["shared-tabs-" + pid + "-evidence_review"] = "信息综合"
+            next(b for b in ui.button if b.label == "情报分析").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any(b.label == "发现分析方向" for b in ui.button))
+            ui.session_state["shared-tabs-" + pid + "-evidence_review"] = "相关信息"
             ui.run()
+            next(b for b in ui.button if b.label == "信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             with patch.object(app, "reviewed_synthesis", return_value=candidate(evidence)), patch.object(
                     app, "job_generator", return_value=model):

@@ -17,6 +17,8 @@ from research_app import chatgpt, host, transcription, library_admin, library_ho
 from research_app import workflow as app
 
 route = st.session_state.get("route", "home")
+if route in {"home", "new"} or route.startswith("shared-project/"):
+    st.session_state.pop("library_return_project", None)
 in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
@@ -213,7 +215,7 @@ def transition(folder, state, phase, **changes):
 def active_project(folder):
     state = app.read_project(folder)
     if state is None:
-        st.session_state["route"] = "home"
+        st.session_state["route"] = "shared-library"
         st.rerun()
     return state
 
@@ -451,7 +453,7 @@ def new_intake():
 def project_materials(folder, state, *, select=False):
     source_names = {row["source"]: row["label"] for row in state["sources"]}
     with st.container(border=True):
-        st.markdown("#### 项目资料")
+        st.markdown("#### 待核对资料")
         st.caption(f"{len(source_names)} 份资料")
         source = None
         if select:
@@ -610,7 +612,7 @@ def bibliography_page(folder, state):
         original, metadata = st.columns(2, gap="medium")
         book = state["books"][source]
         if not isinstance(book.get("images"), list) or book.get("source_type") not in SOURCE_FORMS:
-            st.error("资料核对记录不完整，请新建项目重新初始化；原有交付文件保留。")
+            st.error("资料核对记录不完整，请返回共享资料库检查待处理资料；原有交付文件保留。")
             return
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
@@ -704,7 +706,7 @@ def inline_parse_warnings(folder, state):
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
                   f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
-        location = "下方" if state["phase"] == "blocked" else "「项目资料」中选中该文件后，在「图表转录」里"
+        location = "下方" if state["phase"] == "blocked" else "「待核对资料」中选中该文件后，在「图表转录」里"
         st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
         if state["phase"] == "blocked":
             visuals(folder, state, source, inline=True)
@@ -762,7 +764,7 @@ def extraction_form(folder, state):
             retrieval_progress(state)
     if pending_books and notice_key in st.session_state:
         with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
-            st.caption("在「项目资料」逐份选中下列文件，对照原件核对已有信息，再点击「确认资料信息」。"
+            st.caption("在「待核对资料」逐份选中下列文件，对照原件核对已有信息，再点击「确认资料信息」。"
                        "暂无记录的字段可留空。")
             for row in pending_books:
                 book = state["books"].get(row["source"], {})
@@ -1258,6 +1260,9 @@ def shared_projects_page(*, create=False):
     if create:
         st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
         st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
+        name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
+        objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
+        st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
         with st.expander("AI 服务及模型设置"):
             provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
                                     format_func=AI_LABELS.get, key="shared-project-provider")
@@ -1267,18 +1272,14 @@ def shared_projects_page(*, create=False):
             effort = st.selectbox("推理强度", service.REASONING_EFFORTS,
                                   index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
                                   key="shared-project-effort-" + provider)
-        with st.form("shared-new-project"):
-            name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
-            objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
-            st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
-            if st.form_submit_button("创建研究项目", type="primary"):
-                try:
-                    pid = library_projects.create(root, name, objective, provider=provider,
-                        ai_settings={"model_name": model, "reasoning_effort": effort})
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    sync_and_rerun("shared-project/" + pid)
+        if st.button("创建研究项目", type="primary"):
+            try:
+                pid = library_projects.create(root, name, objective, provider=provider,
+                    ai_settings={"model_name": model, "reasoning_effort": effort})
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                sync_and_rerun("shared-project/" + pid)
         return
     st.caption("围绕研究问题，利用共享资料开展信息综合与情报分析。")
     st.button("新建项目", key="nav-new", type="primary", on_click=st.session_state.update,
@@ -1346,6 +1347,7 @@ def shared_project_page(pid):
     st.caption("研究问题")
     st.text(state["objective"])
     if state["provider"] == "deepseek" and not credential("deepseek", folder):
+        st.caption("查找相关信息或生成成果前，请配置 AI 连接。")
         if st.button("配置 AI 连接"):
             project_key_dialog(folder)
     if state["provider"] == "chatgpt":
@@ -1366,7 +1368,8 @@ def shared_project_page(pid):
                                      "FROM source_versions s JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
             st.caption(f"当前资料库有 {total} 条有效信息。")
             if not total:
-                st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。")
+                st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
+                        if not state.get("catalog_run") else "当前资料库没有有效信息，已冻结的研究证据仍可使用。")
             if st.button("补充研究资料", key="project-add-material"):
                 st.session_state.update(route="shared-intake", library_return_project=pid)
                 st.rerun()
@@ -1455,7 +1458,10 @@ def shared_catalog_page():
                 "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)).fetchall()
         st.success(f"资料已成功入库：{count} 份资料，{sum(n for _, n in groups)} 条已评估信息。")
         st.caption("；".join(f"{app.increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
-        st.button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
+        actions = st.columns(2)
+        actions[0].button("查看入库信息", on_click=st.session_state.update,
+                          kwargs={"library-view": "信息检索"})
+        actions[1].button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
     if project := st.session_state.get("library_return_project"):
         if st.button("返回原研究项目", type="primary"):
             st.session_state.pop("library_return_project", None)
@@ -1483,8 +1489,8 @@ def shared_catalog_page():
             if not sources:
                 st.info("资料库尚无资料。请点击上方「添加资料」开始。")
                 return
-            counts = dict(db.execute("SELECT source_hash,count(*) FROM atom_versions GROUP BY source_hash"))
-            st.dataframe([{"资料名称": title, "信息版本数": counts.get(digest, 0),
+            counts = dict(db.execute("SELECT source_hash,count(DISTINCT claim_id) FROM atom_versions GROUP BY source_hash"))
+            st.dataframe([{"资料名称": title, "信息条数（含历史）": counts.get(digest, 0),
                            "状态": "已启用" if active else "已停用"}
                           for digest, _, title, active in sources], hide_index=True, width="stretch")
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
