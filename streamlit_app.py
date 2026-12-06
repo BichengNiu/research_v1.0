@@ -1206,6 +1206,18 @@ def shared_root():
     return shared_host().root
 
 
+def clean_committed_intakes(root):
+    cleaned = library_ingest.finish_committed_batches(root)
+    if st.session_state.get("route", "").removeprefix("intake/") in cleaned:
+        st.session_state["route"] = "shared-library"
+
+
+def publication_pending():
+    st.info("增量已提交或正在等待 GitHub Actions 发布，发布成功前保留本地暂存。")
+    if st.button("检查发布结果", type="primary"):
+        st.rerun()
+
+
 def ensure_synced():
     try:
         deployment = shared_host()
@@ -1213,8 +1225,14 @@ def ensure_synced():
             deployment.sync()
         if deployment.has_local_changes():
             raise library_sync.SyncError("concurrent local writes remain")
+        clean_committed_intakes(deployment.root)
+    except library_sync.PublicationPending:
+        publication_pending()
+        return False
     except (library_sync.SyncError, OSError, Timeout, ValueError):
         st.error("本地事务已保存，但远端同步未完成；请重试同步。")
+        if st.button("重试同步", type="primary"):
+            st.rerun()
         return False
     return True
 
@@ -1242,10 +1260,16 @@ def online_library_ready():
     try:
         deployment = shared_host()
         if deployment.has_local_changes():
-            st.warning("有本地事务尚未同步至远端。")
-            if st.button("重试同步", type="primary"):
-                sync_and_rerun()
+            if ensure_synced():
+                st.rerun()
             return False
+        previous = st.session_state.get("route")
+        clean_committed_intakes(deployment.root)
+        if st.session_state.get("route") != previous:
+            st.rerun()
+    except library_sync.PublicationPending:
+        publication_pending()
+        return False
     except (library_sync.SyncError, OSError, Timeout, ValueError):
         st.error("在线资料库无法打开，请检查私有仓库、Git LFS 和授权配置。")
         return False
@@ -1254,8 +1278,10 @@ def online_library_ready():
 
 def shared_intake_page():
     root = shared_root()
+    if not shared_online():
+        clean_committed_intakes(root)
     batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
-               if app.UUID.fullmatch(p.parent.name) and app.read_project(p.parent)["phase"] != "library_committed"]
+               if app.UUID.fullmatch(p.parent.name)]
     if batches:
         st.title("资料入库")
         for folder in batches:
@@ -1281,15 +1307,9 @@ def intake_batch_page(folder):
     phase = state["phase"]
     st.title("资料入库")
     if phase == "library_committed":
-        st.success("资料已入统一库。")
-        if st.button("返回资料库", type="primary") and ensure_synced():
-            try:
-                library_ingest.finish_batch(shared_root(), folder)
-            except (ValueError, OSError, Timeout) as exc:
-                st.error(str(exc))
-            else:
-                st.session_state["route"] = "shared-library"
-                st.rerun()
+        if ensure_synced():
+            st.session_state["route"] = "shared-library"
+            st.rerun()
         return
     if phase == "evidence_review":
         _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
@@ -1466,11 +1486,7 @@ def shared_catalog_page(page):
             digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
             st.caption("已启用" if active else "已停用")
             source_id, _, metadata = library_admin.source_version(db, digest)
-            path = app.common.safe_path(root / relative)
-            if app.common.file_digest(path)[0] != digest:
-                st.error("原件校验失败。")
-                return
-            st.download_button("下载原件", path.read_bytes, file_name=metadata.get("label", path.name))
+            st.caption("资料验收入库后仅保留原子信息、引文和来源信息，不再保存或提供原件下载。")
             st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
                           for k, v in metadata.get("bibliography", {}).items()],
                          hide_index=True, width="stretch")

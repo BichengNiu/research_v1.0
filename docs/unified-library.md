@@ -24,10 +24,14 @@ implicit migration or deletion of historical projects is performed.
 SQLite FTS5 provides a derived trigram index; short Chinese terms retain exact
 matching. Large increment assessments recall bounded candidates; incomplete
 candidate coverage cannot establish that information is new. SQLite stores
-accepted sources, chunks, atom versions, assessments, verification events,
-project selections and result references. Immutable original files, raw web
-captures and content-addressed result objects are kept outside SQLite.
-Only committed intake may be cleared, after durable publication in hosted mode.
+source metadata, atom versions (including exact quotes and location),
+assessments, verification events, project selections and result references.
+Original documents, complete parsed chunks and raw web captures are temporary
+intake inputs, not published data. Only content-addressed research result objects
+are kept outside SQLite. After durable acceptance, committed intake can be
+cleared. Previously saved original files are not destructively migrated.
+Corrections use existing accepted quotations; new original-text evidence
+requires the source again.
 
 ## Local and hosted persistence
 
@@ -35,11 +39,14 @@ Local storage is under RESEARCH_DATA_DIR (default .research-data), in the
 unified subdirectory. On Windows, start with Start-Jinxuan.bat. Local mode requires no hosted configuration.
 
 The hosted application uses a separate **private** GitHub LFS data repository,
-not the code repository. Install Git and Git LFS on the host. Configure these
+not the code repository. Initialize main and copy `docs/data-repo-workflow.yml`
+from this code repository into that data repository as
+`.github/workflows/publish-library.yml`. It invokes the reusable Actions workflow
+with the data repository's automatically issued GITHUB_TOKEN. Configure these
 values in Streamlit secrets or the server environment:
 
 - RESEARCH_DATA_REPO: owner/private-data-repository, initialized with main.
-- RESEARCH_DATA_TOKEN: repository-scoped credential with content write access.
+- RESEARCH_DATA_TOKEN: repository-scoped submission credential with content write access. It submits candidates, not the published main ref.
 - RESEARCH_DEEPSEEK_API_KEY: optional server-side AI credential.
 
 Use Streamlit's private app permissions (or equivalent host access control);
@@ -55,13 +62,22 @@ configuration fails closed.
 
 A consistent SQLite base is published once through Git LFS. Later saves
 append ordered, checksummed transaction files, newly referenced immutable LFS
-objects, and the small manifest. No changes means no commit; the base is not
-rewritten. A failed push does not count as durable publication; retain local
-data and retry. A competing writer is rejected, not force-pushed.
+objects, and the small manifest. Streamlit stages a candidate on the temporary
+library-incoming ref. GitHub Actions validates its append-only diff and restores
+the candidate to verify integrity before fast-forwarding main; it then deletes
+the exact published staging ref. No changes means no commit; the base is not
+rewritten. While publication is pending, retain local staging and check the
+Actions result. A failed workflow can be rerun from the data repository's
+Actions page; a competing writer is rejected, not force-pushed.
+
+Unlike HTFA's read-only dashboard, the Streamlit app accepts new user data.
+Its external submission still requires authentication; GITHUB_TOKEN only
+exists inside Actions. No additional access password or publication token is
+needed. Never submit private research data to a public repository.
 
 Cold recovery verifies the base, replays the contiguous transaction history,
-checks SQLite integrity and foreign keys, verifies every referenced original
-and result object, and restores into a new directory. A fresh base for
+checks SQLite integrity and foreign keys, verifies every referenced
+result object, and restores into a new directory. A fresh base for
 compaction would be a separate explicit maintenance operation, not a daily save.
 
 Integration tests use deterministic model fixtures and an isolated local

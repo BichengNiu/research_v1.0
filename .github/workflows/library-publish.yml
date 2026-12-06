@@ -1,0 +1,39 @@
+name: Verify and publish research library
+on:
+  workflow_call:
+permissions:
+  contents: write
+concurrency:
+  group: research-library-publisher
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/library-incoming' && github.event.repository.private && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: BichengNiu/research_v1.0
+          ref: main
+          path: code
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: data
+          lfs: false
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'filelock>=3.16,<4'
+      - name: Verify candidate and publish
+        working-directory: code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m research_app.library_publish --checkout ../data --repository "$GITHUB_REPOSITORY" --candidate "$GITHUB_SHA"
