@@ -2244,6 +2244,30 @@ def selection_batches(rows, *, max_bytes=None):
         yield start, len(rows)
 
 
+def selection_prior(folder, request, atoms, policy):
+    """Reuse only exact unchanged records from a verified, same-policy selection."""
+    best = ({}, [])
+    for path in sorted((folder / "output").glob("*/plan.json")):
+        if path.parent.name.startswith(".") or path.parent.name == request["run"]:
+            continue
+        previous = common.load_record(path)
+        if (previous.get("selection_version") != selection.VERSION_SELECTION
+                or previous.get("objective") != request["objective"]
+                or previous.get("policy") != policy
+                or not previous.get("review_receipts")):
+            continue
+        plan, _, _, _ = retrieve.read_publication(folder, path.parent.name)
+        frozen = plan["selection"]
+        _, _, old_atoms, _ = selection.catalog(folder, frozen["catalog_run"])
+        reused = {eid: frozen["decisions"][eid] for eid, atom in atoms.items()
+                  if old_atoms.get(eid) == atom}
+        if atoms == old_atoms:
+            return reused, frozen["review_receipts"]
+        if len(reused) > len(best[0]):
+            best = reused, []
+    return best
+
+
 def prepare_selection(folder, request, generate):
     run, catalog_run = request["run"], request["catalog_run"]
     final, _ = common.run_paths(folder, run, "retrieve")
@@ -2259,14 +2283,22 @@ def prepare_selection(folder, request, generate):
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
+    policy = common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
+                         getattr(generate, "execution_identity", None), ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+    prior, prior_receipts = selection_prior(folder, request, atoms, policy)
+    if prior_receipts:
+        verified = selection.publish(folder, run, catalog_run, request["objective"], prior,
+                                     catalog_hash=audit_hash, review_receipts=prior_receipts,
+                                     policy=policy, return_publication=True)
+        clear_run_checkpoints(folder, run)
+        return verified
     # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
     rows = [dict({key: value for key, value in atoms[eid].items()
                   if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
                                  "value_start", "report_label"} and (value is not None or key == "value")}, id=str(index))
             for index, eid in enumerate(original_ids)]
-    identity = common.key(["selection-direct-4", SELECTION_PROMPT, SELECTION_REVIEW,
-                           getattr(generate, "execution_identity", None), request, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+    identity = common.key([policy, request, prior])
     checkpoint = folder / "checkpoints" / run / identity
 
     def batch_selection(bounds, generate, initial=None):
@@ -2298,7 +2330,8 @@ def prepare_selection(folder, request, generate):
 
         payload = {"objective": request["objective"], "atoms": batch}
 
-        def decide(prompt, data, *, initial=None):
+        def decide(prompt, data, *, initial=None, expected=None):
+            expected = ids if expected is None else expected
             error = ""
             for _ in range(3):
                 try:
@@ -2322,7 +2355,7 @@ def prepare_selection(folder, request, generate):
                             raise ValueError("selection review returned an unknown atom")
                         selection.validate_decisions(changes, {eid: ids[eid] for eid in changes})
                         result = initial | changes
-                    selection.validate_decisions(result, ids)
+                    selection.validate_decisions(result, expected)
                     return result
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
@@ -2330,7 +2363,10 @@ def prepare_selection(folder, request, generate):
 
         try:
             if initial is None:
-                initial = decide(SELECTION_PROMPT, payload)
+                initial = {i: prior[original_ids[int(i)]] for i in ids if original_ids[int(i)] in prior}
+                missing = {i: row for i, row in ids.items() if i not in initial}
+                if missing:
+                    initial |= decide(SELECTION_PROMPT, dict(payload, atoms=list(missing.values())), expected=missing)
             if not first_path.exists():
                 common.save_record(first_path, initial)
             result = decide(SELECTION_REVIEW, dict(payload, first=initial), initial=initial)
@@ -2354,7 +2390,7 @@ def prepare_selection(folder, request, generate):
             receipts.append(receipt)
     verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
                       catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
-                      return_publication=True)
+                      return_publication=True, policy=policy)
     clear_run_checkpoints(folder, run)
     return verified
 

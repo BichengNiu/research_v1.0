@@ -49,12 +49,15 @@ def validate_receipts(receipts, decisions):
     if seen!=decisions.keys(): raise ValueError('incomplete selection review receipts')
 
 
-def selection_plan(catalog_run, catalog_hash, plan, objective, decisions, *, review_receipts=None):
+def selection_plan(catalog_run, catalog_hash, plan, objective, decisions, *, review_receipts=None, policy=None):
     if not nonempty(objective):
         raise ValueError('missing research question and selection scope')
     snapshot = dict(selection_version=VERSION_SELECTION, catalog_run=catalog_run,
                     catalog_audit_hash=catalog_hash, atom_version=plan['atom_version'],
                     objective=objective.strip(), method='full_catalog', decisions=decisions)
+    if policy is not None:
+        if not isinstance(policy,str) or not re.fullmatch(r'[0-9a-f]{64}',policy): raise ValueError('invalid selection policy')
+        snapshot['policy'] = policy
     if review_receipts is not None:
         validate_receipts(review_receipts, decisions)
         snapshot['review_receipts'] = review_receipts
@@ -94,13 +97,13 @@ def selection_audit(plan, upstream, chosen, files):
 
 
 def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, review_receipts=None,
-            return_publication=False):
+            return_publication=False, policy=None):
     final, _ = run_paths(project, run, 'retrieve')
     plan, audit, atoms, current_hash = catalog(project, catalog_run)
     if current_hash != catalog_hash:
         raise ValueError('catalog changed since selection began')
     validate_decisions(decisions, atoms)
-    snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions, review_receipts=review_receipts)
+    snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions, review_receipts=review_receipts, policy=policy)
     if final.exists():
         if record_payload(read_json(final / 'plan.json')) != snapshot:
             raise ValueError('selection run already belongs to a different request')
@@ -132,12 +135,12 @@ def read_selection(project, run, final, audit, audit_bytes):
         raise ValueError('selection publication file mismatch')
     snapshot = record_payload(decode(captured['plan.json']))
     fields(snapshot, ('selection_version', 'catalog_run', 'catalog_audit_hash', 'atom_version',
-                      'objective', 'method', 'decisions'), ('review_receipts',), label='selection plan')
+                      'objective', 'method', 'decisions'), ('review_receipts','policy'), label='selection plan')
     if snapshot['catalog_run'] == run:
         raise ValueError('selection cannot reference itself')
     plan, upstream, atoms, catalog_hash = catalog(project, snapshot['catalog_run'])
     if snapshot != selection_plan(snapshot['catalog_run'], catalog_hash, plan,
-                                  snapshot['objective'], snapshot['decisions'], review_receipts=snapshot.get('review_receipts')):
+                                  snapshot['objective'], snapshot['decisions'], review_receipts=snapshot.get('review_receipts'), policy=snapshot.get('policy')):
         raise ValueError('selection catalog or schema mismatch')
     validate_decisions(snapshot['decisions'], atoms)
     chosen = selected_atoms(atoms, snapshot['decisions'])

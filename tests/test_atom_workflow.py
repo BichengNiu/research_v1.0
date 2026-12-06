@@ -306,6 +306,36 @@ class AtomWorkflow(unittest.TestCase):
             self.assertTrue(atoms.keys() < next_atoms.keys())
             self.assertEqual(app.synthesize.upstream(folder, second["run"])[1], second_atoms)
 
+    def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            state = app.read_project(folder)
+            _, _, atoms, _ = self.run_catalog(folder, state, "catalog", self.extraction)
+            calls = []
+            def model(_, payload):
+                ids = [row["id"] for row in payload["atoms"]]
+                calls.append(("review" if "first" in payload else "first", len(ids)))
+                if "first" in payload:
+                    return {"reviewed_ids": ids, "changes": {}}
+                return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
+            request = app.new_selection(folder, "catalog", "Oil")
+            app.prepare_selection(folder, request, model)
+            self.assertEqual(calls, [("first", len(atoms)), ("review", len(atoms))])
+            state["sources"].append(dict(source="sources/new.txt", label="New document"))
+            (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
+            _, _, updated, _ = self.run_catalog(folder, state, "new-catalog", self.extraction)
+            calls.clear()
+            newer = app.new_selection(folder, "new-catalog", "Oil")
+            plan, _, chosen, _ = app.prepare_selection(folder, newer, model)
+            self.assertEqual(calls, [("first", len(updated)-len(atoms)), ("review", len(updated))])
+            self.assertEqual(set(chosen), set(updated))
+            self.assertEqual(set(plan["selection"]["decisions"]), set(updated))
+            self.run_catalog(folder, state, "unchanged-catalog", self.extraction)
+            calls.clear()
+            exact = app.new_selection(folder, "unchanged-catalog", "Oil")
+            app.prepare_selection(folder, exact, model)
+            self.assertEqual(calls, [])
+
     def test_invalid_research_decisions_do_not_publish(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = app.create("alice", "Research", [("report.docx", word_document())], False)
