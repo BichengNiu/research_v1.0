@@ -80,8 +80,10 @@ CREATE TABLE IF NOT EXISTS selection_runs (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     run_id TEXT NOT NULL,
     audit_hash TEXT NOT NULL,
+    review_key TEXT NOT NULL,
     PRIMARY KEY(project_id, run_id)
 );
+CREATE INDEX IF NOT EXISTS selection_review_key ON selection_runs(project_id,review_key);
 CREATE INDEX IF NOT EXISTS atoms_by_source ON atom_versions(source_hash);
 CREATE INDEX IF NOT EXISTS selections_by_version ON selections(version_hash);
 """

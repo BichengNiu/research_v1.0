@@ -62,6 +62,7 @@ def publish_batch(root, folder, generate):
         registry = common.load_record(lib / "sources.json")["sources"]
         jobs = {job["source"]: job for job in plan["jobs"]}
         profiles = {row["source"]: row for row in audit["profiles"]}
+        captures = {row["source"]: row for row in plan["web_captures"]}
         by_source = defaultdict(list)
         for atom in atoms.values():
             if atom["source"] not in jobs:
@@ -92,7 +93,8 @@ def publish_batch(root, folder, generate):
                 if common.digest(raw) != digest:
                     raise ValueError("accepted source file changed")
                 metadata = dict(version, document={k: v for k, v in document.items() if k != "chunks"},
-                                acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source]})
+                                acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
+                                            "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
                 chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
                 for atom in by_source[source]:
                     if (atom["source_id"] != sid or atom["source_hash"] != digest

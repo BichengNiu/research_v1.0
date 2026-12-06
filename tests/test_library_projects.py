@@ -60,6 +60,19 @@ class SharedProjects(unittest.TestCase):
         _,_,analysis_evidence = workflow.analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
 
+    def test_reuses_exact_review_without_model_calls(self):
+        first,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        def unavailable(*args,**kwargs):
+            raise AssertionError("identical review must not call the model")
+        second,reused = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
+        self.assertNotEqual(first,second)
+        self.assertEqual(verified[0]["decisions"],reused[0]["decisions"])
+        self.assertEqual(verified[0]["review_receipts"],reused[0]["review_receipts"])
+        for job in reused[0]["jobs"]:
+            source = next(row for row in reused[0]["inventory"] if row["source"]==job["source"])
+            meta = library_admin.source_version(self.db,source["source_hash"])[2]
+            self.assertEqual(job["parse_checksum"],meta["acceptance"]["parse_checksum"])
+
     def test_reject_stale_selection_and_unconfirmed_scope(self):
         with self.assertRaises(ValueError):
             projects.select(self.root,self.project,{},"",self.model)

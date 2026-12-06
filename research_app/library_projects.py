@@ -66,11 +66,20 @@ def select(root, project_id, scope, confirmation, generate):
         if len(atoms) != len(candidates):
             raise ValueError("duplicate active evidence ID")
         policy = workflow.selection_policy(getattr(generate,"execution_identity",None))
-        request = dict(run=uuid4().hex, objective=info["objective"], scope=scope,
-                       scope_confirmation=confirmation, candidate_hash=common.key(versions))
+        review_key = common.key([info["objective"], scope, confirmation, policy, versions])
+        request = dict(run=common.key([project_id, head, review_key])[:32], objective=info["objective"],
+                       scope=scope, scope_confirmation=confirmation, candidate_hash=common.key(versions))
+        previous = db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? AND review_key=? "
+                              "ORDER BY rowid DESC LIMIT 1", (project_id,review_key)).fetchone()
         # The existing review engine keeps bounded model concurrency, receipts,
         # output-truncation splitting and explicit exclusion reasons.
-        decisions, receipts = workflow.review_selection(folder,request,generate,atoms,{},policy)
+        if previous:
+            old_plan, _, _, old_hash = workflow.retrieve.read_publication(folder,previous[0])
+            if old_hash != previous[1] or old_plan["candidate_versions"] != versions:
+                raise ValueError("previous selection does not match database")
+            decisions, receipts = old_plan["decisions"],old_plan["review_receipts"]
+        else:
+            decisions, receipts = workflow.review_selection(folder,request,generate,atoms,{},policy)
         chosen = selection.selected_atoms(atoms,decisions)
         if not chosen:
             raise ValueError("no evidence matched the research question")
@@ -91,15 +100,15 @@ def select(root, project_id, scope, confirmation, generate):
                         raise ValueError("selected source identity mismatch")
                     inventory.append(dict(source=source,source_hash=atom["source_hash"],size=meta["size"]))
                     profiles.append(meta["acceptance"]["profile"])
-                    jobs.append(dict(source=source,parse_checksum=common.key(meta["document"])))
+                    jobs.append(dict(source=source,parse_checksum=meta["acceptance"]["parse_checksum"]))
                     fields = dict(meta.get("bibliography",{}))
                     for k,v in meta.get("web",{}).items():
                         field = "date" if k == "publication_date" else k
                         if field in {"title","publisher","date","url","language"} and common.nonempty(v):
                             fields.setdefault(field,dict(value=v,source="网页原件"))
                     books[source] = dict(fields=fields,source_type=meta.get("source_type"))
-                    if meta.get("web"):
-                        captures.append(dict(source=source,source_hash=atom["source_hash"],**meta["web"]))
+                    if meta["acceptance"].get("capture"):
+                        captures.append(meta["acceptance"]["capture"])
                 used = [versions[eid] for eid in chosen]
                 verification = library_admin.verification_context(db,used)
                 delta = {}
@@ -116,7 +125,7 @@ def select(root, project_id, scope, confirmation, generate):
                 verified = selection.publish_shared(folder,run,plan,chosen)
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
-                db.execute("INSERT INTO selection_runs VALUES (?,?,?)",(project_id,run,verified[3]))
+                db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
         except BaseException:
             if published:
                 shutil.rmtree(final)
