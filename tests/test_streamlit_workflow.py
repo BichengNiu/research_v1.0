@@ -1296,9 +1296,19 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])
             import streamlit
-            with patch.object(streamlit, "popover", wraps=streamlit.popover) as popover:
+            from io import BytesIO
+            from zipfile import ZipFile
+            with patch.object(streamlit, "download_button", wraps=streamlit.download_button) as download:
                 ui.run()
-                popover.assert_called_once_with("下载成果", type="primary")
+                args, options = download.call_args
+                self.assertEqual(args[0], "下载结果")
+                self.assertEqual(options["type"], "primary")
+                self.assertEqual(options["mime"], "application/zip")
+                with ZipFile(BytesIO(args[1]())) as archive:
+                    self.assertEqual(set(archive.namelist()), {"evidence.jsonl", "audit.json", "report.html"})
+                    for filename in archive.namelist():
+                        self.assertEqual(archive.read(filename),
+                                         (folder / "output" / queued["retrieve_run"] / filename).read_bytes())
             setup = app.read_project(folder)
             self.assertEqual(setup["phase"], "evidence_review")
             self.assertFalse(ui.exception)
@@ -1309,7 +1319,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(ui.text_input(key=f"catalog-{queued['retrieve_run']}-query").label, "搜索信息")
             self.assertEqual([widget.label for widget in ui.main.button][-2:],
                              ["进入信息综合", "返回新建项目"])
-            self.assertEqual(ui.button(key=f"catalog-{queued['retrieve_run']}-next").proto.type, "secondary")
+            self.assertEqual(ui.button(key=f"catalog-{queued['retrieve_run']}-next").proto.type, "primary")
             self.assertEqual(ui.dataframe[0].value["信息点"].tolist(), ["Annual report"])
             self.assertNotIn("原文位置", ui.dataframe[0].value.columns)
             self.assertNotIn("查看原文", [field.label for field in ui.selectbox])
@@ -1394,8 +1404,7 @@ class StreamlitWorkflow(unittest.TestCase):
             waiting = app.create("local-dev", "资料待核对", [("report.docx", self.image_document())], False)
             waiting_path = waiting / "state.json"
             state = app.read(waiting_path)
-            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
-                app.bibliography(waiting, state, lambda *_: {"fields": {}})
+            app.bibliography(waiting, state, lambda *_: {"fields": {}})
             meta, _ = app.ingest.images(self.image_document())[0]
             state["adapters"]["sources/001.docx"] = {
                 "source_hash": state["sources"][0]["hash"],
@@ -1567,7 +1576,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         return raw_document.getvalue()
 
-    def test_image_review_requires_transcription_or_explicit_confirmation(self):
+    def test_deepseek_manual_image_review_saves_text_and_skips_blank(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as scratch, patch.dict(
@@ -1576,8 +1585,7 @@ class StreamlitWorkflow(unittest.TestCase):
             folder = app.create("local-dev", "图片核对", [("report.docx", self.image_document())], False)
             state_path = folder / "state.json"
             state = app.read(state_path)
-            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
-                app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(state_path, state)
 
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
@@ -1589,11 +1597,6 @@ class StreamlitWorkflow(unittest.TestCase):
 
             ui.text_area[0].set_value("Industry | GDP growth\nRetail | 6%")
             next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
-            self.assertTrue(ui.warning)
-            self.assertEqual(app.read(state_path)["adapters"], {})
-
-            ui.checkbox[1].check()
-            next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(ui.warning)
             saved = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
@@ -1601,6 +1604,34 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(saved[0]["text"], "Industry | GDP growth\nRetail | 6%")
             self.assertNotIn("text", saved[1])
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
+
+    def test_deepseek_start_extraction_skips_untranscribed_images(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.BackgroundWorker, "submit") as submit:
+            folder = app.create("local-dev", "默认跳过图片", [("report.docx", self.image_document())],
+                                False, api_key="test-key", credential_secret=CREDENTIAL_SECRET)
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            source = state["sources"][0]["source"]
+            state["books"][source]["confirmed"] = True
+            app.save(folder / "state.json", state)
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("开始提取时默认跳过" in item.value for item in ui.caption))
+            next(button for button in ui.button if button.label == "开始提取").click().run()
+            self.assertFalse(ui.exception)
+            saved = app.read_project(folder)
+            self.assertEqual(saved["phase"], "retrieve_queued")
+            adapter = saved["adapters"][source]
+            self.assertEqual([entry["status"] for entry in adapter["images"]], ["no_research_text"] * 2)
+            self.assertTrue(all("DeepSeek 未识别" in entry["review_note"] for entry in adapter["images"]))
+            self.assertEqual(app.extraction_readiness(saved), ([], {}))
+            submit.assert_called()
 
     def test_chatgpt_image_is_attached_to_cli_and_parsed_as_text(self):
         raw, *_ = (image for _, image in app.ingest.images(self.image_document()))
@@ -1697,8 +1728,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 app.create("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
             folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
-                app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
             before = app.read_project(folder)
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
@@ -1713,8 +1743,7 @@ class StreamlitWorkflow(unittest.TestCase):
             original = self.image_document()
             folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
-                app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
             source = state["sources"][0]["source"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"],
@@ -1748,6 +1777,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("new-ai-provider", [field.key for field in ui.selectbox])
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-model").value, app.host.MODEL)
             self.assertTrue(any(field.label == "项目 DeepSeek API Key" for field in ui.text_input))
+            self.assertTrue(any("DeepSeek 无法识别资料中的图片" in item.value for item in ui.warning))
 
     def test_cloud_session_isolation_and_encrypted_credentials(self):
         from streamlit.testing.v1 import AppTest

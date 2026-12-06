@@ -135,15 +135,10 @@ jobs:
               raw = (app.ROOT / "project" / source).read_bytes()
               with TemporaryDirectory() as scratch:
                   os.environ["RESEARCH_DATA_DIR"] = scratch
-                  # This is a text Retrieve profile, not a live vision benchmark.
-                  from unittest.mock import patch
-                  visual_fixture = {row["media_hash"]: row.get("text", "") for row in adapters[source]["images"]}
-                  with patch.object(app.chatgpt, "transcribe_openai_image",
-                                    side_effect=lambda image: visual_fixture[app.common.digest(image)]):
-                      folder = step("initialization_total", lambda: app.initialize(
-                          "live-profile", "Retrieve live profile", [(Path(source).name, raw)],
-                          provider="deepseek", api_key=key, credential_secret=secrets.token_hex(32),
-                          ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"}))
+                  folder = step("initialization_total", lambda: app.initialize(
+                      "live-profile", "Retrieve live profile", [(Path(source).name, raw)],
+                      provider="deepseek", api_key=key, credential_secret=secrets.token_hex(32),
+                      ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"}))
                   state = app.read_project(folder)
                   actual_source, = [x["source"] for x in state["sources"]]
                   book = state["books"][actual_source]

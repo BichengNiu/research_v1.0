@@ -61,8 +61,6 @@ class Initialization(unittest.TestCase):
                 with patch.object(app.chatgpt, "check_login") as login, patch.object(app.host, "model", side_effect=model), patch.object(
                     app.chatgpt, "generate", side_effect=model
                 ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
-                    app.chatgpt, "transcribe_openai_image", side_effect=picture
-                ), patch.object(
                     app.chatgpt, "transcribe_image_pair", side_effect=pair
                 ), patch.object(
                     app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
@@ -82,64 +80,36 @@ class Initialization(unittest.TestCase):
                 self.assertFalse((folder / "library" / "parsed").exists())
                 self.assertEqual(len(state["books"][source]["images"]), 4)
                 self.assertEqual(sum(kind == "book" for kind, *_ in events), 1)
-                self.assertEqual(sum(kind == "image" for kind, *_ in events), 2 if provider == "chatgpt" else 4)
+                self.assertEqual(sum(kind == "image" for kind, *_ in events), 2 if provider == "chatgpt" else 0)
                 self.assertEqual(sum(kind == "pair" for kind, *_ in events), int(provider == "chatgpt"))
                 self.assertEqual([row.get("draft") for row in state["books"][source]["images"]],
-                                 ["模拟图表转录"] * 4 if provider == "deepseek" else
+                                 [None] * 4 if provider == "deepseek" else
                                  ["模拟图表转录", "模拟图表转录", "第三张图", "第四张图"])
-                book = next(event for event in events if event[0] == "book")
-                self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
+                if provider == "chatgpt":
+                    book = next(event for event in events if event[0] == "book")
+                    self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
                 print(f"INITIALIZATION {provider}: {len(events)} calls, {elapsed:.3f}s; no formal parse or lookup", flush=True)
                 # Only a later retrieval plan creates the canonical parse record.
                 plan = app.retrieve.plan(folder, "formal-parse")
                 self.assertEqual(plan["metrics"]["parsed"], 1)
                 self.assertEqual(plan["jobs"][0]["action"], "blocked")
 
-    def test_openai_vision_transport_and_missing_key(self):
-        import json
-        from unittest.mock import Mock
+    def test_deepseek_initialization_does_not_call_vision(self):
         from test_streamlit_workflow import StreamlitWorkflow
         raw = StreamlitWorkflow.image_document()
-        image = app.ingest.images(raw)[0][1]
-        with patch.dict(os.environ, {"OPENAI_API_KEY": ""}):
-            with self.assertRaisesRegex(ValueError, "OPENAI_API_KEY"):
-                app.chatgpt.transcribe_openai_image(image)
-            with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
-                    patch.object(app.host, "model", return_value={"fields": {}}):
-                with self.assertRaisesRegex(ValueError, "OPENAI_API_KEY"):
-                    app.initialize("test", "Vision", [("report.docx", raw)], provider="deepseek",
-                                   api_key="deepseek-test", credential_secret="test")
-                self.assertEqual(app.projects("test"), [])
-        session = Mock()
-        response = session.post.return_value
-        response.status_code = 200
-        table = "| 指标 | 2026e |\\n| --- | --- |\\n| GDP | -1.6 |"
-        for result, expected in (({"status": "transcribed", "text": table}, table),
-                                 ({"status": "no_research_text", "text": ""}, "")):
-            response.json.return_value = {"choices": [{"finish_reason": "stop",
-                "message": {"content": json.dumps(result)}}]}
-            with patch.dict(os.environ, {"OPENAI_API_KEY": "openai-test"}), patch.object(
-                    app.host, "_session", return_value=session):
-                self.assertEqual(app.chatgpt.transcribe_openai_image(image), expected)
-            args, kwargs = session.post.call_args
-            self.assertEqual(args[0], "https://api.openai.com/v1/chat/completions")
-            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer openai-test")
-            self.assertFalse(kwargs["allow_redirects"])
-            self.assertFalse(kwargs["json"]["store"])
-            self.assertEqual(kwargs["json"]["model"], "gpt-4.1")
-            image_url = kwargs["json"]["messages"][1]["content"][0]["image_url"]
-            self.assertEqual(image_url["detail"], "high")
-            self.assertTrue(image_url["url"].startswith("data:image/png;base64,"))
-        with patch.dict(os.environ, {"OPENAI_API_KEY": "openai-test"}), patch.object(
-                app.host, "_session", return_value=session):
-            response.status_code = 401
-            with self.assertRaisesRegex(app.host.ModelTransportError, "401"):
-                app.chatgpt.transcribe_openai_image(image)
-            response.status_code = 200
-            response.json.return_value = {"choices": [{"finish_reason": "stop",
-                "message": {"content": '{"status":"transcribed","text":""}'}}]}
-            with self.assertRaises(app.host.InvalidModelOutput):
-                app.chatgpt.transcribe_openai_image(image)
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(app.host, "model", return_value={"fields": {}}) as model, \
+                patch.object(app.chatgpt, "transcribe_image") as vision, \
+                patch.object(app.chatgpt, "transcribe_image_pair") as pair:
+            folder = app.initialize("test", "Manual charts", [("report.docx", raw)], provider="deepseek",
+                                    api_key="deepseek-test", credential_secret="test")
+            state = app.read_project(folder)
+            self.assertEqual(state["phase"], "bibliography_review")
+            self.assertEqual(len(state["books"]["sources/001.docx"]["images"]), 2)
+            self.assertTrue(all("draft" not in image for image in state["books"]["sources/001.docx"]["images"]))
+            vision.assert_not_called()
+            pair.assert_not_called()
+            self.assertLessEqual(model.call_count, 1)
 
     def test_initialization_shared_workers_and_image_dedup(self):
         from test_streamlit_workflow import StreamlitWorkflow

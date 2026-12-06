@@ -528,7 +528,7 @@ def new_project(owner):
             else:
                 st.caption("项目 AI 服务 · DeepSeek API")
             if provider == "deepseek":
-                st.caption("DOCX 内嵌图表由 OpenAI 视觉模型识别；图表资料将发送至 OpenAI API。")
+                st.warning("DeepSeek 无法识别资料中的图片。信息提取默认跳过图片；如需纳入图表数据，请在提取前手动转录并保存。")
             project_key = ""
             if provider == "chatgpt":
                 chatgpt_connection("new")
@@ -716,6 +716,8 @@ def visuals(folder, state, source, *, inline=False, items=None):
         drafts = {row["location"]: row for row in state["books"][source]["images"]}
         with st.form("visual-" + key, border=not inline):
             entries = []
+            if state["provider"] == "deepseek":
+                st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
             pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
             for index, (meta, raw) in enumerate(items):
                 with pages[index]:
@@ -728,22 +730,25 @@ def visuals(folder, state, source, *, inline=False, items=None):
                         st.divider(gap="xxsmall")
                     draft = drafts.get(meta["location"], {})
                     draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
-                    if "draft" in draft and not draft_text and not earlier:
-                        st.caption("AI 判断此图没有研究信息，请核对后勾选无需录入。")
-                    text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
-                    skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
-                                          value=earlier.get("status") == "no_research_text" and not draft_text)
-                    if skipped:
-                        text = ""
-                    elif not text:
-                        continue
+                    if state["provider"] == "deepseek":
+                        text = edit_transcription(earlier.get("text", ""), f"{key}-text-{index}")
+                        skipped = not text
+                    else:
+                        text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
+                        skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
+                                              value=earlier.get("status") == "no_research_text" and not draft_text)
+                        if skipped:
+                            text = ""
+                        elif not text:
+                            continue
                     status = "no_research_text" if skipped else "transcribed"
                     if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
                             and earlier.get("text", "") == text):
                         entries.append(earlier)
                         continue
                     entry = {field: meta[field] for field in ("location", "media_hash")}
-                    note = "用户已确认该图无需录入" if skipped else "用户已提交图片转录"
+                    note = ("用户选择本次不提取图片（DeepSeek 未识别）" if state["provider"] == "deepseek"
+                            else "用户已确认该图无需录入") if skipped else "用户已提交图片转录"
                     entry.update(method="visual_transcription", review_note=note, status=status)
                     if text:
                         entry["text"] = text
@@ -878,6 +883,11 @@ def inline_parse_warnings(folder, state):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     _, pending = app.extraction_readiness(state)
     for source, images in pending.items():
+        if state["provider"] == "deepseek":
+            st.caption(f"{labels[source]} 有 {len(images)} 张未转录图片，开始提取时默认跳过。需要纳入时请先手动转录并保存。")
+            if state["phase"] == "blocked":
+                visuals(folder, state, source, inline=True)
+            continue
         ready = sum("draft" in image for image in images)
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
@@ -906,17 +916,31 @@ def extraction_form(folder, state):
         if st.button("开始提取", type="primary", disabled=initialization_failed):
             if pending_books:
                 st.session_state[notice_key] = True
-            elif pending_images:
+            elif pending_images and state["provider"] != "deepseek":
                 st.warning("请先核对并保存全部图片。")
-            elif (blocked and state.get("retry") == "retrieve_queued"
+            elif (blocked and not pending_images and state.get("retry") == "retrieve_queued"
                   and state.get("retrieve_run")
                   and not state.get("parse_issues")):
                 transition(folder, state, "retrieve_queued", error=None)
             else:
+                changes = {}
+                if pending_images:
+                    adapters = dict(state["adapters"])
+                    for source, images in pending_images.items():
+                        existing = adapters.get(source, {}).get("images", [])
+                        pending_locations = {image["location"] for image in images}
+                        entries = [entry for entry in existing if entry["location"] not in pending_locations]
+                        entries.extend(dict(location=image["location"], media_hash=image["media_hash"],
+                                            method="visual_transcription", status="no_research_text",
+                                            review_note="用户开始提取，选择跳过未转录图片（DeepSeek 未识别）")
+                                       for image in images)
+                        digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
+                        adapters[source] = dict(source_hash=digest, images=entries)
+                    changes["adapters"] = adapters
                 transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
                            parse_issues=[], error=None,
-                           synthesis_selection=None)
+                           synthesis_selection=None, **changes)
         inline_parse_warnings(folder, state)
         if initialization_failed:
             st.warning(f"资料初始化遇到问题。{state.get('error') or '请重试资料解析。'}")
@@ -1015,25 +1039,19 @@ def retrieval_results(owner, folder, state):
     else:
         st.info("没有符合筛选条件的原子信息。" if evidence else "这次运行没有提取到原子信息。")
     with st.container(horizontal=True, gap="small"):
-        with st.popover("下载成果", type="primary"):
-            for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
-                                          ("audit.json", "下载检索审计", "application/json")):
-                st.download_button(label, (result_dir / filename).read_bytes, filename, mime=mime)
-            if (result_dir / "attachments").is_dir():
-                def report_archive():
-                    archive = io.BytesIO()
-                    with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
-                        for relative in audit["files"]:
-                            zip_file.write(result_dir / relative, relative)
-                        zip_file.write(result_dir / "audit.json", "audit.json")
-                    return archive.getvalue()
+        def result_archive():
+            archive = io.BytesIO()
+            with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
+                for relative in ("evidence.jsonl", "audit.json", "report.html"):
+                    zip_file.write(result_dir / relative, relative)
+                for relative in audit["files"]:
+                    if relative.startswith("attachments/"):
+                        zip_file.write(result_dir / relative, relative)
+            return archive.getvalue()
 
-                st.download_button("下载检索报告及附件", report_archive, "retrieval.zip", mime="application/zip")
-            else:
-                st.download_button("下载检索报告", (result_dir / "report.html").read_bytes,
-                                   "report.html", mime="text/html")
+        st.download_button("下载结果", result_archive, "retrieval.zip", mime="application/zip", type="primary")
         if state["phase"] in {"evidence_review", "published", "analysis_published"}:
-            st.button("进入信息综合", key=f"{prefix}-next",
+            st.button("进入信息综合", type="primary", key=f"{prefix}-next",
                       on_click=lambda: st.session_state.update({f"tabs-{folder.name}-{state['phase']}": FEATURE_TABS[1]}))
         return_to_new_project(owner, folder, state)
     return True
