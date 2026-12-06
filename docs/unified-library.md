@@ -66,3 +66,12 @@ Intake audit: create schema and change triggers atomically, avoid DDL on normal
 reads, enforce immutable paths, remove newly written files on a rolled-back
 batch, and verify accepted originals on retry. Staging cleanup remains gated
 on durable publication by the host.
+
+## Shared query index
+
+FTS5 trigram search is derived from current atoms and accepted source metadata.
+Triggers maintain the index during normal writes and replay, so it is not
+part of the logical change log. Reuse existing normalization and aliases.
+Chinese short terms use exact matching, not exclusion; longer terms use the
+index and exact predicate. Use SQL filters and pagination. Lexical retrieval
+does not establish exhaustive semantic recall.

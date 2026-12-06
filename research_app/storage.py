@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 
-from research_app import library_changes
+from research_app import library_changes, search
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -66,6 +66,7 @@ def open_library(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10, isolation_level=None)
     try:
+        search.register_library_functions(db)
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA busy_timeout = 10000")
         version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -83,6 +84,7 @@ def open_library(path):
                     if statement.strip():
                         db.execute(statement)
                 library_changes.install(db)
+                search.install_library_index(db)
                 db.execute("PRAGMA user_version = 1")
                 version = 1
             db.commit()
@@ -152,12 +154,7 @@ def put_atom(db, source_hash, atom):
 
 
 def current_atoms(db):
-    rows = db.execute(
-        "SELECT v.payload FROM atoms a JOIN atom_versions v ON a.version_hash=v.hash "
-        "JOIN source_versions s ON v.source_hash=s.hash "
-        "JOIN sources d ON s.source_id=d.id AND d.current_hash=s.hash ORDER BY a.claim_id"
-    )
-    return [json.loads(row[0]) for row in rows]
+    return [atom for _, atom in search.query_library(db)]
 
 
 def freeze_selection(db, project_id, run_id, versions):
