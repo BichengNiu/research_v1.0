@@ -9,6 +9,7 @@ from common import (VERSION, PARSE_VERSIONS, COMPACT_DOCX_VERSION, RETRIEVE_VERS
                     parser_backend, quarantine, read_json, save_record, source_name, supported_parse_version,
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, sequence, record_payload, read_bytes)
 import ingest
+import information
 from validate import ATOM_VERSION,validate,validate_parse,number_candidates
 
 def roots(project,run_id):
@@ -122,6 +123,8 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     provided=read_json(adapter_path) if adapter_path else {}
     ensure_available(project,run_id)
+    if not (lib/'sources.json').exists() and (lib/'atoms').is_dir():
+        migrate_identities(project)
     entries=list(read_inventory(root))
     rows=[row for row,_ in entries]
     if not rows: raise ValueError('empty corpus')
@@ -198,7 +201,7 @@ def accepted_submission(out,lib,j,run_id):
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
     return bundle,receipt['coverage'],checksum
 
-def commit(project,run_id,job_key,bundle,*,_plan=None):
+def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     root,lib,final,out=roots(project,run_id)
     # CLI submissions load the sealed plan. The single-writer application may
     # reuse the plan it just constructed or verified; finish still checks disk.
@@ -211,16 +214,18 @@ def commit(project,run_id,job_key,bundle,*,_plan=None):
     receipt=out/(j['key']+'.json')
     if safe_path(receipt).exists():
         accepted,audit,_=accepted_submission(out,lib,j,run_id)
-        if accepted!=bundle: raise ValueError('job already accepted; use a new authorized correction run')
+        if accepted!=information.identify(bundle,accepted): raise ValueError('job already accepted; use a new authorized correction run')
         return audit
     doc=read_parse(lib,j)
+    path=evidence_path(lib,j)
+    old,checksum=read_record(path) if path.exists() else (None,None)
+    if claim_links and not j.get('correction'): raise ValueError('claim links require authorized correction')
+    bundle=information.identify(bundle,old,claim_links)
     audit=validate(doc,bundle,parsed_checksum=j['parse_checksum'])
     if audit['status']=='blocked': raise ValueError(json.dumps(audit,ensure_ascii=False))
     if p['required_review']=='independent_context' and bundle['review_method']!='independent_context': raise ValueError('required independent review not met')
-    path=evidence_path(lib,j)
     record_checksum=digest(canonical(bundle))
-    if path.exists():
-        old,checksum=read_record(path)
+    if old is not None:
         if old!=bundle:
             if checksum!=j.get('record_checksum'): raise ValueError('evidence record changed since plan')
             if not j.get('correction') and (p['required_review']!='independent_context' or old.get('review_method')=='independent_context'): raise ValueError('existing valid result differs; use explicitly authorized correction')
@@ -239,7 +244,7 @@ def commit(project,run_id,job_key,bundle,*,_plan=None):
     write_json(receipt,seal(payload))
     return audit
 
-def finish(project,run_id,*,allow_partial=False):
+def finish(project,run_id,*,allow_partial=False,books=None):
     root,lib,final,out=roots(project,run_id)
     if final.exists(): raise ValueError('run already finalized; create new run')
     p=load_plan(out)
@@ -305,6 +310,8 @@ def finish(project,run_id,*,allow_partial=False):
         audit['files']=publication_files(staged)
         write_json(staged/'audit.json',seal(audit))
         if final.exists(): raise ValueError('output already exists')
+        if audit['status']!='blocked' and all(information.IDENTITY_FIELDS <= e.keys() for e in evidence.values()):
+            information.register_sources(lib,current,docs,books=books,captures=p['web_captures'])
         staged.rename(final)
     try:
         for j in p['jobs']:
@@ -347,10 +354,43 @@ def read_publication(project,run_id,*,allow_selection=True):
 def verify_run(project,run_id):
     return read_publication(project,run_id)[1]
 
+
+def migrate_identities(project):
+    """Explicit one-time, restartable migration of accepted caches; never rewrite publications."""
+    lib=project_root(project)/'library'
+    pending=[]
+    for path in sorted((lib/'atoms').glob('*.json')):
+        bundle,checksum=read_record(path)
+        if any(not information.IDENTITY_FIELDS <= e.keys() for e in bundle['evidence']):
+            pending.append((path,bundle,checksum))
+    if not pending:
+        return {'migrated':0}
+    if any((project_root(project)/'output').glob('.retrieve-*/plan.json')):
+        raise ValueError('finish or resolve pending retrieval runs before identity migration')
+    parsed={}
+    for path in sorted((lib/'parsed').glob('*.json')):
+        doc,checksum=read_record(path)
+        parsed[checksum]=doc
+    for path,bundle,checksum in pending:
+        doc=parsed.get(bundle['parse_checksum'])
+        if doc is None or validate(doc,bundle)['status']=='blocked':
+            raise ValueError('cannot migrate unvalidated atom record: '+path.name)
+        updated=information.identify(bundle,bundle)
+        if validate(doc,updated)['status']=='blocked':
+            raise ValueError('migrated atom validation failed: '+path.name)
+        archive=lib/'atom-revisions'/(checksum.removeprefix('sha256:')+'.json')
+        if archive.exists():
+            if read_record(archive)[1]!=checksum: raise ValueError('archived atom revision checksum mismatch')
+        else:
+            save_record(archive,bundle)
+        save_record(path,updated,overwrite=True)
+    return {'migrated':len(pending)}
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--project',required=True)
     sub=p.add_subparsers(dest='cmd',required=True)
+    sub.add_parser('migrate-identities')
     a=sub.add_parser('plan')
     a.add_argument('--run',required=True)
     a.add_argument('--adapter')
@@ -366,10 +406,12 @@ def main():
         elif name!='verify':
             a.add_argument('--key',required=True)
             a.add_argument('--result',required=True)
+            if name=='submit': a.add_argument('--claim-links')
     a=p.parse_args()
     def operation():
         if a.cmd=='plan': r=plan(a.project,a.run,adapter_path=a.adapter,required='independent_context' if a.require_independent else 'same_context',retry_parse=a.retry_parse,correct=a.correct,compact_visuals=a.compact_visuals)
-        elif a.cmd=='submit': r=commit(a.project,a.run,a.key,read_json(a.result))
+        elif a.cmd=='migrate-identities': r=migrate_identities(a.project)
+        elif a.cmd=='submit': r=commit(a.project,a.run,a.key,read_json(a.result),claim_links=read_json(a.claim_links) if a.claim_links else None)
         elif a.cmd=='numbers':
             _,lib,_,out=roots(a.project,a.run)
             j=get_job(load_plan(out),a.key)

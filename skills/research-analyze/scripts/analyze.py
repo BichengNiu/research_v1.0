@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'research-retrieve/scripts'))
 sys.path.insert(0, str(ROOT / 'research-synthesize/scripts'))
 import common
+import information
 import synthesize
 
 VERSION = '0.1.0'
@@ -74,7 +75,7 @@ def upstream(project, retrieve_run, synthesis_run=None):
         folder, _ = common.run_paths(project, synthesis_run, 'synthesize')
         data = common.unseal(common.read_json(folder / 'synthesis.json'))
         require(data['input']['retrieve_run'] == retrieve_run, 'synthesis does not use requested retrieval')
-        checked = synthesize._reuse(project, retrieve_run, synthesis_run, data['task'], verified=(snapshot, evidence))
+        checked = synthesize._reuse(project, retrieve_run, synthesis_run, data['task'], verified=(snapshot, evidence), historical=True)
         require(checked['status'] in QUALITY and 'output' in checked, 'synthesis validation failed')
         result['synthesis'] = {'run': synthesis_run, 'hash': common.file_digest(folder / 'synthesis.json')[0],
                                'status': checked['status']}
@@ -89,9 +90,11 @@ def paths(project, run):
 def prepare(project, retrieve_run, synthesis_run, run, task):
     final, work = paths(project, run)
     common.ensure_available(project, run)
-    snapshot, _ = upstream(project, retrieve_run, synthesis_run)
+    snapshot, evidence = upstream(project, retrieve_run, synthesis_run)
     request = dict(schema_version=SCHEMA, skill_version=VERSION, run=run, input=snapshot,
                    task=task_config(task))
+    if verification := information.verification_context(project, evidence):
+        request['verification'] = verification
     work.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         stage = Path(tmp) / 'work'
@@ -105,12 +108,13 @@ def prepare(project, retrieve_run, synthesis_run, run, task):
 
 
 def request_input(project, run, request):
-    common.fields(request, ('schema_version','skill_version','run','input','task'), label='request')
+    common.fields(request, ('schema_version','skill_version','run','input','task'), ('verification',), label='request')
     require(request['schema_version'] == SCHEMA and request['skill_version'] == VERSION and request['run'] == run, 'invalid request identity')
     task_config(request['task'])
     s = request['input']['synthesis']
     current, evidence = upstream(project, request['input']['retrieve']['retrieve_run'], s['run'] if s else None)
     require(current == request['input'], 'frozen upstream changed')
+    information.validate_context(request.get('verification', {}), evidence)
     return evidence
 
 
@@ -382,7 +386,9 @@ def reuse(project, retrieve_run, synthesis_run, run, task, contract):
     checked = verify(project, run)
     final, _ = paths(project, run)
     body = common.unseal(common.read_json(final/'analysis.json'))
-    snapshot, _ = upstream(project, retrieve_run, synthesis_run)
+    snapshot, evidence = upstream(project, retrieve_run, synthesis_run)
+    if information.verification_context(project, evidence) != body['request'].get('verification', {}):
+        return {'status':'not_applicable','reason':'verification_changed'}
     if task_config(task) != body['request']['task'] or contract_config(contract) != body['research']['proposal']:
         return {'status':'not_applicable','reason':'task_changed'}
     old = body['request']['input']
@@ -410,8 +416,25 @@ def main():
             change = p.add_mutually_exclusive_group(required=True)
             change.add_argument('--state')
             change.add_argument('--confirm', action='store_true')
+    for name in ('record-verification', 'record-origin', 'verification'):
+        p = sub.add_parser(name)
+        p.add_argument('--project', required=True)
+        p.add_argument('--run', required=True, help='Frozen catalog run')
+        if name != 'verification': p.add_argument('--record', required=True)
     a = parser.parse_args()
     def operation():
+        if a.command == 'record-verification':
+            data = common.read_json(a.record)
+            common.fields(data, ('evidence_id','status','supporting','contradicting','reason'), label='verification input')
+            return information.record_verification(a.project, a.run, **data)
+        if a.command == 'record-origin':
+            data = common.read_json(a.record)
+            common.fields(data, ('evidence_ids','origin_reference','reason'), label='origin input')
+            return information.record_origin(a.project, a.run, **data)
+        if a.command == 'verification':
+            from selection import catalog
+            _, _, evidence, _ = catalog(a.project, a.run)
+            return information.verification_context(a.project, evidence)
         if a.command == 'focus':
             if a.confirm:
                 return confirm(a.project,a.run,a.expected_revision)

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/sc
 from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty,
                     fields, sequence, safe_path, read_bytes, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
+import information
 from retrieve import read_publication
 
 VERSION = '0.5.1'
@@ -72,17 +73,19 @@ def task_config(task):
 
 
 def prepare(project, retrieve_run, run, task):
-    snapshot, _ = upstream(project, retrieve_run)
-    return prepare_snapshot(project, run, task, snapshot)
+    snapshot, evidence = upstream(project, retrieve_run)
+    return prepare_snapshot(project, run, task, snapshot, verification=information.verification_context(project, evidence))
 
 
-def prepare_snapshot(project, run, task, snapshot):
+def prepare_snapshot(project, run, task, snapshot, *, verification=None):
     """Internal handoff from an already verified snapshot in the same execution."""
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
     task = task_config(task)
     request = {'schema_version': SCHEMA, 'skill_version': VERSION, 'run': run,
                'input': snapshot, 'task': task}
+    if verification:
+        request['verification'] = verification
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -674,6 +677,7 @@ def finish(project, run):
     task = task_config(request['task'])
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
+    information.validate_context(request.get('verification', {}), evidence)
     candidate = decode(read_bytes(work / 'candidate.json'))
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
@@ -715,7 +719,7 @@ def reuse(project, retrieve_run, run, task):
     return _reuse(project, retrieve_run, run, task)
 
 
-def _reuse(project, retrieve_run, run, task, *, verified=None):
+def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False):
     folder, _ = run_paths(project, run, 'synthesize')
     result = unseal(decode(read_bytes(folder / 'synthesis.json')))
     require(result.get('schema_version') == SCHEMA and result.get('skill_version') == VERSION and result.get('run') == run, 'unsupported/mismatched published run')
@@ -724,7 +728,8 @@ def _reuse(project, retrieve_run, run, task, *, verified=None):
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification',), label='publication')
+    information.validate_context(result.get('verification', {}), evidence)
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
@@ -738,6 +743,8 @@ def _reuse(project, retrieve_run, run, task, *, verified=None):
     snapshot=origin_snapshot if original==retrieve_run else (verified[0] if verified is not None else upstream(project,retrieve_run)[0])
     if task != result['task']: return {'status':'not_applicable','reason':'task_changed','run':run}
     if snapshot['input_identity']!=result['input']['input_identity']: return {'status':'not_applicable','reason':'input_changed','run':run}
+    if not historical and information.verification_context(project, evidence) != result.get('verification', {}):
+        return {'status':'not_applicable','reason':'verification_changed','run':run}
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
 
 

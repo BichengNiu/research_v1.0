@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
 import common
 from research_app import collaboration
 import ingest
+import information
 import retrieve
 import selection
 import synthesize
@@ -72,7 +73,7 @@ COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
-                        "geography", "original_institution", "publication_date", "basis", "qualifier")
+                        "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier")
 COMPACT_ATOM_FIELDS = (
     'Use a source excerpt ID for "quote" and, only for necessary supporting facts outside that excerpt, '
     'use excerpt IDs in "relation_anchors". Do not copy the excerpt. Use class codes from taxonomy and a '
@@ -81,6 +82,9 @@ COMPACT_ATOM_FIELDS = (
     'also exact numerical claims not listed under numbers, such as indices without a unit. '
     'For a listed number, use its number key and select its own quote excerpt. '
     'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
+    'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
+    'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
     'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
     'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
     'A bare chart number has unit unknown unless its source explicitly supplies a unit; include the header anchor if needed. '
@@ -385,6 +389,24 @@ def append_sources(folder, revision, uploads):
                      phase="bibliography_queued", revision=revision + 1)
         # The worker can finish activating this batch after a restart. Uncommitted files stay outside sources.
         save(path, state)
+
+
+def record_information_review(folder, revision, run, kind, record):
+    """Use the existing project writer lock; only explicit researcher submissions write."""
+    with project_lock(folder):
+        state = read_project(folder)
+        if (state is None or state["revision"] != revision or state.get("catalog_run") != run
+                or state["phase"] not in {"evidence_review", "published", "analysis_published"}):
+            raise ValueError("资料库或项目状态已更新，请刷新后重试")
+        if kind == "verification":
+            result = information.record_verification(folder, run, **record)
+        elif kind == "origin":
+            result = information.record_origin(folder, run, **record)
+        else:
+            raise ValueError("无效的核验记录类型")
+        state["revision"] += 1
+        save(folder / "state.json", state)
+        return result
 
 
 def mutate(folder, revision, expected, **changes):
@@ -929,7 +951,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         # Keep source and semantic assertions, not storage metadata or repeated reasoning.
         semantic_fields = {"summary", "subjects", "information_subtype", "value", "unit", "value_literal",
                            "reference_period", "geography", "indicator", "attribution", "original_institution",
-                           "publication_date", "basis", "qualifier", "attribute_tags"}
+                           "publication_date", "event_time", "basis", "qualifier", "attribute_tags"}
         covered_ids = {eid for token in numeric_tokens.values() for eid in token.get("evidence_ids", [])}
         compact["first"] = [dict({key: value for key, value in row.items()
                                   if key in semantic_fields and value not in (None, "", [], "unknown")
@@ -975,7 +997,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'candidate IDs start with e; context IDs start with c. Never output a numeric value as its number ID. '
             'Quote is an excerpt ID, not source text. The class is a taxonomy key. '
             'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
-            'Include geography, indicator, reference_period, institution and qualifiers when supported. '
+            'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
             'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
@@ -1095,6 +1117,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             anchor_number_sentence(atom, block["text"])
         if block["kind"] == "visual_transcription":
             anchor_visual_quote(atom, block["text"])
+        # Optional metadata must not block a faithful source claim. Never store a date
+        # that cannot be located in the model-selected source excerpts.
+        if "event_time" in atom and not validate.anchored_event_time(atom):
+            del atom["event_time"]
         return atom
 
     try:
@@ -1300,6 +1326,8 @@ def attach_candidates(raw_candidates, document, visible, report_label):
     document_blocks = {row["chunk_id"]: row for row in document["chunks"]}
     for raw in raw_candidates:
         item = dict(raw)
+        if not common.nonempty(item.get("summary")):
+            raise ValueError("candidate must contain a nonempty source claim")
         chunk = visible[item["chunk_id"]]
         for field in ("original_institution", "publication_date", "reference_period",
                       "value", "unit", "basis", "qualifier"):
@@ -2059,7 +2087,7 @@ def retrieve_job(folder, state, generate):
     extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     state["progress"]["stage"] = "finish"
     save(folder / "state.json", state)
-    audit = retrieve.finish(folder, run)
+    audit = retrieve.finish(folder, run, books=state.get("frozen_books", state["books"]))
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
@@ -2139,7 +2167,7 @@ def publication_view(folder, run, cache):
     return result
 
 
-def new_selection(folder, catalog_run, objective):
+def new_selection(folder, catalog_run, objective, *, policy=None):
     catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
     audit_hash = common.file_digest(catalog_path / "audit.json")[0]
     objective = objective.strip()
@@ -2150,7 +2178,8 @@ def new_selection(folder, catalog_run, objective):
         if (plan.get("selection_version") == selection.VERSION_SELECTION
                 and plan.get("catalog_run") == catalog_run
                 and plan.get("catalog_audit_hash") == audit_hash
-                and plan.get("objective") == objective):
+                and plan.get("objective") == objective
+                and (policy is None or plan.get("policy") == policy)):
             return dict(run=path.parent.name, catalog_run=catalog_run,
                         catalog_audit_hash=audit_hash, objective=objective)
     return dict(run=uuid4().hex, catalog_run=catalog_run, catalog_audit_hash=audit_hash,
@@ -2240,6 +2269,38 @@ def selection_batches(rows, *, max_bytes=None):
         yield start, len(rows)
 
 
+def selection_policy(execution_identity):
+    return common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
+                       execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+
+
+def selection_prior(folder, request, atoms, policy):
+    """Reuse only exact unchanged records from a verified, same-policy selection."""
+    best = ({}, [])
+    for path in sorted((folder / "output").glob("*/plan.json")):
+        if path.parent.name.startswith(".") or path.parent.name == request["run"]:
+            continue
+        previous = common.load_record(path)
+        if (previous.get("selection_version") != selection.VERSION_SELECTION
+                or previous.get("objective") != request["objective"]
+                or previous.get("policy") != policy
+                or not previous.get("review_receipts")):
+            continue
+        possible = len(atoms.keys() & previous["decisions"].keys())
+        if possible <= len(best[0]) and possible < len(atoms):
+            continue
+        plan, _, _, _ = retrieve.read_publication(folder, path.parent.name)
+        frozen = plan["selection"]
+        _, _, old_atoms, _ = selection.catalog(folder, frozen["catalog_run"])
+        reused = {eid: frozen["decisions"][eid] for eid, atom in atoms.items()
+                  if old_atoms.get(eid) == atom}
+        if atoms == old_atoms:
+            return reused, frozen["review_receipts"]
+        if len(reused) > len(best[0]):
+            best = reused, []
+    return best
+
+
 def prepare_selection(folder, request, generate):
     run, catalog_run = request["run"], request["catalog_run"]
     final, _ = common.run_paths(folder, run, "retrieve")
@@ -2255,14 +2316,21 @@ def prepare_selection(folder, request, generate):
     _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
     if audit_hash != request["catalog_audit_hash"]:
         raise ValueError("资料快照已变化，请重新提交研究问题")
+    policy = selection_policy(getattr(generate, "execution_identity", None))
+    prior, prior_receipts = selection_prior(folder, request, atoms, policy)
+    if prior_receipts:
+        verified = selection.publish(folder, run, catalog_run, request["objective"], prior,
+                                     catalog_hash=audit_hash, review_receipts=prior_receipts,
+                                     policy=policy, return_publication=True)
+        clear_run_checkpoints(folder, run)
+        return verified
     # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
     rows = [dict({key: value for key, value in atoms[eid].items()
                   if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
                                  "value_start", "report_label"} and (value is not None or key == "value")}, id=str(index))
             for index, eid in enumerate(original_ids)]
-    identity = common.key(["selection-direct-4", SELECTION_PROMPT, SELECTION_REVIEW,
-                           getattr(generate, "execution_identity", None), request, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
+    identity = common.key([policy, request, prior])
     checkpoint = folder / "checkpoints" / run / identity
 
     def batch_selection(bounds, generate, initial=None):
@@ -2294,7 +2362,8 @@ def prepare_selection(folder, request, generate):
 
         payload = {"objective": request["objective"], "atoms": batch}
 
-        def decide(prompt, data, *, initial=None):
+        def decide(prompt, data, *, initial=None, expected=None):
+            expected = ids if expected is None else expected
             error = ""
             for _ in range(3):
                 try:
@@ -2318,7 +2387,7 @@ def prepare_selection(folder, request, generate):
                             raise ValueError("selection review returned an unknown atom")
                         selection.validate_decisions(changes, {eid: ids[eid] for eid in changes})
                         result = initial | changes
-                    selection.validate_decisions(result, ids)
+                    selection.validate_decisions(result, expected)
                     return result
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
@@ -2326,7 +2395,10 @@ def prepare_selection(folder, request, generate):
 
         try:
             if initial is None:
-                initial = decide(SELECTION_PROMPT, payload)
+                initial = {i: prior[original_ids[int(i)]] for i in ids if original_ids[int(i)] in prior}
+                missing = {i: row for i, row in ids.items() if i not in initial}
+                if missing:
+                    initial |= decide(SELECTION_PROMPT, dict(payload, atoms=list(missing.values())), expected=missing)
             if not first_path.exists():
                 common.save_record(first_path, initial)
             result = decide(SELECTION_REVIEW, dict(payload, first=initial), initial=initial)
@@ -2350,7 +2422,7 @@ def prepare_selection(folder, request, generate):
             receipts.append(receipt)
     verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
                       catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
-                      return_publication=True)
+                      return_publication=True, policy=policy)
     clear_run_checkpoints(folder, run)
     return verified
 
@@ -2629,6 +2701,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         section_payload = {key: payload[key] for key in ("task", "scope")}
         section_payload.update(evidence=subset, feedback=[], section=section["title"],
                                outline=[row["title"] for row in outline["sections"]])
+        if verification := information.restrict_context(payload.get("verification", {}), subset):
+            section_payload["verification"] = verification
         section_instructions = instructions + (
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. The dispositions must cover only this section's supplied evidence.")
@@ -2693,6 +2767,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         "do not claim the body is repaired by merely changing the abstract. "
         "Abstract must summarize reviewed section claims, each with its exact included [E...] citation cluster. "
         "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
+        "When supplied, respect scoped researcher verification and explicit same-origin relationships. "
         "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use an empty abstract."
         + ABSTRACT_CITATION_RULE)
     for round_index in range(3):
@@ -2707,6 +2782,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
                      for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
 
+        if payload.get("verification"):
+            global_payload["verification"] = payload["verification"]
         def check_global(result):
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
@@ -2900,6 +2977,7 @@ def synthesis_job(folder, state, generate):
     else:
         snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
+    verification = information.verification_context(folder, evidence)
     books_hash = common.key(state["frozen_books"])
     if not state["feedback"]:
         for row in reversed(state.get("history", [])):
@@ -2912,9 +2990,10 @@ def synthesis_job(folder, state, generate):
                     return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, run, task, snapshot)
+        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification)
     else:
         frozen = common.load_record(work / "request.json")
+        verification = frozen.get("verification", {})
         if frozen["input"] != snapshot or frozen["task"] != task:
             raise ValueError("综合冻结输入或任务已变化，请新建运行。")
     instructions = (
@@ -2924,11 +3003,16 @@ def synthesis_job(folder, state, generate):
         "report review honestly.\n" + SYNTHESIS)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
+    if verification:
+        payload["verification"] = verification
+        instructions += "\nVerification records are researcher judgments, not additional source evidence. Respect scope, cite original evidence, and do not count documented same-origin records as independent corroboration."
     if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
             raise ValueError("修订原稿与当前冻结任务不一致")
+        if previous_request.get("verification", {}) != verification:
+            raise ValueError("核验记录已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
             "candidate": read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
@@ -2997,7 +3081,7 @@ def analysis_payload(folder, request, research, evidence):
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
     return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
-                web_search_available=False)
+                web_search_available=False, **({"verification": request["verification"]} if request.get("verification") else {}))
 
 
 def analysis_dialogue_job(folder, state, generate):

@@ -410,16 +410,6 @@ def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final
     if existing and existing.exists() and file_digest(existing)[0]!=rec['source_hash']: raise ValueError('registered web source changed outside importer')
     if rec and not refresh and html is None and host is None and existing.exists() and rec['status']=='parsed':
         return dict(action='reuse_snapshot',**rec,requested_url=requested,network_called=False,freshness='snapshot_not_refreshed')
-    # Fail closed before replacement: a later acquisition/serialization/write failure
-    # must not leave a previous successful snapshot eligible for a current request.
-    if rec and (refresh or html is not None or host is not None):
-        invalid=dict(schema=SCHEMA,url=requested,title=None,publisher=None,publication_date=None,language=None,canonical_hint=None,capture_kind='failed',status='failed',issues=['replacement capture not completed'],assets=[],units=[])
-        data=canonical(invalid)+b'\n'
-        previous_hash=rec['source_hash'] if existing.exists() else None
-        rec={**rec,'source_hash':digest(data),'status':'failed','title':None,'raw_hash':None}
-        for k,v in list(reg.items()):
-            if v['path']==rec['path']: reg[k]=rec
-        publish_web(sources,store,rec['path'],previous_hash,invalid,reg)
     raw=None
     http={}
     observed_url=requested
@@ -467,6 +457,19 @@ def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final
     data=canonical(d)+b'\n'
     h=digest(data)
     receipt=dict(requested_url=requested,final_url=observed_url,accessed_at=now,method=method,http=http,raw_hash=rawhash,attempt_status=d['status'],issues=d['issues'],path=path,attempt_hash=h)
+    # Preserve the exact previous snapshot before any replacement, including a failed
+    # refresh. Only the current capture is eligible for a new retrieval plan.
+    if target_hash is not None and target_hash != h:
+        previous = safe_path(store/'snapshots'/(target_hash[7:]+'.json'))
+        if previous.exists():
+            if file_digest(previous)[0] != target_hash:
+                raise ValueError('historical web snapshot hash mismatch')
+        else:
+            previous_data = read_bytes(target)
+            if digest(previous_data) != target_hash:
+                raise ValueError('web source changed during refresh')
+            atomic(previous, previous_data)
+        receipt['previous_hash'] = target_hash
     if target.exists() and not prior: raise ValueError('source path occupied outside registry')
     action='unchanged' if target_hash==h else 'updated' if prior else 'imported'
     entry=dict(path=path,source_hash=h,status=d['status'],url=observed_url,title=d['title'],last_access=now,raw_hash=rawhash)

@@ -591,6 +591,52 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
 
+    def test_compact_optional_event_time_and_empty_candidate(self):
+        text = "2026年12月6日发布政策。"
+        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
+        atom = dict(block="1", quote="1.1", claim=text, subjects=["政策"], number=None,
+                    why="政策发布", details=[dict(field="event_time", value="2026-12-06")],
+                    relation_anchors=[], **{"class": code})
+        # An empty candidate cannot enter the review ledger; the real claim stays.
+        first = dict(reasons={"1": "政策发布"}, evidence=[atom, dict(atom, claim=" ")])
+        calls = []
+        def transport(_prompt, payload, **_options):
+            calls.append(payload)
+            if "first" not in payload:
+                return first
+            self.assertEqual(len(payload["first"]), 1)
+            self.assertNotIn("event_time", payload["first"][0])
+            self.assertTrue(payload.get("first_warnings"))
+            corrected = dict(atom, details=[dict(field="event_time", value="2026年12月6日")])
+            return dict(reviews={"1": dict(reason="原文时间", reject=[], add=[corrected],
+                                            numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "event-time"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(calls), 2)
+        accepted, = bundle["evidence"]
+        self.assertEqual(accepted["event_time"], "2026年12月6日")
+        self.assertEqual(accepted["summary"], text)
+
+    def test_compact_unanchored_optional_date_is_not_published(self):
+        doc = app.ingest.parse_document("6 December 2026: Policy announced.".encode(), "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
+        atom = dict(block="1", quote="1.1", claim="Policy announced.", subjects=["policy"], number=None,
+                    why="announcement", details=[dict(field="event_time", value="2026-12-06")],
+                    relation_anchors=[], **{"class": code})
+        first = dict(reasons={"1": "source claim"}, evidence=[atom])
+        second = dict(reviews={"1": dict(reason="checked", reject=[], add=[atom], numbers=[], unresolved=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as model:
+            bundle = extract_bundle(doc, {"parse_checksum": "unknown-event-time"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(model.call_count, 2)
+        accepted, = bundle["evidence"]
+        self.assertNotIn("event_time", accepted)
+        self.assertIn("6 December 2026", accepted["quote"])
+
     def test_compact_extract_keeps_valid_peers_on_invalid_atom(self):
         blocks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)
                   for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]

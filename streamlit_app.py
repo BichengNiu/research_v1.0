@@ -15,6 +15,7 @@ import streamlit as st
 from filelock import Timeout
 
 from research_app import chatgpt, host, transcription
+from research_app.search import filter_information, institutions, publication_date
 from research_app import workflow as app
 
 route = st.session_state.get("route", "welcome" if chatgpt.local_mode() else "home")
@@ -991,6 +992,10 @@ def verified_publication_view(folder, run):
     return app.publication_view(folder, run, cache)
 
 
+VERIFICATION_LABELS = {"unverified": "未核实", "partially_verified": "部分核实",
+                       "verified": "已核实", "contradicted": "存在反证"}
+
+
 def retrieval_results(owner, folder, state):
     run = state["catalog_run"]
     result_dir = folder / "output" / run
@@ -1000,20 +1005,29 @@ def retrieval_results(owner, folder, state):
 
     _, audit, evidence, _ = verified_publication_view(folder, run)
     labels = {row["source"]: row["label"] for row in state["sources"]}
+    books = app.information.source_books(folder, evidence) or state.get("frozen_books", state.get("books", {}))
+    verification = app.information.verification_context(folder, evidence)
     prefix = "catalog-" + run
-    defaults = {"query": "", "source": None, "category": "全部", "period": None, "subject": None}
+    defaults = {"query": "", "source": None, "category": "全部", "subtype": None, "period": None, "subject": None,
+                "event": None, "published": None, "institution": None, "origin": None, "verification": None}
     def reset_filters():
         for name, value in defaults.items():
             st.session_state[f"{prefix}-{name}"] = value
 
-    search, source_filter, class_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.2, 1.5])
-    query = search.text_input("搜索信息", placeholder="信息点、原文或主体",
+    search, source_filter, class_filter, subtype_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.3, 1.2, 1.5])
+    query = search.text_input("搜索信息", placeholder="信息点、原文、主体、指标或来源",
                               key=f"{prefix}-query").strip().casefold()
     sources = list(dict.fromkeys(row["source"] for row in evidence.values()))
     source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"),
                                      key=f"{prefix}-source")
     classes = sorted({row["information_type"] for row in evidence.values()})
     category = class_filter.selectbox("一级分类", ["全部", *classes], key=f"{prefix}-category")
+    subtypes = sorted({row["information_subtype"] for row in evidence.values()
+                       if category == "全部" or row["information_type"] == category})
+    if st.session_state.get(f"{prefix}-subtype") not in [None, *subtypes]:
+        st.session_state[f"{prefix}-subtype"] = None
+    subtype = subtype_filter.selectbox("二级分类", [None, *subtypes],
+                                       format_func=lambda item: item or "全部", key=f"{prefix}-subtype")
     periods = sorted({row.get("reference_period") or "unknown" for row in evidence.values()})
     subjects = sorted({term for row in evidence.values() for term in row.get("subjects", [])})
     period = period_filter.selectbox("时期", [None, *periods],
@@ -1021,11 +1035,28 @@ def retrieval_results(owner, folder, state):
                                      key=f"{prefix}-period")
     subject = subject_filter.selectbox("主体或概念", [None, *subjects], format_func=lambda item: item or "全部",
                                        key=f"{prefix}-subject")
-    rows = [row for row in evidence.values() if (source is None or row["source"] == source)
-            and (category == "全部" or row["information_type"] == category)
-            and (period is None or (row.get("reference_period") or "unknown") == period)
-            and (subject is None or subject in row.get("subjects", []))
-            and query in " ".join((row["summary"], row["quote"], *row.get("subjects", []))).casefold()]
+    with st.expander("更多筛选"):
+        event_col, date_col, institution_col, origin_col, verification_col = st.columns(5)
+        events = sorted({row.get("event_time") or "unknown" for row in evidence.values()})
+        dates = sorted({publication_date(row, books.get(row["source"])) or "unknown" for row in evidence.values()})
+        organizations = sorted({value for row in evidence.values() for value in institutions(row, books.get(row["source"]))})
+        origins = {row["origin_id"]: row["origin_reference"] for row in verification.get("origins", {}).values()}
+        def display_time(value):
+            return "全部" if value is None else "未注明" if value == "unknown" else value
+        event_time = event_col.selectbox("事件时间", [None, *events], format_func=display_time, key=f"{prefix}-event")
+        published = date_col.selectbox("发布时间", [None, *dates], format_func=display_time, key=f"{prefix}-published")
+        institution = institution_col.selectbox("机构或作者", [None, *organizations],
+                                                 format_func=lambda value: value or "全部", key=f"{prefix}-institution")
+        origin = origin_col.selectbox("信息起源", [None, "unknown", *sorted(origins)],
+                                      format_func=lambda value: "全部" if value is None else origins.get(value, "未知"),
+                                      key=f"{prefix}-origin")
+        status = verification_col.selectbox("核验状态", [None, *VERIFICATION_LABELS],
+                                            format_func=lambda value: VERIFICATION_LABELS.get(value, "全部"),
+                                            key=f"{prefix}-verification")
+    rows = filter_information(evidence.values(), query=query, source=source, category=category,
+                              subtype=subtype, period=period, subject=subject, labels=labels, books=books,
+                              event_time=event_time, published=published, institution=institution, origin=origin,
+                              verification_status=status, verification=verification)
     with st.container(horizontal=True, horizontal_alignment="distribute"):
         st.caption(f"匹配 {len(rows)} / {len(evidence)} 条")
         st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
@@ -1033,7 +1064,8 @@ def retrieval_results(owner, folder, state):
         st.dataframe([{
             "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
             "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
-            "数值": row.get("value_literal"), "来源": labels[row["source"]],
+            "数值": row.get("value_literal"), "来源": labels.get(row["source"], row["source"]),
+            "核验状态": VERIFICATION_LABELS[verification.get("judgments", {}).get(row["id"], {}).get("status", "unverified")],
         } for row in rows], hide_index=True, width="stretch", height=420,
             column_config={"信息点": st.column_config.TextColumn(width="large")})
     else:
@@ -1084,7 +1116,8 @@ def synthesis_setup_form(folder, state):
                 else:
                     task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
-                    selection = app.new_selection(folder, catalog, question)
+                    policy = app.selection_policy([state["provider"], state["ai_settings"]])
+                    selection = app.new_selection(folder, catalog, question, policy=policy)
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                synthesis_selection=selection,
                                retrieve_run=selection["run"],
@@ -1231,6 +1264,46 @@ def analysis_web_controls(folder, state):
                     st.warning("请填写地址并确认。")
 
 
+def information_review_controls(folder, state):
+    run = state.get("catalog_run")
+    if not run or state["phase"] not in {"evidence_review", "published", "analysis_published"}:
+        return
+    with st.expander("信息核验与同源记录"):
+        try:
+            _, _, atoms, _ = verified_publication_view(folder, run)
+        except (ValueError, OSError, KeyError) as exc:
+            st.error(str(exc))
+            return
+        if not atoms:
+            return
+        st.caption("仅记录研究者明确确认的核验及同源判断。原始信息与历史成果不会被改写。")
+        kind = st.radio("记录类型", ["verification", "origin"], format_func=lambda k: "核验" if k == "verification" else "同源关联",
+                        horizontal=True, key=f"review-kind-{run}")
+        def label(eid):
+            row = atoms[eid]
+            return f"{row['summary'][:100]} · {row['report_label']} · {eid}"
+        with st.form(f"information-review-{run}-{kind}", clear_on_submit=True):
+            if kind == "verification":
+                target = st.selectbox("待核验信息", list(atoms), format_func=label)
+                status = st.selectbox("核验结果", list(VERIFICATION_LABELS), format_func=VERIFICATION_LABELS.get)
+                supporting = st.multiselect("支持信息", list(atoms), format_func=label)
+                contradicting = st.multiselect("反驳信息", list(atoms), format_func=label)
+                record = dict(evidence_id=target, status=status, supporting=supporting, contradicting=contradicting)
+            else:
+                members = st.multiselect("同源信息", list(atoms), format_func=label)
+                reference = st.text_input("明确的原始来源（报告、网址或原始声明）")
+                retract = st.checkbox("撤回所选信息的旧同源关联（不删除历史记录）")
+                record = dict(evidence_ids=members, origin_reference=None if retract else reference)
+            record["reason"] = st.text_area("判断依据（说明来源、适用范围和独立性）")
+            if st.form_submit_button("确认并保存记录"):
+                try:
+                    app.record_information_review(folder, state["revision"], run, kind, record)
+                except (ValueError, OSError, KeyError, Timeout) as exc:
+                    st.warning(str(exc))
+                else:
+                    st.rerun()
+
+
 def analysis_page(folder, state):
     phase = state["phase"]
     run = state.get("analysis_run")
@@ -1248,6 +1321,7 @@ def analysis_page(folder, state):
         if phase in app.JOBS:
             return
     st.caption("分析使用已验收冻结证据。联网搜索与私有材料模型调用隔离；网页正式导入后提取新增资料。")
+    information_review_controls(folder, state)
     if phase in {"analysis_review","published","analysis_published","evidence_review"} and state["online"]:
         analysis_web_controls(folder,state)
     if phase == "analysis_review":
@@ -1346,7 +1420,8 @@ def analysis_page(folder, state):
                             scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
                 selection = None
                 if retrieval == state.get("catalog_run"):
-                    selection = app.new_selection(folder, retrieval, task["objective"])
+                    policy = app.selection_policy([state["provider"], state["ai_settings"]])
+                    selection = app.new_selection(folder, retrieval, task["objective"], policy=policy)
                     retrieval = selection["run"]
                 transition(folder, state, "analysis_explore_queued", analysis_run=uuid4().hex,
                            analysis_request=dict(retrieve_run=retrieval, synthesis_run=synthesis,

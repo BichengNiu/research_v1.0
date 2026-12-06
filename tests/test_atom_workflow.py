@@ -93,6 +93,29 @@ class AtomWorkflow(unittest.TestCase):
         issues = app.validate.atom_issues(doc, atom, chunk, {cid: chunk})
         self.assertIn("value span mismatch", issues)
 
+    def test_event_time_is_source_anchored_and_not_inferred(self):
+        text = "On 6 December 2026 the ministry announced a policy."
+        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        chunk, = doc["chunks"]
+        cid = chunk["chunk_id"]
+        raw = dict(chunk_id=cid, quote=text, summary="The ministry announced a policy.",
+                   information_type="事实事件", information_subtype="行动",
+                   classification_reason="announcement", subjects=["ministry"],
+                   event_time="6 December 2026")
+        atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+        self.assertEqual(atom["event_time"], "6 December 2026")
+        self.assertIsNone(atom["reference_period"])
+        self.assertIsNone(atom["publication_date"])
+        self.assertEqual(app.validate.atom_issues(doc, atom, chunk, {cid: chunk}), [])
+        for invalid in ("2026-12-07", 2026, ""):
+            modified = dict(atom, event_time=invalid)
+            self.assertTrue(any("event time" in e for e in app.validate.atom_issues(doc, modified, chunk, {cid: chunk})))
+        unknown = dict(raw)
+        del unknown["event_time"]
+        legacy, = app.attach_candidates([unknown], doc, {cid: chunk}, "Report").values()
+        self.assertNotIn("event_time", legacy)
+        self.assertEqual(legacy["id"], atom["id"])
+
     def test_chart_number_recovers_exact_row_from_selected_occurrence(self):
         row = "| 医疗卫生与社会工作 | +14.3% |"
         text = "| 行业 | 同比变化 |\n" + row
@@ -282,6 +305,38 @@ class AtomWorkflow(unittest.TestCase):
             self.assertEqual(extraction.call_count, 4)
             self.assertTrue(atoms.keys() < next_atoms.keys())
             self.assertEqual(app.synthesize.upstream(folder, second["run"])[1], second_atoms)
+
+    def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            state = app.read_project(folder)
+            _, _, atoms, _ = self.run_catalog(folder, state, "catalog", self.extraction)
+            calls = []
+            def model(_, payload):
+                ids = [row["id"] for row in payload["atoms"]]
+                calls.append(("review" if "first" in payload else "first", len(ids)))
+                if "first" in payload:
+                    return {"reviewed_ids": ids, "changes": {}}
+                return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
+            request = app.new_selection(folder, "catalog", "Oil")
+            app.prepare_selection(folder, request, model)
+            self.assertEqual(calls, [("first", len(atoms)), ("review", len(atoms))])
+            state["sources"].append(dict(source="sources/new.txt", label="New document"))
+            (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
+            _, _, updated, _ = self.run_catalog(folder, state, "new-catalog", self.extraction)
+            calls.clear()
+            newer = app.new_selection(folder, "new-catalog", "Oil")
+            plan, _, chosen, _ = app.prepare_selection(folder, newer, model)
+            self.assertEqual(calls, [("first", len(updated)-len(atoms)), ("review", len(updated))])
+            self.assertEqual(set(chosen), set(updated))
+            self.assertEqual(set(plan["selection"]["decisions"]), set(updated))
+            self.run_catalog(folder, state, "unchanged-catalog", self.extraction)
+            calls.clear()
+            exact = app.new_selection(folder, "unchanged-catalog", "Oil")
+            app.prepare_selection(folder, exact, model)
+            self.assertEqual(calls, [])
+            different = app.new_selection(folder, "unchanged-catalog", "Oil", policy=app.selection_policy(["other-model"]))
+            self.assertNotEqual(different["run"], exact["run"])
 
     def test_invalid_research_decisions_do_not_publish(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):

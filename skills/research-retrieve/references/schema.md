@@ -8,9 +8,11 @@
 PROJECT/
   sources/                # 原始本地文件与规范化网页快照（只读）
   library/
+    sources.json           # 按来源身份和内容哈希登记已验收来源版本
     parsed/<parse-key>.json   # 每个源版本与解析后端的当前记录
     atoms/<job-key>.json
     atom-revisions/<checksum>.json
+    verification.jsonl     # 研究者明确提交的核验与同源历史记录
     web/                  # 仅网页导入时：registry, raw, events；未完成事务为 pending.json
     quarantine/           # 仅隔离未通过校验的记录
   output/<run-id>/
@@ -21,9 +23,11 @@ PROJECT/
     attachments/          # 附件总量超过16 MiB时生成
 ```
 
+来源 ID 由项目相对来源路径确定，作用域为本项目；同路径版本按 source_hash 区分。已验收来源目录以来源 ID 为键，保留 current_hash、versions 和原件路径；书目编辑仍在应用草稿中，发布时登记其已确认快照。`claim_id` 标识逻辑主张，分类或展示字段改变不改变主张身份；明确同义修订通过 `submit --claim-links` 继承，不能仅因引文相同自动合并。`origin_id` 初始为 null，不推测独立性。原子复查凭据只绑定实质语义字段，程序后置身份字段由正式记录校验和绑定。旧缓存可在无待处理 Retrieve 运行时执行 `retrieve.py --project PROJECT migrate-identities` 一次性补充身份，保留旧缓存于历史目录，冻结成果不重写；不重新调用 AI。新计划在首个来源目录建立前自动使用同一迁移入口；手动迁移仍可用于旧项目维护。书目目录保存已验收值及原件依据，不保存界面编辑草稿、图片草稿或候选项。
+
 JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为 `{ "payload": {...}, "checksum": "sha256:..." }`；checksum 是 payload 的规范化 UTF-8 JSON 哈希（字段排序、紧凑分隔符、禁止 NaN）。校验值用于检测意外损坏，不防持有本地写权限的攻击者重新计算。项目单写入者。`sources/` 全目录即授权范围；子集使用独立项目，不能靠研究选证排除未经授权的文件。计划与最终清点各一次，流式计算原件哈希，缓存未命中才加载原件解析；新解析时再次确认加载的字节匹配冻结版本。提交校验当前文件及冻结计划身份；应用单写入者可复用已加载的冻结计划，CLI 独立调用仍读计划，finish 再核对磁盘。没有工作区复制。计划先核对适配器字段及原图身份，再写入解析缓存。证据导出与原文 HTML 是交付物，不属于重复的内部缓存。
 
-仅接受当前定义的解析、检索、分类、校验和发布契约。缓存只有匹配当前键且通过完整校验才可复用。源文件变更须新建提取计划，研究问题变化只需选证；源文件删除时不出现在新报告。
+`skill_version` 是正式发布契约版本，不是 UI 或应用代码版本。界面、搜索方式或运行速度修改不改变原件解析键、证据键或冻结成果契约；只有实质契约改变才调整相应规则版本。仅接受当前定义的解析、检索、分类、校验和发布契约。缓存只有匹配当前键且通过完整校验才可复用。源文件变更须新建提取计划，研究问题变化只需选证；源文件删除时不出现在新报告。
 
 ## 续跑与纠错
 
@@ -49,7 +53,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 
 ## 提交 result.json
 
-每份文档一个 JSON。超大型图表转录按完整行组分段，位置后缀为连续字符范围，仍对应同一原图。以下为示意字段，真实值必须从计划与原文读取。证据 ID 为 `validate.evidence_id(e)`，由原子版本、源路径和源哈希、块 ID、引文、引文位置、取值位置、摘要计算；不依赖分类。`quote_start` 为 Python 字符串零基字符位置。`value_start` 同理，`value_literal` 必须是引文内的原文取值；定性表格单元可保留 literal 和位置，但 value/unit=null、qualifier=literal。数字不自动换算单位。千分位、正负号及常见区间共享数值词法；数值锚点不得截断数字、区间或附着单位。表格/视觉转录/CSV/TSV 的数值词法、符号和局部限定词只能在当前单元格内匹配；复合单位可由已定位的真实表头或关联引文支持，不得跨列拼接数值。程序枚举表格、视觉转录、CSV/TSV 的独立裸数值单元格与受支持的带单位数值；不保证识别任意自然语言数量表达。限定词须与该数值的局部原文一致，不能借用邻近其他数值的限定词。阿拉伯数字及受支持精确分数不能以定性锚点绕过校验；不支持的数量表达由宿主如实记录和核验。数值必须为合法数字、范围或受支持的分数，正负号、单位、限定词及字符偏移必须与引文匹配；未支持的量化表达不得伪造为确定数值。未知 `reference_period` 明示 unknown。 指向该文档中实际保留的非背景证据 ID。跨块证据可用 relation_anchors；每个锚点保留真实连续引文及位置。网页证据额外 `web_source` 精确复制解析元数据中的 url/title/publisher/publication_date/capture_kind。
+每份文档一个 JSON。超大型图表转录按完整行组分段，位置后缀为连续字符范围，仍对应同一原图。以下为示意字段，真实值必须从计划与原文读取。证据 ID 为 `validate.evidence_id(e)`，由原子版本、源路径和源哈希、块 ID、引文、引文位置、取值位置、摘要计算；不依赖分类。`quote_start` 为 Python 字符串零基字符位置。`value_start` 同理，`value_literal` 必须是引文内的原文取值；定性表格单元可保留 literal 和位置，但 value/unit=null、qualifier=literal。数字不自动换算单位。千分位、正负号及常见区间共享数值词法；数值锚点不得截断数字、区间或附着单位。表格/视觉转录/CSV/TSV 的数值词法、符号和局部限定词只能在当前单元格内匹配；复合单位可由已定位的真实表头或关联引文支持，不得跨列拼接数值。程序枚举表格、视觉转录、CSV/TSV 的独立裸数值单元格与受支持的带单位数值；不保证识别任意自然语言数量表达。限定词须与该数值的局部原文一致，不能借用邻近其他数值的限定词。阿拉伯数字及受支持精确分数不能以定性锚点绕过校验；不支持的数量表达由宿主如实记录和核验。数值必须为合法数字、范围或受支持的分数，正负号、单位、限定词及字符偏移必须与引文匹配；未支持的量化表达不得伪造为确定数值。未知 `reference_period` 明示 unknown。可选 `event_time` 保存原文明示的事件发生或生效时间表达，必须出现在主引文或关联引文中；不把统计期间、发布时间、采集时间当作事件时间。未知或不适用时省略或为 null。旧记录不补造时间。跨块证据可用 relation_anchors；每个锚点保留真实连续引文及位置。网页证据额外 `web_source` 精确复制解析元数据中的 url/title/publisher/publication_date/capture_kind。
 
 ```json
 {
@@ -84,7 +88,11 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 
 ## 网页获取
 
-`ingest.py web URL --project PROJECT [--refresh] [--html FILE | --host-capture FILE]`。宿主快照 schema `research-web/v1`：`url,title,publisher,publication_date,language,canonical_hint,capture_kind,status,issues,assets,units`；units 为 `{kind,text}`（heading,paragraph,table_caption,table_row,footnote,visual_text）。`capture_kind` 为 html、host_rendered、article_excerpt、search_preview、failed；html/host_rendered 的 parsed 要求完整正文已核查。article_excerpt 仅表示已核对的网页可见正文段落，不代表全页覆盖。该类型仅用于允许摘录的联网检索，保留原始 HTML、URL 和摘录标识。每个网页资产记录 `kind,url,alt` 等原始信息；仅当宿主实际核验后可标 `status:no_research_text` 和 `review_note`，或 `status:transcribed`、`review_note` 和指向 `visual_text` 的零基 `unit_index`。未经处置的资产强制标 partial。缺任何文字块标 failed；只有标题而无正文标 partial；复杂结构、嵌套表格的阅读顺序不确定或部分预览标 partial 或 failed；表格行尽量保留。元数据字段（title、publisher、publication_date、language、canonical_hint）只能为非空字符串或 null，导入与解析共用校验及状态判定；所有合法 JSON 网页快照均保留来源元数据，不依赖 `.web.json` 文件名。HTTP读取不支持 JS；宿主获取能力、版权和权限优先。不得保存不允许复制的完整网页；此时以许可片段入库，标部分资料。HTTP公共地址检查只是基础防护，需要宿主网络隔离防止 DNS 重绑定；不跟随文章中的链接。默认使用已有快照而非当前网页；刷新失败记录本次实际失败或不完整的快照，检索阻塞；不得使用此前快照替代。快照与登记表通过带校验和的 pending.json 事务协调；I/O 中断时 plan/finish 阻塞，重试导入器按原事务恢复后再获取。原始 HTML 归档复用前核验哈希。计划冻结 web_captures（来源、内容哈希、URL、状态、抓取时间、原始归档哈希），不把抓取时间混入语义内容身份。
+`ingest.py web URL --project PROJECT [--refresh] [--html FILE | --host-capture FILE]`。宿主快照 schema `research-web/v1`：`url,title,publisher,publication_date,language,canonical_hint,capture_kind,status,issues,assets,units`；units 为 `{kind,text}`（heading,paragraph,table_caption,table_row,footnote,visual_text）。`capture_kind` 为 html、host_rendered、article_excerpt、search_preview、failed；html/host_rendered 的 parsed 要求完整正文已核查。article_excerpt 仅表示已核对的网页可见正文段落，不代表全页覆盖。该类型仅用于允许摘录的联网检索，保留原始 HTML、URL 和摘录标识。每个网页资产记录 `kind,url,alt` 等原始信息；仅当宿主实际核验后可标 `status:no_research_text` 和 `review_note`，或 `status:transcribed`、`review_note` 和指向 `visual_text` 的零基 `unit_index`。未经处置的资产强制标 partial。缺任何文字块标 failed；只有标题而无正文标 partial；复杂结构、嵌套表格的阅读顺序不确定或部分预览标 partial 或 failed；表格行尽量保留。元数据字段（title、publisher、publication_date、language、canonical_hint）只能为非空字符串或 null，导入与解析共用校验及状态判定；所有合法 JSON 网页快照均保留来源元数据，不依赖 `.web.json` 文件名。HTTP读取不支持 JS；宿主获取能力、版权和权限优先。不得保存不允许复制的完整网页；此时以许可片段入库，标部分资料。HTTP公共地址检查只是基础防护，需要宿主网络隔离防止 DNS 重绑定；不跟随文章中的链接。默认使用已有快照而非当前网页；刷新先获取并校验，再发布本次实际捕获结果。替换前将此前快照的原始字节按 SHA-256 保存在 `library/web/snapshots/<hash>.json`，事件记录 `previous_hash`，内容未变化不重复归档。刷新失败保留旧快照作为历史版本，当前记录标为失败或不完整并阻塞检索；不得把历史快照当成本次成功采集。快照与登记表通过带校验和的 pending.json 事务协调；I/O 中断时 plan/finish 阻塞，重试导入器按原事务恢复后再获取。原始 HTML 归档复用前核验哈希。计划冻结 web_captures（来源、内容哈希、URL、状态、抓取时间、原始归档哈希），不把抓取时间混入语义内容身份。
+
+## 核验与同源记录
+
+`library/verification.jsonl` 是单写者追加式校验链。记录绑定冻结目录、证据内容哈希、明确判断和依据；`verification` 类型记录状态、支持与反驳引用及 supersedes，`origin` 类型记录已知同源证据及原始出处。历史原子记录不覆写；同源标识通过当前核验记录读取。未知来源保持未知，不依据机构名称猜测独立性。综合和分析冻结适用的记录。核验更新不改变历史成果，且不自动提升其整体 source_truth。
 
 ## 验收与下游
 
