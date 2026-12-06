@@ -9,6 +9,8 @@ import hashlib
 import json
 import sqlite3
 
+from research_app import library_changes
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY,
@@ -56,9 +58,7 @@ CREATE INDEX IF NOT EXISTS selections_by_version ON selections(version_hash);
 """
 
 
-def encode(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":"), allow_nan=False)
+encode = library_changes.encode
 
 
 def open_library(path):
@@ -79,6 +79,7 @@ def open_library(path):
                              "\nPRAGMA user_version = 1;\nCOMMIT;")
         elif version != 1:
             raise ValueError("unsupported library schema version")
+        library_changes.install(db)
         return db
     except BaseException:
         db.close()
@@ -89,7 +90,9 @@ def open_library(path):
 def transaction(db):
     db.execute("BEGIN IMMEDIATE")
     try:
+        library_changes.start(db, "record")
         yield
+        library_changes.finish(db)
         db.commit()
     except BaseException:
         db.rollback()
