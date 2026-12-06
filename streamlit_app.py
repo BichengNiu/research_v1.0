@@ -1256,8 +1256,8 @@ def intake_batch_page(folder):
 
 def shared_projects_page(*, create=False):
     root = shared_root()
-    st.title("新建研究项目" if create else "研究项目")
     if create:
+        st.title("新建研究项目")
         st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
         st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
         name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
@@ -1281,9 +1281,11 @@ def shared_projects_page(*, create=False):
             else:
                 sync_and_rerun("shared-project/" + pid)
         return
+    heading, action = st.columns([4, 1], vertical_alignment="center")
+    heading.title("研究项目")
+    action.button("新建项目", key="nav-new", type="primary", width="stretch",
+                  on_click=st.session_state.update, kwargs={"route": "new"})
     st.caption("围绕研究问题，利用共享资料开展信息综合与情报分析。")
-    st.button("新建项目", key="nav-new", type="primary", on_click=st.session_state.update,
-              kwargs={"route": "new"})
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
@@ -1446,7 +1448,11 @@ def shared_project_page(pid):
 
 def shared_catalog_page():
     root = shared_root()
-    st.title("共享资料库")
+    heading, action = st.columns([4, 1], vertical_alignment="center")
+    heading.title("共享资料库")
+    pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+    action.button("继续处理资料" if pending else "添加资料", key="nav-shared-intake", type="primary",
+                  width="stretch", on_click=st.session_state.update, kwargs={"route": "shared-intake"})
     st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
     if batch := st.session_state.get("completed_intake"):
         with closing(storage.open_library(root / "research.db")) as db:
@@ -1468,9 +1474,6 @@ def shared_catalog_page():
             st.session_state.pop("completed_intake", None)
             st.session_state["route"] = "shared-project/" + project
             st.rerun()
-    pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
-    st.button("继续处理资料" if pending else "添加资料", key="nav-shared-intake", type="primary",
-              on_click=st.session_state.update, kwargs={"route": "shared-intake"})
     with closing(storage.open_library(root / "research.db")) as db:
         source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
         atom_count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
@@ -1520,13 +1523,15 @@ def shared_catalog_page():
                     else:
                         st.warning("请先确认。")
             return
-        query = st.text_input("搜索信息")
+        reset_page = dict(on_change=st.session_state.update, kwargs={"library-page": 1})
+        query = st.text_input("搜索信息", placeholder="输入关键词，查找已入库信息", **reset_page)
         names = {path: title for _, path, title, _ in sources}
-        source = st.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
-        category = st.text_input("信息分类", help="留空表示全部分类")
+        source_col, category_col, relation_col, page_col = st.columns([2, 2, 2, 1])
+        source = source_col.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"), **reset_page)
+        category = category_col.text_input("信息分类", placeholder="全部", **reset_page)
         labels = app.increments.LABELS
-        relation = st.selectbox("增量关系", [None, *labels], format_func=lambda r: labels.get(r, "全部"))
-        page_number = int(st.number_input("页码", min_value=1, value=1, step=1))
+        relation = relation_col.selectbox("增量关系", [None, *labels], format_func=lambda r: labels.get(r, "全部"), **reset_page)
+        page_number = int(page_col.number_input("页码", min_value=1, value=1, step=1, key="library-page"))
         rows = search.query_library(db, query=query, source=source, category=category or "全部",
                                     relation=relation, limit=100, offset=(page_number-1)*100)
         if not rows:
