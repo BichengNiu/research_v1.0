@@ -606,6 +606,49 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["a"])
         self.assertIn("unknown number ID", result["extraction_errors"]["b"])
 
+    def test_compact_context_only_atom_does_not_discard_target_peers(self):
+        target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
+        context = dict(chunk_id="heading", location="body/1", kind="paragraph", text="背景材料。")
+        payload = dict(target=[target], adjacent=[target, context], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="1",
+                    why="增速", details=[], relation_anchors=["c1.1"], **{"class": code})
+        extra = dict(atom, block="c1", quote="c1.1", number=None, claim="背景材料。", relation_anchors=[])
+        def transport(_prompt, data, **_options):
+            self.assertEqual(list(data["target"]), ["1"])
+            self.assertEqual(list(data["context"]), ["c1"])
+            return dict(reasons={"1": "数据"}, evidence=[atom, extra])
+        with patch.object(app.host, "model", side_effect=transport):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["body"])
+        self.assertEqual(result["extraction_errors"], {})
+        self.assertEqual(result["evidence"][0]["relation_anchors"][0]["chunk_id"], "heading")
+
+    def test_compact_review_payload_omits_storage_fields_but_keeps_semantics(self):
+        target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
+        candidate = dict(id="original-a", chunk_id="body", quote=target["text"], quote_start=0,
+                         value_start=3, value="4", unit="%", value_literal="4%", summary="甲增长4%。",
+                         subjects=["甲"], information_type="事实数据", information_subtype="变化数据",
+                         classification_reason="重复解释", geography="unknown", reference_period="2026",
+                         original_institution="甲机构", qualifier="约", attribute_tags=[], relation_anchors=[])
+        payload = dict(chunks=[target], adjacent=[], first=[candidate], human_feedback=[],
+                       validation_feedback={}, numeric_tokens={"1": dict(chunk_id="body", start=3, token="4%",
+                                                                           evidence_ids=["original-a"])})
+        def transport(_prompt, data, **_options):
+            item, = data["first"]
+            self.assertEqual(item["quote"], "1.1")
+            self.assertEqual((item["value"], item["unit"], item["reference_period"], item["original_institution"],
+                              item["qualifier"]), ("4", "%", "2026", "甲机构", "约"))
+            self.assertTrue({"classification_reason", "value_start", "value_literal", "geography", "attribute_tags",
+                             "information_type"}.isdisjoint(item))
+            self.assertEqual(data["numbers"]["1"]["kept_by"], ["e1"])
+            return dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+        with patch.object(app.host, "model", side_effect=transport):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertIn("body", result["reviews"])
+
     def test_plain_visual_table_header_supplies_exact_unit(self):
         location = "word/document.xml/image 1/word/media/image.png"
         header_text = "行业 | 实际增加值（亿迪拉姆） | GDP占比\n"
@@ -657,7 +700,7 @@ class StreamlitWorkflow(unittest.TestCase):
         context = dict(chunk_id="heading", location="body/1", kind="heading", text="行业数据")
         payload = dict(target=[target], adjacent=[context], human_feedback=[], validation_feedback={})
         atom = dict(block="1", quote="1.2", claim="乙达到4%。", subjects=["乙"], number="2",
-                    why="原文水平", details=[], relation_anchors=["2.1"],
+                    why="原文水平", details=[], relation_anchors=["c1.1"],
                     **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")})
 
         def transport(_instructions, data, *, output_schema, **_options):
@@ -665,7 +708,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(data["numbers"]["2"]["excerpt"], "1.2")
             schema = output_schema["properties"]["evidence"]["items"]["properties"]
             self.assertEqual(schema["quote"]["enum"], ["1.1", "1.2"])
-            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "2.1"])
+            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1"])
+            self.assertEqual(list(data["context"]), ["c1"])
             return dict(reasons={"1": "两项指标"}, evidence=[atom])
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):

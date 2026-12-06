@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-6"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-7"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -850,9 +850,11 @@ def source_excerpts(text, kind):
 def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, **options):
     extracting = instructions == EXTRACT_PROMPT
     target_key = "target" if extracting else "chunks"
-    blocks = payload[target_key] + payload["adjacent"]
-    source_blocks = {row["chunk_id"]: row for row in blocks}
-    short_ids = {cid: str(index) for index, cid in enumerate(source_blocks, 1)}
+    targets = {row["chunk_id"]: row for row in payload[target_key]}
+    context = {row["chunk_id"]: row for row in payload["adjacent"] if row["chunk_id"] not in targets}
+    source_blocks = targets | context
+    short_ids = {cid: str(index) for index, cid in enumerate(targets, 1)} | {
+        cid: f"c{index}" for index, cid in enumerate(context, 1)}
     original_ids = {key: cid for cid, key in short_ids.items()}
     excerpts = {}
     excerpt_ids = {}
@@ -870,7 +872,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 "excerpts": {key: excerpts[key]["quote"] for _, _, key in excerpt_ranges[row["chunk_id"]]}}
                 for row in rows}
 
-    compact = dict(target=compact_blocks(payload[target_key]), context=compact_blocks(payload["adjacent"]),
+    compact = dict(target=compact_blocks(targets.values()), context=compact_blocks(context.values()),
                    taxonomy=COMPACT_SUBTYPES)
     if payload["human_feedback"]:
         compact["feedback"] = payload["human_feedback"]
@@ -888,7 +890,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         numeric_tokens = {str(index): token for index, token in enumerate(tokens, 1)}
         prompt = (
             'Extract all distinct substantive facts, forecasts, judgments and explanations from target, using context '
-            'only for attribution and meaning. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
+            'only for attribution and meaning. Target block IDs are digits; context IDs start with c and are never extraction targets. '
+            'Use context excerpts only in relation_anchors. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
             'Give every target a reason, including headings and blocks with no claims. Cover substantive numbered '
             'values in this pass; dates and labels alone do not require atoms. Keep the reason and why brief. '
             'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
@@ -900,7 +903,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
             '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
             '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
+            'Review every target, including targets with no first candidates. Context IDs start with c and are anchors only. '
             'Return one review per target. Keep supported candidates by leaving them out of reject. '
+            'If first_warnings is supplied, recheck the indicated target especially for omitted claims. '
             'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
             'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
             'A number with kept_by is already covered if at least one of those candidates is retained. '
@@ -913,14 +918,22 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
             'numeric atoms or replace them with corrected numeric atoms. Metadata includes dates, IDs and labels. '
         )
+        # Keep source and semantic assertions, not storage metadata or repeated reasoning.
+        semantic_fields = {"summary", "subjects", "information_subtype", "value", "unit", "value_literal",
+                           "reference_period", "geography", "indicator", "attribution", "original_institution",
+                           "publication_date", "basis", "qualifier", "attribute_tags"}
+        covered_ids = {eid for token in numeric_tokens.values() for eid in token.get("evidence_ids", [])}
         compact["first"] = [dict({key: value for key, value in row.items()
-                                  if key not in {"quote_start", "value_start", "information_type"}},
+                                  if key in semantic_fields and value not in (None, "", [], "unknown")
+                                  and not (key == "value_literal" and row["id"] in covered_ids)},
                                  id=candidate_ids[row["id"]], chunk_id=short_ids[row["chunk_id"]],
                                  quote=excerpt_ids.get((row["chunk_id"], row.get("quote_start"), row["quote"]), row["quote"]),
                                  relation_anchors=[excerpt_ids.get((anchor["chunk_id"], anchor["quote_start"], anchor["quote"]),
                                                                   {"chunk_id": short_ids[anchor["chunk_id"]], "quote": anchor["quote"]})
                                                    for anchor in row.get("relation_anchors", [])])
                             for row in payload["first"]]
+        if payload.get("first_warnings"):
+            compact["first_warnings"] = {short_ids[cid]: warning for cid, warning in payload["first_warnings"].items()}
         if payload.get("candidate_issues"):
             compact["candidate_issues"] = {candidate_ids[eid]: issues
                                            for eid, issues in payload["candidate_issues"].items()}
@@ -955,7 +968,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
             'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
-            'Use empty arrays for unchanged review fields; never use strings for arrays.'
+            'Use empty arrays for unchanged review fields; never use strings for arrays. '
+            'Keep claim to one concise source-language assertion, why to one short phrase, '
+            'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
+            'Only supply details needed to preserve the source claim, omit redundant value/unit/value_literal for numbered values.'
         )
         response = host.model(prompt + COMPACT_ATOM_FIELDS + "\n" + TAXONOMY, compact, api_key=api_key,
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
@@ -967,7 +983,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
 
     def expand_atom(row, block=None):
         atom = dict(row)
-        cid = original_ids[str(atom.pop("block", block))]
+        block_key = str(atom.pop("block", block))
+        if block_key not in compact["target"] or (block is not None and block_key != block):
+            raise ValueError(f"atom must belong to its target block, not {block_key!r}")
+        cid = original_ids[block_key]
         class_code = atom.pop("class")
         subtype = COMPACT_SUBTYPES.get(class_code, class_code)
         excerpt = excerpts.get(str(atom.get("quote")))
@@ -1033,14 +1052,32 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             reasons = {original_ids[key]: reason for key, reason in response["reasons"].items()
                        if key in compact["target"]}
             evidence, issues = [], {}
+            unassigned = 0
             for row in response["evidence"]:
                 block = str(row.get("block"))
                 if block not in compact["target"]:
-                    raise ValueError(f"unknown target block {block}")
+                    # Extra context-only records cannot enter the catalog. If an invalid
+                    # block ID points at a target excerpt/number, retry that target, not its peers.
+                    excerpt = excerpts.get(str(row.get("quote")))
+                    token = numeric_tokens.get(str(row.get("number")))
+                    affected = {cid for cid in (
+                        original_ids.get(excerpt["block"]) if excerpt else None,
+                        token["chunk_id"] if token else None) if cid in targets}
+                    if affected:
+                        for cid in affected:
+                            issues[cid] = f"invalid target block {block!r}; use target ID from input"
+                    elif block not in compact["context"]:
+                        unassigned += 1
+                    continue
                 try:
                     evidence.append(expand_atom(row))
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
                     issues[original_ids[block]] = f"invalid atom in this block: {exc}"
+            if unassigned:
+                if not evidence:
+                    raise ValueError("unassigned atoms and no usable target evidence")
+                for cid in reasons:
+                    issues.setdefault(cid, "unassigned first-pass atom; recheck original for omissions")
             return dict(reasons=reasons, evidence=evidence, extraction_errors=issues)
         reviews, issues = {}, {}
         for key, row in response["reviews"].items():
@@ -1151,8 +1188,9 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
         for chunk in pending:
             cid = chunk["chunk_id"]
             reason = reasons.get(cid)
-            if cid in obj.get("extraction_errors", {}):
-                errors[cid] = obj["extraction_errors"][cid]
+            warning = obj.get("extraction_errors", {}).get(cid)
+            if warning and not by_target[cid]:
+                errors[cid] = warning
                 continue
             if not common.nonempty(reason):
                 errors[cid] = "missing or empty extraction reason for this target block"
@@ -1171,7 +1209,9 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
                     if not candidates:
                         raise ValueError(f"候选引文均无法定位，请从原文逐字截取。首个错误：{first_error}")
                     if rejected:
-                        reason += f"；{rejected} 条候选引文无法定位，交原文复查补录。"
+                        warning = f"{warning + '; ' if warning else ''}{rejected} candidate anchors could not be located"
+                    if warning:
+                        reason += f"；首轮待复查：{warning}"
                 else:
                     candidates = attach_candidates(by_target[cid], document, request_visible, report_label)
             except (KeyError, TypeError, ValueError) as exc:
@@ -1339,6 +1379,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                        and value is not None}
                       for row in candidates],
             "numeric_tokens": {index: tokens_by_chunk[cid][index] for cid in number_ids for index in number_ids[cid]},
+            **({"first_warnings": {cid: first_reasons[cid].split("；首轮待复查：", 1)[1] for cid in ids
+                                   if "；首轮待复查：" in first_reasons[cid]}}
+               if compact and any("；首轮待复查：" in first_reasons[cid] for cid in ids) else {}),
             **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
                if ids & numeric_repairs.keys() else {}),
             **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
@@ -1364,7 +1407,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
                         or not isinstance(additions, list) or not isinstance(dispositions, dict)):
                     raise ValueError("invalid review decisions")
-                draft = numeric_repairs.pop(cid, None)
+                draft = numeric_repairs.get(cid)
                 if draft:
                     if reject or review.get("unresolved") or not set(dispositions) <= set(number_ids[cid]):
                         raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
@@ -1451,6 +1494,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 errors[cid] = str(exc)
             else:
                 completed[cid] = result
+                numeric_repairs.pop(cid, None)
                 errors.pop(cid, None)
         return completed
 

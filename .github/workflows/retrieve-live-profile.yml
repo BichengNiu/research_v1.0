@@ -1,6 +1,10 @@
 name: Retrieve live profile
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/retrieve-live-profile.yml'
 permissions:
   contents: read
 jobs:
@@ -166,6 +170,23 @@ jobs:
                       results["catalog"] = dict(status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]),
                                                progress=state.get("progress"))
                       emit("catalog", status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]))
+                      # Historical anchors are a regression reference, not independent semantic gold.
+                      import re
+                      def numeric_anchor(row):
+                          loc = row["location"]
+                          match = re.search(r"/chars (\d+)-\d+$", loc)
+                          offset = int(match[1])-1 if match else 0
+                          loc = loc[:match.start()] if match else loc
+                          start = offset + row["value_start"]
+                          return loc, start, start + len(row["value_literal"])
+                      historical = app.common.read_json(fixtures / "word-annotations.json")["evidence"]
+                      expected = {numeric_anchor(row) for row in historical if row.get("value") is not None}
+                      actual = {numeric_anchor(row) for row in atoms.values() if row.get("value") is not None}
+                      matched = sum(any(a[0] == h[0] and a[1] <= h[1] and h[2] <= a[2] for a in actual)
+                                    for h in expected)
+                      results["historical_numeric_anchors"] = dict(expected=len(expected), matched=matched,
+                                                                   published=len(actual))
+                      emit("historical_numeric_anchors", **results["historical_numeric_anchors"])
                       assert audit["status"] != "blocked"
                       phase = "selection"
                       request = app.new_selection(folder, "live-catalog", task["objective"])
