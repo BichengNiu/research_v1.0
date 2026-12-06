@@ -604,10 +604,10 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
     if not pending:
         state["phase"] = "bibliography_review"
         return
-    automatic = state["provider"] == "chatgpt" and chatgpt.local_mode()
+    local_vision = state["provider"] == "chatgpt" and chatgpt.local_mode()
     scans = {}
     drafts = {row["media_hash"]: row["draft"] for book in state["books"].values()
-              for row in book.get("images", []) if row.get("draft")}
+              for row in book.get("images", []) if "draft" in row}
     stopped = Event()
     failure_lock = Lock()
     failures = []
@@ -629,8 +629,10 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             raise
 
     generate = collaboration.bounded(generate, before_call=check_stop)
-    transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if automatic else None
-    transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if automatic else None
+    transcribe = collaboration.bounded(
+        chatgpt.transcribe_image if local_vision else chatgpt.transcribe_openai_image, before_call=check_stop)
+    transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if local_vision else None
+    vision_settings = state["ai_settings"] if local_vision else {}
 
     def transcribe_with_fallback(source, first, second):
         first_index, _, first_raw = first
@@ -651,7 +653,7 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             check_stop()
             source = item["source"]
             with stage(f"扫描资料 {source}"):
-                blocks, pictures = initial_scan(folder, source, include_images=automatic)
+                blocks, pictures = initial_scan(folder, source, include_images=True)
             scans[source] = (blocks, [meta for meta, _ in pictures])
             check_stop()
             with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):
@@ -659,28 +661,27 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                 future = pool.submit(guarded, f"{book_stage} {source}", monotonic(),
                                      extract_bibliography, blocks, generate)
                 tasks[future] = ("book", source)
-                if automatic:
-                    unique = []
-                    for index, (meta, raw) in enumerate(pictures, 1):
-                        digest = meta["media_hash"]
-                        if digest not in submitted_images:
-                            submitted_images.add(digest)
-                            unique.append((index, digest, raw))
-                    # Pair only overflow images, keeping the remaining first-wave slots independent.
-                    available = collaboration.MAX_MODEL_CALLS - bool(blocks)
-                    pairs = min(len(unique) // 2, max(0, len(unique) - available))
-                    singles = len(unique) - 2 * pairs
-                    for index, digest, raw in unique[:singles]:
-                        future = pool.submit(guarded, f"转录图片 {source} #{index}", monotonic(),
-                                             transcribe, raw, **state["ai_settings"])
-                        tasks[future] = ("image", digest)
-                    for offset in range(singles, len(unique), 2):
-                        first, second = unique[offset:offset + 2]
-                        label = f"合批转录图片 {source} #{first[0]}、#{second[0]}"
-                        future = pool.submit(guarded, label, monotonic(), transcribe_with_fallback,
-                                             source, first, second)
-                        tasks[future] = ("image_pair", (first[1], second[1]))
-                    del unique
+                unique = []
+                for index, (meta, raw) in enumerate(pictures, 1):
+                    digest = meta["media_hash"]
+                    if digest not in submitted_images:
+                        submitted_images.add(digest)
+                        unique.append((index, digest, raw))
+                # Pair only overflow images, keeping the remaining first-wave slots independent.
+                available = collaboration.MAX_MODEL_CALLS - bool(blocks)
+                pairs = min(len(unique) // 2, max(0, len(unique) - available)) if local_vision else 0
+                singles = len(unique) - 2 * pairs
+                for index, digest, raw in unique[:singles]:
+                    future = pool.submit(guarded, f"转录图片 {source} #{index}", monotonic(),
+                                         transcribe, raw, **vision_settings)
+                    tasks[future] = ("image", digest)
+                for offset in range(singles, len(unique), 2):
+                    first, second = unique[offset:offset + 2]
+                    label = f"合批转录图片 {source} #{first[0]}、#{second[0]}"
+                    future = pool.submit(guarded, label, monotonic(), transcribe_with_fallback,
+                                         source, first, second)
+                    tasks[future] = ("image_pair", (first[1], second[1]))
+                del unique
             del pictures
         metadata = {}
         image_jobs = sum(kind != "book" for kind, _ in tasks.values())
@@ -695,7 +696,7 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                     drafts[key] = future.result()
                 for source in list(metadata):
                     blocks, inventory = scans[source]
-                    if automatic and any(meta["media_hash"] not in drafts for meta in inventory):
+                    if any(meta["media_hash"] not in drafts for meta in inventory):
                         continue
                     with stage(f"核对并合并资料 {source}"):
                         fields, source_type = metadata.pop(source)

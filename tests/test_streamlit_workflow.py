@@ -1301,12 +1301,20 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertIn("原子信息清单", [heading.value for heading in ui.subheader])
             self.assertEqual(ui.dataframe[0].value["信息点"].tolist(), ["Annual report"])
+            self.assertNotIn("原文位置", ui.dataframe[0].value.columns)
+            self.assertNotIn("查看原文", [field.label for field in ui.selectbox])
+            self.assertIn("匹配 1 / 1 条 · 点击清单行查看原文", [caption.value for caption in ui.caption])
+            ui.text_input(key=f"catalog-{queued['retrieve_run']}-query").set_value("no-match").run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("没有符合筛选条件" in item.value for item in ui.info))
+            ui.button(key=f"catalog-{queued['retrieve_run']}-reset").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.dataframe[0].value["信息点"].tolist(), ["Annual report"])
             self.assertTrue((folder / "output" / queued["retrieve_run"] / "evidence.jsonl").exists())
             self.assertNotIn("确认证据并设置综合任务", [widget.label for widget in ui.button])
             self.assertNotIn("task", setup)
             self.assertEqual(submit.call_count, retrieval_submissions)
-            ui.session_state[f"tabs-{folder.name}-evidence_review"] = "信息综合"
-            ui.run()
+            ui.button(key=f"catalog-{queued['retrieve_run']}-next").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(any(h.value == "原子信息清单" for h in ui.subheader))
             synthesis_tab = next(tab for tab in ui.tabs if tab.label == "信息综合")
@@ -1376,7 +1384,8 @@ class StreamlitWorkflow(unittest.TestCase):
             waiting = app.create("local-dev", "资料待核对", [("report.docx", self.image_document())], False)
             waiting_path = waiting / "state.json"
             state = app.read(waiting_path)
-            app.bibliography(waiting, state, lambda *_: {"fields": {}})
+            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
+                app.bibliography(waiting, state, lambda *_: {"fields": {}})
             meta, _ = app.ingest.images(self.image_document())[0]
             state["adapters"]["sources/001.docx"] = {
                 "source_hash": state["sources"][0]["hash"],
@@ -1557,7 +1566,8 @@ class StreamlitWorkflow(unittest.TestCase):
             folder = app.create("local-dev", "图片核对", [("report.docx", self.image_document())], False)
             state_path = folder / "state.json"
             state = app.read(state_path)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
+                app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(state_path, state)
 
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
@@ -1677,7 +1687,8 @@ class StreamlitWorkflow(unittest.TestCase):
                 app.create("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
             folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
+                app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
             before = app.read_project(folder)
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
@@ -1692,7 +1703,8 @@ class StreamlitWorkflow(unittest.TestCase):
             original = self.image_document()
             folder = app.create("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            with patch.object(app.chatgpt, "transcribe_openai_image", return_value=""):
+                app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
             source = state["sources"][0]["source"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"],

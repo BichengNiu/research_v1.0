@@ -527,6 +527,8 @@ def new_project(owner):
                                         key="new-ai-provider")
             else:
                 st.caption("项目 AI 服务 · DeepSeek API")
+            if provider == "deepseek":
+                st.caption("DOCX 内嵌图表由 OpenAI 视觉模型识别；图表资料将发送至 OpenAI API。")
             project_key = ""
             if provider == "chatgpt":
                 chatgpt_connection("new")
@@ -633,8 +635,14 @@ def add_project_materials(folder, state):
         st.rerun()
 
 
-def project_materials(folder, state, *, select=False):
+def project_materials(folder, state, *, select=False, compact=False):
     source_names = {row["source"]: row["label"] for row in state["sources"]}
+    if compact:
+        with st.popover(f"项目资料 · {len(source_names)} 份"):
+            for name in source_names.values():
+                st.text(name)
+            add_project_materials(folder, state)
+        return None
     with st.container(border=True):
         st.markdown("#### 项目资料")
         st.caption(f"{len(source_names)} 份资料")
@@ -726,6 +734,8 @@ def visuals(folder, state, source, *, inline=False, items=None):
                         st.divider(gap="xxsmall")
                     draft = drafts.get(meta["location"], {})
                     draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                    if "draft" in draft and not draft_text and not earlier:
+                        st.caption("AI 判断此图没有研究信息，请核对后勾选无需录入。")
                     text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
                     skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
                                           value=earlier.get("status") == "no_research_text" and not draft_text)
@@ -874,7 +884,7 @@ def inline_parse_warnings(folder, state):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     _, pending = app.extraction_readiness(state)
     for source, images in pending.items():
-        ready = sum(bool(image.get("draft")) for image in images)
+        ready = sum("draft" in image for image in images)
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
                   f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
@@ -941,8 +951,8 @@ def extraction_form(folder, state):
                     st.text("\n".join(details), width="stretch")
 
 
-def show_quote(row, chunks, label=None):
-    st.caption(f"{label or row['source']} · {row['location']}")
+def show_quote(row, chunks, label=None, *, location=None):
+    st.caption(f"{label or row['source']} · {location or row['location']}")
     if web := row.get("web_source"):
         if web["capture_kind"] == "article_excerpt":
             st.caption("网页正文摘录 · 未覆盖全部页面内容")
@@ -976,50 +986,84 @@ def retrieval_results(folder, state):
     st.subheader("原子信息清单")
     quality = "同上下文复查" if audit["status"] == "provisional" else "已通过复查"
     st.caption(f"{len(evidence)} 条原子信息 · {audit['documents']} 份资料 · {quality} · 来源未独立核查")
-    search, source_filter, class_filter = st.columns([2, 1, 1])
-    query = search.text_input("搜索原子信息").strip().casefold()
+    prefix = "catalog-" + run
+    defaults = {"query": "", "source": None, "category": "全部", "period": None, "subject": None}
+    def reset_filters():
+        for name, value in defaults.items():
+            st.session_state[f"{prefix}-{name}"] = value
+
+    search, source_filter, class_filter, period_filter, subject_filter = st.columns([3, 1.5, 1.3, 1.2, 1.5])
+    query = search.text_input("搜索原子信息", placeholder="信息点、原文或主体",
+                              key=f"{prefix}-query").strip().casefold()
     sources = list(dict.fromkeys(row["source"] for row in evidence.values()))
-    source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"))
+    source = source_filter.selectbox("来源", [None, *sources], format_func=lambda item: labels.get(item, "全部"),
+                                     key=f"{prefix}-source")
     classes = sorted({row["information_type"] for row in evidence.values()})
-    category = class_filter.selectbox("一级分类", ["全部", *classes])
-    periods = sorted({row["reference_period"] for row in evidence.values() if row.get("reference_period")})
+    category = class_filter.selectbox("一级分类", ["全部", *classes], key=f"{prefix}-category")
+    periods = sorted({row.get("reference_period") or "unknown" for row in evidence.values()})
     subjects = sorted({term for row in evidence.values() for term in row.get("subjects", [])})
-    period_filter, subject_filter = st.columns(2)
-    period = period_filter.selectbox("时期", [None, *periods], format_func=lambda item: item or "全部")
-    subject = subject_filter.selectbox("主体或概念", [None, *subjects], format_func=lambda item: item or "全部")
+    period = period_filter.selectbox("时期", [None, *periods],
+                                     format_func=lambda item: "全部" if item is None else "未注明" if item == "unknown" else item,
+                                     key=f"{prefix}-period")
+    subject = subject_filter.selectbox("主体或概念", [None, *subjects], format_func=lambda item: item or "全部",
+                                       key=f"{prefix}-subject")
     rows = [row for row in evidence.values() if (source is None or row["source"] == source)
             and (category == "全部" or row["information_type"] == category)
-            and (period is None or row.get("reference_period") == period)
+            and (period is None or (row.get("reference_period") or "unknown") == period)
             and (subject is None or subject in row.get("subjects", []))
             and query in " ".join((row["summary"], row["quote"], *row.get("subjects", []))).casefold()]
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        st.caption(f"匹配 {len(rows)} / {len(evidence)} 条 · 点击清单行查看原文")
+        st.button("重置筛选", key=f"{prefix}-reset", on_click=reset_filters, type="tertiary")
     if rows:
-        st.dataframe([{
-            "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
-            "期间": row.get("reference_period"), "数值": row.get("value_literal"),
-            "来源": labels[row["source"]], "原文位置": row["location"],
-        } for row in rows], hide_index=True, width="stretch")
-        selected = st.selectbox("查看原文", [row["id"] for row in rows],
-                                format_func=lambda eid: evidence[eid]["summary"], key="retrieve-quote-" + run)
-        row = evidence[selected]
-        show_quote(row, {}, labels[row["source"]])
-        if state["phase"] not in app.JOBS and state["phase"] in {
-            "evidence_review", "published", "analysis_published"
-        }:
-            with st.expander("提出证据修订"):
-                with st.form("revise-retrieved-evidence-" + selected):
-                    feedback = st.text_area("修订意见").strip()
-                    if st.form_submit_button("退回此证据"):
-                        if feedback:
-                            note = {"evidence": selected, "source": row["source"], "note": feedback}
-                            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-
-                                       correct=[jobs[row["source"]]["key"]], feedback=[note],
-                                       progress=None, parse_issues=[], synthesis_selection=None)
-                        else:
-                            st.warning("请填写修订意见。")
+        listing, detail = st.columns([3, 2], gap="medium")
+        with listing:
+            # A changed filter changes the row mapping; never reuse stale selection indices.
+            table_key = prefix + "-" + app.common.digest("|".join(row["id"] for row in rows).encode())[:16]
+            selection = st.dataframe([{
+                "信息点": row["summary"], "分类": row["information_type"], "细类": row["information_subtype"],
+                "期间": "未注明" if row.get("reference_period") in (None, "", "unknown") else row["reference_period"],
+                "数值": row.get("value_literal"), "来源": labels[row["source"]],
+            } for row in rows], hide_index=True, width="stretch", height=420, key=table_key,
+                on_select="rerun", selection_mode="single-row",
+                column_config={"信息点": st.column_config.TextColumn(width="large")})
+        indexes = selection.selection.rows
+        row = rows[indexes[0]] if indexes and 0 <= indexes[0] < len(rows) else rows[0]
+        selected = row["id"]
+        with detail, st.container(border=True):
+            st.markdown("#### 证据详情")
+            st.markdown(f"**{row['summary']}**")
+            st.caption(f"{row['information_type']} · {row['information_subtype']}")
+            period_text = row.get("reference_period")
+            st.caption(f"时期：{period_text if period_text not in (None, '', 'unknown') else '未注明'}"
+                       f" · 数值：{row.get('value_literal') or '—'}")
+            st.divider(gap="xxsmall")
+            st.markdown("**原文及来源**")
+            location = row["location"]
+            body = re.fullmatch(r"word/document.xml/body/(\d+)", location)
+            image = re.search(r"/image (\d+)", location)
+            display = f"正文块 {body[1]}" if body else f"图表 {image[1]}" if image else location
+            show_quote(row, {}, labels[row["source"]], location=display)
+            if display != location:
+                with st.expander("精确定位"):
+                    st.code(location, language=None)
+            if state["phase"] not in app.JOBS and state["phase"] in {
+                "evidence_review", "published", "analysis_published"
+            }:
+                with st.expander("提出证据修订"):
+                    with st.form("revise-retrieved-evidence-" + selected):
+                        feedback = st.text_area("修订意见").strip()
+                        if st.form_submit_button("退回此证据"):
+                            if feedback:
+                                note = {"evidence": selected, "source": row["source"], "note": feedback}
+                                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
+                                           correct=[jobs[row["source"]]["key"]], feedback=[note],
+                                           progress=None, parse_issues=[], synthesis_selection=None)
+                            else:
+                                st.warning("请填写修订意见。")
     else:
         st.info("没有符合筛选条件的原子信息。" if evidence else "这次运行没有提取到原子信息。")
-    with st.container(horizontal=True, gap="small"):
+    with st.popover("下载成果"):
         for filename, label, mime in (("evidence.jsonl", "下载原子信息清单", "application/x-ndjson"),
                                       ("audit.json", "下载检索审计", "application/json")):
             st.download_button(label, (result_dir / filename).read_bytes, filename, mime=mime)
@@ -1036,6 +1080,9 @@ def retrieval_results(folder, state):
         else:
             st.download_button("下载检索报告", (result_dir / "report.html").read_bytes,
                                "report.html", mime="text/html")
+    if state["phase"] in {"evidence_review", "published", "analysis_published"}:
+        st.button("进入信息综合", type="primary", key=f"{prefix}-next",
+                  on_click=lambda: st.session_state.update({f"tabs-{folder.name}-{state['phase']}": FEATURE_TABS[1]}))
 
 
 def synthesis_setup_form(folder, state):
@@ -1368,7 +1415,7 @@ def project_page(owner, folder):
             if extraction_blocked:
                 extraction_form(folder, state)
             if phase != "bibliography_review" and not extracting:
-                project_materials(folder, state)
+                project_materials(folder, state, compact=bool(state.get("catalog_run")) and not extraction_blocked)
             if phase == "bibliography_review":
                 bibliography_page(folder, state)
                 extraction_form(folder, state)
