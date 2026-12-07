@@ -63,6 +63,18 @@ class InformationIncrements(TestCase):
         with self.assertRaises(ValueError):
             increments.decision(dict(relation="correction", related_ids=["unknown"], increment="New", reason="Reason"), {"b:old"}, True)
 
+    def test_annualized_rate_is_not_year_on_year(self):
+        atom = dict(next(iter(self.current.values())), basis="quarterly annualized rate")
+        previous = dict(atom, basis="quarterly annualized rate")
+        args = dict(target=atom, candidates={"b:x": ("old", previous)}, entries={}, origins={})
+        row = dict(relation="duplicate", related_ids=["b:x"], increment="", reason="同一季度年化降幅")
+        self.assertEqual(increments.decision(row, {"b:x"}, True, **args), row)
+        with self.assertRaisesRegex(ValueError, "annualized basis"):
+            increments.decision(dict(row, reason="同一季度同比降幅"), {"b:x"}, True, **args)
+        actual_yoy = dict(atom, basis="year-on-year")
+        self.assertEqual(increments.decision(dict(row, reason="比较同比与年化"), {"b:x"}, True,
+                                             **dict(args, target=actual_yoy))["relation"], "duplicate")
+
     def test_same_origin_cannot_be_independent(self):
         target = next(iter(self.current.values()))
         candidate = dict(target, source_hash="sha256:"+"1"*64)

@@ -35,7 +35,8 @@ Independent reporting, an identical statistic or a quotation of the result is NO
 or re-estimated release; compare to the latest preceding estimate. A second or
 third estimate supersedes the earlier estimate, even if not called an error.
 4. update: later observation period of the same series or substantive subsequent
-event development, not merely a later publication date.
+event development, not merely a later publication date. State the new observation;
+if comparing with the prior period use its latest valid estimate, not a superseded one.
 5. conflict: incompatible comparable assertions or differing estimates without
 explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
@@ -44,6 +45,8 @@ already present; mere attribution or rewording is not a supplement.
 requires complete=true. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
 8. pending: uncertain relationship, independence or coverage; never force an increment.
 Compare units, direction, period, basis, qualifiers, issuer and release dates.
+Preserve the actual measurement basis: quarterly annualized rates (年化率) are not
+year-on-year rates (同比). Do not introduce a basis absent from the source.
 For new use related_ids=[] and increment=""; the host derives the full target
 summary as its increment. For duplicate use increment=""; pending may use [] and "".
 For supplement, update, correction, conflict and corroboration, related_ids and
@@ -156,6 +159,15 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
         raise ValueError("missing substantive increment for " + relation + "; state the specific added or changed assertion in increment")
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
+    if target is not None and candidates is not None:
+        bases = [str(atom.get("basis") or "") for atom in
+                 [target, *(candidates[k][1] for k in ids)]]
+        annualized = r"annualized|annualised|年化|折年率"
+        yoy = r"同比|year[- ]on[- ]year|year[- ]over[- ]year|\byoy\b"
+        if (all(re.search(annualized, basis, re.I) and not re.search(yoy, basis, re.I)
+                for basis in bases)
+                and re.search(yoy, row["reason"] + " " + row["increment"], re.I)):
+            raise ValueError("Use the supplied annualized basis; do not describe it as year-on-year.")
     if relation == "corroboration" and candidates is not None:
         if not all(k not in matching and not same_origin(target, candidates[k][1], origins)
                    and not same_body(entries, target, candidates[k][1])

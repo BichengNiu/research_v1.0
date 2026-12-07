@@ -6,6 +6,7 @@ is printed or persisted. Run from the repo: python tests/live_increment_profile.
 """
 import json
 import os
+import re
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -114,9 +115,11 @@ def main():
         records = []
         for eid, row in result["decisions"].items():
             idx = int(Path(atoms[eid]["source"]).stem)
+            related = [int(Path(atoms[ref["evidence_id"]]["source"]).stem)
+                       for ref in row["related_ids"]]
             records.append(dict(publisher=CASES[idx][1], date=CASES[idx][0], url=CASES[idx][2],
                                 expected=CASES[idx][-1], actual=row["relation"], reason=row["reason"],
-                                increment=row["increment"]))
+                                increment=row["increment"], related=related, index=idx))
         correct = sum(row["expected"] == row["actual"] for row in records)
         before = len(usage)
         increments.assess(root, "before", "after", generate, related_candidates,
@@ -128,6 +131,19 @@ def main():
               metrics=result["metrics"]), ensure_ascii=False), flush=True)
         assert len(records) == len(CASES)-1
         assert correct == len(records), "public-source relation mismatch"
+        for row in records:
+            idx = row["index"]
+            assert not re.search(r"同比|year[- ]on[- ]year|year[- ]over[- ]year|\byoy\b",
+                                 row["reason"] + row["increment"], re.I), row
+            if idx in (1, 2):
+                assert row["related"] == [idx - 1], ("not the latest prior estimate", row)
+                for value in (CASES[idx - 1][5], CASES[idx][5]):
+                    assert value in row["increment"], ("missing revision value", row)
+            elif idx in (3, 4):
+                assert row["related"] and set(row["related"]) <= set(range(2, idx)), row
+            else:
+                assert CASES[idx][5] in row["increment"], ("missing new value", row)
+                assert not re.search(r"(?<!\d)0\.[23](?!\d)", row["increment"]), ("superseded estimate", row)
 
 
 if __name__ == "__main__":
