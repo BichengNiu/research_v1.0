@@ -20,18 +20,18 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    'Return only changed locations in one flat JSON object. patch_targets lists addresses grouped by required JSON value type; it is not an output template. '
-    'Read the draft for original content. Copy exact listed addresses; never guess a position. '
-    'For block:N return an array of complete replacement block objects, e.g. {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
-    'An empty array deletes the block; the last listed block address appends blocks. '
-    'Never return the entire blocks field or echo patch_targets. '
-    'For claim:N:M or abstract:N return ONE complete claim object, never a text string or array. '
-    'Example: {"claim:1:0":{"text":"Corrected fact","evidence_ids":["existing ID"],"relation":"fact"}}. '
-    'Do not combine an individual claim change with replacement of its whole block or abstract. '
-    'For one omission use omission:EID with its reason string, preserving all other reasons. '
+    'Return a flat JSON object containing only changed locations. Each body block is one revision unit. '
+    'Copy a block:N address from patch_targets.block_arrays and return an array of complete replacement blocks, '
+    'for example {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
+    'An empty array deletes that block; the last listed address appends blocks. '
+    'When changing a paragraph, preserve all unaffected claims in that paragraph. '
+    'Never return blocks or individual body claim addresses. '
+    'Use abstract for the complete updated abstract array, preserving unaffected claims. '
+    'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
     'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
-    'Abstract claims have only text and evidence_ids. No citation markers, Markdown or internal semicolons.'
+    'Abstract claims have only text and evidence_ids. Each claim is one sentence or clause; split compound claims. '
+    'No citation markers, Markdown or internal semicolons.'
 )
 
 
@@ -138,19 +138,10 @@ def _verification(response, material):
 
 
 def synthesis_patch_targets(draft):
-    """Expose request-local addresses grouped by required replacement type."""
-    targets = {"block_arrays": [], "body_claim_objects": [], "abstract_claim_objects": []}
+    """Expose disjoint body-block revision addresses, including the append position."""
     blocks = draft.get("blocks")
-    if isinstance(blocks, list):
-        targets["block_arrays"] = [f"block:{i}" for i in range(len(blocks) + 1)]
-        for i, block in enumerate(blocks):
-            claims = block.get("claims") if isinstance(block, dict) and block.get("kind") == "paragraph" else None
-            if isinstance(claims, list):
-                targets["body_claim_objects"].extend(f"claim:{i}:{j}" for j in range(len(claims)))
-    abstract = draft.get("abstract")
-    if isinstance(abstract, list):
-        targets["abstract_claim_objects"] = [f"abstract:{i}" for i in range(len(abstract))]
-    return targets
+    return {"block_arrays": [f"block:{i}" for i in range(len(blocks) + 1)]
+            if isinstance(blocks, list) else []}
 
 
 def apply_synthesis_changes(draft, changes):
@@ -160,43 +151,25 @@ def apply_synthesis_changes(draft, changes):
     result = deepcopy(draft)
     blocks = result.get("blocks")
     replacements = {}
-    claim_changes = set()
     for field, value in changes.items():
         block = re.fullmatch(r"block:(0|[1-9][0-9]*)", field)
-        claim = re.fullmatch(r"claim:(0|[1-9][0-9]*):(0|[1-9][0-9]*)", field)
-        abstract = re.fullmatch(r"abstract:(0|[1-9][0-9]*)", field)
         if block:
             index = int(block[1])
             if not isinstance(blocks, list) or index > len(blocks) or not isinstance(value, list):
                 raise ValueError("无效分段位置或替换内容：" + field)
             replacements[index] = deepcopy(value)
-        elif claim:
-            i, j = map(int, claim.groups())
-            if (not isinstance(blocks, list) or i >= len(blocks)
-                    or not isinstance(blocks[i], dict) or blocks[i].get("kind") != "paragraph"
-                    or not isinstance(blocks[i].get("claims"), list) or j >= len(blocks[i]["claims"])
-                    or not isinstance(value, dict)):
-                raise ValueError("无效主张位置或替换内容：" + field)
-            blocks[i]["claims"][j] = deepcopy(value)
-            claim_changes.add(i)
-        elif abstract:
-            index = int(abstract[1])
-            if ("abstract" in changes or not isinstance(result.get("abstract"), list)
-                    or index >= len(result["abstract"]) or not isinstance(value, dict)):
-                raise ValueError("无效摘要主张位置或重叠修改：" + field)
-            result["abstract"][index] = deepcopy(value)
         elif field.startswith("omission:"):
             eid = field.removeprefix("omission:")
-            if ("omissions" in changes or not isinstance(result.get("omissions"), dict)
+            if (not isinstance(result.get("omissions"), dict)
                     or not re.fullmatch(r"E[0-9a-f]{24}", eid) or not nonempty(value)):
                 raise ValueError("无效遗漏位置、理由或重叠修改：" + field)
             result["omissions"][eid] = value
+        elif field == "omissions":
+            raise ValueError("遗漏理由只使用 omission:EID 修订")
         elif field == "blocks" or field not in draft:
-            raise ValueError("修订位置不属于原稿；分段使用 block:N，禁止整个 blocks 字段：" + field)
+            raise ValueError("修订位置不属于原稿；分段只使用 block:N，禁止整个 blocks 字段：" + field)
         else:
             result[field] = deepcopy(value)
-    if claim_changes & replacements.keys():
-        raise ValueError("段落与其中主张的修订位置重叠")
     if replacements:
         result["blocks"] = [row for i, block in enumerate(blocks)
                             for row in replacements.get(i, [block])] + replacements.get(len(blocks), [])

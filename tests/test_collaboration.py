@@ -119,17 +119,21 @@ class CollaborationTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
 
-    def test_synthesis_claim_patch_preserves_other_claims(self):
-        draft = {"blocks": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
+    def test_synthesis_block_revision_has_no_overlapping_child_addresses(self):
+        draft = {"blocks": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]},
+                            {"kind": "paragraph", "claims": [{"text": "D"}]}],
                  "abstract": [{"text": "A"}, {"text": "B"}]}
-        changed = c.apply_synthesis_changes(draft, {"claim:0:1": {"text": "C"},
-                                                    "abstract:1": {"text": "C"}})
+        changed = c.apply_synthesis_changes(draft, {
+            "block:0": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "C"}]}],
+            "abstract": [{"text": "A"}, {"text": "C"}],
+        })
         self.assertEqual(changed["blocks"][0]["claims"], [{"text": "A"}, {"text": "C"}])
+        self.assertEqual(changed["blocks"][1], draft["blocks"][1])
         self.assertEqual(changed["abstract"], [{"text": "A"}, {"text": "C"}])
         self.assertEqual(draft["blocks"][0]["claims"][1], {"text": "B"})
-        for patch in ({"claim:0:2": {"text": "C"}}, {"claim:0:1": {"text": "C"}, "block:0": []},
-                      {"abstract:1": {"text": "C"}, "abstract": []}):
-            with self.assertRaises(ValueError):
+        for patch in ({"claim:0:1": {"text": "C"}}, {"claim:0:1": {"text": "C"}, "block:0": []},
+                      {"abstract:1": {"text": "C"}}, {"abstract:1": {"text": "C"}, "abstract": []}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
 
     def test_synthesis_patch_targets_are_exact_and_refreshed_after_insert(self):
@@ -137,11 +141,9 @@ class CollaborationTests(unittest.TestCase):
                             {"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
                  "abstract": [{"text": "A"}]}
         self.assertEqual(c.synthesis_patch_targets(draft),
-                         {"block_arrays": ["block:0", "block:1", "block:2"],
-                          "body_claim_objects": ["claim:1:0", "claim:1:1"],
-                          "abstract_claim_objects": ["abstract:0"]})
+                         {"block_arrays": ["block:0", "block:1", "block:2"]})
         edited = c.apply_synthesis_changes(draft, {"block:0": []})
-        self.assertEqual(c.synthesis_patch_targets(edited)["body_claim_objects"], ["claim:0:0", "claim:0:1"])
+        self.assertEqual(c.synthesis_patch_targets(edited)["block_arrays"], ["block:0", "block:1"])
 
     def test_synthesis_omission_patch_preserves_other_reasons(self):
         a, b = "E" + "a" * 24, "E" + "b" * 24
