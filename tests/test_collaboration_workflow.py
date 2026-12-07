@@ -314,8 +314,10 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls.append("repair")
                     self.assertEqual(set(data["evidence"]), set(refs))
                     self.assertEqual(len(data["claims"]), 1)
+                    self.assertEqual(data["claims"]["0"]["groups"], [[eid] for eid in refs])
                     self.assertNotIn("previous_draft", data)
-                    return {"repairs": {"0": first}}
+                    return {"repairs": {"0": [{k:v for k,v in claim.items() if k != "evidence_ids"}
+                                             for claim in first]}}
                 calls.append("draft")
                 return bad
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,

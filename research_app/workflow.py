@@ -2488,18 +2488,31 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                         try:
                             synthesize.check_claim_group(claim["evidence_ids"], evidence, "claim")
                         except synthesize.InvalidClaimGroup:
-                            affected.append((claims, index, claim))
-            targets = {str(i): claim for i, (_, _, claim) in enumerate(affected)}
+                            partitions = []
+                            for eid in claim["evidence_ids"]:
+                                for group in partitions:
+                                    if evidence[eid].get("value") is None or evidence[group[0]].get("value") is None:
+                                        continue
+                                    try:
+                                        synthesize.check_claim_group([*group, eid], evidence, "repair group")
+                                    except synthesize.InvalidClaimGroup:
+                                        continue
+                                    group.append(eid)
+                                    break
+                                else:
+                                    partitions.append([eid])
+                            affected.append((claims, index, claim, partitions))
+            targets = {str(i): {"original": claim, "groups": partitions}
+                       for i, (_, _, claim, partitions) in enumerate(affected)}
             if not targets:
                 raise error
-            refs = {eid for claim in targets.values() for eid in claim["evidence_ids"]}
+            refs = {eid for target in targets.values() for eid in target["original"]["evidence_ids"]}
             repair_prompt = (
-                "Repair only incompatible numeric claims. Return {repairs:{target_id:[{text,evidence_ids,relation}]}}. "
-                "For each target split different values, periods, directions or measurement bases into separate "
-                "single-claim sentences. Use one numeric evidence ID per sentence unless its meaning is identical. "
-                "For an old and revised estimate, state the old estimate in one claim and the revised estimate in "
-                "another; never cite both in a single claim. Preserve all and only the original evidence IDs, "
-                "source qualifications and any existing note exactly once. Do not create new facts.")
+                "Repair only incompatible numeric claims. Return {repairs:{target_id:[{text,relation}]}}. "
+                "Each target has fixed evidence groups. Write exactly ONE single-claim sentence for each group, "
+                "in the supplied group order, supported only by that group's evidence. The host assigns evidence_ids; "
+                "do not output them or combine groups. Preserve source qualifications and the original note exactly "
+                "once (optional note field). No invented facts or values from another group.")
             repair_payload = dict(language=task["language"], claims=targets,
                                   evidence={eid: evidence[eid] for eid in sorted(refs)})
         elif abstract_only:
@@ -2523,18 +2536,17 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             if not isinstance(replacements, dict) or replacements.keys() != targets.keys():
                 raise ValueError("numeric repair must cover exactly the affected claims")
             for i in reversed(range(len(affected))):
-                claims, index, original = affected[i]
+                claims, index, original, partitions = affected[i]
                 replacement = replacements[str(i)]
-                if not isinstance(replacement, list) or not replacement:
-                    raise ValueError("numeric repair must return a nonempty claim list")
+                if not isinstance(replacement, list) or len(replacement) != len(partitions):
+                    raise ValueError("numeric repair must return one claim for each fixed evidence group")
                 for claim in replacement:
-                    common.fields(claim, ("text", "evidence_ids", "relation"), ("note",), label="numeric repair claim")
-                    synthesize.check_claim_group(claim["evidence_ids"], evidence, "numeric repair")
-                if ({eid for claim in replacement for eid in claim["evidence_ids"]} != set(original["evidence_ids"])
-                        or [claim["note"] for claim in replacement if "note" in claim] !=
-                           ([original["note"]] if "note" in original else [])):
-                    raise ValueError("numeric repair changed evidence coverage or notes")
-                claims[index:index+1] = replacement
+                    common.fields(claim, ("text", "relation"), ("note",), label="numeric repair claim")
+                if [claim["note"] for claim in replacement if "note" in claim] != (
+                        [original["note"]] if "note" in original else []):
+                    raise ValueError("numeric repair changed existing notes")
+                claims[index:index+1] = [dict(claim, evidence_ids=group)
+                                         for claim, group in zip(replacement, partitions)]
             return revised
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
