@@ -34,6 +34,15 @@ Older schemas are rejected, not migrated or used as a fallback. Start with a
 new empty library; existing data is not automatically deleted. Corrections
 only revise summaries of accepted evidence.
 
+## Historical increment review
+
+Run `python -m research_app.library_increments /path/to/research.db` to output a
+read-only JSON review queue of retained increment records. The report flags
+invalid version references, incomplete novelty scope, repeated release assertions,
+and ambiguous numeric direction or type. A match in retained history is a review
+hint, not evidence that it preceded the original judgment. It does not change
+atoms, decisions, selections or published results, and makes no AI requests.
+
 ## Local and hosted persistence
 
 Local storage is under RESEARCH_DATA_DIR (default .research-data), in the

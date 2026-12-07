@@ -248,6 +248,35 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
         self.assertFalse(list((self.root / "checkpoint").glob("*.json")))
 
+    def test_history_audit_preserves_frozen_records(self):
+        first, meta = self.atom("one", "BEA GDP decreased 0.5%", period="2025Q1", value="0.5")
+        first.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
+        second, meta2 = self.atom("two", first["summary"], period="2025Q1", value="0.5")
+        second.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+            new = self.add(second, meta2)
+            for version, atom, relation, compared, eligible, coverage in (
+                    (old, first, "new", 0, 0, "all"), (new, second, "new", 0, 1, "partial")):
+                library_increments.save(self.db, {version: dict(
+                    evidence_hash=library_increments.increments.evidence_version(atom), relation=relation,
+                    related_ids=[], increment=atom["summary"], reason="历史判断", compared=compared,
+                    eligible=eligible, coverage=coverage, method="model")})
+            self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
+            storage.freeze_selection(self.db, "P", "R", [new])
+        before = self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall()
+        head = library_changes.head(self.db)
+        self.db.execute("PRAGMA query_only=ON")
+        report = library_increments.audit_history(self.db)
+        self.assertEqual(report["checked"], 2)
+        rows = {row["target_hash"]: row for row in report["findings"]}
+        self.assertIn("novelty_scope_requires_review", rows[new]["reasons"])
+        self.assertIn("same_release_assertion_in_retained_history", rows[new]["reasons"])
+        self.assertEqual(rows[new]["matching_versions"], [old])
+        self.assertEqual(self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall(), before)
+        self.assertEqual(library_changes.head(self.db), head)
+        self.assertEqual(storage.selected_atoms(self.db, "P", "R"), [second])
+
     def test_large_corpus_does_not_claim_complete_coverage(self):
         with storage.transaction(self.db):
             for i in range(library_increments.POOL + 20):

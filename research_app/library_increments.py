@@ -110,3 +110,88 @@ def save(db, assessments):
             if not db.execute("SELECT 1 FROM atom_versions WHERE hash=?", (ref,)).fetchone():
                 raise ValueError("increment references missing evidence")
         db.execute("INSERT INTO increments VALUES (?,?)", (version, storage.encode(row)))
+
+
+def audit_history(db):
+    """Read-only review queue, including inactive versions; not a reclassification."""
+    findings = []
+    checked = 0
+    for version, payload, atom_payload in db.execute(
+            "SELECT i.target_hash,i.payload,v.payload FROM increments i "
+            "JOIN atom_versions v ON v.hash=i.target_hash ORDER BY i.target_hash"):
+        checked += 1
+        row, atom = json.loads(payload), json.loads(atom_payload)
+        reasons, candidates, entries = [], {}, {}
+        related = []
+        for ref in row.get("related_ids", []):
+            candidate = db.execute("SELECT v.payload,s.metadata FROM atom_versions v "
+                                   "JOIN source_versions s ON s.hash=v.source_hash WHERE v.hash=?",
+                                   (ref["version_hash"],)).fetchone()
+            if candidate is None:
+                reasons.append("missing_reference")
+                continue
+            other, metadata = map(json.loads, candidate)
+            k = ref["version_hash"]
+            if k == version or ref["evidence_id"] != other["id"]:
+                reasons.append("invalid_reference_identity")
+                continue
+            candidates[k] = (k, other)
+            related.append(k)
+            entries.setdefault(other["source_id"], {"versions": {}})["versions"][other["source_hash"]] = metadata
+        source = db.execute("SELECT metadata FROM source_versions WHERE hash=?", (atom["source_hash"],)).fetchone()
+        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = json.loads(source[0])
+        if row.get("evidence_hash") != increments.evidence_version(atom):
+            reasons.append("target_version_mismatch")
+        coverage = row.get("coverage")
+        compared, eligible = row.get("compared"), row.get("eligible")
+        complete = type(compared) is int and type(eligible) is int and (
+            compared == eligible or coverage == "retrieved")
+        if (type(compared) is not int or type(eligible) is not int
+                or not len(related) <= compared <= eligible):
+            reasons.append("invalid_comparison_count")
+        if row.get("relation") == "new" and (not complete or coverage not in {"all", "retrieved"}):
+            reasons.append("novelty_scope_requires_review")
+        try:
+            increments.decision({**{k: row[k] for k in ("relation", "increment", "reason")},
+                                 "related_ids": related}, candidates, complete, target=atom,
+                                candidates=candidates, entries=entries, origins={})
+        except (ValueError, KeyError, TypeError) as exc:
+            reasons.append(str(exc))
+        if row.get("relation") in {"duplicate", "corroboration"} and atom.get("value") is not None:
+            for _, other in candidates.values():
+                if other.get("value") is None:
+                    continue
+                first, second = map(workflow.synthesize.numeric_meaning, (atom, other))
+                if first is None or second is None or first != second:
+                    reasons.append("numeric_direction_or_type_requires_review")
+        # Same-release matches elsewhere in retained history are review hints,
+        # not proof that the match existed at the original assessment date.
+        matches = []
+        if row.get("relation") in {"new", "correction", "update"}:
+            for other_version, other_payload in db.execute(
+                    "SELECT hash,payload FROM atom_versions WHERE json_extract(payload,'$.summary')=? AND hash<>?",
+                    (atom["summary"], version)):
+                if increments.same_statement(atom, json.loads(other_payload)):
+                    matches.append(other_version)
+            if matches:
+                reasons.append("same_release_assertion_in_retained_history")
+        if reasons:
+            findings.append(dict(target_hash=version, evidence_id=atom["id"], relation=row.get("relation"),
+                                 related_versions=related, matching_versions=sorted(matches),
+                                 reasons=list(dict.fromkeys(reasons))))
+    return dict(checked=checked, flagged=len(findings), findings=findings)
+
+
+if __name__ == "__main__":
+    import argparse
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+
+    parser = argparse.ArgumentParser(description="Read-only historical increment review")
+    parser.add_argument("database", type=Path)
+    args = parser.parse_args()
+    with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        print(json.dumps(audit_history(db), ensure_ascii=False, indent=2))
