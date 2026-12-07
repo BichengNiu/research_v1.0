@@ -13,6 +13,7 @@ if not key:
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output",type=Path)
 parser.add_argument("--skip-analysis",action="store_true")
+parser.add_argument("--require-table",action="store_true",help="Require a published comparison table")
 args=parser.parse_args()
 out=args.output.resolve()
 out.mkdir(parents=True)
@@ -81,6 +82,9 @@ def run():
         body=f"Title: US GDP {release} ({publisher})\nPublisher: {publisher}\nDate: {date}\nURL: {url}\n\n{quote}.\n"
         return f"gdp-{date}.txt",body.encode()
     objective="依据已入库资料，比较美国2025年第一季度实际GDP年化增速初值与修正值，说明变化及其证据局限，不引入外部事实。"
+    if args.require_table:
+        objective += " 必须用对照表呈现两次估计的年化增速，并在正文说明差异。"
+        print("LIVE_TABLE_REQUIRED",flush=True)
     with TemporaryDirectory() as scratch:
         root=Path(scratch)/"unified"
         os.environ.update(RESEARCH_DATA_DIR=scratch,RESEARCH_LOCAL_DEV="1",RESEARCH_LOCAL_KEY=secrets.token_hex(32))
@@ -171,6 +175,11 @@ def run():
                 assert any(eid in used and value in atom["quote"] for eid,atom in selected.items()), ("missing in synthesis",value)
             assert not report["review"]["unresolved"]
             assert report["audit"]["status"] in {"passed","provisional"}
+            if args.require_table:
+                markdown=(folder/"output"/sr/"synthesis.md").read_text(encoding="utf-8")
+                table_rows=[line for line in markdown.splitlines() if line.startswith("|") and line.endswith("|")]
+                assert all(any(value in row for row in table_rows) for value in ("0.3","0.2")), "requested comparison table missing either estimate"
+                print("LIVE_TABLE_VERIFIED "+json.dumps({"rows":len(table_rows),"values":["0.3","0.2"]}),flush=True)
             shutil.copytree(folder/"output"/sr,out/"synthesis")
         step("synthesis-verify-content",verify_synthesis)
         if not args.skip_analysis:
@@ -213,7 +222,7 @@ def run():
 try:
     run()
 finally:
-    summary={"analysis_skipped":args.skip_analysis,"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]=="persistent-restore-and-ui" and all(x["status"]=="passed" for x in stages)}
+    summary={"analysis_skipped":args.skip_analysis,"table_required":args.require_table,"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]=="persistent-restore-and-ui" and all(x["status"]=="passed" for x in stages)}
     comparable={row["stage"] for row in stages if row["stage"] in {"batch1/initialize","batch1/extract-and-review","batch1/increment-and-commit","batch2/initialize","batch2/extract-and-review","batch2/increment-and-commit","full-library-semantic-selection","synthesis-generate-and-review"}}
     summary["comparable"]={"calls":sum(row["stage"] in comparable for row in calls),"tokens":sum(row.get("usage",{}).get("total_tokens",0) for row in calls if row["stage"] in comparable),"seconds":sum(row["seconds"] for row in stages if row["stage"] in comparable),"stages":sorted(comparable)}
     (out/"metrics.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")

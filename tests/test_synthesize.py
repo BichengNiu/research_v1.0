@@ -179,7 +179,8 @@ class Tests(unittest.TestCase):
         draft = dict(title='研究材料', blocks=[
             dict(kind='heading',level=2,title='关键事实'),
             dict(kind='paragraph',claims=[claim(first),claim(second)]),
-            dict(kind='table',headers=['说明','证据'],rows=[['第二项',[claim(second)]]])],
+            dict(kind='table',headers=['说明','内容'],rows=[
+                dict(cells=['第二项',claim(second)['text']],evidence_ids=[second],relation='来源主张')])],
             abstract=[{k:v for k,v in claim(first).items() if k!='relation'},
                       {k:v for k,v in claim(second).items() if k!='relation'}],
             important_evidence=[first,second], omissions={eid:'不在测试范围' for eid in evidence if eid not in (first,second)},
@@ -196,6 +197,9 @@ class Tests(unittest.TestCase):
         self.assertIn('；',compiled['abstract'])
         self.assertEqual(s.block_claim_groups(doc['blocks']['P001'],'P001'),[[first],[second]])
         self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
+        self.assertEqual(compiled['units'][2]['statement'],'第二项 '+claim(second)['text'])
+        self.assertEqual(s.block_claim_groups(doc['blocks']['P002'],'P002'),[[second]])
+        self.assertEqual(len(doc['blocks']['P002']['rows'][2]),2)
         bad = copy.deepcopy(draft)
         bad['abstract'][0]['evidence_ids'] = ['E'+'f'*24]
         with self.assertRaisesRegex(ValueError,'unknown claim evidence'):
@@ -212,6 +216,32 @@ class Tests(unittest.TestCase):
         redundant['omissions']['E' + '0'*24] = '未知证据'
         with self.assertRaisesRegex(ValueError,'unknown omission'):
             s.compile_draft(redundant,evidence,TASK,self.c['review'])
+
+    def test_table_rows_separate_cells_from_evidence(self):
+        evidence = self.es
+        eid = next(iter(evidence))
+        row = dict(cells=['来源记录', evidence[eid]['quote']], evidence_ids=[eid], relation='原文主张')
+        table = dict(kind='table', headers=['来源','内容'], rows=[row])
+        draft = dict(title='研究材料', blocks=[table],
+                     abstract=[dict(text=evidence[eid]['quote'],evidence_ids=[eid])],
+                     important_evidence=[eid], omissions={e:'范围外' for e in evidence if e!=eid},
+                     limitations=[])
+        candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual(candidate['units'][0]['evidence_ids'],[eid])
+        self.assertEqual(s.block_claim_groups(s.parse_document(md,zh=True)['blocks']['P001'],'P001'),[[eid]])
+        invalid_rows = [
+            ([['来源记录', evidence[eid]['quote'], [eid]]], 'invalid table row'),
+            ([dict(row,cells=[*row['cells'],eid])], 'table cells must match headers'),
+            ([dict(row,cells=[row['cells'][0],eid])], 'table cells must not contain evidence IDs'),
+            ([dict(row,evidence_ids=['E'+'f'*24])], 'unknown claim evidence'),
+            ([dict(row,evidence_ids=[])], 'claim'),
+            ([], 'table needs data rows'),
+        ]
+        for invalid, message in invalid_rows:
+            with self.subTest(message=message):
+                bad = dict(draft,blocks=[dict(table,rows=invalid)])
+                with self.assertRaisesRegex(ValueError,message):
+                    s.compile_draft(bad,evidence,TASK,self.c['review'])
 
     def test_empty_notes_are_removed_and_other_block_errors_are_aggregated(self):
         evidence = self.es
@@ -239,7 +269,8 @@ class Tests(unittest.TestCase):
         formula = '按所列数值计算，差值为|7.2−6.5|=0.7个百分点'
         claim = dict(text=formula,evidence_ids=[first,second],relation='差值计算')
         draft = dict(title='比较',blocks=[dict(kind='paragraph',claims=[claim]),
-            dict(kind='table',headers=['|差值|','证据'],rows=[['|数值|',[claim]]])],
+            dict(kind='table',headers=['|差值|','内容'],rows=[
+                dict(cells=['|数值|',formula],evidence_ids=[first,second],relation='差值计算')])],
             abstract=[dict(text=formula,evidence_ids=[first,second])],
             important_evidence=[first,second],omissions={eid:'范围外' for eid in evidence if eid not in (first,second)},
             limitations=[])

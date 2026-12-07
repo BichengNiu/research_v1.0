@@ -30,6 +30,9 @@ SYNTHESIS_PATCH_RULE = (
     'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
     'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
+    'A table block is {"kind":"table","headers":["Estimate","Rate"],"rows":'
+    '[{"cells":["Initial","-0.3%"],"evidence_ids":["existing ID"],"relation":"source estimate"}]}. '
+    'Every row has cells matching headers, with evidence_ids separate; never add an evidence column. '
     'Abstract claims have only text and evidence_ids. Each claim is one sentence or clause; split compound claims. '
     'No citation markers, Markdown or internal semicolons.'
 )

@@ -431,10 +431,21 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
-        for row in sequence(block['rows'],'rows'):
-            require(isinstance(row,list) and len(row)==len(headers), 'table column count mismatch')
-            rows.append([markdown_text(draft_text(cell,'table label')) if isinstance(cell,str) else render(cell)
-                         for cell in row])
+        data_rows = sequence(block['rows'],'rows')
+        require(bool(data_rows), 'table needs data rows')
+        for row in data_rows:
+            fields(row, ('cells','evidence_ids','relation'), ('note',), label='table row')
+            cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
+            require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
+            require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
+            if row.get('note') is None:
+                row.pop('note', None)
+            claim = {k:v for k,v in row.items() if k!='cells'}
+            claim['text'] = cells[-1]
+            # One row is one supported claim; the program attaches its citation to the last cell.
+            cited = render_claims([claim], evidence, zh,
+                                  add_unit=lambda c, _: add_unit(c, ' '.join(cells)))
+            rows.append([markdown_text(cell) for cell in cells[:-1]] + [cited])
         return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
     raise ValueError('invalid draft block kind')
 
