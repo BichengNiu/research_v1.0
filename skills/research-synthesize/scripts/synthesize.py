@@ -385,16 +385,21 @@ def numeric_meaning(atom):
     return direction, rate
 
 
+class InvalidClaimGroup(ValueError):
+    """A citation group joins incompatible quantitative evidence."""
+
+
 def check_claim_group(cited,evidence,label):
     numeric = [evidence[e] for e in cited if evidence[e].get('value') is not None]
     quantitative={tuple(atom.get(k) for k in ('indicator','geography','reference_period','value','unit','basis','qualifier','information_type','information_subtype')) for atom in numeric}
-    require(len(quantitative)<=1, 'citation cluster combines distinct quantitative claims: ' + label
-            + ' (' + ', '.join(cited) + ')')
+    if len(quantitative)>1:
+        raise InvalidClaimGroup('citation cluster combines distinct quantitative claims: ' + label
+                                + ' (' + ', '.join(cited) + ')')
     if len(numeric) > 1:
         meanings = {numeric_meaning(atom) for atom in numeric}
-        require(None not in meanings and len(meanings)==1,
-                'citation cluster combines uncertain or different numeric direction/type: ' + label
-                + ' (' + ', '.join(cited) + ')')
+        if None in meanings or len(meanings)!=1:
+            raise InvalidClaimGroup('citation cluster combines uncertain or different numeric direction/type: ' + label
+                                    + ' (' + ', '.join(cited) + ')')
 
 
 

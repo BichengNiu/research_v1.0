@@ -2474,7 +2474,35 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     def repair(previous, error, repair_stage):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
-        if abstract_only:
+        numeric_only = isinstance(error, synthesize.InvalidClaimGroup)
+        if numeric_only:
+            revised = deepcopy(previous)
+            affected = []
+            for block in revised["blocks"]:
+                kind = block["kind"]
+                groups = ([block["claims"]] if kind == "paragraph" else block["items"] if kind in {"ul", "ol"}
+                          else [cell for row in block["rows"] for cell in row if isinstance(cell, list)]
+                          if kind == "table" else [])
+                for claims in groups:
+                    for index, claim in enumerate(claims):
+                        try:
+                            synthesize.check_claim_group(claim["evidence_ids"], evidence, "claim")
+                        except synthesize.InvalidClaimGroup:
+                            affected.append((claims, index, claim))
+            targets = {str(i): claim for i, (_, _, claim) in enumerate(affected)}
+            if not targets:
+                raise error
+            refs = {eid for claim in targets.values() for eid in claim["evidence_ids"]}
+            repair_prompt = (
+                "Repair only incompatible numeric claims. Return {repairs:{target_id:[{text,evidence_ids,relation}]}}. "
+                "For each target split different values, periods, directions or measurement bases into separate "
+                "single-claim sentences. Use one numeric evidence ID per sentence unless its meaning is identical. "
+                "For an old and revised estimate, state the old estimate in one claim and the revised estimate in "
+                "another; never cite both in a single claim. Preserve all and only the original evidence IDs, "
+                "source qualifications and any existing note exactly once. Do not create new facts.")
+            repair_payload = dict(language=task["language"], claims=targets,
+                                  evidence={eid: evidence[eid] for eid in sorted(refs)})
+        elif abstract_only:
             repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
             _, markdown = synthesize.compile_draft(previous, evidence, task, review)
             repair_payload = dict(language=task["language"], markdown=markdown,
@@ -2489,6 +2517,25 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         else:
             repaired = generate(repair_prompt, repair_payload)
             common.save_record(repair_path, repaired)
+        if numeric_only:
+            common.fields(repaired, ("repairs",), label="numeric claim repair")
+            replacements = repaired["repairs"]
+            if not isinstance(replacements, dict) or replacements.keys() != targets.keys():
+                raise ValueError("numeric repair must cover exactly the affected claims")
+            for i in reversed(range(len(affected))):
+                claims, index, original = affected[i]
+                replacement = replacements[str(i)]
+                if not isinstance(replacement, list) or not replacement:
+                    raise ValueError("numeric repair must return a nonempty claim list")
+                for claim in replacement:
+                    common.fields(claim, ("text", "evidence_ids", "relation"), ("note",), label="numeric repair claim")
+                    synthesize.check_claim_group(claim["evidence_ids"], evidence, "numeric repair")
+                if ({eid for claim in replacement for eid in claim["evidence_ids"]} != set(original["evidence_ids"])
+                        or [claim["note"] for claim in replacement if "note" in claim] !=
+                           ([original["note"]] if "note" in original else [])):
+                    raise ValueError("numeric repair changed evidence coverage or notes")
+                claims[index:index+1] = replacement
+            return revised
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
             return dict(previous, abstract=repaired["abstract"])

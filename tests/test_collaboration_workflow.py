@@ -291,6 +291,39 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_numeric_conflict_repairs_only_affected_body_claim(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            correct = synthesis_fixture.model_draft(candidate, markdown)
+            first = correct["blocks"][0]["claims"]
+            refs = [eid for claim in first for eid in claim["evidence_ids"]]
+            bad = dict(correct, blocks=[dict(correct["blocks"][0], claims=[
+                dict(text="两机构分别预计6.5%和7.2%", evidence_ids=refs, relation="不同预测")]),
+                *correct["blocks"][1:]])
+            calls = []
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertEqual(data["draft"], correct)
+                    return {"issues": []}
+                if prompt.startswith("Repair only incompatible numeric claims"):
+                    calls.append("repair")
+                    self.assertEqual(set(data["evidence"]), set(refs))
+                    self.assertEqual(len(data["claims"]), 1)
+                    self.assertNotIn("previous_draft", data)
+                    return {"repairs": {"0": first}}
+                calls.append("draft")
+                return bad
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "repair", "review", "review"])
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_generated_markers_and_citations_are_program_owned(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
