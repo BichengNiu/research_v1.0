@@ -1,6 +1,10 @@
 name: Retrieve live profile
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/retrieve-live-profile.yml'
 permissions:
   contents: read
 jobs:
@@ -135,8 +139,8 @@ jobs:
               raw = (app.ROOT / "project" / source).read_bytes()
               with TemporaryDirectory() as scratch:
                   os.environ["RESEARCH_DATA_DIR"] = scratch
-                  folder = step("initialization_total", lambda: app.initialize(
-                      "live-profile", "Retrieve live profile", [(Path(source).name, raw)],
+                  folder = step("initialization_total", lambda: app.initialize_workspace(
+                      Path(scratch) / "intake", "Retrieve live profile", [(Path(source).name, raw)],
                       provider="deepseek", api_key=key, credential_secret=secrets.token_hex(32),
                       ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"}))
                   state = app.read_project(folder)
@@ -202,7 +206,7 @@ jobs:
           try:
               run()
           except Exception as exc:
-              results["failure"] = dict(phase=phase, type=type(exc).__name__, message=str(exc)[:3500].replace(key, "[REDACTED]"))
+              results["failure"] = dict(phase=phase, type=type(exc).__name__, message=str(exc).replace(key, "[REDACTED]")[:3500])
               emit("failure", **results["failure"])
               raise
           finally:

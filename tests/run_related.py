@@ -29,6 +29,8 @@ ROUTES = {
     "skills/research-analyze/references/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
     ".github/workflows/increment-live-profile.yml": ("test_related_runner",),
+    ".github/workflows/deepseek-smoke.yml": ("test_streamlit_workflow.StreamlitWorkflow.test_deepseek_transport_uses_supplied_key_and_retries_empty_json",),
+    ".github/workflows/retrieve-live-profile.yml": ATOM + ("test_initialization",),
     ".github/workflows/library-publish.yml": ("test_library_sync", "test_library_host"),
     ".streamlit/config.toml": UI + ("test_shared_catalog_ui",),
     "research_app/__init__.py": ("test_initialization",),
