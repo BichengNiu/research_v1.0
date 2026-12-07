@@ -88,7 +88,7 @@ def register_sources(library, inventory, documents, *, books=None, captures=()):
         if entry["source_id"] != sid or entry["source"] != source:
             raise ValueError("source identity collision")
         book = (books or {}).get(source, {})
-        fields = {k: {name: v[name] for name in ("value", "source", "status") if name in v}
+        fields = {k: {name: v[name] for name in ("value", "source", "status", "quote") if name in v}
                   for k, v in book.get("fields", {}).items()
                   if isinstance(v, dict) and nonempty(v.get("value"))}
         web = documents[source].get("web", {})

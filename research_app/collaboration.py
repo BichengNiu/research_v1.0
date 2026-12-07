@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import wraps
 from threading import BoundedSemaphore
 import json
+import re
 from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
@@ -19,10 +20,18 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    "Return only changed fields, using their original schema. For blocks, use an object mapping each "
-    "original zero-based block index to a list of replacement blocks; [] deletes that block, "
-    "and the original block count appends blocks. Omit all unchanged fields and blocks. "
-    "Update the abstract, title and evidence dispositions only where the change affects them."
+    'Return a flat JSON object containing only changed locations. Each body block is one revision unit. '
+    'Copy a block:N address from patch_targets.block_arrays and return an array of complete replacement blocks, '
+    'for example {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
+    'An empty array deletes that block; the last listed address appends blocks. '
+    'When changing a paragraph, preserve all unaffected claims in that paragraph. '
+    'Never return the entire blocks field or individual body claim addresses. '
+    'Use abstract for the complete updated abstract array, preserving unaffected claims. '
+    'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
+    'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
+    'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
+    'Abstract claims have only text and evidence_ids. Each claim is one sentence or clause; split compound claims. '
+    'No citation markers, Markdown or internal semicolons.'
 )
 
 
@@ -128,33 +137,48 @@ def _verification(response, material):
     return {"checks": checks, "regressions": regressions}
 
 
+def synthesis_patch_targets(draft):
+    """Expose disjoint body-block revision addresses, including the append position."""
+    blocks = draft.get("blocks")
+    return {"block_arrays": [f"block:{i}" for i in range(len(blocks) + 1)]
+            if isinstance(blocks, list) else []}
+
+
 def apply_synthesis_changes(draft, changes):
-    """Apply bounded replacements against the original draft; never rewrite unaffected blocks."""
-    if not isinstance(changes, dict) or not changes.keys() <= draft.keys():
-        raise ValueError("修订字段不属于原稿")
+    """Apply flat replacements at original positions, preserving every other claim."""
+    if not isinstance(changes, dict):
+        raise ValueError("修订必须为 JSON 对象")
     result = deepcopy(draft)
+    blocks = result.get("blocks")
+    replacements = {}
     for field, value in changes.items():
-        if field != "blocks":
+        block = re.fullmatch(r"block:(0|[1-9][0-9]*)", field)
+        if block:
+            index = int(block[1])
+            if not isinstance(blocks, list) or index > len(blocks) or not isinstance(value, list):
+                raise ValueError("无效分段位置或替换内容：" + field)
+            replacements[index] = deepcopy(value)
+        elif field.startswith("omission:"):
+            eid = field.removeprefix("omission:")
+            if (not isinstance(result.get("omissions"), dict)
+                    or not re.fullmatch(r"E[0-9a-f]{24}", eid) or not nonempty(value)):
+                raise ValueError("无效遗漏位置、理由或重叠修改：" + field)
+            result["omissions"][eid] = value
+        elif field == "omissions":
+            raise ValueError("遗漏理由只使用 omission:EID 修订")
+        elif field == "blocks" or field not in draft:
+            raise ValueError("修订位置不属于原稿；分段只使用 block:N，禁止整个 blocks 字段：" + field)
+        else:
             result[field] = deepcopy(value)
-            continue
-        blocks = draft[field]
-        if not isinstance(blocks, list) or not isinstance(value, dict):
-            raise ValueError("分段修订必须按原稿位置提供")
-        replacements = {}
-        for index, rows in value.items():
-            if (not isinstance(index, str) or not index.isascii() or not index.isdecimal()
-                    or str(int(index)) != index or int(index) > len(blocks) or not isinstance(rows, list)):
-                raise ValueError("无效的原稿分段位置或替换内容")
-            replacements[int(index)] = rows
-        result[field] = deepcopy([row for i, block in enumerate(blocks)
-                                  for row in replacements.get(i, [block])]
-                                 + replacements.get(len(blocks), []))
+    if replacements:
+        result["blocks"] = [row for i, block in enumerate(blocks)
+                            for row in replacements.get(i, [block])] + replacements.get(len(blocks), [])
     return result
 
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
         audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
-        retry_feedback=None, invalid_output=None):
+        invalid_output=None):
     """Main draft, isolated review, bounded correction and verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
@@ -170,20 +194,29 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         path = root / (name + ".json") if root is not None else None
         if path is not None and path.exists():
             response = _read(path)
+            checked = check(response)
         else:
             request = deepcopy(data)
-            if retry_feedback is not None and retry_feedback.step == name:
-                request["validation_feedback"] = feedback(retry_feedback)
-                prompt += "\nCorrect the rejected response contract described in validation_feedback."
-            try:
-                response = generate(prompt, request)
-            except ValueError as exc:
-                if stage == "synthesis" and type(exc) is invalid_output:
-                    raise ReviewFormatError(str(exc), step=name) from exc
-                raise
-        checked = check(response)
-        if path is not None and not path.exists():
-            save_record(path, response)
+            request_prompt = prompt
+            limit = 3 if stage == "synthesis" else 1
+            for retry in range(limit):
+                try:
+                    response = generate(request_prompt, request)
+                    checked = check(response)
+                except ReviewFormatError as exc:
+                    error = exc
+                except ValueError as exc:
+                    if stage != "synthesis" or type(exc) is not invalid_output:
+                        raise
+                    error = ReviewFormatError(str(exc), step=name)
+                else:
+                    break
+                if retry + 1 == limit:
+                    raise error
+                request["validation_feedback"] = feedback(error)
+                request_prompt = prompt + "\nCorrect the rejected response contract in validation_feedback. Return one valid JSON object."
+            if path is not None:
+                save_record(path, response)
         step_hashes[name] = key(response)
         return checked
 
@@ -222,6 +255,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         step_hashes["input-draft"] = key(draft)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
     review_context = dict(context, task=review_scope) if review_scope is not None else context
+    if stage == "synthesis":
+        review_context = dict(review_context, patch_targets=synthesis_patch_targets(draft))
     review_rules = f"\nBinding {stage} review rules: " + review_scope if review_scope else ""
 
     def parallel(fn, roles=tuple(ROLES)):
@@ -285,11 +320,30 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             return ReviewFormatError(message, step="verdict", issues=issues)
         return ReviewBlocked(message, issues=issues)
 
-    result_field = "changes" if stage == "synthesis" else "result"
-
     def decision(response):
-        if (not isinstance(response, dict) or set(response) != {result_field, "decisions"}
-                or not isinstance(response[result_field], dict) or not isinstance(response["decisions"], dict)
+        if stage == "synthesis":
+            if not isinstance(response, dict):
+                raise decision_error("综合裁决必须为一个扁平 JSON 对象")
+            rejections = {name.removeprefix("reject:"): value for name, value in response.items()
+                          if name.startswith("reject:")}
+            changes = {name: value for name, value in response.items() if not name.startswith("reject:")}
+            if not rejections.keys() <= decision_issues.keys() or not all(map(nonempty, rejections.values())):
+                raise decision_error("reject:问题ID 必须对应已登记问题，并提供原文理由")
+            for issue_id in rejections:
+                if issues[issue_id]["reviewer"] == "program":
+                    raise decision_error("关键错误不得拒绝：" + issue_id, issues={issue_id: issues[issue_id]})
+            try:
+                result = apply_synthesis_changes(draft, changes)
+                obj(result)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise decision_error("定向修订未通过校验：" + str(exc)) from exc
+            decisions = {issue_id: {"status": "reject", "reason": rejections[issue_id]}
+                         if issue_id in rejections else
+                         {"status": "accept", "reason": "修订已提交，须独立复核"}
+                         for issue_id in decision_issues}
+            return {"result": result, "decisions": decisions, "changes": changes}
+        if (not isinstance(response, dict) or set(response) != {"result", "decisions"}
+                or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(decision_issues)):
             raise decision_error("主 Agent 未逐项裁决")
         for key, row in response["decisions"].items():
@@ -297,82 +351,91 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
                 raise decision_error("主 Agent 裁决格式无效")
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
-                # A synthesis reviewer can misread a source. A justified rejection
-                # still requires both independent verification results below.
-                if not (stage == "synthesis" and issues[key]["reviewer"] != "program"
-                        and row["status"] == "reject"):
-                    raise decision_error("关键错误不得拒绝或仅部分修正：" + key,
-                                         issues={key: issues[key]})
-        if stage == "synthesis":
-            try:
-                result = apply_synthesis_changes(draft, response["changes"])
-                obj(result)
-            except (ValueError, KeyError, TypeError) as exc:
-                raise decision_error("定向修订未通过校验：" + str(exc)) from exc
-            return {"result": result, "decisions": response["decisions"], "changes": response["changes"]}
+                raise decision_error("关键错误不得拒绝或仅部分修正：" + key, issues={key: issues[key]})
         obj(response["result"])
         return response
 
-    verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task. "
-                   "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
-                   ('Return {"changes":{changed_field:replacement},"decisions":'
-                    if stage == "synthesis" else
-                    'Return {"result":<complete corrected original output object>,"decisions":') +
-                   '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. ' +
-                   (SYNTHESIS_PATCH_RULE + " " if stage == "synthesis" else "") +
-                   ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
-                    "with exact source evidence disproving it; both reviewers must verify the rejection. "
-                    "For critical issues, use accept or reject, never partial. If an issue includes both a real "
-                    "defect and a false allegation, fully correct the real defect, use accept, and explain the "
-                    "false allegation with exact evidence in the reason. Reject only a wholly disproved issue. "
-                    "For synthesis, joint citations may support comparisons, but preserve each source value and its context. "
-                    "Put evidence gaps only in limitations; never cite metadata "
-                    "as proof of absence. Use exact original schema: a paragraph has only kind and claims; note "
-                    "is permitted only within an individual body claim. Preserve unaffected claims. "
-                    if stage == "synthesis" else "Critical issues must be fully corrected. ") +
-                   "Never reject program-detected critical errors. Do not invent evidence or hide disagreement." + review_rules,
-                   dict(context, issues=decision_issues, debate=debate), decision)
-    def verify(role):
-        def validate(response):
-            try:
-                return _verification(response, material)
-            except ReviewBlocked as exc:
-                if stage == "synthesis":
-                    raise ReviewFormatError(str(exc), step="verify-" + role) from exc
-                raise
-        return step("verify-" + role, "COLLABORATION targeted verification. " + focus(role) +
-                    " Check every material issue against the revised result and source. A rejected issue is resolved "
-                    "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                    + ("Check the changed fields and affected logical, coverage and abstract dependencies for new "
-                       "material defects; do not reopen unchanged wording preferences. "
-                       if stage == "synthesis" else
-                       "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +
-                    "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
-                    "or major defects (do not report minor or preference items). "
-                    'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.' + review_rules,
-                    {"stage": stage, "task": review_context["task"], "input": payload,
-                     "issues": material, "verdict": {"result": verdict["result"],
-                         "decisions": {key: verdict["decisions"][key] for key in material}},
-                     **({"changes": verdict["changes"]} if stage == "synthesis" else {})},
-                    validate)
-    # Ordinary synthesis uses one reviewer. Critical or disputed material findings
-    # receive a second independent source check before publication.
-    verify_roles = tuple(ROLES)
-    if stage == "synthesis" and not any(
-            row["severity"] == "critical" or verdict["decisions"][key]["status"] == "reject"
-            for key, row in material.items()):
-        verify_roles = ("A",)
-    checks = parallel(verify, verify_roles)
-    regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
-                   for index, issue in enumerate(result["regressions"], 1)}
-    if regressions:
-        raise ReviewBlocked("修订引入新的重大问题", issues=regressions)
-    checks = {role: result["checks"] for role, result in checks.items()}
-    unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
-                  if row["status"] == "unresolved"]
-    if unresolved:
-        failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
-                  for key, issue in material.items()
-                  if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
-        raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
-    return complete(verdict["result"], issues, verdict["decisions"])
+    all_issues, all_decisions = dict(issues), {}
+    for round_index in range(3 if stage == "synthesis" else 1):
+        suffix = "" if round_index == 0 else f"-{round_index + 1}"
+        verdict = step("verdict" + suffix, "COLLABORATION main adjudication. Follow the original task. "
+                       "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
+                       ('Return a single flat object, no changes or rejections wrapper. '
+                        'Use reject:A1 with a concise source-based reason only for a wholly disproved issue A1. '
+                        'Example: {"limitations":["actual limitation"],"reject:A1":"source-based reason"}. '
+                        'Every other issue must be fully corrected, never partially. All issues will be independently verified. '
+                        'If an issue mixes a real defect and a false allegation, fully correct the real defect. '
+                        'Never reject a program-detected issue. '
+                        + SYNTHESIS_PATCH_RULE + " "
+                        "Keep each claim a single sentence or clause, without internal semicolons. "
+                        "Joint citations may support comparisons; preserve each source value and context. "
+                        "Put evidence gaps only in limitations; never cite metadata as proof of absence. "
+                        "A paragraph has only kind and claims; note is permitted only in a body claim. "
+                        if stage == "synthesis" else
+                        'Return {"result":<complete corrected original output object>,"decisions":'
+                        '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
+                        "Critical issues must be fully corrected. ") +
+                       "Do not invent evidence or hide disagreement." + review_rules,
+                       dict(review_context if stage == "synthesis" else context,
+                            issues=decision_issues, debate=debate), decision)
+        def verify(role):
+            def validate(response):
+                try:
+                    return _verification(response, material)
+                except ReviewBlocked as exc:
+                    if stage == "synthesis":
+                        raise ReviewFormatError(str(exc), step="verify-" + role) from exc
+                    raise
+            return step("verify-" + role + suffix, "COLLABORATION targeted verification. " + focus(role) +
+                        " Check every material issue against the revised result and source. A rejected issue is resolved "
+                        "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
+                        + ("Read only verdict.result as the current draft. changed_fields lists original changed "
+                           "locations, not text or an alternative draft. Check their logical, coverage and abstract "
+                           "dependencies for new material defects; do not reopen unchanged wording preferences. "
+                           if stage == "synthesis" else
+                           "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +
+                        "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
+                        "or major defects (do not report minor or preference items). "
+                        'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.' + review_rules,
+                        {"stage": stage, "task": review_context["task"], "input": payload,
+                         "issues": material, "verdict": {"result": verdict["result"],
+                             "decisions": {key: verdict["decisions"][key] for key in material}},
+                         **({"changed_fields": sorted(verdict["changes"])} if stage == "synthesis" else {})},
+                        validate)
+        # Ordinary synthesis uses one reviewer. Critical or disputed material findings
+        # receive a second independent source check before publication.
+        verify_roles = tuple(ROLES)
+        if stage == "synthesis" and not any(
+                row["severity"] == "critical" or verdict["decisions"][key]["status"] == "reject"
+                for key, row in material.items()):
+            verify_roles = ("A",)
+        checks = parallel(verify, verify_roles)
+        all_decisions.update(verdict["decisions"])
+        regressions = {f"{role}-new-{index}{suffix}": dict(issue, reviewer=role)
+                       for role, result in checks.items()
+                       for index, issue in enumerate(result["regressions"], 1)}
+        checks = {role: result["checks"] for role, result in checks.items()}
+        unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
+                      if row["status"] == "unresolved"]
+        if unresolved or regressions:
+            failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
+                      for key, issue in material.items()
+                      if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
+            messages = []
+            if unresolved:
+                messages.append("重大问题尚未解决：" + ", ".join(unresolved))
+            if regressions:
+                messages.append("修订引入新的重大问题")
+            if stage != "synthesis" or round_index == 2:
+                raise ReviewBlocked("；".join(messages), issues=failed | regressions)
+            # Start from the last structurally valid revision, not a new draft.
+            # Keep unresolved issue IDs and give each new regression a unique ID.
+            draft = verdict["result"]
+            context = dict(context, draft=draft)
+            review_context = dict(review_context, draft=draft, patch_targets=synthesis_patch_targets(draft))
+            issues = failed | regressions
+            material = issues
+            decision_issues = material
+            all_issues.update(regressions)
+            continue
+        return complete(verdict["result"], all_issues, all_decisions)

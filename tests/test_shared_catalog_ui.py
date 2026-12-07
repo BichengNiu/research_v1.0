@@ -165,7 +165,7 @@ class SharedCatalogUI(unittest.TestCase):
             app.save_project_key(folder, "fixture-key", "fixture-secret")
             def model(prompt, payload):
                 ids = [row["id"] for row in payload["atoms"]]
-                return ({"reviewed_ids": ids, "changes": {}} if "first" in payload else
+                return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
                         {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
             next(w for w in ui.checkbox if w.label == "确认研究范围").check()
             with patch.object(app, "job_generator", return_value=model):
@@ -205,6 +205,25 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
 
 
+
+    def test_local_cleanup_error_does_not_misreport_remote_sync(self):
+        from research_app import library_ingest
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-new").click().run()
+            next(w for w in ui.text_input if w.label == "项目名称").set_value("已保存项目")
+            next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
+            with patch.object(library_ingest, "finish_committed_batches", side_effect=OSError("cleanup failed")):
+                next(b for b in ui.button if b.label == "创建研究项目").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("本地暂存清理未完成" in e.value for e in ui.error))
+            self.assertFalse(any("远端同步未完成" in e.value for e in ui.error))
+            with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
+                projects = library_projects.list_projects(db)
+                self.assertEqual([row["name"] for row in projects], ["已保存项目"])
+            ui.run()
+            self.assertFalse(ui.exception)
 
     def test_incomplete_online_config_does_not_connect(self):
         from research_app import library_host

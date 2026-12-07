@@ -37,7 +37,7 @@ class SharedProjects(unittest.TestCase):
     def model(self,prompt,payload):
         ids = [row["id"] for row in payload["atoms"]]
         if "first" in payload:
-            return {"reviewed_ids":ids,"changes":{}}
+            return {"decisions": dict.fromkeys(ids)}
         return {"decisions":{eid:dict(role="direct",reason="测试选证") for eid in ids}}
 
     def test_shared_selection_and_existing_downstream(self):
@@ -65,6 +65,20 @@ class SharedProjects(unittest.TestCase):
         workflow.analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
         _,_,analysis_evidence = workflow.analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
+
+    def test_shared_job_redacts_before_truncation(self):
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        key = "synthetic-test-api-key"
+        message = "x" * 3990 + key
+        def fail(*args):
+            raise ValueError(message)
+        with patch.dict(workflow.JOBS, {"synthesis_queued": fail}):
+            blocked = projects.run_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                       api_key=key, generate=self.model, retrieve_run=run)
+        self.assertEqual(blocked["phase"], "blocked")
+        self.assertEqual(blocked["retry"], "synthesis_queued")
+        self.assertEqual(blocked["error"], "x" * 3990 + "[密钥已隐藏]")
 
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
@@ -110,6 +124,15 @@ class SharedProjects(unittest.TestCase):
         before = storage.current_atoms(self.db)
         with self.assertRaises(ValueError):
             projects.delete(self.root, self.project, state["revision"] - 1)
+        from filelock import Timeout
+        folder = projects.folder_for(self.root, self.project)
+        lock = workflow.project_lock
+        with lock(folder), patch.object(workflow, "project_lock",
+                                        side_effect=lambda path, name="write", **kw: lock(path, name, timeout=0)):
+            with self.assertRaises(Timeout):
+                projects.delete(self.root, self.project, state["revision"])
+        self.assertEqual(storage.current_atoms(self.db), before)
+        self.assertTrue(folder.is_dir())
         projects.delete(self.root, self.project, state["revision"])
         self.assertEqual(storage.current_atoms(self.db), before)
         self.assertEqual([p["id"] for p in projects.list_projects(self.db)], [other])
@@ -184,7 +207,7 @@ class EndToEndLibrary(unittest.TestCase):
                 def select_model(_, payload):
                     ids = [row["id"] for row in payload["atoms"]]
                     if "first" in payload:
-                        return {"reviewed_ids": ids, "changes": {}}
+                        return {"decisions": dict.fromkeys(ids)}
                     return {"decisions": {eid: dict(role="direct", reason="Fixture scope") for eid in ids}}
                 run, verified = projects.select(root, project, {"query":"tourism"}, "Tourism views", select_model)
                 self.assertEqual(len(verified[2]), 2)

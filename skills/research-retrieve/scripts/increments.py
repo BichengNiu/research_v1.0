@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from collections import Counter
 import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
 from information import evidence_version, verification_context, source_id
 from selection import catalog
@@ -13,30 +14,45 @@ RULE = "increment-1"
 MAX_CANDIDATES = 24
 MAX_BYTES = 48000
 MAX_TARGETS = 12
+# Temporal semantic decisions are deliberately distinct from the stored business labels.
+MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "update"}} | {
+    "revises_same_observation": "correction", "later_observation_or_event": "update",
+}
 PROMPT = """Compare each target atom against its eligible earlier atoms.
-Return {"decisions":{"T1":{"relation":"update","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
+Return {"decisions":{"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
 with exactly one decision per supplied target and these four fields. Candidate keys
 C1, C2, ... belong only to that target's candidates object. Each maps to a P key
 in candidate_pool containing the actual atom. Resolve these references when comparing;
 return only the local C keys, never P keys or another target's IDs.
+source_context contains anchored document title, publisher, author and date; use it
+to identify the publication and estimate vintage, not as independent evidence.
+equivalence_candidates lists candidates with the same numeric/non-numeric form.
+A duplicate must come from that list; a numeric revision must reference a numeric peer.
+If a numeric claim has no numeric peer, it cannot be a duplicate or numeric revision.
 Use unique references. Apply these ordered rules to the substantive assertion:
 1. duplicate: same claim, period, value/direction, scope, qualification and original
 release/source. Paraphrase, translation, consistent rounding or another publisher
 reporting an already recorded revision is not new information. Check all supplied
 candidates (especially same_statement, same_body and same_origin hints) for the
 current assertion before comparing older values. Cite the matching release rather
-than a superseded estimate. Unknown common origin requires pending, not independence.
+than a superseded estimate. The host already resolves exact same-release assertions.
+The same source or release is not the same assertion:
+a numerical fact is not a duplicate of a publication date, title or other metadata.
+A numerical correction must refer to an actual earlier numerical estimate.
+Unknown common origin requires pending, not independence.
 2. corroboration: equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
 in reason. The quoted words must explicitly document independent collection, sampling,
 survey or measurement (e.g. independently collected data, own survey, 独立调查).
 Independent reporting, an identical statistic or a quotation of the result is NOT independent data.
-3. correction: same issuer, indicator, definition and period, explicitly revised
-or re-estimated release; compare to the latest preceding estimate. A second or
-third estimate supersedes the earlier estimate, even if not called an error.
-4. update: later observation period of the same series or substantive subsequent
-event development, not merely a later publication date. State the new observation;
-if comparing with the prior period use its latest valid estimate, not a superseded one.
+3. revises_same_observation: a later estimate replaces an earlier estimate for the
+same issuer, indicator, definition and observation period. Include exactly one ID:
+the latest preceding estimate. A second or third estimate supersedes the earlier
+estimate even if not called an error. Check source_context and source quotes.
+4. later_observation_or_event: a different, later observation period of an existing
+series, or a substantive subsequent event development. A later publication date
+alone is NOT a later observation. Compare observation periods before selecting
+between 3 and 4. Use the latest valid estimate of the prior observation.
 5. conflict: incompatible comparable assertions or differing estimates without
 explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
@@ -49,9 +65,11 @@ Preserve the actual measurement basis: quarterly annualized rates (年化率) ar
 year-on-year rates (同比). Do not introduce a basis absent from the source.
 For new use related_ids=[] and increment=""; the host derives the full target
 summary as its increment. For duplicate use increment=""; pending may use [] and "".
-For supplement, update, correction, conflict and corroboration, related_ids and
-increment MUST both be nonempty. Write the substantive difference in increment,
-not just a relation label; correction states the old and new values. A nonempty
+For supplement, later_observation_or_event, conflict and corroboration, related_ids and
+increment MUST both be nonempty. For a numeric revision, give the related ID and
+leave increment empty; the host supplies both accepted statements. In reason
+explain why the same observation was revised; do not recalculate or paraphrase
+numeric direction. Use only these semantic relation names. A nonempty
 reason explains why that label is correct, not a substitute for increment.
 Use concise Chinese strings, preserving facts and values. Check every row before
 returning it. If validation_feedback is supplied, fix the exact rejected field(s)
@@ -64,8 +82,22 @@ TEXT_FIELDS = ("summary", "quote", "subjects", "indicator", "geography", "refere
                "relation_anchors", "source", "report_label", "web_source")
 
 
-def compact(atom):
-    return {k: atom[k] for k in TEXT_FIELDS if atom.get(k) is not None}
+def compact(atom, entries=None):
+    row = {k: atom[k] for k in TEXT_FIELDS if atom.get(k) is not None}
+    if entries is not None:
+        fields = version_details(entries, atom).get("bibliography", {})
+        context = {}
+        for name in ("title", "publisher", "author", "date"):
+            field = fields.get(name, {})
+            if (field.get("status") == "原件提取" and nonempty(field.get("value"))
+                    and nonempty(field.get("quote"))):
+                normalized = "".join(ch for ch in field["value"].casefold() if ch.isalnum())
+                quote = "".join(ch for ch in field["quote"].casefold() if ch.isalnum())
+                if normalized and normalized in quote:
+                    context[name] = {"value": field["value"], "quote": field["quote"]}
+        if context:
+            row["source_context"] = context
+    return row
 
 
 def path_for(project, run):
@@ -131,6 +163,58 @@ def same_statement(first, second):
             and all(first.get(k) == second.get(k) for k in fields))
 
 
+def same_numeric_series(first, second, *, same_period=True):
+    """Only identify a series when its explicit structured dimensions agree."""
+    required = ("original_institution", "indicator", "unit", "basis")
+    if same_period:
+        required += ("reference_period",)
+    optional = ("geography", "qualifier")
+    return (first.get("value") is not None and second.get("value") is not None
+            and all(nonempty(first.get(k)) and first[k] != "unknown" and first[k] == second.get(k)
+                    for k in required)
+            and all(first.get(k) == second.get(k) for k in optional))
+
+
+def different_printed_values(first, second):
+    """Reject clear numeric differences, allowing consistent rounding."""
+    try:
+        a, b = (Decimal(str(row["value"])) for row in (first, second))
+        if not a.is_finite() or not b.is_finite():
+            return False
+        precision = Decimal(1).scaleb(max(a.as_tuple().exponent, b.as_tuple().exponent))
+        return a.quantize(precision, rounding=ROUND_HALF_UP) != b.quantize(precision, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return False
+
+
+def release_date(atom):
+    value = atom.get("publication_date")
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def latest_preceding(target, prior_id, candidates):
+    """Resolve a known observation to its latest unambiguous preceding estimate."""
+    prior = candidates[prior_id][1]
+    before, day = release_date(target), release_date(prior)
+    if before is None or day is None:
+        return prior_id
+    newer = {k: release_date(atom) for k, (_, atom) in candidates.items()
+             if same_numeric_series(prior, atom)}
+    newer = {k: date for k, date in newer.items() if date is not None and day < date < before}
+    if not newer:
+        return prior_id
+    latest = [k for k, date in newer.items() if date == max(newer.values())]
+    first = candidates[latest[0]][1]
+    if all(same_statement(first, candidates[k][1]) for k in latest[1:]):
+        return latest[0]
+    return prior_id
+
+
 def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):
     fields(row, ("relation", "related_ids", "increment", "reason"), label="increment decision")
     relation, ids = row["relation"], row["related_ids"]
@@ -153,6 +237,14 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                          + ", ".join(matching) + "; compare these before classifying a revision")
     if relation == "new" and (ids or not complete):
         raise ValueError("new information requires complete candidate coverage")
+    if relation == "new" and target is not None and candidates is not None:
+        related = [k for k, (_, atom) in candidates.items()
+                   if same_numeric_series(target, atom, same_period=False)
+                   and all(nonempty(row.get("reference_period")) and row["reference_period"] != "unknown"
+                           for row in (target, atom))]
+        if related:
+            raise ValueError("existing numeric series cannot be new; compare observation periods and releases: "
+                             + ", ".join(related))
     if relation not in {"new", "pending"} and not ids:
         raise ValueError("increment relation needs related evidence")
     if relation not in {"duplicate", "pending"} and not nonempty(row["increment"]):
@@ -160,6 +252,47 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
     if target is not None and candidates is not None:
+        if relation == "duplicate":
+            for k in ids:
+                prior = candidates[k][1]
+                if (target.get("value") is None) != (prior.get("value") is None):
+                    raise ValueError("duplicate requires equivalent numeric content, not a metadata-only reference: " + k)
+                if same_numeric_series(target, prior) and different_printed_values(target, prior):
+                    raise ValueError("duplicate contains a different comparable numeric value: " + k)
+        if relation == "correction":
+            if len(ids) != 1:
+                raise ValueError("correction requires exactly one latest preceding estimate ID")
+            if target.get("value") is not None and candidates[ids[0]][1].get("value") is None:
+                raise ValueError("numeric correction requires an earlier numeric estimate, not metadata: " + ids[0])
+            target_date = release_date(target)
+            dated = {k: release_date(atom) for k, (_, atom) in candidates.items()
+                     if same_numeric_series(target, atom)}
+            preceding = {k: date for k, date in dated.items()
+                         if date is not None and target_date is not None and date < target_date}
+            if ids[0] in dated and dated[ids[0]] is not None and target_date is not None:
+                if dated[ids[0]] >= target_date:
+                    raise ValueError("correction must refer to a preceding estimate")
+                latest = max(preceding.values())
+                if dated[ids[0]] != latest:
+                    valid = [k for k, date in preceding.items() if date == latest]
+                    raise ValueError("correction must use the latest preceding estimate: " + ", ".join(valid))
+        if relation == "update":
+            target_date = release_date(target)
+            for k in ids:
+                prior = candidates[k][1]
+                if same_numeric_series(target, prior):
+                    raise ValueError("same observation period cannot be a numeric series update; use correction, conflict or duplicate as supported")
+                prior_date = release_date(prior)
+                if target_date is None or prior_date is None:
+                    continue
+                dated = {alias: release_date(atom) for alias, (_, atom) in candidates.items()
+                         if same_numeric_series(prior, atom)}
+                newer = {alias: day for alias, day in dated.items()
+                         if day is not None and prior_date < day < target_date}
+                if newer:
+                    latest = max(newer.values())
+                    raise ValueError("update must use the latest estimate for the referenced observation period: "
+                                     + ", ".join(alias for alias, day in newer.items() if day == latest))
         bases = [str(atom.get("basis") or "") for atom in
                  [target, *(candidates[k][1] for k in ids)]]
         annualized = r"annualized|annualised|年化|折年率"
@@ -212,7 +345,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             alias = target_ids[eid]
             ids = {f"C{i}": k for i, k in enumerate(candidates, 1)}
             local_ids[eid] = ids
-            target = {"atom": compact(atom), "candidates": {c: compact(candidates[k][1]) for c, k in ids.items()},
+            target = {"atom": compact(atom, entries),
+                      "candidates": {c: compact(candidates[k][1], entries) for c, k in ids.items()},
+                      "equivalence_candidates": [c for c, k in ids.items()
+                                                 if (atom.get("value") is None) ==
+                                                 (candidates[k][1].get("value") is None)],
                       "complete": coverage in {"all", "retrieved"}, "coverage": coverage}
             for name, matches in (
                 ("same_body", lambda row: same_body(entries, atom, row)),
@@ -236,11 +373,31 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             alias = target_ids[eid]
             originals = local_ids[eid]
             local = {c: candidates[k] for c, k in originals.items()}
-            # A wholly new assertion is the target itself; derive its increment
-            # deterministically, rather than ask the model to paraphrase it.
-            if isinstance(raw, dict) and raw.get("relation") == "new" and isinstance(raw.get("increment"), str):
-                raw = dict(raw, increment=atom["summary"])
             try:
+                if (not isinstance(raw, dict) or not isinstance(raw.get("relation"), str)
+                        or raw["relation"] not in MODEL_RELATIONS):
+                    raise ValueError("choose a semantic relation: " + ", ".join(MODEL_RELATIONS))
+                raw = dict(raw, relation=MODEL_RELATIONS[raw["relation"]])
+                # The target itself supplies the increment for a wholly new assertion.
+                if raw["relation"] == "new" and isinstance(raw.get("increment"), str):
+                    raw["increment"] = atom["summary"]
+                ids = raw.get("related_ids")
+                if (raw["relation"] in {"update", "correction"} and isinstance(ids, list)
+                        and ids and all(isinstance(k, str) and k in local for k in ids)
+                        and len(ids) == len(set(ids))):
+                    resolved = [latest_preceding(atom, k, local) for k in ids]
+                    if resolved != ids:
+                        raw["related_ids"] = list(dict.fromkeys(resolved))
+                        if raw["relation"] == "update":
+                            raw["increment"] = atom["summary"]
+                            raw["reason"] = "同一观测序列的前期引用已定位至最新明确估计"
+                        else:
+                            raw["reason"] = "同一观测的后续修订，引用最新明确的先前估计"
+                    if (raw["relation"] == "correction" and len(raw["related_ids"]) == 1
+                            and atom.get("value") is not None):
+                        prior = local[raw["related_ids"][0]][1]
+                        if prior.get("value") is not None:
+                            raw["increment"] = "此前：" + prior["summary"] + "；本次：" + atom["summary"]
                 row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:
@@ -350,10 +507,16 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
+        same_release = next((k for k in ordered if same_statement(atom, eligible[k][1])), None)
+        if same_release is not None:
+            store(eid, atom, dict(relation="duplicate", related_ids=[same_release], increment="",
+                                  reason="原始机构、发布日及实质主张字段一致"),
+                  eligible, 1, count, "exact", "exact")
+            continue
         candidates = {}
-        size = len(canonical(compact(atom)))
+        size = len(canonical(compact(atom, entries)))
         for k in ordered[:MAX_CANDIDATES]:
-            length = len(canonical(compact(eligible[k][1])))
+            length = len(canonical(compact(eligible[k][1], entries)))
             if size + length > MAX_BYTES // 2:
                 break
             candidates[k] = eligible[k]
@@ -370,7 +533,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             continue
         # Budget each target and its own candidate context.
         cost = size + 1000
-        used = sum(len(canonical(compact(a))) + sum(len(canonical(compact(v[1]))) for v in c.values()) + 1000
+        used = sum(len(canonical(compact(a, entries))) + sum(len(canonical(compact(v[1], entries))) for v in c.values()) + 1000
                    for _, a, c, _, _ in pending)
         if pending and (len(pending) >= MAX_TARGETS or used + cost > MAX_BYTES):
             flush()

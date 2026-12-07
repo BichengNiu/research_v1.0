@@ -1,6 +1,10 @@
 name: Retrieve live profile
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/retrieve-live-profile.yml'
 permissions:
   contents: read
 jobs:
@@ -135,8 +139,8 @@ jobs:
               raw = (app.ROOT / "project" / source).read_bytes()
               with TemporaryDirectory() as scratch:
                   os.environ["RESEARCH_DATA_DIR"] = scratch
-                  folder = step("initialization_total", lambda: app.initialize(
-                      "live-profile", "Retrieve live profile", [(Path(source).name, raw)],
+                  folder = step("initialization_total", lambda: app.initialize_workspace(
+                      Path(scratch) / "intake", "Retrieve live profile", [(Path(source).name, raw)],
                       provider="deepseek", api_key=key, credential_secret=secrets.token_hex(32),
                       ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"}))
                   state = app.read_project(folder)
@@ -177,6 +181,30 @@ jobs:
                                     for h in expected)
                       results["historical_numeric_anchors"] = dict(expected=len(expected), matched=matched,
                                                                    published=len(actual))
+                      # Old annotations may include an adjacent qualifier in the literal.
+                      # Compare the same source occurrence, not an equivalent value elsewhere,
+                      # and require the qualifier to remain in the accepted record.
+                      by_anchor = [(numeric_anchor(row), app.validate.qualifier_kinds(str(row.get("qualifier") or "")))
+                                   for row in atoms.values() if row.get("value") is not None]
+                      normalized_matches, missing = set(), []
+                      for row in historical:
+                          if row.get("value") is None:
+                              continue
+                          anchor = numeric_anchor(row)
+                          literal = row["value_literal"]
+                          tokens = list(app.validate.numeric_spans(dict(text=literal, kind="paragraph")))
+                          loc, start, end = anchor
+                          if len(tokens) == 1:
+                              a, b, _ = tokens[0]
+                              start, end = start + a, start + b
+                          required = app.validate.qualifier_kinds(literal)
+                          if any(loc == actual_loc and a <= start and end <= b and required <= qualifiers
+                                 for (actual_loc, a, b), qualifiers in by_anchor):
+                              normalized_matches.add(anchor)
+                          else:
+                              missing.append(dict(location=loc, start=start, end=end, literal=literal))
+                      results["historical_numeric_anchors"].update(
+                          qualifier_aware_matched=len(normalized_matches), unmatched=missing)
                       emit("historical_numeric_anchors", **results["historical_numeric_anchors"])
                       assert audit["status"] != "blocked"
                       assert state["phase"] == "evidence_review" and state["catalog_run"] == "live-catalog"
@@ -202,7 +230,7 @@ jobs:
           try:
               run()
           except Exception as exc:
-              results["failure"] = dict(phase=phase, type=type(exc).__name__, message=str(exc)[:3500].replace(key, "[REDACTED]"))
+              results["failure"] = dict(phase=phase, type=type(exc).__name__, message=str(exc).replace(key, "[REDACTED]")[:3500])
               emit("failure", **results["failure"])
               raise
           finally:

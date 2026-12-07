@@ -1,5 +1,4 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
-import hashlib
 import csv
 from collections import defaultdict, deque
 from time import monotonic
@@ -70,23 +69,27 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-14"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-24"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
                         "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier")
+COMPACT_SOURCE_FIELDS = (
+    'Use exactly one source_id: a listed number ID for a numeric occurrence, otherwise a target excerpt ID. '
+    'The host restores the source location and printed value. '
+    'Retain independent qualitative claims and exact numerical claims not listed under numbers, such as indices without a unit. '
+    'For an unlisted numeric claim use an excerpt source_id and provide value, unit and exact printed value_literal in details. '
+    'Use the listed number ID whenever available. '
+)
 COMPACT_ATOM_FIELDS = (
-    'Use a source excerpt ID for "quote" and, only for necessary supporting facts outside that excerpt, '
-    'use excerpt IDs in "relation_anchors". Do not copy the excerpt. Use class codes from taxonomy and a '
+    'Use listed excerpt or number IDs in relation_anchors for supporting facts; the host resolves both to source excerpts. '
+    'Do not copy excerpts or return block IDs in atoms. Use class codes from taxonomy and a '
     'brief why (one short phrase). Make the claim understandable on its own. Preserve attribution, dates, '
-    'direction, conditions, comparisons, limits and uncertainty. Retain independent qualitative claims and '
-    'also exact numerical claims not listed under numbers, such as indices without a unit. '
-    'For a listed number, use its number key and select its own quote excerpt. '
-    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'direction, conditions, comparisons, limits and uncertainty. '
     'For example, "decreased at an annual rate of 0.2 percent" has printed value 0.2, '
     'literal "0.2 percent", unit %, and a claim expressing decrease. Never add a minus sign '
-    'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '
+    'to the value or literal unless the source prints that sign. '
     'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
     'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
     'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
@@ -110,62 +113,9 @@ def data_root():
     return Path(os.environ.get("RESEARCH_DATA_DIR", ROOT / ".research-data")).resolve()
 
 
-def owner_folder(owner):
-    return data_root() / hashlib.sha256(owner.encode()).hexdigest()
-
-
 def project_lock(folder, name="write", *, timeout=0):
     # Keep locks outside the project directory so it can be moved while locked on Windows.
     return FileLock(folder.parent / f".{folder.name}.{name}.lock", timeout=timeout)
-
-
-def purge_deleted_project(folder):
-    if folder.resolve() != folder:
-        raise ValueError("删除目录的位置无效。")
-    if folder.is_dir():
-        shutil.rmtree(folder)
-
-
-def projects(owner):
-    folder = owner_folder(owner)
-    for removed in (folder / ".deleted-projects").glob("*"):
-        if UUID.fullmatch(removed.name):
-            try:
-                with project_lock(folder / removed.name):
-                    purge_deleted_project(removed)
-            except (Timeout, OSError, ValueError):
-                # A later workbench visit can retry cleanup if a file is still open.
-                pass
-    entries = []
-    for path in folder.glob("*/state.json"):
-        if UUID.fullmatch(path.parent.name):
-            try:
-                entries.append((path.stat().st_mtime, path))
-            except FileNotFoundError:
-                continue
-    return [path for _, path in sorted(entries, reverse=True)]
-
-
-def delete_project(owner, project_id, *, require_idle=False):
-    if not UUID.fullmatch(project_id):
-        raise ValueError("项目不存在。")
-    workspace = owner_folder(owner)
-    folder = workspace / project_id
-    removed = workspace / ".deleted-projects" / project_id
-    if folder.resolve() != folder or removed.resolve() != removed:
-        raise ValueError("项目目录的位置无效。")
-    if not workspace.is_dir():
-        raise ValueError("项目不存在。")
-    with project_lock(folder), project_lock(folder, "credential"):
-        state_path = folder / "state.json"
-        if state_path.is_file():
-            if require_idle and read(state_path)["phase"] in JOBS:
-                raise ValueError("项目正在处理，任务结束后才能返回新建项目。")
-            removed.parent.mkdir(exist_ok=True)
-            folder.rename(removed)
-        elif not removed.is_dir():
-            raise ValueError("项目不存在或已删除。")
-        purge_deleted_project(removed)
 
 
 def read(path):
@@ -254,23 +204,6 @@ def resolve_ai_settings(provider, settings=None):
     return {"model_name": model_name, "reasoning_effort": reasoning_effort}
 
 
-def create(owner, name, uploads, online, *, provider='deepseek', api_key=None,
-           credential_secret=None, ai_settings=None):
-    errors = project_input_errors(name, uploads)
-    if errors:
-        raise ValueError("\n".join(errors))
-    folder = owner_folder(owner) / uuid4().hex
-    return create_at(folder, name, uploads, online, provider=provider, api_key=api_key,
-                     credential_secret=credential_secret, ai_settings=ai_settings)
-
-
-def create_at(folder, name, uploads, online, *, provider, api_key, credential_secret, ai_settings=None):
-    state = stage_project(folder, name, uploads, online, provider=provider, api_key=api_key,
-                          credential_secret=credential_secret, ai_settings=ai_settings)
-    save(folder / "state.json", state)
-    return folder
-
-
 def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
                   ai_settings=None, stage=nullcontext, source_prefix="sources"):
     with stage("核验 AI 设置和上传资料"):
@@ -306,11 +239,6 @@ def initialization_stage(project_id, label):
         raise
     else:
         emit(f"完成 ({monotonic() - start:.3f}s)")
-
-
-def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai_settings=None):
-    return initialize_workspace(owner_folder(owner), name, uploads, provider=provider, api_key=api_key,
-                                credential_secret=credential_secret, ai_settings=ai_settings)
 
 
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
@@ -775,8 +703,8 @@ class BatchReviewError(ValueError):
 
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
-                    on_timeout_split=None):
-    """Repair pending blocks, with at most one split for a timed-out request per stage."""
+                    on_timeout_split=None, handoff=None):
+    """Complete a stage, deferring explicitly handed-off blocks to the next stage."""
     done, errors = dict(accepted or {}), {}
     deferred = set()
     timeout_split_used = False
@@ -821,19 +749,23 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
             if save_partial and result and len(done) < len(chunks):
                 save_partial(done)
 
+    def outstanding(row):
+        cid = row["chunk_id"]
+        return cid not in done and (handoff is None or cid not in handoff)
+
     for attempt in range(3):
-        pending = [row for row in chunks if row["chunk_id"] not in done and row["chunk_id"] not in deferred]
+        pending = [row for row in chunks if outstanding(row) and row["chunk_id"] not in deferred]
         if not pending:
             break
         on_attempt(attempt, pending)
         evaluate_pending(pending, attempt)
-    pending = [row for row in chunks if row["chunk_id"] not in done]
+    pending = [row for row in chunks if outstanding(row)]
     if pending:
         raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
     return done
 
 
-def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys=None):
+def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys=None, numeric_only=()):
     string = {"type": "string"}
 
     def closed(properties):
@@ -846,30 +778,34 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
     def items_schema(items, enabled=True):
         return {"type": "array", "items": items, **({} if enabled else {"maxItems": 0})}
 
-    def atom_schema(blocks, numbers):
-        number = {"type": "null"}
-        if numbers:
-            number = {"anyOf": [key_schema(numbers), number]}
+    def atom_schema(blocks, numbers, *, include_source=True):
+        sources = [key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]
         return closed({
-            "block": key_schema(blocks),
-            "quote": key_schema([key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]),
+            **({"source_id": key_schema([*sources, *numbers])} if include_source else {}),
             "claim": string, "subjects": items_schema(string),
-            "class": key_schema(COMPACT_SUBTYPES), "why": string, "number": number,
+            "class": key_schema(COMPACT_SUBTYPES), "why": string,
             "details": items_schema(closed({"field": key_schema(COMPACT_ATOM_DETAILS), "value": string})),
-            "relation_anchors": items_schema(key_schema(excerpts)),
+            "relation_anchors": items_schema(key_schema([*excerpts, *number_keys])),
         })
 
+    if numeric_only:
+        return closed({"numbers": closed({
+            number: {"anyOf": [
+                atom_schema(target_keys, [number], include_source=False),
+                closed({"decision": key_schema(["metadata", "context_only", "unresolved"]), "reason": string}),
+            ]} for number in number_keys})})
     if review_keys is not None:
         rows = {}
         for block, (candidates, numbers) in review_keys.items():
+            edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)}),
+                     closed({"op": key_schema(["unresolved"]), "reason": string})]
+            if candidates:
+                edits.append(closed({"op": key_schema(["reject"]), "id": key_schema(candidates), "reason": string}))
+            if numbers:
+                edits.append(closed({"op": key_schema(["exclude_number"]), "id": key_schema(numbers),
+                                     "decision": key_schema(["metadata", "context_only"]), "reason": string}))
             rows[block] = closed({
-                "reason": string,
-                "reject": items_schema(closed({"id": key_schema(candidates), "reason": string}), candidates),
-                "add": items_schema(atom_schema([block], numbers)),
-                "numbers": items_schema(closed({
-                    "id": key_schema(numbers), "decision": key_schema(["metadata", "context_only"]),
-                    "reason": string}), numbers),
-                "unresolved": items_schema(string),
+                "reason": string, "edits": items_schema({"anyOf": edits}),
             })
         return closed({"reviews": closed(rows)})
     return closed({"reasons": closed(dict.fromkeys(target_keys, string)),
@@ -888,7 +824,10 @@ def source_excerpts(text, kind):
 
 def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, **options):
     extracting = instructions == EXTRACT_PROMPT
+    numeric_only = bool(payload.get("numeric_only"))
     target_key = "target" if extracting else "chunks"
+    if numeric_only and set(payload["numeric_only"]) != {row["chunk_id"] for row in payload[target_key]}:
+        raise ValueError("numeric repair requests must contain only numeric repair targets")
     targets = {row["chunk_id"]: row for row in payload[target_key]}
     context = {row["chunk_id"]: row for row in payload["adjacent"] if row["chunk_id"] not in targets}
     source_blocks = targets | context
@@ -920,8 +859,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
     if payload["validation_feedback"]:
         compact["fix"] = {short_ids[cid]: re.sub(r"E[a-f0-9]{24}|CH[a-f0-9]{24}",
                           lambda match: candidate_ids.get(match[0], short_ids.get(match[0], "invalid prior record")), error)
-                          for cid, error in payload["validation_feedback"].items()
-                          if cid not in payload.get("numeric_only", [])}
+                          for cid, error in payload["validation_feedback"].items()}
     if extracting:
         tokens = payload.get("numeric_tokens")
         if tokens is None:
@@ -934,33 +872,29 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use context excerpts only in relation_anchors. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
             'Give every target a reason, including headings and blocks with no claims. Cover substantive numbered '
             'values in this pass; dates and labels alone do not require atoms. Keep the reason and why brief. '
-            'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
+            'Put optional fields into details as {field,value}. '
         )
     else:
         # Request-local, typed numeric keys. Retain the original host indices for receipts.
         number_keys = {f"n{index}": key for index, key in enumerate(payload["numeric_tokens"], 1)}
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
-            'Directly recheck each target against first, repairing mistakes and adding omissions. Return '
-            '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
-            '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
-            '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
-            'Review every target except numeric_only blocks as a full review, including ordinary targets with no first candidates. '
-            'Context IDs start with c and are anchors only. '
-            'Return one review per target. Keep supported candidates by leaving them out of reject. '
-            'If first_warnings is supplied, recheck the indicated target especially for omitted claims. '
-            'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
-            'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
-            'A number with kept_by is already covered if at least one of those candidates is retained. '
-            'Resolve every candidate_issues entry. For each invalid_additions entry in fix, correct its listed issues '
-            'using the source, or omit that addition if it is not a substantive supported claim. '
-            'If a candidate assigns a number to wording such as 加倍 '
-            'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
-            'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
-            'For every number in numbers that has no final atom, either add an atom or record a supported '
-            'metadata/context_only disposition. Published levels, percentages, changes, price thresholds '
-            'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
-            'numeric atoms or replace them with corrected numeric atoms. Metadata includes dates, IDs and labels. '
+            'Recheck each target against first for fidelity and omissions. Return '
+            '{"reviews":{"block key":{"reason":"short reason","edits":[]}}}. '
+            'If no candidate remains, explain why the source contains no substantive claim, or add the omitted claims. '
+            'The host derives inclusion from retained and added evidence. '
+            'Return one review per target. Keep supported candidates unchanged. Only list changes in edits: '
+            '{"op":"add","atom":{...}} for a missing or corrected claim, '
+            '{"op":"reject","id":"e1","reason":"why"} for an unsupported candidate, or '
+            '{"op":"exclude_number","id":"n1","decision":"metadata","reason":"why"} for a non-substantive number '
+            '(decision is metadata or context_only). Only if a substantive issue cannot be corrected from the supplied source, '
+            'add {"op":"unresolved","reason":"specific remaining issue"}. Do not use unresolved for corrected defects, '
+            'empty sources or metadata. Use only IDs belonging to this target; context is for anchors only. '
+            'When rejecting a covered number, add a supported correction or exclude it in the same review. '
+            'Numbers with retained kept_by candidates are already covered. '
+            'Check first_warnings, candidate_issues and fix against the source; correct defects or omit unsupported additions. '
+            'Published levels, percentages, changes, thresholds and forecasts are substantive, even in explanations. '
+            'Dates, IDs and labels may be metadata. Preserve qualitative wording such as 加倍 and 翻倍 without inventing a numeral. '
         )
         # Keep source and semantic assertions, not storage metadata or repeated reasoning.
         semantic_fields = {"summary", "subjects", "information_subtype", "value", "unit", "value_literal",
@@ -981,12 +915,21 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if payload.get("candidate_issues"):
             compact["candidate_issues"] = {candidate_ids[eid]: issues
                                            for eid, issues in payload["candidate_issues"].items()}
-        if payload.get("numeric_only"):
+        if numeric_only:
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
-            prompt += ('For numeric_only blocks the full semantic review is already recorded. Every listed number for '
-                       'those blocks is currently uncovered, even if it appeared in an earlier review. For EACH listed n ID, '
-                       'add a source-supported numeric atom using that ID or explicitly give a supported disposition in numbers. '
-                       'Return empty reject and do not repeat previous claims or change reviewed evidence. ')
+            prompt = (
+                'Adjudicate only the requested numeric occurrences in numbers using their source excerpts and context. '
+                'Return {"numbers":{"n1":{"decision":"metadata","reason":"year label"},'
+                '"n2":{"claim":"source assertion","subjects":["subject"],"class":"t1","why":"brief reason",'
+                '"details":[],"relation_anchors":[]}}}. Copy each requested n key exactly once. '
+                'For a substantive figure return the atom fields directly as in n2; the key supplies the source and printed value. '
+                'For a non-substantive figure return decision metadata or context_only and a source-grounded reason. '
+                'Use decision unresolved with a reason if the source is genuinely unclear. '
+                'Dates and labels may be metadata; reported measurements, estimates and thresholds are substantive. '
+                'Details entries are {"field":"geography","value":"中国"}; allowed fields: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
+                'Omit value and value_literal, since the host supplies them. Use unit only if additional source context is necessary. '
+                'Do not repeat accepted claims. Address any fix. '
+            )
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -995,6 +938,12 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                                        if eid in candidate_ids and eid not in payload.get("candidate_issues", {})]}
                                           if token.get("evidence_ids") else {}))
                               for key, token in numeric_tokens.items()}
+    # A number ID and its containing excerpt identify the same source passage.
+    # Resolve both through a single request-local source map, never by model text.
+    anchor_sources = excerpts | {
+        key: excerpts[row["excerpt"]] for key, row in compact.get("numbers", {}).items()
+        if row["excerpt"] in excerpts
+    }
     review_keys = None
     if not extracting:
         review_keys = {key: ([], []) for key in compact["target"]}
@@ -1002,56 +951,75 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             review_keys[atom["chunk_id"]][0].append(atom["id"])
         for key, token in compact.get("numbers", {}).items():
             review_keys[token["chunk_id"]][1].append(key)
-    if api_key is not None:
+    if api_key is not None and not numeric_only:
         # DeepSeek JSON mode has no constrained schema; state the compact contract explicitly.
         prompt += (
-            ' Each atom is {"block":"1","quote":"1.1","claim":"source claim","subjects":["subject"],'
-            '"class":"t1","why":"brief reason","number":null,"details":[],"relation_anchors":[]}. '
-            'All IDs must be copied exactly from the current input. Number IDs start with n (for example n1); '
-            'candidate IDs start with e; context IDs start with c. Never output a numeric value as its number ID. '
-            'Quote is an excerpt ID, not source text. The class is a taxonomy key. '
-            'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
+            ' Each atom is {"source_id":"n1","claim":"source claim","subjects":["subject"],'
+            '"class":"t1","why":"brief reason","details":[],"relation_anchors":[]}. '
+            'Copy source_id exactly from numbers or the current target excerpts (for example n1 or 1.1). '
+            'Candidate IDs start with e; context IDs start with c and are supporting anchors only. '
+            'The class is a taxonomy key. '
+            'Each details entry is {"field":"geography","value":"中国"}; field must be one of: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
             'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
-            'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
-            'Use empty arrays for unchanged review fields; never use strings for arrays. '
+            'Return every target block key exactly once. For normal review blocks use edits:[] when no changes are needed. '
+            'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
             'Only supply details needed to preserve the source claim. With an n ID omit value and value_literal; '
-            'provide unit only if necessary for additional source context. With number:null and a numeric claim, '
+            'provide unit only if necessary for additional source context. With an excerpt ID for an unlisted numeric claim, '
             'exact value, unit and printed value_literal are required. '
             'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
         )
-        response = host.model(prompt + COMPACT_ATOM_FIELDS + "\n" + TAXONOMY, compact, api_key=api_key,
+    prompt += ("" if numeric_only else COMPACT_SOURCE_FIELDS) + COMPACT_ATOM_FIELDS
+    if api_key is not None:
+        response = host.model(prompt + "\n" + TAXONOMY, compact, api_key=api_key,
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
     else:
         options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
-                                                             excerpts=excerpts, review_keys=review_keys)
-        response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
+                                                             excerpts=excerpts, review_keys=review_keys,
+                                                             numeric_only=compact.get("numeric_only", ()))
+        response = chatgpt.generate(prompt, compact,
                                    model_name=model_name, reasoning_effort=reasoning_effort, **options)
 
+    def atom_block(row):
+        source_id = row.get("source_id")
+        token = numeric_tokens.get(str(source_id))
+        if token is not None:
+            return short_ids[token["chunk_id"]]
+        excerpt = excerpts.get(str(source_id))
+        return excerpt["block"] if excerpt else None
+
     def expand_atom(row, block=None):
-        atom = dict(row)
-        block_key = str(atom.pop("block", block))
+        if not isinstance(row, dict) or {"block", "quote", "number"} & row.keys():
+            raise ValueError("source_id is the only primary source locator")
+        # Project semantic fields explicitly. Review envelope fields have no
+        # place in an evidence record and cannot become persisted atom metadata.
+        atom = {key: row[key] for key in ("source_id", "claim", "subjects", "class", "why",
+                                          "details", "relation_anchors") if key in row}
+        block_key = atom_block(atom)
         if block_key not in compact["target"] or (block is not None and block_key != block):
             raise ValueError(f"atom must belong to its target block, not {block_key!r}")
         cid = original_ids[block_key]
         class_code = atom.pop("class")
         subtype = COMPACT_SUBTYPES.get(class_code, class_code)
-        excerpt = excerpts.get(str(atom.get("quote")))
+        source_id = atom.pop("source_id")
+        if not isinstance(source_id, str):
+            raise ValueError("source_id is the only primary source locator")
+        number = source_id if source_id in numeric_tokens else None
+        excerpt = excerpts.get(compact["numbers"][number]["excerpt"] if number else source_id)
         if excerpt is not None:
-            if original_ids[excerpt["block"]] != cid:
-                raise ValueError("quote excerpt belongs to a different block")
             atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
         for detail in atom.pop("details", []):
+            if not isinstance(detail, dict) or set(detail) != {"field", "value"}:
+                raise ValueError('details entries must be {"field":"allowed name","value":"source-supported value"}')
             field = detail["field"]
             if field not in COMPACT_ATOM_DETAILS or field in atom:
                 raise ValueError("invalid or duplicate atom detail")
             atom[field] = detail["value"]
         atom.update(chunk_id=cid, information_type=ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
                     summary=atom.pop("claim"), classification_reason=atom.pop("why"))
-        number = atom.pop("number", None)
         if number is None and atom.get("value") is not None and not common.nonempty(atom.get("value_literal")):
             # Restore a missing numeric anchor only from a unique exact occurrence
             # in the candidate's source quotation; never choose among ambiguous values.
@@ -1113,6 +1081,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     unit = "%"
                 if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
                     atom["unit"] = unit
+        if number is None and atom.get("value") is None:
+            # Credit ratings, qualitative labels and other codes stay in the
+            # claim and verbatim quote, not in the quantitative value anchor.
+            atom.pop("value_literal", None)
         if type(atom.get("value")) in (int, float):
             atom["value"] = str(atom["value"])
         if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
@@ -1121,9 +1093,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         anchors = []
         for anchor in atom.get("relation_anchors", []):
             if isinstance(anchor, str):
-                excerpt = excerpts[anchor]
-                anchors.append(dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
-                                    quote_start=excerpt["start"]))
+                if anchor not in anchor_sources:
+                    raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
+                excerpt = anchor_sources[anchor]
+                resolved = dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
+                                quote_start=excerpt["start"])
+                if resolved not in anchors:
+                    anchors.append(resolved)
             else:
                 anchors.append(dict(anchor, chunk_id=original_ids[anchor["chunk_id"]]))
         if anchors:
@@ -1140,25 +1116,40 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         return atom
 
     try:
+        if numeric_only:
+            rows = response["numbers"]
+            if not isinstance(rows, dict):
+                raise ValueError("numeric review requires a numbers object")
+            reviews = {cid: dict(reason="指定数值补查", add=[], numbers={}, reject={}, unresolved=[])
+                       for cid in targets}
+            for number, token in numeric_tokens.items():
+                cid = token["chunk_id"]
+                row = reviews[cid]
+                try:
+                    result = rows[number]
+                    if not isinstance(result, dict):
+                        raise ValueError("answer must be an object")
+                    if set(result) == {"decision", "reason"}:
+                        if result["decision"] not in ("metadata", "context_only") or not common.nonempty(result["reason"]):
+                            raise ValueError("unresolved or invalid numeric exclusion: " + str(result.get("reason")))
+                        row["numbers"][number_keys[number]] = result
+                    elif "claim" in result and "source_id" not in result:
+                        row["add"].append(expand_atom(dict(result, source_id=number), short_ids[cid]))
+                    else:
+                        raise ValueError("return direct atom fields or decision/reason")
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    row.setdefault("numeric_errors", {})[number_keys[number]] = str(exc)
+            return {"reviews": reviews, "review_errors": {}}
         if extracting:
             reasons = {original_ids[key]: reason for key, reason in response["reasons"].items()
                        if key in compact["target"]}
             evidence, issues = [], {}
             unassigned = 0
             for row in response["evidence"]:
-                block = str(row.get("block"))
+                block = atom_block(row)
                 if block not in compact["target"]:
-                    # Extra context-only records cannot enter the catalog. If an invalid
-                    # block ID points at a target excerpt/number, retry that target, not its peers.
-                    excerpt = excerpts.get(str(row.get("quote")))
-                    token = numeric_tokens.get(str(row.get("number")))
-                    affected = {cid for cid in (
-                        original_ids.get(excerpt["block"]) if excerpt else None,
-                        token["chunk_id"] if token else None) if cid in targets}
-                    if affected:
-                        for cid in affected:
-                            issues[cid] = f"invalid target block {block!r}; use target ID from input"
-                    elif block not in compact["context"]:
+                    # Extra context-only records cannot enter the catalog.
+                    if block not in compact["context"]:
                         unassigned += 1
                     continue
                 try:
@@ -1176,36 +1167,44 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             if key not in review_keys:
                 continue
             try:
-                numbers = row["numbers"]
-                if isinstance(numbers, list):
-                    indexed = {item["id"]: dict(decision=item["decision"], reason=item["reason"]) for item in numbers}
-                    if len(indexed) != len(numbers):
-                        raise ValueError("duplicate numeric dispositions")
-                else:
-                    indexed = {number: dict(decision=decision, reason=reason)
-                               for number, (decision, reason) in numbers.items()}
-                numeric_only = key in compact.get("numeric_only", [])
-                # Ignore foreign decisions; actual target coverage is still verified by the host.
-                indexed = {number: decision for number, decision in indexed.items()
-                           if number in review_keys[key][1]}
+                if not isinstance(row, dict) or set(row) != {"reason", "edits"}:
+                    raise ValueError("review must contain reason and edits")
+                reason, edits = (row[k] for k in ("reason", "edits"))
+                if not common.nonempty(reason) or not isinstance(edits, list):
+                    raise ValueError("invalid review reason or edits")
+                reject, indexed, additions, unresolved = {}, {}, [], []
+                shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
+                          "exclude_number": {"op", "id", "decision", "reason"},
+                          "unresolved": {"op", "reason"}}
+                for edit in edits:
+                    if not isinstance(edit, dict) or edit.get("op") not in shapes or set(edit) != shapes[edit["op"]]:
+                        raise ValueError("invalid review edit")
+                    op = edit["op"]
+                    if op == "add":
+                        additions.append(edit["atom"])
+                    elif op == "unresolved":
+                        if not common.nonempty(edit["reason"]):
+                            raise ValueError("unresolved issue needs a specific reason")
+                        unresolved.append(edit["reason"])
+                    elif op == "reject":
+                        eid = edit["id"]
+                        if eid not in review_keys[key][0] or eid in reject:
+                            raise ValueError(f"invalid or repeated candidate ID {eid!r}")
+                        reject[eid] = edit["reason"]
+                    else:
+                        number = edit["id"]
+                        # Foreign numeric decisions cannot enter the target's receipts.
+                        if number not in review_keys[key][1]:
+                            continue
+                        if number in indexed:
+                            raise ValueError(f"duplicate numeric disposition {number!r}")
+                        indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
-                reject = row["reject"]
-                if isinstance(reject, list):
-                    by_id = {item["id"]: item["reason"] for item in reject}
-                    if len(by_id) != len(reject):
-                        raise ValueError("duplicate rejected candidates")
-                    reject = by_id
-                additions = row["add"]
-                if numeric_only:
-                    additions = [atom for atom in additions if isinstance(atom, dict)
-                                 and (str(atom.get("number")) in review_keys[key][1]
-                                      or (atom.get("number") is None and
-                                          (atom.get("value") is not None or any(
-                                              detail.get("field") == "value" for detail in atom.get("details", [])
-                                              if isinstance(detail, dict)))))]
-                reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in additions],
+                reviews[original_ids[key]] = dict(reason=reason,
+                                                  add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
-                                                  reject={candidate_keys[eid]: why for eid, why in reject.items()})
+                                                  reject={candidate_keys[eid]: why for eid, why in reject.items()},
+                                                  unresolved=unresolved)
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 issues[original_ids[key]] = f"invalid review response for this block: {exc}"
         return {"reviews": reviews, "review_errors": issues}
@@ -1553,14 +1552,33 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                     retained = {eid: item for eid, item in current.items() if eid not in reject}
                 if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
                     raise ValueError("new evidence must belong to the reviewed chunk")
-                added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
-                                          request_visible, report_label)
+                numeric_errors = []
                 if draft:
-                    # A numeric repair is a scoped patch, not another semantic review.
-                    # Only new evidence anchored to requested occurrences may be merged.
-                    target_positions = {tokens_by_chunk[cid][index]["start"] for index in number_ids[cid]}
-                    added = {eid: atom for eid, atom in added.items() if eid not in retained
-                             and atom.get("value_start") in target_positions}
+                    # Validate each requested occurrence independently; keep valid siblings.
+                    target_positions = {tokens_by_chunk[cid][index]["start"]: index for index in number_ids[cid]}
+                    numeric_errors = [
+                        {"token": tokens_by_chunk[cid][index]["token"], "error": error}
+                        for index, error in review.get("numeric_errors", {}).items()
+                    ]
+                    added = {}
+                    for item in additions:
+                        index = target_positions.get(item.get("value_start"))
+                        if index is None:
+                            continue
+                        try:
+                            atoms = attach_candidates([dict(item, chunk_id=cid)], document,
+                                                      request_visible, report_label)
+                            atom, = atoms.values()
+                            defects = validate.atom_issues(document, atom, chunk, anchor_chunks)
+                            if defects:
+                                raise ValueError("; ".join(defects))
+                            if atom["id"] not in retained:
+                                added.update(atoms)
+                        except (KeyError, TypeError, ValueError) as exc:
+                            numeric_errors.append({"token": tokens_by_chunk[cid][index]["token"], "error": str(exc)})
+                else:
+                    added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
+                                              request_visible, report_label)
                 overlap = retained.keys() & added.keys()
                 if overlap and not compact:
                     raise ValueError("mark the existing candidate in reject when correcting its fields")
@@ -1615,6 +1633,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
                         omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
                     detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
+                    if numeric_errors:
+                        detail["numeric_errors"] = numeric_errors
                     if compact:
                         bad = defaultdict(list)
                         for issue in audit["issues"]:
@@ -1636,9 +1656,17 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 errors.pop(cid, None)
         return completed
 
-    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
-                           on_timeout_split=lambda count, part: show_stage(
-                               "review_timeout_split", split_blocks=count, split_part=part))
+    def timeout_split(count, part):
+        show_stage("review_timeout_split", split_blocks=count, split_part=part)
+
+    # Semantic review and numeric adjudication are separate tasks. A validated
+    # semantic draft may enter numeric adjudication even on its last attempt.
+    verified = complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
+                               handoff=numeric_repairs, on_timeout_split=timeout_split)
+    if not numeric_repairs:
+        return verified
+    return complete_blocks(group, evaluate, lambda attempt, pending: stage(attempt + 1, pending),
+                           "指定数值补查仍有", verified, save_accepted, on_timeout_split=timeout_split)
 
 
 def retrieval_worker_count():
@@ -2201,18 +2229,17 @@ def new_selection(folder, catalog_run, objective, *, policy=None):
 
 SELECTION_PROMPT = (
     "Select evidence for this research question from already accepted source claims. "
-    "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
-    "indirect, necessary_context, or exclude. Include counterevidence, conflicting sources "
-    "and context needed to interpret claims. Respect time, entities and scope. "
-    "Do not edit or invent claims. Use the supplied short IDs as JSON keys. Give one concise, specific reason per decision.")
+    "Return a JSON object with only decisions, mapping each requested ID to an object "
+    "with role and a concise specific reason. Roles: direct, indirect, necessary_context, exclude. "
+    "Include counterevidence, conflicting sources and context needed to interpret claims. "
+    "Respect time, entities and scope. Do not edit or invent claims.")
 SELECTION_REVIEW = (
-    "Select evidence: directly review the first decisions against every supplied atom and the question. "
+    "Select evidence: independently review each first decision against its supplied atom and the question. "
     "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
-    "correct both false inclusions and exclusions. Return "
-    "{reviewed_ids:[every supplied ID exactly once],changes:{id:{role,reason}}}. "
-    "Only return changed decisions; unchanged first decisions remain valid. "
-    "Use direct, indirect, necessary_context, or exclude. Give a reason for each change. "
-    "Do not invent or alter evidence. Use the supplied short IDs.")
+    "correct false inclusions and exclusions. Return a JSON object with only decisions. "
+    "Map each requested ID to null if its first decision is correct, or a replacement object "
+    "with role and concise specific reason if it needs correction. "
+    "Roles: direct, indirect, necessary_context, exclude. Do not edit or invent evidence.")
 
 
 def ordered_model_tasks(items, worker, generate):
@@ -2283,7 +2310,7 @@ def selection_batches(rows, *, max_bytes=None):
 
 
 def selection_policy(execution_identity):
-    return common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
+    return common.key(["selection-direct-6", SELECTION_PROMPT, SELECTION_REVIEW,
                        execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
 
 
@@ -2389,32 +2416,51 @@ def review_selection(folder, request, generate, atoms, prior, policy):
         def decide(prompt, data, *, initial=None, expected=None):
             expected = ids if expected is None else expected
             error = ""
-            for _ in range(3):
+            accepted = {}
+            stalled = 0
+            while stalled < 3:
+                pending = {eid: row for eid, row in expected.items() if eid not in accepted}
+                request_data = dict(data, atoms=list(pending.values()), validation_feedback=error)
+                if initial is not None:
+                    request_data["first"] = {eid: initial[eid] for eid in pending}
+                example_id = next(iter(pending))
+                example = {"decisions": {example_id: None if initial is not None else
+                           {"role": "direct", "reason": "specific reason"}}}
+                contract = (prompt + "\nReturn valid JSON only. Requested string IDs: " + json.dumps(list(pending))
+                            + "\nExample shape (illustrative decision only): " + json.dumps(example)
+                            + "\nCopy the exact requested ID keys; do not renumber them. Cover each requested ID.")
+                if error:
+                    contract += "\nCorrect the rejected response: " + error
+                before = len(accepted)
                 try:
-                    response = generate(prompt, dict(data, validation_feedback=error))
-                except host.OutputTruncated:
+                    response = generate(contract, request_data)
+                    common.fields(response, ("decisions",), label="research selection response")
+                    result = response["decisions"]
+                    if not isinstance(result, dict):
+                        raise ValueError("decisions must be an object keyed by requested IDs")
+                    unknown = result.keys() - pending.keys()
+                    if unknown:
+                        raise ValueError("selection returned unknown or already accepted IDs: " + ", ".join(sorted(unknown)))
+                    errors = []
+                    for eid, row in result.items():
+                        if initial is not None and row is None:
+                            row = initial[eid]
+                        try:
+                            selection.validate_decisions({eid: row}, {eid: pending[eid]})
+                        except (ValueError, KeyError, TypeError) as exc:
+                            errors.append(eid + ": " + str(exc))
+                        else:
+                            accepted[eid] = row
+                    if accepted.keys() == expected.keys():
+                        selection.validate_decisions(accepted, expected)
+                        return accepted
+                    error = "; ".join(errors + ["selection must cover every supplied atom; missing or invalid requested IDs: " + ", ".join(
+                        eid for eid in expected if eid not in accepted)])
+                except (host.OutputTruncated, host.ModelTransportError):
                     raise
-                except host.InvalidModelOutput as exc:
-                    error = str(exc)
-                    continue
-                try:
-                    if initial is None:
-                        common.fields(response, ("decisions",), label="research selection response")
-                        result = response["decisions"]
-                    else:
-                        common.fields(response, ("reviewed_ids", "changes"), label="research selection review")
-                        reviewed, changes = response["reviewed_ids"], response["changes"]
-                        if (not isinstance(reviewed, list) or len(reviewed) != len(ids)
-                                or set(reviewed) != set(ids)):
-                            raise ValueError("selection review must cover every supplied atom exactly")
-                        if not isinstance(changes, dict) or not changes.keys() <= ids.keys():
-                            raise ValueError("selection review returned an unknown atom")
-                        selection.validate_decisions(changes, {eid: ids[eid] for eid in changes})
-                        result = initial | changes
-                    selection.validate_decisions(result, expected)
-                    return result
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
+                stalled = 0 if len(accepted) > before else stalled + 1
             raise ValueError("选证校验失败：" + error)
 
         try:
@@ -2456,9 +2502,11 @@ ABSTRACT_CLAIMS_RULE = (
 
 SOURCE_CONTEXT_RULE = (
     "Anchored source_context title, author, publisher and date describe only the corresponding document. "
-    "Use them with its exact evidence quotes to establish attribution, release identity and time; "
-    "distinguish missing atom fields from missing source facts. Never infer metadata from filenames "
-    "or count source context as independent corroboration."
+    "A citation to an atom includes the frozen source_context for that same document. "
+    "An anchored document title, publisher or date can establish the cited claim's attribution, release identity "
+    "and time without a separate metadata atom. A missing atom field does not invalidate anchored document metadata. "
+    "Do not infer metadata from filenames, or count document metadata as independent corroboration. "
+    "Do not raise a defect merely because a same-document anchored date, title or publisher lacks a separate atom ID."
 )
 
 
@@ -2488,9 +2536,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
-    def check(revision):
-        nonlocal latest, validated
-        latest, validated = revision, None
+    def validate_revision(revision):
         candidate, markdown = synthesize.compile_draft(revision, evidence, task, dict(review))
         candidate["references"] = reference_rows(candidate, evidence, books)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
@@ -2498,7 +2544,18 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 or any(node["level"] > 3 for node in document["tree"])):
             raise ValueError("分节必须使用指定标题，最多两级节内标题")
         synthesize.validate_candidate(candidate, document, evidence, task)
-        validated = candidate, markdown
+        # The compiler derives coverage from actual body citations. Do not expose
+        # stale reasons for included evidence to the reviewer or the next repair.
+        revision["omissions"] = {eid: row["reason"] for eid, row in candidate["dispositions"].items()
+                                 if row["status"] == "omitted"}
+        return candidate, markdown
+
+    def check(revision):
+        nonlocal latest, validated
+        latest, validated = revision, None
+        validated = validate_revision(revision)
+
+    repair_feedback = ""
 
     def repair(previous, error):
         feedback = collaboration.feedback(error)
@@ -2510,53 +2567,58 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                                   abstract=previous["abstract"], validation_feedback=feedback)
         else:
             patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
-            repair_prompt = instructions + "\nRepair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
+            repair_prompt = "Repair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
             if patchable:
-                repair_prompt += (" For this repair, replace the original output contract with {changes:{changed_field:replacement}}. "
-                                  + collaboration.SYNTHESIS_PATCH_RULE)
+                repair_prompt += (" " + collaboration.SYNTHESIS_PATCH_RULE + " " + ABSTRACT_CLAIMS_RULE
+                                  + " " + SOURCE_CONTEXT_RULE)
+            else:
+                repair_prompt += "\n" + instructions
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
-        repair_key = common.key([attempt, collaboration.execution_key(generate), repair_prompt, repair_payload])
+            if patchable:
+                repair_payload["patch_targets"] = collaboration.synthesis_patch_targets(previous)
+        if repair_feedback:
+            repair_payload["rejected_repair"] = repair_feedback
+            repair_prompt += ("\nThe previous repair was rejected. Correct the specific error in rejected_repair "
+                              "while resolving the original validation_feedback. Return complete valid JSON, "
+                              "including every closing bracket and brace.")
+        repair_key = common.key(["validated-repair", attempt, collaboration.execution_key(generate),
+                                 repair_prompt, repair_payload])
         repair_path = checkpoint / "repairs" / (repair_key + ".json")
-        if repair_path.is_file():
-            repaired = common.load_record(repair_path)
-        else:
-            repaired = generate(repair_prompt, repair_payload)
-            common.save_record(repair_path, repaired)
+        cached = repair_path.is_file()
+        repaired = common.load_record(repair_path) if cached else generate(repair_prompt, repair_payload)
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
-            return dict(previous, abstract=repaired["abstract"])
-        if patchable:
-            common.fields(repaired, ("changes",), label="synthesis repair")
-            return collaboration.apply_synthesis_changes(previous, repaired["changes"])
-        return repaired
+            revision = dict(previous, abstract=repaired["abstract"])
+        elif patchable:
+            revision = collaboration.apply_synthesis_changes(previous, repaired)
+        else:
+            revision = repaired
+        validate_revision(revision)
+        if not cached:
+            common.save_record(repair_path, repaired)
+        return revision
 
-    resume = None
     for attempt in range(3):
         review_audit = {}
         try:
-            if resume is not None:
-                initial, error, review_attempt = resume
-            else:
-                # An invalid repair must not replace the original draft error or restart generation.
-                initial = None
-                if latest is not None and failure is not None:
-                    try:
-                        initial = repair(latest, failure)
-                    except (host.ModelTransportError, host.OutputTruncated):
-                        raise
-                    except (ValueError, KeyError, TypeError) as exc:
-                        if attempt == 2:
-                            raise ValueError("定向修复失败：" + collaboration.feedback(exc)) from exc
-                        continue
-                error = collaboration.feedback(failure) if initial is None and failure is not None else ""
-                review_attempt = attempt
-            resume = (initial, error, review_attempt)
+            initial = None
+            if latest is not None and failure is not None:
+                try:
+                    initial = repair(latest, failure)
+                    repair_feedback = ""
+                except (host.ModelTransportError, host.OutputTruncated):
+                    raise
+                except (ValueError, KeyError, TypeError) as exc:
+                    repair_feedback = collaboration.feedback(exc)
+                    if attempt == 2:
+                        raise ValueError("定向修复失败：" + repair_feedback) from exc
+                    continue
+            error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
                     "important_evidence": "list", "omissions": "dict", "limitations": "list"},
-                checkpoint=checkpoint / "collaboration", attempt=review_attempt,
+                checkpoint=checkpoint / "collaboration", attempt=attempt,
                 audit=review_audit, initial=initial, validate_result=check,
-                retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
                 invalid_output=host.InvalidModelOutput,
                 review_scope=("Check material coverage, source fidelity, attribution, numbers, comparability, "
                               "counterevidence, uncertainty, logical support and abstract consistency. "
@@ -2573,11 +2635,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             candidate["review"]["origin"] = "后台证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
         except (host.ModelTransportError, host.OutputTruncated):
             raise
-        except collaboration.ReviewFormatError as exc:
+        except collaboration.ReviewBlocked as exc:
+            if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
+                raise ValueError("候选稿未通过校验：" + collaboration.feedback(exc)) from exc
             failure = exc
             continue
         except (ValueError, KeyError, TypeError) as exc:
-            resume = None
             failure = exc
             continue
         return candidate, markdown
@@ -2593,12 +2656,19 @@ def synthesis_atom_cost(row):
     return len(common.canonical(row)), 140 + 2 * len(row["summary"])
 
 
-def synthesis_fits(costs):
-    size = output = 0
+def synthesis_fits(costs, *, overhead=0):
+    size, output = overhead, 0
     for row_bytes, row_output in costs:
         size += row_bytes
         output += row_output
     return output <= SYNTHESIS_OUTPUT_TOKENS and size + 4 * output <= SYNTHESIS_INPUT_BYTES
+
+
+def synthesis_request_fits(instructions, payload):
+    """Count the actual serialized input, plus the existing estimated output reserve."""
+    size = len(instructions.encode("utf-8")) + len(common.canonical(payload))
+    return synthesis_fits(((0, synthesis_atom_cost(row)[1]) for row in payload["evidence"].values()),
+                          overhead=size)
 
 
 def synthesis_outline(evidence, payload, generate, path):
@@ -2863,7 +2933,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             try:
                 result = collaboration.run(generate, global_prompt, global_payload, stage="synthesis",
                     checkpoint=global_checkpoint, expected={"abstract": "list", "issues": "list"},
-                    audit=audit, validate_result=check_global)
+                    audit=audit, validate_result=check_global, invalid_output=host.InvalidModelOutput)
             except GlobalSectionIssues as exc:
                 issues = exc.issues
             except collaboration.ReviewBlocked as exc:
@@ -3003,12 +3073,16 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             collaboration.run(generate, instructions, dict(payload, target_paragraph=pid, validation_feedback=error),
                 stage="synthesis", checkpoint=checkpoint / "paragraph-review", attempt=attempt,
                 expected={"block": "dict", "abstract": "list", "omissions": "dict"},
-                audit=audit, validate_result=check)
+                audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise
+        except collaboration.ReviewBlocked as exc:
+            if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
+                raise ValueError("局部段落修订未通过验收：" + collaboration.feedback(exc)) from exc
+            error = collaboration.feedback(exc)
         except (ValueError, KeyError, TypeError) as exc:
             error = collaboration.feedback(exc)
     raise ValueError("局部段落修订未通过验收：" + error)
@@ -3077,7 +3151,7 @@ def synthesis_job(folder, state, generate):
                          "update dependent logic and abstract only where needed.")
 
     checkpoint = folder / "checkpoints" / run
-    large = not synthesis_fits(synthesis_atom_cost(row) for row in evidence.values())
+    large = not synthesis_request_fits(instructions + ("\n" + SOURCE_CONTEXT_RULE if source_context else ""), payload)
     previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
                       if state["feedback"] and state["feedback"][-1].get("source_run") else None)
     previous_partitioned = bool(previous_large and (previous_large / "mapping.json").is_file())
@@ -3376,6 +3450,15 @@ def job_generator(state, api_key, *, compact=True):
     return collaboration.bounded(generate, identity=[provider, settings])
 
 
+def block_job(state, phase, exc, api_key):
+    message = str(exc)
+    if api_key:
+        message = message.replace(api_key, "[密钥已隐藏]")
+    if not isinstance(exc, ValueError):
+        message = f"{type(exc).__name__}: {message}"
+    state.update(phase="blocked", retry=phase, error=message[:4000])
+
+
 def work_once(folder, api_key, expected_revision=None):
     try:
         with project_lock(folder):
@@ -3398,7 +3481,7 @@ def work_once(folder, api_key, expected_revision=None):
                 else:
                     JOBS[phase](folder, state, generate)
             except Exception as exc:
-                state.update(phase="blocked", retry=phase, error=str(exc)[:4000])
+                block_job(state, phase, exc, api_key)
             state["revision"] += 1
             save(path, state)
     except Timeout:

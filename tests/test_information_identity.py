@@ -8,6 +8,7 @@ import common
 import information
 import retrieve
 import validate
+from research_app import workflow
 
 
 class InformationIdentity(unittest.TestCase):
@@ -40,6 +41,20 @@ class InformationIdentity(unittest.TestCase):
         information.register_sources(self.lib, self.plan["inventory"], {source: doc}, books={source: metadata})
         books = information.source_books(self.root, self.atoms)
         self.assertEqual(books[source]["fields"]["title"], metadata["fields"]["title"])
+
+    def test_source_quote_survives_registration_and_synthesis(self):
+        doc = retrieve.read_parse(self.lib, self.job)
+        source = doc["source"]
+        quote = doc["chunks"][0]["text"]
+        publisher = quote[:3]
+        field = dict(value=publisher, source=doc["chunks"][0]["location"],
+                     status="原件提取", quote=quote)
+        book = dict(fields={"publisher": field}, confirmed=True, source_type="report")
+        information.register_sources(self.lib, self.plan["inventory"], {source: doc}, books={source: book})
+        books = information.source_books(self.root, self.atoms)
+        self.assertEqual(books[source]["fields"]["publisher"], field)
+        self.assertEqual(workflow.synthesis_source_context(self.atoms, books),
+                         {source: {"publisher": {"value": publisher, "quote": quote}}})
 
     def test_source_version_change_retains_identity(self):
         sid = information.source_id("sources/a.txt")

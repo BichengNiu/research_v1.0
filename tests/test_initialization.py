@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+from test_atom_workflow import staged_project
 
 
 class Initialization(unittest.TestCase):
@@ -18,7 +19,7 @@ class Initialization(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(app.host, "model", return_value={"fields": {}}), \
                 patch.object(app, "save", wraps=app.save) as save, redirect_stderr(terminal):
-            folder = app.initialize("private-owner", "private-project", [("private-file.txt", b"private text")],
+            folder = app.initialize_workspace(Path(scratch) / "private-owner", "private-project", [("private-file.txt", b"private text")],
                                     provider="deepseek", api_key="private-key", credential_secret="private-secret")
             state = app.read_project(folder)
         save.assert_called_once()
@@ -68,7 +69,7 @@ class Initialization(unittest.TestCase):
                     app.collaboration, "run", side_effect=AssertionError("Unexpected peer review")
                 ):
                     start = perf_counter()
-                    folder = app.initialize("test", "Word", [("分析框架.docx", raw)],
+                    folder = app.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)],
                                             provider=provider, api_key="test-key" if provider == "deepseek" else None,
                                             credential_secret="test-secret")
                     elapsed = perf_counter() - start
@@ -101,7 +102,7 @@ class Initialization(unittest.TestCase):
                 patch.object(app.host, "model", return_value={"fields": {}}) as model, \
                 patch.object(app.chatgpt, "transcribe_image") as vision, \
                 patch.object(app.chatgpt, "transcribe_image_pair") as pair:
-            folder = app.initialize("test", "Manual charts", [("report.docx", raw)], provider="deepseek",
+            folder = app.initialize_workspace(Path(scratch) / "intake", "Manual charts", [("report.docx", raw)], provider="deepseek",
                                     api_key="deepseek-test", credential_secret="test")
             state = app.read_project(folder)
             self.assertEqual(state["phase"], "bibliography_review")
@@ -137,7 +138,7 @@ class Initialization(unittest.TestCase):
             with patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=call) as books, patch.object(
                 app.chatgpt, "transcribe_image", return_value="transcription"
             ) as images:
-                folder = app.initialize("test", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
+                folder = app.initialize_workspace(Path(scratch) / "intake", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
                     ("c.txt", b"third report"), ("d.txt", b"fourth report")], provider="chatgpt",
                     api_key=None, credential_secret=None)
             self.assertEqual(books.call_count, 4)
@@ -181,7 +182,7 @@ class Initialization(unittest.TestCase):
         raw=BytesIO()
         workbook.save(raw)
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder=app.create("test","Formats",[("a.txt",b"Title: Report"),("b.csv",b"Title,Report"),
+            folder=staged_project("test","Formats",[("a.txt",b"Title: Report"),("b.csv",b"Title,Report"),
                 ("c.html",b"<html><head><title>Report</title></head><body><p>Text</p></body></html>"),
                 ("d.xlsx",raw.getvalue())],False)
             state=app.read_project(folder)
@@ -220,7 +221,7 @@ class Initialization(unittest.TestCase):
             raise ValueError("fast failure")
         try:
             with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-                folder = app.create("test", "Failure", [("slow.txt", b"slow"), ("fail.txt", b"fail")], False)
+                folder = staged_project("test", "Failure", [("slow.txt", b"slow"), ("fail.txt", b"fail")], False)
                 with self.assertRaisesRegex(ValueError, "fast failure"):
                     app.bibliography(folder, app.read_project(folder), generate)
                 self.assertFalse(finished.is_set())
@@ -249,7 +250,7 @@ class Initialization(unittest.TestCase):
         from threading import Event
         entered = Event()
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("test", "Pipeline", [("a.txt", b"First"), ("b.txt", b"Second")], False)
+            folder = staged_project("test", "Pipeline", [("a.txt", b"First"), ("b.txt", b"Second")], False)
             real_scan = app.initial_scan
             def scan(folder, source, **kwargs):
                 if source.endswith("002.txt"):
@@ -323,9 +324,9 @@ class Initialization(unittest.TestCase):
         ), patch.object(app.chatgpt, "transcribe_image_pair", side_effect=ValueError("image failure")
         ):
             with self.assertRaisesRegex(ValueError, "image failure"):
-                app.initialize("test", "Word", [("分析框架.docx", raw)], provider="chatgpt",
+                app.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)], provider="chatgpt",
                                api_key=None, credential_secret=None)
-            self.assertFalse(list(app.owner_folder("test").iterdir()))
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_incomplete_image_pair_retries_each_original(self):
         raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
@@ -335,7 +336,7 @@ class Initialization(unittest.TestCase):
         ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
             app.chatgpt, "transcribe_image_pair", side_effect=app.host.InvalidModelOutput("incomplete")
         ) as pair, patch.object(app.chatgpt, "transcribe_image", side_effect=lambda image, **_: expected[app.common.digest(image)]) as single:
-            folder = app.initialize("test", "Word", [("report.docx", raw)], provider="chatgpt",
+            folder = app.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)], provider="chatgpt",
                                     api_key=None, credential_secret=None)
             images = app.read_project(folder)["books"]["sources/001.docx"]["images"]
         pair.assert_called_once()
@@ -356,10 +357,10 @@ class Initialization(unittest.TestCase):
             app.chatgpt, "generate"
         ) as generate, redirect_stderr(terminal):
             with self.assertRaisesRegex(ValueError, "请登录"):
-                app.initialize("test", "Login", [("test.txt", b"Report")], provider="chatgpt",
+                app.initialize_workspace(Path(scratch) / "intake", "Login", [("test.txt", b"Report")], provider="chatgpt",
                                api_key=None, credential_secret=None)
             login.assert_called_once()
             generate.assert_not_called()
-            self.assertFalse(list(app.owner_folder("test").iterdir()))
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
         self.assertIn("准备 AI 连接 (chatgpt) | 失败 ValueError", terminal.getvalue())
         self.assertNotIn("请登录", terminal.getvalue())

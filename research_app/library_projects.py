@@ -222,10 +222,7 @@ def run_job(root,project_id,revision,phase,*,api_key=None,generate=None,**update
                     generate = workflow.job_generator(state,api_key)
                 workflow.JOBS[phase](folder,state,generate)
             except Exception as exc:
-                error = str(exc)[:4000]
-                if api_key:
-                    error = error.replace(api_key,"[密钥已隐藏]")
-                state.update(phase="blocked",retry=phase,error=error)
+                workflow.block_job(state, phase, exc, api_key)
         state["revision"] = revision+1
         with storage.transaction(db):
             if read_state(db,project_id)["revision"] != revision:

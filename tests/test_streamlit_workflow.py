@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from openpyxl import Workbook
 
 from research_app import workflow as app
-from test_atom_workflow import extract_bundle
+from test_atom_workflow import extract_bundle, stage_fixture, staged_project
 
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
@@ -27,7 +27,7 @@ def fixture_collaboration(generate, prompt, data, **options):
 def intake_fixture(name, uploads, online, *, provider="deepseek", api_key=None, credential_secret=None, ai_settings=None):
     from uuid import uuid4
     folder = app.data_root() / "unified" / ".intake" / uuid4().hex
-    return app.create_at(folder, name, uploads, online, provider=provider, api_key=api_key,
+    return stage_fixture(folder, name, uploads, online, provider=provider, api_key=api_key,
                          credential_secret=credential_secret, ai_settings=ai_settings)
 
 
@@ -42,6 +42,20 @@ class StreamlitWorkflow(unittest.TestCase):
         if CREDENTIAL_SECRET:
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
+    def test_worker_blocks_without_persisting_credentials(self):
+        key = "synthetic-test-api-key"
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = staged_project("alice", "Failure", [("report.txt", b"Test report")], False)
+            state = app.read_project(folder)
+            phase = state["phase"]
+            with patch.dict(app.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
+                app.work_once(folder, key)
+            blocked = app.read_project(folder)
+            self.assertEqual(blocked["phase"], "blocked")
+            self.assertEqual(blocked["retry"], phase)
+            self.assertIn("RuntimeError", blocked["error"])
+            self.assertNotIn(key, blocked["error"])
+
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
         def extract(_instructions, payload, *, api_key, **settings):
             first, second = payload["blocks"]
@@ -51,7 +65,7 @@ class StreamlitWorkflow(unittest.TestCase):
             }}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Initialization", [
+            folder = staged_project("alice", "Initialization", [
                 ("clear.txt", b"Clear report\nAuthor One"),
                 ("conflict.txt", b"Another report\nAuthor Two"),
             ], True)
@@ -75,13 +89,13 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate, patch.object(app.chatgpt, "check_login") as login:
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}):
-                    cloud = app.create("cloud", "Cloud", [("source.txt", b"Report")], False,
+                    cloud = staged_project("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(cloud, None)
                     self.assertEqual(app.read(cloud / "state.json")["phase"], "blocked")
                     generate.assert_not_called()
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}):
-                    local = app.create("local-dev", "Local", [("source.txt", b"Report")], False,
+                    local = staged_project("local-dev", "Local", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(local, None)
                     state = app.read(local / "state.json")
@@ -177,7 +191,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_long_material_initialization_sends_one_metadata_batch(self):
         lines = ["Cover title", *(f"Body paragraph {index}" for index in range(60)), "Publisher: Example Press"]
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
+            folder = staged_project("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
             state = app.read_project(folder)
             generate = Mock(return_value={"fields": {}})
             app.bibliography(folder, state, generate)
@@ -236,8 +250,8 @@ class StreamlitWorkflow(unittest.TestCase):
                                              "chunk_id": block["chunk_id"]}}}
             if "taxonomy" in data and "first" not in data:
                 code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-                return {"evidence": [dict(block=block, quote=excerpt, claim="Sales recovered",
-                                           subjects=["sales"], number=None, why="Reported change",
+                return {"evidence": [dict(source_id=excerpt, claim="Sales recovered",
+                                           subjects=["sales"], why="Reported change",
                                            details=[dict(field="geography", value="UAE"),
                                                     dict(field="indicator", value="sales")],
                                            relation_anchors=[], **{"class": code})
@@ -245,14 +259,14 @@ class StreamlitWorkflow(unittest.TestCase):
                                     for excerpt, text in row["excerpts"].items() if "Sales recovered." in text],
                         "reasons": {block: "Reviewed" for block in data["target"]}}
             if "taxonomy" in data and "first" in data:
-                return {"reviews": {block: dict(reason="Checked", reject=[], add=[], numbers=[], unresolved=[])
-                                    for block in data["target"]}}
+                return {"reviews": {block: dict(
+                    reason="Checked", edits=[]) for block in data["target"]}}
             if "Compare each target atom" in system:
                 return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Independence not established")
                                       for eid in data["targets"]}}
             if "Select evidence" in system:
                 if "first" in data:
-                    return {"reviewed_ids": list(data["first"]), "changes": {}}
+                    return {"decisions": dict.fromkeys(data["first"])}
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
                                       for row in data["atoms"]}}
             eid = next(iter(data["evidence"]))
@@ -265,8 +279,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.host, "model", side_effect=fake_model):
-                folder = app.create("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
-                self.assertFalse(app.projects("bob"))
+                folder = staged_project("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
+                self.assertFalse((app.data_root() / "test-workspaces" / "bob").exists())
                 state_path = folder / "state.json"
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
@@ -547,15 +561,13 @@ class StreamlitWorkflow(unittest.TestCase):
         state = dict(provider="chatgpt", phase="retrieve_queued",
                      ai_settings=dict(model_name="gpt-6-luna", reasoning_effort="max"))
         first = dict(reasons={"1": "Quantitative fact"}, evidence=[{
-            "block": "1", "quote": chunk["text"], "claim": "The unemployment rate was 4%.",
+            "source_id": "n1", "claim": "The unemployment rate was 4%.",
             "subjects": ["unemployment"], "class": "水平数据", "why": "Observed level",
-            "number": "n1", "details": [], "relation_anchors": [],
+            "details": [], "relation_anchors": [],
         }])
         revised = dict(first["evidence"][0], why="Observed source rate")
-        del revised["number"]
-        revised.update(value="4", unit="%", value_literal="4%")
-        second = dict(reviews={"1": dict(reason="Checked against source", reject=[], add=[revised],
-                                        numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(reason="Checked against source",
+                                        edits=[dict(op="add", atom=revised)])})
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), \
                 patch.object(app.chatgpt, "generate", side_effect=[first, second]) as transport:
@@ -583,11 +595,11 @@ class StreamlitWorkflow(unittest.TestCase):
         doc = app.ingest.parse_document("阿联酋石油GDP增长4%。".encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-        first = dict(reasons={"1": "数据"}, evidence=[dict(block="1", quote="1.1",
-            claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"], number="n1",
+        first = dict(reasons={"1": "数据"}, evidence=[dict(source_id="n1",
+            claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"],
             why="增速", details=[dict(field="geography", value="阿联酋")],
             relation_anchors=[], **{"class": code})])
-        second = dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(reason="已核对", edits=[])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as transport:
             generate = app.job_generator(state, "test-key")
             self.assertTrue(app.uses_compact_atom_protocol(generate))
@@ -604,12 +616,33 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
 
+    def test_compact_review_distinguishes_empty_source_from_omitted_claim(self):
+        doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
+        atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"],
+                    why="Announcement", details=[], relation_anchors=[], **{"class": code})
+        calls = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "No claim captured"}, evidence=[])
+            calls.append(payload)
+            edits = ([dict(op="add", atom=atom)] if len(calls) > 1
+                     else [dict(op="unresolved", reason="Policy announcement missing")])
+            return dict(reviews={"1": dict(reason="Policy announcement", edits=edits)})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "review-outcome"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Policy announcement missing", calls[1]["fix"]["1"])
+        self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
+
     def test_compact_optional_event_time_and_empty_candidate(self):
         text = "2026年12月6日发布政策。"
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
-        atom = dict(block="1", quote="1.1", claim=text, subjects=["政策"], number=None,
+        atom = dict(source_id="1.1", claim=text, subjects=["政策"],
                     why="政策发布", details=[dict(field="event_time", value="2026-12-06")],
                     relation_anchors=[], **{"class": code})
         # An empty candidate cannot enter the review ledger; the real claim stays.
@@ -623,8 +656,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("event_time", payload["first"][0])
             self.assertTrue(payload.get("first_warnings"))
             corrected = dict(atom, details=[dict(field="event_time", value="2026年12月6日")])
-            return dict(reviews={"1": dict(reason="原文时间", reject=[], add=[corrected],
-                                            numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(reason="原文时间",
+                                            edits=[dict(op="add", atom=corrected)])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "event-time"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -637,11 +670,11 @@ class StreamlitWorkflow(unittest.TestCase):
         doc = app.ingest.parse_document("6 December 2026: Policy announced.".encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
-        atom = dict(block="1", quote="1.1", claim="Policy announced.", subjects=["policy"], number=None,
+        atom = dict(source_id="1.1", claim="Policy announced.", subjects=["policy"],
                     why="announcement", details=[dict(field="event_time", value="2026-12-06")],
                     relation_anchors=[], **{"class": code})
         first = dict(reasons={"1": "source claim"}, evidence=[atom])
-        second = dict(reviews={"1": dict(reason="checked", reject=[], add=[atom], numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(reason="checked", edits=[dict(op="add", atom=atom)])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as model:
             bundle = extract_bundle(doc, {"parse_checksum": "unknown-event-time"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -650,29 +683,48 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertNotIn("event_time", accepted)
         self.assertIn("6 December 2026", accepted["quote"])
 
+    def test_compact_atom_projects_semantics_and_preserves_qualitative_rating(self):
+        text = "穆迪维持阿联酋Aa2主权信用评级。"
+        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        chunk, = doc["chunks"]
+        payload = dict(target=[app.model_block(chunk)], adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "客观状态")
+        atom = dict(source_id="1.1", claim=text, subjects=["阿联酋评级"], why="信用评级",
+                    details=[dict(field="value_literal", value="Aa2")], relation_anchors=[], edits=[],
+                    **{"class": code})
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "评级"}, evidence=[atom])):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        accepted, = app.attach_candidates(result["evidence"], doc, {chunk["chunk_id"]: chunk}, "Report").values()
+        self.assertNotIn("edits", accepted)
+        self.assertNotIn("value_literal", accepted)
+        self.assertIn("Aa2", accepted["summary"])
+        self.assertIn("Aa2", accepted["quote"])
+        self.assertEqual(app.validate.atom_issues(doc, accepted, chunk, {chunk["chunk_id"]: chunk}), [])
+
     def test_compact_extract_keeps_valid_peers_on_invalid_atom(self):
         blocks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)
                   for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]
         payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-        valid = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="n1",
+        valid = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"],
                      why="增速", details=[], relation_anchors=[], **{"class": code})
-        invalid = dict(valid, block="2", quote="2.1", number="n99", claim="乙增长6%。", subjects=["乙"])
+        invalid = dict(valid, source_id="n99", claim="乙增长6%。", subjects=["乙"])
         with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
                                                                evidence=[valid, invalid])):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **app.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["a"])
-        self.assertIn("unknown number ID", result["extraction_errors"]["b"])
+        self.assertIn("unassigned first-pass atom", result["extraction_errors"]["b"])
 
     def test_compact_context_only_atom_does_not_discard_target_peers(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
         context = dict(chunk_id="heading", location="body/1", kind="paragraph", text="背景材料。")
         payload = dict(target=[target], adjacent=[target, context], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
-        atom = dict(block="1", quote="1.1", claim="甲增长4%。", subjects=["甲"], number="n1",
-                    why="增速", details=[], relation_anchors=["c1.1"], **{"class": code})
-        extra = dict(atom, block="c1", quote="c1.1", number=None, claim="背景材料。", relation_anchors=[])
+        atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"],
+                    why="增速", details=[], relation_anchors=["c1.1", "n1", "1.1"], **{"class": code})
+        extra = dict(atom, source_id="c1.1", claim="背景材料。", relation_anchors=[])
         def transport(_prompt, data, **_options):
             self.assertEqual(list(data["target"]), ["1"])
             self.assertEqual(list(data["context"]), ["c1"])
@@ -682,7 +734,16 @@ class StreamlitWorkflow(unittest.TestCase):
                                            **app.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["body"])
         self.assertEqual(result["extraction_errors"], {})
-        self.assertEqual(result["evidence"][0]["relation_anchors"][0]["chunk_id"], "heading")
+        self.assertEqual(result["evidence"][0]["relation_anchors"], [
+            dict(chunk_id="heading", quote="背景材料。", quote_start=0),
+            dict(chunk_id="body", quote="甲增长4%。", quote_start=0),
+        ])
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"},
+                                                               evidence=[dict(atom, relation_anchors=["n99"])])):
+            invalid = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                            **app.resolve_ai_settings("deepseek"))
+        self.assertFalse(invalid["evidence"])
+        self.assertIn("unknown supporting source ID", invalid["extraction_errors"]["body"])
 
     def test_compact_review_payload_omits_storage_fields_but_keeps_semantics(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
@@ -702,7 +763,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue({"classification_reason", "value_start", "value_literal", "geography", "attribute_tags",
                              "information_type"}.isdisjoint(item))
             self.assertEqual(data["numbers"]["n1"]["kept_by"], ["e1"])
-            return dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(reason="已核对", edits=[])})
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
                                            **app.resolve_ai_settings("deepseek"))
@@ -718,7 +779,7 @@ class StreamlitWorkflow(unittest.TestCase):
             with self.subTest(text=text):
                 target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
                 payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
-                atom = dict(block="1", quote="1.1", claim=text, subjects=["指标"], number=None,
+                atom = dict(source_id="1.1", claim=text, subjects=["指标"],
                             why="原文水平", details=[dict(field="value", value=value), dict(field="unit", value=unit)],
                             relation_anchors=[], **{"class": code})
                 with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
@@ -745,8 +806,8 @@ class StreamlitWorkflow(unittest.TestCase):
                              ["0.2 percent", "-0.3 percent"])
             self.assertIn("Never add a minus sign", prompt)
             return dict(reasons={"1": "原文变化数据"}, evidence=[
-                dict(block="1", quote=data["numbers"][key]["excerpt"], claim=claim,
-                     subjects=[subject], number=key, why="变化数据", details=[],
+                dict(source_id=key, claim=claim,
+                     subjects=[subject], why="变化数据", details=[],
                      relation_anchors=[], **{"class": code})
                 for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
                                             ("n2", "Output changed -0.3 percent", "Output"))])
@@ -787,7 +848,7 @@ class StreamlitWorkflow(unittest.TestCase):
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
         chunk, = doc["chunks"]
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
-        atom = dict(block="1", quote="", claim="乙达到4%。", subjects=["乙"], number="n2",
+        atom = dict(source_id="n2", claim="乙达到4%。", subjects=["乙"],
                     why="原文水平", details=[], relation_anchors=[], **{"class": "水平数据"})
 
         def transport(_instructions, payload, **_options):
@@ -796,10 +857,12 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(payload["numbers"]["n2"]["kept_by"], ["e1"])
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
             review = _options["output_schema"]["properties"]["reviews"]["properties"]["1"]["properties"]
-            self.assertEqual(review["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
-            self.assertEqual(review["numbers"]["items"]["properties"]["id"]["enum"], ["n1", "n2"])
-            other = dict(atom, number="n1", claim="甲减少4%。", subjects=["甲"])
-            return dict(reviews={"1": dict(reason="已复核", reject=[], add=[other], numbers=[], unresolved=[])})
+            operations = {row["properties"]["op"]["enum"][0]: row["properties"]
+                          for row in review["edits"]["items"]["anyOf"]}
+            self.assertEqual(operations["reject"]["id"]["enum"], ["e1"])
+            self.assertEqual(operations["exclude_number"]["id"]["enum"], ["n1", "n2"])
+            other = dict(atom, source_id="n1", claim="甲减少4%。", subjects=["甲"])
+            return dict(reviews={"1": dict(reason="已复核", edits=[dict(op="add", atom=other)])})
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
@@ -816,7 +879,7 @@ class StreamlitWorkflow(unittest.TestCase):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text=text)
         context = dict(chunk_id="heading", location="body/1", kind="heading", text="行业数据")
         payload = dict(target=[target], adjacent=[context], human_feedback=[], validation_feedback={})
-        atom = dict(block="1", quote="1.2", claim="乙达到4%。", subjects=["乙"], number="n2",
+        atom = dict(source_id="n2", claim="乙达到4%。", subjects=["乙"],
                     why="原文水平", details=[], relation_anchors=["c1.1"],
                     **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")})
 
@@ -824,8 +887,10 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(data["target"]["1"]["excerpts"], {"1.1": "甲减少4%。", "1.2": "乙达到4%。"})
             self.assertEqual(data["numbers"]["n2"]["excerpt"], "1.2")
             schema = output_schema["properties"]["evidence"]["items"]["properties"]
-            self.assertEqual(schema["quote"]["enum"], ["1.1", "1.2"])
-            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1"])
+            self.assertEqual(schema["source_id"]["enum"], ["1.1", "1.2", "n1", "n2"])
+            self.assertNotIn("quote", schema)
+            self.assertNotIn("number", schema)
+            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1", "n1", "n2"])
             self.assertEqual(list(data["context"]), ["c1"])
             return dict(reasons={"1": "两项指标"}, evidence=[atom])
 
@@ -849,15 +914,19 @@ class StreamlitWorkflow(unittest.TestCase):
         def transport(_instructions, _payload, *, output_schema, **_options):
             rows = output_schema["properties"]["reviews"]["properties"]
             first, second = (rows[key]["properties"] for key in ("1", "2"))
-            self.assertEqual(first["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
-            self.assertEqual(second["reject"]["maxItems"], 0)
-            self.assertEqual(second["add"]["items"]["properties"]["block"]["enum"], ["2"])
-            self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["n2"])
-            valid = dict(reason="Checked", add=[], reject=[], numbers=[
-                dict(id="n1", decision="metadata", reason="Local label"),
-                dict(id="n2", decision="context_only", reason="Foreign label"),
-                dict(id="n99", decision="metadata", reason="Unknown ID")], unresolved=[])
-            invalid = dict(valid, reject=[dict(id="unlisted", reason="Invalid ID")])
+            def operations(row):
+                return {item["properties"]["op"]["enum"][0]: item["properties"]
+                        for item in row["edits"]["items"]["anyOf"]}
+            first_ops, second_ops = operations(first), operations(second)
+            self.assertEqual(first_ops["reject"]["id"]["enum"], ["e1"])
+            self.assertNotIn("reject", second_ops)
+            self.assertEqual(second_ops["add"]["atom"]["properties"]["source_id"]["enum"], ["2.1", "n2"])
+            self.assertEqual(second_ops["exclude_number"]["id"]["enum"], ["n2"])
+            valid = dict(reason="Checked", edits=[
+                dict(op="exclude_number", id="n1", decision="metadata", reason="Local label"),
+                dict(op="exclude_number", id="n2", decision="context_only", reason="Foreign label"),
+                dict(op="exclude_number", id="n99", decision="metadata", reason="Unknown ID")])
+            invalid = dict(valid, edits=[dict(op="reject", id="unlisted", reason="Invalid ID")])
             return {"reviews": {"1": valid, "2": invalid}}
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):
@@ -1019,8 +1088,8 @@ class StreamlitWorkflow(unittest.TestCase):
         doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "numeric-repair-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
-        atoms = [dict(block="1", quote=f"{subject} was {rate}%", claim=f"{subject} was {rate}%.",
-                      subjects=[subject], number=f"n{index}", why="Observed rate", **{"class": "水平数据"})
+        atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.",
+                      subjects=[subject], why="Observed rate", **{"class": "水平数据"})
                  for index, (subject, rate) in enumerate((("A", 4), ("B", 6)), 1)]
 
         def transport(_prompt, payload, **_options):
@@ -1029,13 +1098,16 @@ class StreamlitWorkflow(unittest.TestCase):
             if "numeric_only" not in payload:
                 old = next(row for row in payload["first"] if row["value"] == "6")
                 self.assertEqual(payload["numbers"]["n2"]["kept_by"], [old["id"]])
-                return {"reviews": {"1": dict(reason="B needs revision", reject={old["id"]: "Revise B"},
-                                               add=[], numbers={})}}
+                return {"reviews": {"1": dict(reason="B needs revision",
+                                               edits=[dict(op="reject", id=old["id"], reason="Revise B")])}}
             self.assertEqual(payload["numeric_only"], ["1"])
             self.assertEqual(payload["first"], [])
             self.assertEqual(list(payload["numbers"]), ["n1"])
-            corrected = dict(atoms[1], number="n1", claim="B's reported rate was 6%.")
-            return {"reviews": {"1": dict(reason="Restored reported B rate", reject={}, add=[corrected], numbers={})}}
+            corrected = dict(atoms[1], claim="B's reported rate was 6%.")
+            corrected.pop("source_id")
+            self.assertNotIn("source_id", _prompt)
+            self.assertNotIn("outcome", _prompt)
+            return {"numbers": {"n1": corrected}}
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), \
@@ -1047,42 +1119,50 @@ class StreamlitWorkflow(unittest.TestCase):
                          {"A was 4%.", "B's reported rate was 6%."})
 
     def test_numeric_repair_preserves_corrected_same_id_and_receipts(self):
-        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%.", "sources/001.txt")
+        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%, D was 9%.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
-        atoms = [dict(block="1", quote="1.1", claim=f"{subject} was {rate}%.", subjects=[subject],
-                      number=f"n{index}", why="Observed rate", details=[], relation_anchors=[], **{"class": code})
-                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8)), 1)]
+        atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.", subjects=[subject],
+                      why="Observed rate", details=[], relation_anchors=[], **{"class": code})
+                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8), ("D", 9)), 1)]
         review_calls = []
         def transport(_prompt, payload, **_options):
             if "first" not in payload:
-                return dict(reasons={"1": "Three rates"}, evidence=atoms)
+                return dict(reasons={"1": "Four rates"}, evidence=atoms)
             review_calls.append(payload)
             if "numeric_only" not in payload:
-                b, c = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8"))
-                return dict(reviews={"1": dict(reason="Revise B and C",
-                            reject=[dict(id=b["id"], reason="Refine B"), dict(id=c["id"], reason="Refine C")],
-                            add=[dict(atoms[1], why="Corrected B")], numbers=[], unresolved=[])})
-            self.assertEqual(list(payload["numbers"]), ["n1"])
-            self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
+                if len(review_calls) <= 2:
+                    raise app.host.InvalidModelOutput("Simulated semantic response format error")
+                self.assertEqual(len(review_calls), 3)
+                b, c, d = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8", "9"))
+                return dict(reviews={"1": dict(reason="Revise B, C and D", edits=[
+                            dict(op="reject", id=b["id"], reason="Refine B"),
+                            dict(op="reject", id=c["id"], reason="Refine C"),
+                            dict(op="reject", id=d["id"], reason="Refine D"),
+                            dict(op="add", atom=dict(atoms[1], why="Corrected B"))])})
+            self.assertNotIn("source_id", _prompt)
+            self.assertNotIn("outcome", _prompt)
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
-            self.assertNotIn("1", payload.get("fix", {}))
-            return dict(reviews={"1": dict(reason="Restore C", reject=[],
-                         add=[dict(atoms[1], number="n2", why="Unrequested revision"),
-                              dict(atoms[0], number=None, why="Unrequested claim"),
-                              dict(atoms[1], number=None, why="Unrequested numeric revision",
-                                   details=[dict(field="value", value="6"), dict(field="unit", value="%")]),
-                              dict(atoms[2], number=None, why="Corrected C",
-                                   details=[dict(field="value", value="8"), dict(field="unit", value="%")])],
-                         numbers=[], unresolved=[])})
+            if len(review_calls) == 4:
+                self.assertEqual([v["token"] for v in payload["numbers"].values()], ["8%", "9%"])
+                corrected = dict(atoms[2], why="Corrected C")
+                corrected.pop("source_id")
+                return dict(numbers={"n1": corrected, "n2": {"decision": "include"},
+                                     "n99": {"decision": "metadata", "reason": "unrequested"}})
+            self.assertEqual([v["token"] for v in payload["numbers"].values()], ["9%"])
+            self.assertIn("return direct atom fields", payload["fix"]["1"])
+            corrected = dict(atoms[3], why="Corrected D")
+            corrected.pop("source_id")
+            return dict(numbers={"n1": corrected})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
-        self.assertEqual(len(review_calls), 2)
+        self.assertEqual(len(review_calls), 5)
         by_value = {row["value"]: row for row in bundle["evidence"]}
-        self.assertEqual(set(by_value), {"4", "6", "8"})
+        self.assertEqual(set(by_value), {"4", "6", "8", "9"})
         self.assertEqual(by_value["6"]["classification_reason"], "Corrected B")
         self.assertEqual(by_value["8"]["classification_reason"], "Corrected C")
+        self.assertEqual(by_value["9"]["classification_reason"], "Corrected D")
         self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
 
     def test_chatgpt_passes_output_schema_to_cli(self):
@@ -1106,13 +1186,14 @@ class StreamlitWorkflow(unittest.TestCase):
         def transport(_prompt, payload, **_options):
             if "first" not in payload:
                 return dict(reasons={"1": "Two reported rates"}, evidence=[{
-                    "block": 1, "quote": f"{subject} was {number}%", "claim": f"{subject} was {number}%.",
+                    "source_id": f"n{index}", "claim": f"{subject} was {number}%.",
                     "subjects": [subject], "class": "水平数据", "why": "Observed rate",
-                    "value": number, "unit": "%", "value_literal": f"{number}%",
-                } for subject, number in (("A", 4), ("B", 6))])
-            return dict(reviews={"1": dict(reason="Discard the rates", add=[],
-                reject={row["id"]: "Context only" for row in payload["first"]},
-                numbers={key: ["context_only", "Context only"] for key in payload.get("numbers", {})})})
+                    "details": [], "relation_anchors": [],
+                } for index, (subject, number) in enumerate((("A", 4), ("B", 6)), 1)])
+            return dict(reviews={"1": dict(reason="Discard the rates", edits=[
+                *[dict(op="reject", id=row["id"], reason="Context only") for row in payload["first"]],
+                *[dict(op="exclude_number", id=key, decision="context_only", reason="Context only")
+                  for key in payload.get("numbers", {})]])})
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
             with self.assertRaisesRegex(app.BatchReviewError, "移除了本块所有已定位的数值证据"):
@@ -1166,7 +1247,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_long_request_flushes_actual_progress(self):
         from time import sleep
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder=app.create("alice","Progress",[("source.txt",b"Report")],False)
+            folder=staged_project("alice","Progress",[("source.txt",b"Report")],False)
             state=app.read_project(folder)
             state.update(retrieve_run="progress", feedback=[], correct=[])
             observed=[]
@@ -1369,15 +1450,14 @@ class StreamlitWorkflow(unittest.TestCase):
             def model(system, payload, *, api_key, **settings):
                 if "first" not in payload:
                     code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "客观状态")
-                    return {"evidence": [dict(block=block, quote=excerpt, claim="Annual report",
-                                              subjects=["report"], number=None, why="Describes the report",
+                    return {"evidence": [dict(source_id=excerpt, claim="Annual report",
+                                              subjects=["report"], why="Describes the report",
                                               details=[], relation_anchors=[], **{"class": code})
                                          for block, row in payload["target"].items()
                                          for excerpt, text in row["excerpts"].items() if text == "Annual report"],
                             "reasons": {block: "Reviewed" for block in payload["target"]}}
-                return {"reviews": {block: dict(reason="Checked against the source", reject=[], add=[],
-                                                numbers=[], unresolved=[])
-                                    for block in payload["target"]}}
+                return {"reviews": {block: dict(
+                    reason="Checked against the source", edits=[]) for block in payload["target"]}}
 
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])
@@ -1408,7 +1488,9 @@ class StreamlitWorkflow(unittest.TestCase):
         from research_app import library_projects
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
-            old = app.create("local-dev", "历史项目", [("test.txt", b"Title")], False)
+            from hashlib import sha256
+            old = stage_fixture(Path(scratch) / sha256(b"local-dev").hexdigest() / ("a" * 32),
+                                "历史项目", [("test.txt", b"Title")], False)
             before = (old / "state.json").read_bytes()
             pid = library_projects.create(Path(scratch)/"unified", "新研究", "研究问题")
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
@@ -1416,7 +1498,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([heading.value for heading in ui.title], ["研究项目"])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
             self.assertEqual(ui.button(key="nav-home").proto.type, "primary")
-            self.assertTrue(any(p.label=="历史项目（独立归档）" for p in ui.expander))
+            self.assertFalse(any(p.label=="历史项目（独立归档）" for p in ui.expander))
             ui.button(key="shared-open-"+pid).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs], ["相关信息","信息综合","情报分析"])
@@ -1424,31 +1506,6 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
             self.assertEqual((old/"state.json").read_bytes(), before)
-
-    def test_project_deletion_waits_for_writes_and_retries_interrupted_cleanup(self):
-        from filelock import Timeout
-
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Report project", [("report.txt", b"Report")], False,
-                                api_key="project-key", credential_secret="test-secret")
-            with self.assertRaises(ValueError):
-                app.delete_project("bob", folder.name)
-            with app.project_lock(folder), self.assertRaises(Timeout):
-                app.delete_project("alice", folder.name)
-            self.assertTrue(folder.is_dir())
-
-            with patch.object(app.shutil, "rmtree", side_effect=PermissionError):
-                with self.assertRaises(PermissionError):
-                    app.delete_project("alice", folder.name)
-            removed = folder.parent / ".deleted-projects" / folder.name
-            self.assertTrue(removed.is_dir())
-            self.assertFalse(folder.exists())
-            app.work_once(folder, "project-key", expected_revision=0)
-            with self.assertRaises(ValueError):
-                app.save_project_key(folder, "project-key", "test-secret")
-            self.assertFalse(folder.exists())
-            self.assertEqual(app.projects("alice"), [])
-            self.assertFalse(removed.exists())
 
     def test_source_type_tabs_save_citation_fields_without_online_candidates(self):
         from streamlit.testing.v1 import AppTest
@@ -1678,8 +1735,8 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             original = self.image_document()
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
-                app.create("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
-            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
+                staged_project("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
+            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
             app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
@@ -1694,7 +1751,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_confirmed_visual_adapter_defers_parser_cache_until_retrieval(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
-            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
+            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
             app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
@@ -1757,20 +1814,19 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
             args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
             with self.assertRaisesRegex(ValueError, "second source failed"):
-                app.initialize("alice", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
-            self.assertFalse(app.projects("alice"))
-            self.assertFalse(list(app.owner_folder("alice").iterdir()))
+                app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
             with patch.object(app, "save_project_key", side_effect=OSError("disk failure")):
                 with self.assertRaises(OSError):
-                    app.initialize("alice", "Example", [("one.txt", b"One")], **args)
-            self.assertFalse(list(app.owner_folder("alice").iterdir()))
+                    app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_hosted_encrypted_keys_are_bound_to_a_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             secret = "synthetic-test-deployment-secret"
-            first = app.create("alice", "First", [("first.txt", b"First report")], False,
+            first = staged_project("alice", "First", [("first.txt", b"First report")], False,
                                api_key="first-key", credential_secret=secret)
-            second = app.create("bob", "Second", [("second.txt", b"Second report")], False)
+            second = staged_project("bob", "Second", [("second.txt", b"Second report")], False)
             protected = (first / ".deepseek-key").read_bytes()
             (second / ".deepseek-key").write_bytes(protected)
             self.assertEqual(app.read_project_key(first, secret), "first-key")

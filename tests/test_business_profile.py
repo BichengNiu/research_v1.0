@@ -109,7 +109,7 @@ class BusinessProfile(unittest.TestCase):
             self.enterContext(patch.object(module, name, side_effect=AssertionError("External AI/lookup forbidden")))
 
     def create(self, uploads):
-        return app.create("profile", "Synthetic test", uploads, False)
+        return atom_fixture.staged_project("profile", "Synthetic test", uploads, False)
 
     def test_01_ingestion_parse_and_metadata(self):
         raw = atom_fixture.word_document()
@@ -214,8 +214,9 @@ class BusinessProfile(unittest.TestCase):
             decisions = {row["id"]: dict(role="direct" if ids[int(row["id"])] in correct else "exclude",
                                          reason="Compared against the research question") for row in data["atoms"]}
             if "first" in data:
-                delta = {"reviewed_ids": list(decisions), "changes": {
-                    eid: decision for eid, decision in decisions.items() if data["first"][eid] != decision}}
+                delta = {"decisions": {
+                    eid: decision if data["first"][eid] != decision else None
+                    for eid, decision in decisions.items()}}
                 self.assertLess(len(app.common.canonical(delta)), len(app.common.canonical({"decisions": decisions})))
                 return delta
             return {"decisions": decisions}

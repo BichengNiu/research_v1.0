@@ -38,6 +38,11 @@ def observed(session,url,*args,**kwargs):
                 content=data["choices"][0]["message"].get("content","")
                 row["prompt_prefix"]=prompt[:240]
                 row["response_content"]=content
+                payload=json.loads(kwargs["json"]["messages"][1]["content"])
+                if isinstance(payload,dict):
+                    for field in ("validation_feedback","rejected_repair"):
+                        if payload.get(field):
+                            row[field]=str(payload[field])[:2000]
         return response
     finally:
         row["seconds"]=round(time.monotonic()-started,2)
