@@ -303,10 +303,15 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     app.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
-                selection = app.new_selection(folder, state["catalog_run"], task["objective"])
+                _,_,atoms,checksum = app.selection.catalog(folder,state["catalog_run"])
+                request = dict(run="selection",objective=task["objective"])
+                generate = app.job_generator(state,"test-key",compact=False)
+                policy = app.selection_policy(generate.execution_identity)
+                decisions, receipts = app.review_selection(folder,request,generate,atoms,{},policy)
+                app.selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
+                                      catalog_hash=checksum,review_receipts=receipts,policy=policy)
                 app.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
-                           synth_run="synth", task=task, retrieve_run=selection["run"],
-                           synthesis_selection=selection)
+                           synth_run="synth", task=task, retrieve_run=request["run"])
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)

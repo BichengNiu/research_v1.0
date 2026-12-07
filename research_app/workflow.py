@@ -2131,25 +2131,6 @@ def publication_view(folder, run, cache):
     return result
 
 
-def new_selection(folder, catalog_run, objective, *, policy=None):
-    catalog_path, _ = common.run_paths(folder, catalog_run, "retrieve")
-    audit_hash = common.file_digest(catalog_path / "audit.json")[0]
-    objective = objective.strip()
-    for path in sorted((folder / "output").glob("*/plan.json")):
-        if path.parent.name.startswith(".") or path.parent == catalog_path:
-            continue
-        plan = common.load_record(path)
-        if (plan.get("selection_version") == selection.VERSION_SELECTION
-                and plan.get("catalog_run") == catalog_run
-                and plan.get("catalog_audit_hash") == audit_hash
-                and plan.get("objective") == objective
-                and (policy is None or plan.get("policy") == policy)):
-            return dict(run=path.parent.name, catalog_run=catalog_run,
-                        catalog_audit_hash=audit_hash, objective=objective)
-    return dict(run=uuid4().hex, catalog_run=catalog_run, catalog_audit_hash=audit_hash,
-                objective=objective)
-
-
 SELECTION_PROMPT = (
     "Select evidence for this research question from already accepted source claims. "
     "Return a JSON object with only decisions, mapping each requested ID to an object "
@@ -2235,64 +2216,6 @@ def selection_batches(rows, *, max_bytes=None):
 def selection_policy(execution_identity):
     return common.key(["selection-direct-6", SELECTION_PROMPT, SELECTION_REVIEW,
                        execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
-
-
-def selection_prior(folder, request, atoms, policy):
-    """Reuse only exact unchanged records from a verified, same-policy selection."""
-    best = ({}, [])
-    for path in sorted((folder / "output").glob("*/plan.json")):
-        if path.parent.name.startswith(".") or path.parent.name == request["run"]:
-            continue
-        previous = common.load_record(path)
-        if (previous.get("selection_version") != selection.VERSION_SELECTION
-                or previous.get("objective") != request["objective"]
-                or previous.get("policy") != policy
-                or not previous.get("review_receipts")):
-            continue
-        possible = len(atoms.keys() & previous["decisions"].keys())
-        if possible <= len(best[0]) and possible < len(atoms):
-            continue
-        plan, _, _, _ = retrieve.read_publication(folder, path.parent.name)
-        frozen = plan["selection"]
-        _, _, old_atoms, _ = selection.catalog(folder, frozen["catalog_run"])
-        reused = {eid: frozen["decisions"][eid] for eid, atom in atoms.items()
-                  if old_atoms.get(eid) == atom}
-        if atoms == old_atoms:
-            return reused, frozen["review_receipts"]
-        if len(reused) > len(best[0]):
-            best = reused, []
-    return best
-
-
-def prepare_selection(folder, request, generate):
-    run, catalog_run = request["run"], request["catalog_run"]
-    final, _ = common.run_paths(folder, run, "retrieve")
-    if final.exists():
-        verified = retrieve.read_publication(folder, run)
-        frozen = verified[0].get("selection", {})
-        if any(frozen.get(field) != request[field] for field in
-               ("catalog_run", "catalog_audit_hash", "objective")):
-            raise ValueError("研究选证与冻结请求不一致")
-        clear_run_checkpoints(folder, run)
-        return verified
-
-    _, _, atoms, audit_hash = selection.catalog(folder, catalog_run)
-    if audit_hash != request["catalog_audit_hash"]:
-        raise ValueError("资料快照已变化，请重新提交研究问题")
-    policy = selection_policy(getattr(generate, "execution_identity", None))
-    prior, prior_receipts = selection_prior(folder, request, atoms, policy)
-    if prior_receipts:
-        verified = selection.publish(folder, run, catalog_run, request["objective"], prior,
-                                     catalog_hash=audit_hash, review_receipts=prior_receipts,
-                                     policy=policy, return_publication=True)
-        clear_run_checkpoints(folder, run)
-        return verified
-    decisions, receipts = review_selection(folder, request, generate, atoms, prior, policy)
-    verified = selection.publish(folder, run, catalog_run, request["objective"], decisions,
-                      catalog_hash=request["catalog_audit_hash"], review_receipts=receipts,
-                      return_publication=True, policy=policy)
-    clear_run_checkpoints(folder, run)
-    return verified
 
 
 def review_selection(folder, request, generate, atoms, prior, policy):
@@ -3025,13 +2948,7 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
 
 def synthesis_job(folder, state, generate):
     retrieval, run = state["retrieve_run"], state["synth_run"]
-    if request := state.get("synthesis_selection"):
-        if request["run"] != retrieval:
-            raise ValueError("selection does not match the synthesis request")
-        verified = prepare_selection(folder, request, generate)
-        snapshot, evidence = synthesize.snapshot_from_publication(retrieval, verified)
-    else:
-        snapshot, evidence = synthesize.upstream(folder, retrieval)
+    snapshot, evidence = synthesize.upstream(folder, retrieval)
     task = state["task"]
     verification = information.verification_context(folder, evidence, run=retrieval)
     delta = increments.context(folder, retrieval, evidence)
@@ -3172,8 +3089,6 @@ def analysis_dialogue_job(folder, state, generate):
     _, work = analyze.paths(folder, run)
     task = state["analysis_request"]
     if not work.exists():
-        if task.get("selection"):
-            prepare_selection(folder, task["selection"], generate)
         analyze.prepare(folder, task["retrieve_run"], task["synthesis_run"], run, task["task"])
     request, research, evidence = analyze.context(folder, run)
     if (request["task"] != task["task"] or request["input"]["retrieve"]["retrieve_run"] != task["retrieve_run"]
@@ -3349,7 +3264,7 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     if state.get("catalog_run"):
         state["increment_base"] = state["catalog_run"]
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
-                "catalog_run","synthesis_selection",
+                "catalog_run",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
                 "analysis_web_url","analysis_web_results","analysis_return_phase","retry"):
         state.pop(key,None)

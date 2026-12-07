@@ -266,7 +266,7 @@ class AtomWorkflow(unittest.TestCase):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
             extraction = Mock(side_effect=self.extraction, execution_identity=None)
-            plan, audit, atoms, _ = self.run_catalog(folder, state, "catalog", extraction)
+            plan, audit, atoms, catalog_hash = self.run_catalog(folder, state, "catalog", extraction)
             self.assertNotIn("topics", plan)
             self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 2, 4))
             self.assertFalse((folder / "library" / "topics.json").exists())
@@ -286,9 +286,14 @@ class AtomWorkflow(unittest.TestCase):
                     for row in payload["atoms"]}}
 
             select = Mock(side_effect=choose, execution_identity=None)
-            first = app.new_selection(folder, "catalog", "Compare oil growth")
-            app.prepare_selection(folder, first, select)
-            second = app.new_selection(folder, "catalog", "Compare growth in oil and tourism")
+            policy = app.selection_policy(None)
+            def publish(request, model):
+                decisions, receipts = app.review_selection(folder,request,model,atoms,{},policy)
+                return app.selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
+                    catalog_hash=catalog_hash,review_receipts=receipts,policy=policy,return_publication=True)
+            first = dict(run="oil-selection",objective="Compare oil growth")
+            publish(first, select)
+            second = dict(run="oil-tourism-selection",objective="Compare growth in oil and tourism")
             final = folder / "output" / second["run"]
             rename = Path.rename
 
@@ -298,9 +303,9 @@ class AtomWorkflow(unittest.TestCase):
                 return rename(path, target)
 
             with patch.object(Path, "rename", interrupt), self.assertRaisesRegex(OSError, "interrupted"):
-                app.prepare_selection(folder, second, select)
+                publish(second, select)
             self.assertFalse(final.exists())
-            app.prepare_selection(folder, second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
+            publish(second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
             _, first_atoms = app.synthesize.upstream(folder, first["run"])
             snapshot, second_atoms = app.synthesize.upstream(folder, second["run"])
             self.assertEqual(set(first_atoms), {datum["id"]})
@@ -332,34 +337,33 @@ class AtomWorkflow(unittest.TestCase):
                 if "first" in payload:
                     return {"decisions": dict.fromkeys(ids)}
                 return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
-            request = app.new_selection(folder, "catalog", "Oil")
-            app.prepare_selection(folder, request, model)
+            policy = app.selection_policy(None)
+            request = dict(run="first-selection",objective="Oil")
+            decisions, _ = app.review_selection(folder,request,model,atoms,{},policy)
             self.assertEqual(calls, [("first", len(atoms)), ("review", len(atoms))])
             state["sources"].append(dict(source="sources/new.txt", label="New document"))
             (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
             _, _, updated, _ = self.run_catalog(folder, state, "new-catalog", self.extraction)
             calls.clear()
-            newer = app.new_selection(folder, "new-catalog", "Oil")
-            plan, _, chosen, _ = app.prepare_selection(folder, newer, model)
+            newer = dict(run="updated-selection",objective="Oil")
+            prior = {eid:decisions[eid] for eid,atom in updated.items() if atoms.get(eid)==atom}
+            reviewed, receipts = app.review_selection(folder,newer,model,updated,prior,policy)
             self.assertEqual(calls, [("first", len(updated)-len(atoms)), ("review", len(updated))])
-            self.assertEqual(set(chosen), set(updated))
-            self.assertEqual(set(plan["selection"]["decisions"]), set(updated))
-            self.run_catalog(folder, state, "unchanged-catalog", self.extraction)
+            self.assertEqual(set(app.selection.selected_atoms(updated,reviewed)), set(updated))
+            app.selection.validate_receipts(receipts,reviewed)
             calls.clear()
-            exact = app.new_selection(folder, "unchanged-catalog", "Oil")
-            app.prepare_selection(folder, exact, model)
+            self.assertEqual(app.review_selection(folder,newer,model,updated,prior,policy),(reviewed,receipts))
             self.assertEqual(calls, [])
-            different = app.new_selection(folder, "unchanged-catalog", "Oil", policy=app.selection_policy(["other-model"]))
-            self.assertNotEqual(different["run"], exact["run"])
 
     def test_invalid_research_decisions_do_not_publish(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
-            self.run_catalog(folder, app.read_project(folder), "catalog", self.extraction)
-            request = app.new_selection(folder, "catalog", "Oil")
+            _, _, atoms, _ = self.run_catalog(folder, app.read_project(folder), "catalog", self.extraction)
+            request = dict(run="invalid-selection",objective="Oil")
             with self.assertRaisesRegex(ValueError, "cover every supplied atom"):
-                app.prepare_selection(folder, request, Mock(return_value={"decisions": {}}, execution_identity=None))
-            self.assertFalse((folder / "output" / request["run"]).exists())
+                app.review_selection(folder,request,Mock(return_value={"decisions": {}}, execution_identity=None),
+                                     atoms,{},app.selection_policy(None))
+            self.assertFalse(list((folder/"checkpoints"/request["run"]).rglob("*.json")))
 
     def test_targeted_correction_reuses_unaffected_blocks(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):

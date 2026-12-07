@@ -147,6 +147,22 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(third,verified))
         self.assertEqual(projects.runs(self.db,self.project),[first,second,third])
 
+    def test_changed_candidate_set_reuses_unchanged_first_decisions(self):
+        first, original = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        atom = next(iter(original[2].values()))
+        library_admin.set_source_active(self.db,atom["source_id"],None)
+        calls = []
+        def model(prompt,payload):
+            calls.append(("review" if "first" in payload else "first",len(payload["atoms"])))
+            return self.model(prompt,payload)
+        second, updated = projects.select(self.root,self.project,{"query":"预计"},"确认",model)
+        self.assertNotEqual(first,second)
+        self.assertEqual(calls,[("review",1)])
+        self.assertEqual(set(updated[2]),set(original[2])-{atom["id"]})
+        library_admin.set_source_active(self.db,atom["source_id"],atom["source_hash"])
+        self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",model),(first,original))
+        self.assertEqual(calls,[("review",1)])
+
     def test_delete_project_keeps_shared_evidence_and_other_project(self):
         other = projects.create(self.root, "其他研究", "石油GDP")
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)

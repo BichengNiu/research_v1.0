@@ -36,14 +36,17 @@ class CollaborationWorkflow(unittest.TestCase):
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             self.assertEqual(state["phase"], "evidence_review")
-            _, catalog_audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
+            _, catalog_audit, atoms, catalog_hash = app.retrieve.read_publication(folder, "catalog")
             self.assertEqual(len(atoms), 4)
             atom_receipts = catalog_audit["profiles"][0]["coverage"]["review_receipts"]
             self.assertTrue(atom_receipts)
             self.assertTrue(all(len(receipt) == 64 for receipt in atom_receipts.values()))
             self.assertFalse((folder / "checkpoints" / "catalog").exists())
-            request = app.new_selection(folder, "catalog", "Compare oil growth")
-            app.prepare_selection(folder, request, model)
+            request = dict(run="selection",objective="Compare oil growth")
+            policy = app.selection_policy(None)
+            decisions, reviewed = app.review_selection(folder,request,model,atoms,{},policy)
+            app.selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
+                                  catalog_hash=catalog_hash,review_receipts=reviewed,policy=policy)
             _, evidence = app.synthesize.upstream(folder, request["run"])
             self.assertEqual(len(evidence), 1)
             plan, _, _, _ = app.retrieve.read_publication(folder, request["run"])
@@ -56,8 +59,8 @@ class CollaborationWorkflow(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differ from reviewed result"):
                 app.selection.validate_receipts(receipts, changed)
             self.assertEqual(Counter(seen), {"selection": 2})
-            self.assertFalse((folder / "checkpoints" / request["run"]).exists())
-            app.prepare_selection(folder, request, lambda *_: self.fail("Selection should be reused"))
+            self.assertEqual(app.review_selection(folder,request,lambda *_: self.fail("Selection should be reused"),
+                                 atoms,{},policy),(decisions,reviewed))
             state.update(retrieve_run="catalog-next")
             app.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
 
@@ -783,15 +786,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 with lock:
                     active -= 1
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
-                patch.object(app, "ATOM_OUTPUT_TOKENS", 24 * 80), \
-                patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
-                patch.object(app.selection, "publish") as publish:
-            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
-            app.prepare_selection(Path(temp), request, app.collaboration.bounded(model))
+                patch.object(app, "ATOM_OUTPUT_TOKENS", 24 * 80):
+            request = dict(run="sel",objective="Research")
+            decisions, receipts = app.review_selection(Path(temp),request,app.collaboration.bounded(model),
+                                                       atoms,{},app.selection_policy(None))
             self.assertEqual((peak, calls), (4, 8))
-            decisions = publish.call_args.args[4]
             self.assertEqual(list(decisions), list(atoms))
-            self.assertFalse((Path(temp) / "checkpoints" / "sel").exists())
+            app.selection.validate_receipts(receipts,decisions)
 
     def test_synthesis_transport_failure_resumes_completed_draft(self):
         with TemporaryDirectory() as temp:
@@ -1136,13 +1137,12 @@ class CollaborationWorkflow(unittest.TestCase):
             if reviewing:
                 return {"decisions": dict.fromkeys(ids)}
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
-        with TemporaryDirectory() as temp, \
-                patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
-                patch.object(app.selection, "publish") as publish:
-            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
-            app.prepare_selection(Path(temp), request, model)
+        with TemporaryDirectory() as temp:
+            request = dict(run="sel",objective="Research")
+            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
             self.assertEqual(calls, [(False, 4), (True, 4), (True, 2), (True, 2)])
-            self.assertEqual(set(publish.call_args.args[4]), set(atoms))
+            self.assertEqual(set(decisions), set(atoms))
+            app.selection.validate_receipts(receipts,decisions)
 
     def test_selection_invalid_json_and_partial_coverage_retry_only_pending_ids(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
@@ -1161,14 +1161,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertEqual(set(payload["first"]), set(ids))
                 return {"decisions": dict.fromkeys(ids[:2])}
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
-        with (TemporaryDirectory() as temp,
-              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
-              patch.object(app.selection, "publish") as publish):
-            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
-            app.prepare_selection(Path(temp), request, model)
+        with TemporaryDirectory() as temp:
+            request = dict(run="sel",objective="Research")
+            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
             self.assertEqual(calls, [(False, ["0", "1", "2", "3"]), (False, ["0", "1", "2", "3"]),
                                      (False, ["2", "3"]), (True, ["0", "1", "2", "3"]), (True, ["2", "3"])])
-            self.assertEqual(set(publish.call_args.args[4]), set(atoms))
+            self.assertEqual(set(decisions), set(atoms))
+            app.selection.validate_receipts(receipts,decisions)
 
     def test_selection_retries_invalid_rows_without_repeating_valid_ones(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(3)}
@@ -1192,14 +1191,12 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"decisions": {"0": None, "1": {"role": "exclude", "reason": ""}, "2": None}}
             self.assertEqual(ids, ["1"])
             return {"decisions": {"1": {"role": "exclude", "reason": "Outside scope"}}}
-        with (TemporaryDirectory() as temp,
-              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
-              patch.object(app.selection, "publish") as publish):
-            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
-            app.prepare_selection(Path(temp), request, model)
+        with TemporaryDirectory() as temp:
+            request = dict(run="sel",objective="Research")
+            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
             self.assertEqual(calls, [(False, ["0", "1", "2"]), (False, ["1", "2"]),
                                      (False, ["1", "2"]), (True, ["0", "1", "2"]), (True, ["1"])])
-            decisions = publish.call_args.args[4]
+            app.selection.validate_receipts(receipts,decisions)
             self.assertEqual(set(decisions), set(atoms))
             self.assertEqual(decisions[f"E{1:024x}"]["role"], "exclude")
 
@@ -1209,23 +1206,18 @@ class CollaborationWorkflow(unittest.TestCase):
         def model(prompt, payload):
             calls.append(prompt)
             raise app.host.ModelTransportError("offline")
-        with (TemporaryDirectory() as temp,
-              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
-              patch.object(app.selection, "publish") as publish):
-            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+        with TemporaryDirectory() as temp:
+            request = dict(run="sel",objective="Research")
             with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
-                app.prepare_selection(Path(temp), request, model)
+                app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
             self.assertEqual(len(calls), 1)
-            publish.assert_not_called()
+            self.assertFalse(list(Path(temp).rglob("*.json")))
 
     def test_identical_selection_and_synthesis_reuse(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            plan, _, evidence, _ = app.retrieve.read_publication(folder, "r")
-            selected = plan["selection"]
-            request = app.new_selection(folder, selected["catalog_run"], selected["objective"])
-            self.assertEqual(request["run"], "r")
+            _, _, evidence, _ = app.retrieve.read_publication(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -1236,11 +1228,12 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown)
             app.synthesis_job(folder, state, model)
             app.publish(folder, state, None)
-            state.update(synth_run="new", synthesis_selection=request)
+            state.update(synth_run="new")
             def forbidden(*args):
                 self.fail("identical task must not call AI")
-            with patch.object(app.synthesize, "upstream", side_effect=AssertionError("duplicate upstream read")):
+            with patch.object(app.synthesize, "upstream", wraps=app.synthesize.upstream) as upstream:
                 app.synthesis_job(folder, state, forbidden)
+                upstream.assert_called_once()
             self.assertEqual((state["phase"], state["synth_run"]), ("published", "s"))
 
     def test_revision_receives_frozen_previous_candidate(self):

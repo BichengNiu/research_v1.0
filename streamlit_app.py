@@ -753,8 +753,7 @@ def extraction_form(folder, state):
                     changes["adapters"] = adapters
                 transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                           parse_issues=[], error=None,
-                           synthesis_selection=None, **changes)
+                           parse_issues=[], error=None, **changes)
         inline_parse_warnings(folder, state)
         if initialization_failed:
             st.warning(f"资料初始化遇到问题。{state.get('error') or '请重试资料解析。'}")
@@ -837,7 +836,7 @@ def synthesis_setup_form(folder, state):
                     task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
-                               synthesis_selection=None, retrieve_run=catalog,
+                               retrieve_run=catalog,
                                feedback=[])
 
 
@@ -912,7 +911,7 @@ def draft_view(folder, state, published=False):
                              key="reuse-objective-" + run)
     if st.button("发起新综合", disabled=state["phase"] not in {"published","analysis_published"} or not objective.strip()):
         transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, retrieve_run=retrieval,
-                   synthesis_selection=None, task=state["task"] | {"objective": objective.strip()}, feedback=[])
+                   task=state["task"] | {"objective": objective.strip()}, feedback=[])
 
 
 @st.dialog("连接 DeepSeek")
@@ -1063,10 +1062,9 @@ def analysis_page(folder, state):
             else:
                 task = dict(objective=objective.strip(), language="zh-CN",
                             scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
-                selection = None
                 transition(folder, state, "analysis_explore_queued", analysis_run=uuid4().hex,
                            analysis_request=dict(retrieve_run=retrieval, synthesis_run=synthesis,
-                                                 task=task, selection=selection),
+                                                 task=task),
                            analysis_revision=0, analysis_reply=None)
 
 

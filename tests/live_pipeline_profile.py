@@ -158,14 +158,14 @@ def run():
         def reuse():
             before=len(calls)
             second,verified=projects.select(root,pid,{},"测试研究者确认全库范围",app.job_generator(state(),key,compact=False))
-            assert len(calls)==before
+            assert len(calls)==before and second==run
             return second
         run=step("selection-reuse-no-ai",reuse)
         task=app.synthesize.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
         def job(stage,expected,**updates):
             return check(projects.run_job(root,pid,state()["revision"],stage,api_key=key,**updates),expected)
         sr="live-synthesis"
-        step("synthesis-generate-and-review",lambda:job("synthesis_queued","draft_review",synth_run=sr,task=task,retrieve_run=run,synthesis_selection=None,feedback=[]))
+        step("synthesis-generate-and-review",lambda:job("synthesis_queued","draft_review",synth_run=sr,task=task,retrieve_run=run,feedback=[]))
         step("synthesis-publish",lambda:job("publish_queued","published"))
         def verify_synthesis():
             report=app.common.unseal(app.common.read_json(folder/"output"/sr/"synthesis.json"))

@@ -83,7 +83,18 @@ def select(root, project_id, scope, confirmation, generate):
                 raise ValueError("previous selection does not match database")
             decisions, receipts = old_plan["decisions"],old_plan["review_receipts"]
         else:
-            decisions, receipts = workflow.review_selection(folder,request,generate,atoms,{},policy)
+            prior = {}
+            for row in db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? "
+                                  "ORDER BY rowid DESC", (project_id,)):
+                frozen = _read_selection(db,root,project_id,folder,*row)[0]
+                if (frozen["objective"],frozen["scope"],frozen["scope_confirmation"],frozen["policy"]) != (
+                        info["objective"],scope,confirmation,policy):
+                    continue
+                prior = {eid:frozen["decisions"][eid] for eid,version in versions.items()
+                         if frozen["candidate_versions"].get(eid) == version}
+                if prior:
+                    break
+            decisions, receipts = workflow.review_selection(folder,request,generate,atoms,prior,policy)
         chosen = selection.selected_atoms(atoms,decisions)
         if not chosen:
             raise ValueError("no evidence matched the research question")
@@ -142,7 +153,7 @@ def select(root, project_id, scope, confirmation, generate):
                 if state.get("catalog_run") == run and state.get("retrieve_run") == run:
                     return run,verified
                 state.update(phase="evidence_review",revision=state["revision"]+1,catalog_run=run,retrieve_run=run,
-                             frozen_books=books,feedback=[],synthesis_selection=None,
+                             frozen_books=books,feedback=[],
                              sources=[dict(source=source,label=book["fields"].get("title",{}).get("value",source))
                                       for source,book in books.items()])
                 save_state(db,project_id,state)
@@ -218,8 +229,6 @@ def run_job(root,project_id,revision,phase,*,api_key=None,generate=None,**update
             library_artifacts.materialize(db,root,project_id,folder)
         state.update(updates)
         state["phase"] = phase
-        if state.get("synthesis_selection") or (state.get("analysis_request") or {}).get("selection"):
-            raise ValueError("shared projects require a frozen library selection")
         if phase.startswith("analysis_"):
             retrieve_run = state["analysis_request"]["retrieve_run"]
             run = state["analysis_run"]

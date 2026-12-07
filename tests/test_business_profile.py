@@ -220,20 +220,21 @@ class BusinessProfile(unittest.TestCase):
                 self.assertLess(len(app.common.canonical(delta)), len(app.common.canonical({"decisions": decisions})))
                 return delta
             return {"decisions": decisions}
-        request = app.new_selection(folder, "catalog", "Oil output and its causes; exclude tourism")
+        request = dict(run="selection",objective="Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)
+        policy = app.selection_policy(None)
         start = perf_counter()
-        app.prepare_selection(folder, request, app.collaboration.bounded(transport))
+        decisions, receipts = app.review_selection(folder,request,app.collaboration.bounded(transport),atoms,{},policy)
         elapsed = perf_counter() - start
-        plan, _, selected, _ = app.retrieve.read_publication(folder, request["run"])
+        selected = app.selection.selected_atoms(atoms,decisions)
         self.assertEqual(set(selected), expected)
         self.assertEqual(transport.calls, 2)
-        self.assertEqual(set(plan["selection"]["decisions"]), set(atoms))
-        app.selection.validate_receipts(plan["selection"]["review_receipts"], plan["selection"]["decisions"])
+        self.assertEqual(set(decisions), set(atoms))
+        app.selection.validate_receipts(receipts,decisions)
         metric("selection_repair", elapsed, **transport.metrics(),
                initial=scores(expected, initial), final=scores(expected, set(selected)))
-        timed("selection_reuse", lambda: app.prepare_selection(folder, request,
-              lambda *_: self.fail("Frozen selection must not call AI")), model_calls=0)
+        timed("selection_reuse", lambda: app.review_selection(folder,request,
+              lambda *_: self.fail("Completed review must not call AI"),atoms,{},policy), model_calls=0)
 
     def test_04_synthesis_analysis_and_publication(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "fixed")
