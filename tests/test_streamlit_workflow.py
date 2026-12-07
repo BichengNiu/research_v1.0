@@ -256,17 +256,12 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
                                       for row in data["atoms"]}}
             eid = next(iter(data["evidence"]))
-            statement = f"Sales recovered[{eid}]."
-            return {"markdown": f"# Sales outlook\n\n## Sales recovered\n\n<!-- P001 -->\n{statement}\n",
-                    "candidate": {"abstract": statement,
-                                  "units": [{"id": "S001", "statement": "Sales recovered",
-                                             "evidence_ids": [eid], "relation": "Scope result"}],
-                                  "dispositions": {eid: {"status": "included", "important": True}},
-                                  "paragraphs": [{"id": "P001", "unit_ids": ["S001"]}],
-                                  "review": {"method": "same_context", "origin": "test",
-                                             "coverage_note": "Checked evidence coverage.",
-                                             "fidelity_note": "Checked fidelity.", "unresolved": []},
-                                  "limitations": [], "references": [], "notes": []}}
+            claim = {"text": "Sales recovered", "evidence_ids": [eid]}
+            return {"title": "Sales outlook",
+                    "blocks": [{"kind": "heading", "level": 2, "title": "Sales recovered"},
+                               {"kind": "paragraph", "claims": [dict(claim, relation="Scope result")]}],
+                    "abstract": [claim], "important_evidence": [eid],
+                    "omissions": {}, "limitations": []}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.host, "model", side_effect=fake_model):
