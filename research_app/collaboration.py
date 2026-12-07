@@ -287,11 +287,29 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             return ReviewFormatError(message, step="verdict", issues=issues)
         return ReviewBlocked(message, issues=issues)
 
-    result_field = "changes" if stage == "synthesis" else "result"
-
     def decision(response):
-        if (not isinstance(response, dict) or set(response) != {result_field, "decisions"}
-                or not isinstance(response[result_field], dict) or not isinstance(response["decisions"], dict)
+        if stage == "synthesis":
+            if (not isinstance(response, dict) or set(response) != {"changes", "rejections"}
+                    or not isinstance(response["changes"], dict)
+                    or not isinstance(response["rejections"], dict)
+                    or not response["rejections"].keys() <= decision_issues.keys()
+                    or not all(map(nonempty, response["rejections"].values()))):
+                raise decision_error("综合裁决必须包含 changes 和 rejections；仅异议需要理由")
+            for issue_id in response["rejections"]:
+                if issues[issue_id]["reviewer"] == "program":
+                    raise decision_error("关键错误不得拒绝：" + issue_id, issues={issue_id: issues[issue_id]})
+            try:
+                result = apply_synthesis_changes(draft, response["changes"])
+                obj(result)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise decision_error("定向修订未通过校验：" + str(exc)) from exc
+            decisions = {issue_id: {"status": "reject", "reason": response["rejections"][issue_id]}
+                         if issue_id in response["rejections"] else
+                         {"status": "accept", "reason": "修订已提交，须独立复核"}
+                         for issue_id in decision_issues}
+            return {"result": result, "decisions": decisions, "changes": response["changes"]}
+        if (not isinstance(response, dict) or set(response) != {"result", "decisions"}
+                or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(decision_issues)):
             raise decision_error("主 Agent 未逐项裁决")
         for key, row in response["decisions"].items():
@@ -299,40 +317,27 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
                 raise decision_error("主 Agent 裁决格式无效")
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
-                # A synthesis reviewer can misread a source. A justified rejection
-                # still requires both independent verification results below.
-                if not (stage == "synthesis" and issues[key]["reviewer"] != "program"
-                        and row["status"] == "reject"):
-                    raise decision_error("关键错误不得拒绝或仅部分修正：" + key,
-                                         issues={key: issues[key]})
-        if stage == "synthesis":
-            try:
-                result = apply_synthesis_changes(draft, response["changes"])
-                obj(result)
-            except (ValueError, KeyError, TypeError) as exc:
-                raise decision_error("定向修订未通过校验：" + str(exc)) from exc
-            return {"result": result, "decisions": response["decisions"], "changes": response["changes"]}
+                raise decision_error("关键错误不得拒绝或仅部分修正：" + key, issues={key: issues[key]})
         obj(response["result"])
         return response
 
     verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task. "
                    "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
-                   ('Return {"changes":{changed_field:replacement},"decisions":'
+                   ('Return exactly {"changes":{},"rejections":{}} with the necessary changes. '
+                    'Only put wholly disproved issue IDs in rejections, mapping each to a concise source-based reason. '
+                    'Every other issue must be fully corrected, never partially. All issues will be independently verified. '
+                    'If an issue mixes a real defect and a false allegation, fully correct the real defect. '
+                    'Never reject a program-detected issue. '
+                    + SYNTHESIS_PATCH_RULE + " "
+                    "Keep each claim a single sentence or clause, without internal semicolons. "
+                    "Joint citations may support comparisons; preserve each source value and context. "
+                    "Put evidence gaps only in limitations; never cite metadata as proof of absence. "
+                    "A paragraph has only kind and claims; note is permitted only in a body claim. "
                     if stage == "synthesis" else
-                    'Return {"result":<complete corrected original output object>,"decisions":') +
-                   '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. ' +
-                   (SYNTHESIS_PATCH_RULE + " " if stage == "synthesis" else "") +
-                   ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
-                    "with exact source evidence disproving it; both reviewers must verify the rejection. "
-                    "For critical issues, use accept or reject, never partial. If an issue includes both a real "
-                    "defect and a false allegation, fully correct the real defect, use accept, and explain the "
-                    "false allegation with exact evidence in the reason. Reject only a wholly disproved issue. "
-                    "For synthesis, joint citations may support comparisons, but preserve each source value and its context. "
-                    "Put evidence gaps only in limitations; never cite metadata "
-                    "as proof of absence. Use exact original schema: a paragraph has only kind and claims; note "
-                    "is permitted only within an individual body claim. Preserve unaffected claims. "
-                    if stage == "synthesis" else "Critical issues must be fully corrected. ") +
-                   "Never reject program-detected critical errors. Do not invent evidence or hide disagreement." + review_rules,
+                    'Return {"result":<complete corrected original output object>,"decisions":'
+                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
+                    "Critical issues must be fully corrected. ") +
+                   "Do not invent evidence or hide disagreement." + review_rules,
                    dict(review_context if stage == "synthesis" else context,
                         issues=decision_issues, debate=debate), decision)
     def verify(role):

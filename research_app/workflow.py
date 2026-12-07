@@ -2472,9 +2472,10 @@ ABSTRACT_CLAIMS_RULE = (
 
 SOURCE_CONTEXT_RULE = (
     "Anchored source_context title, author, publisher and date describe only the corresponding document. "
-    "Use them with its exact evidence quotes to establish attribution, release identity and time; "
-    "distinguish missing atom fields from missing source facts. Never infer metadata from filenames "
-    "or count source context as independent corroboration."
+    "A citation to an atom includes the frozen source_context for that same document. "
+    "An anchored document title, publisher or date can establish the cited claim's attribution, release identity "
+    "and time without a separate metadata atom. A missing atom field does not invalidate anchored document metadata. "
+    "Do not infer metadata from filenames, or count document metadata as independent corroboration."
 )
 
 

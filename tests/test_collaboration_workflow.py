@@ -209,8 +209,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
                     return {"changes": {"blocks": {str(i): [block] for i, block in enumerate(correct["blocks"])}},
-                            "decisions": {key: dict(status="accept", reason="Restored source year")
-                                          for key in data["issues"]}}
+                            "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
                                                 reason="Source comparison") for key in data["issues"]}, "regressions": []}
@@ -427,8 +426,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                        for key in data["issues"]}, "regressions": []}
                 if prompt.startswith("COLLABORATION main adjudication"):
                     calls.append("verdict")
-                    return {"changes": {"abstract": correct["abstract"]}, "decisions": {key: {"status": "accept", "reason": "修正错误数值"}
-                                                               for key in data["issues"]}}
+                    return {"changes": {"abstract": correct["abstract"]}, "rejections": {}}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(data["draft"], bad)
@@ -461,7 +459,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         raise app.host.InvalidModelOutput("malformed JSON")
                     self.assertIn("malformed JSON", data["validation_feedback"])
                     return {"changes": {"limitations": ["模拟证据范围"]},
-                            "decisions": {"A1": {"status": "accept", "reason": "Scope specified"}}}
+                            "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -496,7 +494,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     else:
                         self.assertIn("JSON object, not an array", data["validation_feedback"])
                         changes = {"blocks": {"0": [draft["blocks"][0]]}}
-                    return {"changes": changes, "decisions": {"A1": {"status": "accept", "reason": "Checked"}}}
+                    return {"changes": changes, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     self.assertEqual(data["verdict"]["result"], draft)
@@ -530,10 +528,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     if calls["verdict"] == 2:
-                        self.assertIn("关键错误", data["validation_feedback"])
+                        self.assertIn("rejections", data["validation_feedback"])
                     return {"changes": {"limitations": ["模拟证据范围"]},
-                            "decisions": {"A1": {"status": "partial" if calls["verdict"] == 1 else "accept",
-                                               "reason": "Correct actual defect; source disproves other allegation"}}}
+                            "rejections": {"A1": {"status": "partial"}} if calls["verdict"] == 1 else {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -563,7 +560,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     return {"changes": {"limitations": ["模拟证据范围"]},
-                            "decisions": {"A1": {"status": "accept", "reason": "Scope specified"}}}
+                            "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     role = "B" if prompt.startswith("COLLABORATION targeted verification. " + app.collaboration.ROLES["B"]) else "A"
                     calls[role] += 1

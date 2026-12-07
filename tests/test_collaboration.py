@@ -58,10 +58,11 @@ class CollaborationTests(unittest.TestCase):
                     if prompt.startswith("COLLABORATION independent"):
                         return {"issues": [false_issue] if "source fidelity" in prompt else []}
                     if prompt.startswith("COLLABORATION main"):
-                        self.assertIn("use accept or reject, never partial", prompt)
+                        self.assertIn("never partially", prompt)
                         self.assertIn("fully correct the real defect", prompt)
-                        return {"changes": {}, "decisions": {
-                            "A1": {"status": status, "reason": "E1 states GDP fell 0.3 percent."}}}
+                        if status == "partial":
+                            return {"changes": {}, "rejections": {"A1": {"status": "partial"}}}
+                        return {"changes": {}, "rejections": {"A1": "E1 states GDP fell 0.3 percent."}}
                     if prompt.startswith("COLLABORATION targeted"):
                         seen.append(prompt)
                         return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
@@ -85,8 +86,7 @@ class CollaborationTests(unittest.TestCase):
                     self.assertIn("logical support", prompt)
                     return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
                 if prompt.startswith("COLLABORATION main"):
-                    return {"changes": {"year": 2027}, "decisions": {
-                        key: {"status": "accept", "reason": "Corrected"} for key in data["issues"]}}
+                    return {"changes": {"year": 2027}, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
                                        for key in data["issues"]}, "regressions": []}
@@ -101,8 +101,7 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
             if prompt.startswith("COLLABORATION main"):
-                return {"changes": {}, "decisions": {
-                    "P1": {"status": "reject", "reason": "Wrong year is fine"}}}
+                return {"changes": {}, "rejections": {"P1": "Wrong year is fine"}}
             return {"year": 2026}
         with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
