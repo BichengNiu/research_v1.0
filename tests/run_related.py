@@ -28,6 +28,11 @@ ROUTES = {
     "skills/research-analyze/SKILL.md": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     "skills/research-analyze/references/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
+    ".github/workflows/increment-live-profile.yml": ("test_related_runner",),
+    ".github/workflows/library-publish.yml": ("test_library_sync", "test_library_host"),
+    ".streamlit/config.toml": UI + ("test_shared_catalog_ui",),
+    "research_app/__init__.py": ("test_initialization",),
+    "research_app/library_publish.py": ("test_library_sync", "test_library_host"),
     "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_sync", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects"),
     "research_app/library_changes.py": ("test_shared_library", "test_library_changes", "test_library_sync"),
     "research_app/library_sync.py": ("test_library_sync", "test_library_host"),
@@ -38,7 +43,7 @@ ROUTES = {
     "research_app/library_artifacts.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
     "research_app/collaboration.py": COLLAB,
-    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest"),
+    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui"),
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),
@@ -75,9 +80,20 @@ def related(paths):
         if path in ROUTES:
             names.update(ROUTES[path])
             continue
+        matched = False
         for prefix, tests in ROUTES.items():
-            if path.startswith(prefix):
+            if (prefix.endswith("/") or prefix == "requirements") and path.startswith(prefix):
                 names.update(tests)
+                matched = True
+        if not matched and (
+            (path.startswith("research_app/") and path.endswith(".py"))
+            or (path.startswith("skills/") and (
+                ("/scripts/" in path and path.endswith(".py"))
+                or ("/references/" in path and path.endswith(".md"))
+                or path.endswith("/SKILL.md")))
+            or (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")))
+        ):
+            raise ValueError("No related test route for runtime file: " + path)
     return sorted(name for name in names if not any(
         name.startswith(module + ".") for module in names if module != name))
 
@@ -86,7 +102,10 @@ def main():
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--test", action="append", default=[], help="explicit unittest module or method")
     args = parser.parse_args()
-    names = sorted(set(related(args.paths)) | set(args.test))
+    try:
+        names = sorted(set(related(args.paths)) | set(args.test))
+    except ValueError as exc:
+        parser.error(str(exc))
     print("Related tests:", ", ".join(names) or "none (no affected executable feature)", flush=True)
     if not names:
         return 0

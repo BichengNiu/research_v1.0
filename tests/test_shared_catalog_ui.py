@@ -165,7 +165,7 @@ class SharedCatalogUI(unittest.TestCase):
             app.save_project_key(folder, "fixture-key", "fixture-secret")
             def model(prompt, payload):
                 ids = [row["id"] for row in payload["atoms"]]
-                return ({"reviewed_ids": ids, "changes": {}} if "first" in payload else
+                return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
                         {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
             next(w for w in ui.checkbox if w.label == "确认研究范围").check()
             with patch.object(app, "job_generator", return_value=model):

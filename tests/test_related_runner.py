@@ -1,5 +1,5 @@
 import unittest
-from run_related import related
+from run_related import ROOT, related
 
 class RelatedRunner(unittest.TestCase):
     def test_docs_only_runs_no_feature_tests(self):
@@ -19,6 +19,18 @@ class RelatedRunner(unittest.TestCase):
                     self.assertIn(expected, related([root + "/references/model.md"]))
         self.assertNotIn("test_atom_workflow",
                          related(["skills/research-synthesize/references/model.md"]))
+
+    def test_runtime_files_have_explicit_test_routes(self):
+        patterns = ("research_app/*.py", "skills/*/scripts/*.py", "skills/*/SKILL.md",
+                    "skills/*/references/*.md", ".github/workflows/*.yml")
+        for pattern in patterns:
+            for path in ROOT.glob(pattern):
+                relative = path.relative_to(ROOT).as_posix()
+                with self.subTest(path=relative):
+                    self.assertTrue(related([relative]))
+        self.assertIn("test_shared_catalog_ui", related(["research_app/workflow.py"]))
+        with self.assertRaisesRegex(ValueError, "No related test route"):
+            related(["research_app/new_feature.py"])
 
     def test_collaboration_is_scoped(self):
         self.assertEqual(related(["research_app/collaboration.py"]),
