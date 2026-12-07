@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import host, library_changes, library_increments, storage
+from research_app import host, library_admin, library_changes, library_increments, storage
 
 
 class SharedIncrements(unittest.TestCase):
@@ -331,6 +331,26 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall(), before)
         self.assertEqual(library_changes.head(self.db), head)
         self.assertEqual(storage.selected_atoms(self.db, "P", "R"), [second])
+
+    def test_history_audit_reads_later_documented_origin_without_mutation(self):
+        first, meta = self.atom("one", "GDP increased 6.5%")
+        second, meta2 = self.atom("two", "Our own survey found GDP increased 6.5%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+            new = self.add(second, meta2)
+            library_increments.save(self.db, {new: dict(
+                evidence_hash=library_increments.increments.evidence_version(second),
+                relation="corroboration", related_ids=[{"version_hash": old, "evidence_id": first["id"]}],
+                increment=second["summary"], reason='Source states "Our own survey"',
+                compared=1, eligible=1, coverage="all", method="model")})
+        library_admin.record_origin(self.db, [old, new], "Shared original report", "Researcher traced common source")
+        before = self.db.execute("SELECT * FROM increments").fetchall()
+        self.db.execute("PRAGMA query_only=ON")
+        report = library_increments.audit_history(self.db)
+        row, = report["findings"]
+        self.assertEqual(row["target_hash"], new)
+        self.assertTrue(any("not independent corroboration" in reason for reason in row["reasons"]))
+        self.assertEqual(self.db.execute("SELECT * FROM increments").fetchall(), before)
 
     def test_large_corpus_does_not_claim_complete_coverage(self):
         with storage.transaction(self.db):

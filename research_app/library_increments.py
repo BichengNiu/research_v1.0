@@ -2,7 +2,7 @@
 import json
 import re
 
-from research_app import search, storage, workflow
+from research_app import library_admin, search, storage, workflow
 
 increments = workflow.increments
 POOL = 4 * increments.MAX_CANDIDATES
@@ -67,7 +67,8 @@ def assess(db, atoms, entries, generate, checkpoint):
     """Only the new batch is evaluated; earlier atoms remain immutable."""
     count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
     ordered = increments.changed({}, atoms)
-    origins = {}  # Explicit origin ledger will populate this shared context.
+    # Uncommitted target versions cannot yet have a researcher origin assignment.
+    origins = {}
     earlier = {}
     small = candidate_rows(db.execute(PROJECTION + " ORDER BY a.claim_id")) if count <= POOL and ordered else None
 
@@ -152,10 +153,19 @@ def audit_history(db):
             reasons.append("invalid_comparison_count")
         if row.get("relation") == "new" and (not complete or coverage not in {"all", "retrieved"}):
             reasons.append("novelty_scope_requires_review")
+        origins = {}
+        if row.get("relation") == "corroboration" and related:
+            records = library_admin.records_for(db, [version, *related])
+            # Each lookup is version-specific, even if history includes two
+            # versions with the same evidence ID.
+            for member in [atom, *(other for _, other in candidates.values())]:
+                context = workflow.information._context(records, {member["id"]: member})
+                if origin := context.get("origins", {}).get(member["id"]):
+                    origins[member["id"], member["source_hash"]] = origin
         try:
             increments.decision({**{k: row[k] for k in ("relation", "increment", "reason")},
                                  "related_ids": related}, candidates, complete, target=atom,
-                                candidates=candidates, entries=entries, origins={})
+                                candidates=candidates, entries=entries, origins=origins)
         except (ValueError, KeyError, TypeError) as exc:
             reasons.append(str(exc))
         if row.get("relation") in {"duplicate", "corroboration"} and atom.get("value") is not None:
