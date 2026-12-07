@@ -20,10 +20,10 @@ MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "
 }
 PROMPT = """Compare each target atom against its eligible earlier atoms.
 Return {"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"2025Q2实际GDP年化增长3.0%","reason":"期间更新"}}
-with exactly one top-level key per supplied target (copy its actual T key), no wrapper, and these four fields. Candidate keys
-C1, C2, ... belong only to that target's candidates object. Each maps to a P key
-in candidate_pool containing the actual atom. Resolve these references when comparing;
-return only the local C keys, never P keys or another target's IDs.
+with exactly one top-level key per supplied target (copy its actual T key), no wrapper, and these four fields.
+Each target's candidates is a list of permitted C IDs. Look up each C ID directly in
+candidate_pool and return those same IDs in related_ids. A C ID always identifies
+the same atom throughout the request. Never return an ID absent from that target's list.
 source_context contains anchored document title, publisher, author and date; use it
 to identify the publication and estimate vintage, not as independent evidence.
 equivalence_candidates lists candidates with the same numeric/non-numeric form.
@@ -40,7 +40,8 @@ The same source or release is not the same assertion:
 a numerical fact is not a duplicate of a publication date, title or other metadata.
 A numerical correction must refer to an actual earlier numerical estimate.
 Unknown common origin requires pending, not independence.
-2. corroboration: equivalent assertion with documented independent collection;
+2. corroboration: only IDs in independent_candidates are eligible; an empty list prohibits this relation.
+Require an equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
 in reason. The quoted words must explicitly document independent collection, sampling,
 survey or measurement (e.g. independently collected data, own survey, 独立调查).
@@ -215,6 +216,11 @@ def latest_preceding(target, prior_id, candidates):
     return prior_id
 
 
+def independent_origin(target, prior, entries, origins):
+    return (not same_statement(target, prior) and not same_origin(target, prior, origins)
+            and not same_body(entries, target, prior) and target["source_hash"] != prior["source_hash"])
+
+
 def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):
     fields(row, ("relation", "related_ids", "increment", "reason"), label="increment decision")
     relation, ids = row["relation"], row["related_ids"]
@@ -302,9 +308,7 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                 and re.search(yoy, row["reason"] + " " + row["increment"], re.I)):
             raise ValueError("Use the supplied annualized basis; do not describe it as year-on-year.")
     if relation == "corroboration" and candidates is not None:
-        if not all(k not in matching and not same_origin(target, candidates[k][1], origins)
-                   and not same_body(entries, target, candidates[k][1])
-                   and target["source_hash"] != candidates[k][1]["source_hash"] for k in ids):
+        if not all(independent_origin(target, candidates[k][1], entries, origins) for k in ids):
             raise ValueError("same release, same-source or copied content is not independent corroboration")
         quotes = [target.get("quote", ""), *(a.get("quote", "") for a in target.get("relation_anchors", []))]
         cited = re.findall(r'["“]([^"”]+)["”]', row["reason"])
@@ -322,6 +326,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
     """Shared assessment engine: each row supplies eligible candidates and total coverage."""
     results = {}
     pending = []
+    candidate_aliases = {}
     calls = 0
     input_bytes = 0
     output_bytes = 0
@@ -343,13 +348,15 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
         target_ids = {eid: f"T{i}" for i, (eid, _, _, _, _) in enumerate(pending, 1)}
         for eid, atom, candidates, _, coverage in pending:
             alias = target_ids[eid]
-            ids = {f"C{i}": k for i, k in enumerate(candidates, 1)}
+            ids = {candidate_aliases.setdefault(k, f"C{len(candidate_aliases)+1}"): k for k in candidates}
             local_ids[eid] = ids
             target = {"atom": compact(atom, entries),
                       "candidates": {c: compact(candidates[k][1], entries) for c, k in ids.items()},
                       "equivalence_candidates": [c for c, k in ids.items()
                                                  if (atom.get("value") is None) ==
                                                  (candidates[k][1].get("value") is None)],
+                      "independent_candidates": [c for c, k in ids.items()
+                                                 if independent_origin(atom, candidates[k][1], entries, origins)],
                       "complete": coverage in {"all", "retrieved"}, "coverage": coverage}
             for name, matches in (
                 ("same_body", lambda row: same_body(entries, atom, row)),
@@ -385,6 +392,13 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 if raw["relation"] == "new" and isinstance(raw.get("increment"), str):
                     raw["increment"] = atom["summary"]
                 ids = raw.get("related_ids")
+                if (raw["relation"] == "corroboration" and isinstance(ids, list) and ids
+                        and all(isinstance(k, str) and k in local for k in ids)
+                        and len(ids) == len(set(ids)) and isinstance(raw.get("increment"), str)
+                        and nonempty(raw.get("reason"))
+                        and any(k not in targets[alias]["independent_candidates"] for k in ids)):
+                    raw.update(relation="pending", increment="",
+                               reason="引用包含同源或同一发布的信息，不能确认独立佐证；实质关系待判断")
                 if (raw["relation"] in {"update", "correction"} and isinstance(ids, list)
                         and ids and all(isinstance(k, str) and k in local for k in ids)
                         and len(ids) == len(set(ids))):
@@ -413,18 +427,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
 
         def request(data, error="", rejected=None):
             nonlocal calls, input_bytes, output_bytes
-            # Transmit repeated candidate content once, without changing local aliases,
-            # per-target coverage, checkpoint identity or the comparison budget.
-            pool, by_content, packed = {}, {}, {}
+            # Each candidate has a single address in both the pool and the target list.
+            pool, packed = {}, {}
             for alias, target in data["targets"].items():
-                refs = {}
-                for cid, atom in target["candidates"].items():
-                    content = key(atom)
-                    if content not in by_content:
-                        pid = by_content[content] = f"P{len(pool)+1}"
-                        pool[pid] = atom
-                    refs[cid] = by_content[content]
-                packed[alias] = dict(target, candidates=refs)
+                pool.update(target["candidates"])
+                packed[alias] = dict(target, candidates=list(target["candidates"]))
             data = dict(data, targets=packed, candidate_pool=pool, validation_feedback=error)
             if rejected is not None:
                 data["rejected_response"] = rejected
@@ -438,8 +445,8 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
         for item in pending:
             eid, atom, candidates, count, coverage = item
             alias = target_ids[eid]
-            # Independent of the other batch members and their temporary T labels.
-            # C labels are bound to exact ordered candidate versions and source context.
+            # Candidate addresses are assigned in deterministic traversal order and
+            # retained on isolated repair; the receipt binds versions and source context.
             identity = [RULE, PROMPT, getattr(generate, "execution_identity", None),
                         evidence_version(atom), count, targets[alias],
                         [(c, reference(*candidates[k]), evidence_version(candidates[k][1]))
