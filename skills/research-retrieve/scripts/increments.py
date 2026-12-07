@@ -198,8 +198,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 if hints:
                     target[name] = hints
             targets[alias] = target
-        payload = {"targets": targets}
-        batch_path = checkpoint / (key([PROMPT, payload, target_ids, local_ids]) + ".json")
+
 
         def response_rows(response, expected):
             fields(response, ("decisions",), label="increment response")
@@ -220,54 +219,72 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 raise ValueError(f"{alias}: {exc}") from exc
             return dict(row, related_ids=[originals[k] for k in row["related_ids"]])
 
-        if batch_path.exists():
-            response = load_record(batch_path)
-            raw = response_rows(response["response"], targets)
-            rows = {item[0]: check_target(raw[target_ids[item[0]]], item) for item in pending}
-            calls += response["metrics"]["calls"]
-            input_bytes += response["metrics"]["input_bytes"]
-            output_bytes += response["metrics"]["output_bytes"]
-        else:
-            before = (calls, input_bytes, output_bytes)
+        def request(data, error="", rejected=None):
+            nonlocal calls, input_bytes, output_bytes
+            data = dict(data, validation_feedback=error)
+            if rejected is not None:
+                data["rejected_response"] = rejected
+            response = generate(PROMPT, data)
+            calls += 1
+            input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+            output_bytes += len(canonical(response))
+            return response
 
-            def request(data, error="", rejected=None):
-                nonlocal calls, input_bytes, output_bytes
-                data = dict(data, validation_feedback=error)
-                if rejected is not None:
-                    data["rejected_response"] = rejected
-                response = generate(PROMPT, data)
-                calls += 1
-                input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
-                output_bytes += len(canonical(response))
-                return response
+        paths, missing, rows = {}, {}, {}
+        for item in pending:
+            eid, atom, candidates, count, coverage = item
+            alias = target_ids[eid]
+            # Independent of the other batch members and their temporary T labels.
+            # C labels are bound to exact ordered candidate versions and source context.
+            identity = [RULE, PROMPT, getattr(generate, "execution_identity", None),
+                        evidence_version(atom), count, targets[alias],
+                        [(c, reference(*candidates[k]), evidence_version(candidates[k][1]))
+                         for c, k in local_ids[eid].items()]]
+            path = paths[eid] = checkpoint / (key(identity) + ".json")
+            if path.exists():
+                rows[eid] = check_target(load_record(path), item)
+            else:
+                missing[alias] = targets[alias]
 
-            response = request(payload)
+        def accept(item, raw):
+            eid = item[0]
+            rows[eid] = check_target(raw, item)
+            save_record(paths[eid], raw)
+
+        if missing:
+            response = request({"targets": missing})
             try:
                 fields(response, ("decisions",), label="increment response")
                 raw = response["decisions"]
-                if not isinstance(raw, dict) or not raw.keys() <= targets.keys():
+                if not isinstance(raw, dict) or not raw.keys() <= missing.keys():
                     raise ValueError("invalid decision target IDs")
                 envelope_error = ""
             except (ValueError, KeyError, TypeError) as exc:
                 raw, envelope_error = {}, str(exc)
-            rows = {}
+            invalid = []
+            # Persist every independently valid decision before attempting repairs.
             for item in pending:
                 eid = item[0]
                 alias = target_ids[eid]
+                if alias not in missing:
+                    continue
                 try:
                     if alias not in raw:
                         raise ValueError(envelope_error or "missing decision: " + alias)
-                    rows[eid] = check_target(raw[alias], item)
+                    accept(item, raw[alias])
                 except ValueError as exc:
-                    isolated = {"targets": {alias: targets[alias]}}
-                    try:
-                        repaired = response_rows(request(isolated, str(exc), raw.get(alias)), isolated["targets"])
-                        rows[eid] = check_target(repaired[alias], item)
-                    except (ValueError, KeyError, TypeError) as error:
-                        raise ValueError("增量评估响应未通过校验：" + str(error)) from error
-                    raw[alias] = repaired[alias]
-            save_record(batch_path, {"response": {"decisions": raw}, "metrics": dict(calls=calls-before[0],
-                        input_bytes=input_bytes-before[1], output_bytes=output_bytes-before[2])})
+                    invalid.append((item, str(exc)))
+            errors = []
+            for item, error in invalid:
+                alias = target_ids[item[0]]
+                isolated = {"targets": {alias: targets[alias]}}
+                try:
+                    repaired = response_rows(request(isolated, error, raw.get(alias)), isolated["targets"])
+                    accept(item, repaired[alias])
+                except (ValueError, KeyError, TypeError) as exc:
+                    errors.append(str(exc))
+            if errors:
+                raise ValueError("增量评估响应未通过校验：" + "; ".join(errors))
         for eid, atom, candidates, count, coverage in pending:
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)
         pending.clear()

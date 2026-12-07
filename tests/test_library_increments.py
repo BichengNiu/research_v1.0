@@ -155,9 +155,45 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(metrics["model_calls"], 2)
         self.assertEqual(len(decisions), 2)
         self.assertEqual(decisions[storage.atom_version(second["source_hash"], second)]["related_ids"][0]["version_hash"], old)
-        replay, _ = library_increments.assess(self.db, atoms, entries,
+        replay, metrics = library_increments.assess(self.db, atoms, entries,
             lambda *_: self.fail("validated checkpoint should be reused"), self.root / "checkpoint")
         self.assertEqual(replay, decisions)
+        self.assertEqual((metrics["model_calls"], metrics["input_bytes"], metrics["output_bytes"]), (0, 0, 0))
+
+    def test_partial_checkpoint_survives_failure_and_binds_execution(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta2 = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        third, meta3 = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
+        second["publication_date"], third["publication_date"] = "2027-01-01", "2028-01-01"
+        atoms = {a["id"]: a for a in (second, third)}
+        entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
+                   for a, m in ((second, meta2), (third, meta3))}
+        valid = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
+        seen = []
+        def fail_one(_, payload):
+            seen.append(list(payload["targets"]))
+            return {"decisions": {alias: dict(valid, related_ids=["C999"]) if alias == "T1" else valid
+                                  for alias in payload["targets"]}}
+        checkpoint = self.root / "checkpoint"
+        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
+            library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
+        self.assertEqual(seen, [["T1", "T2"], ["T1"]])
+        self.assertEqual(len(list(checkpoint.glob("*.json"))), 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+        seen.clear()
+        def repair(_, payload):
+            seen.append(list(payload["targets"]))
+            return {"decisions": {alias: valid for alias in payload["targets"]}}
+        result, metrics = library_increments.assess(self.db, atoms, entries, repair, checkpoint)
+        self.assertEqual(seen, [["T1"]])
+        self.assertEqual(len(result), 2)
+        self.assertEqual(metrics["model_calls"], 1)
+        seen.clear()
+        repair.execution_identity = "changed-model"
+        library_increments.assess(self.db, atoms, entries, repair, checkpoint)
+        self.assertEqual(seen, [["T1", "T2"]])
 
     def test_isolated_repair_keeps_strict_decisions_envelope(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
