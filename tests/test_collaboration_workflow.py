@@ -73,6 +73,11 @@ class CollaborationWorkflow(unittest.TestCase):
                          feedback=[], frozen_books=books)
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
+                    if data["stage"] in {"analysis-dialogue", "analysis"}:
+                        self.assertIn("direction is not an additional assumption", prompt)
+                        self.assertIn("Frozen evidence and input assessments are read-only", prompt)
+                    if data["stage"] == "analysis-dialogue":
+                        self.assertIn("research planning, not a finished analytical report", prompt)
                     stages.append(data["stage"])
                     return {"issues": []}
                 if "Synthesize all evidence" in prompt:

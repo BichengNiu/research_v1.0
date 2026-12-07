@@ -181,7 +181,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         step_hashes["input-draft"] = key(draft)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
     review_context = dict(context, task=review_scope) if review_scope is not None else context
-    review_rules = "\nBinding synthesis review rules: " + review_scope if stage == "synthesis" and review_scope else ""
+    review_rules = "\nBinding stage review rules: " + review_scope if review_scope else ""
 
     def parallel(fn):
         futures = {role: _REVIEW_POOL.submit(fn, role) for role in ROLES}
@@ -217,8 +217,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             return step("debate-" + role,
                         "COLLABORATION cross examination. Evaluate every supplied opposing issue against the original input. "
                         'Return {"opinions":{"issue_id":{"status":"support|oppose|supplement","reason":"evidence-based reason"}}}. '
-                        "Do not force consensus or invent facts.",
-                        {"stage": stage, "task": instructions, "input": payload, "issues": other},
+                        "Do not force consensus or invent facts." + review_rules,
+                        {"stage": stage, "task": review_context["task"], "input": payload, "issues": other},
                         lambda r: _dispositions(r, other))
         debate = parallel(challenge)
 

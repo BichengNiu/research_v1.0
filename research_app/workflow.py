@@ -3184,6 +3184,17 @@ def analysis_payload(folder, request, research, evidence):
                 web_search_available=False, **{key: request[key] for key in ("verification", "increments") if request.get(key)})
 
 
+ANALYSIS_EVIDENCE_RULES = (
+    "Check exact cited quotes, source metadata and the distinction between source statements, calculations "
+    "and hypotheses. A source saying 'decreased 0.3 percent' directly supports '下降0.3%' or a signed rate "
+    "of -0.3%; the direction is not an additional assumption. Only a newly calculated difference, ratio or "
+    "other derived quantity needs to be labeled as a calculation with its inputs. A displayed decimal place "
+    "does not establish the rounding method. Frozen evidence and input assessments are read-only: review "
+    "the proposed output, not demand changes to input records. Increment assessments and synthesis are "
+    "context, not independent source evidence; distinguish absent metadata from contradictions in quotes."
+)
+
+
 def analysis_dialogue_job(folder, state, generate):
     run = state["analysis_run"]
     _, work = analyze.paths(folder, run)
@@ -3208,12 +3219,18 @@ def analysis_dialogue_job(folder, state, generate):
     if reply:
         question = (research["next_question"] or {}).get("question") or f"修改研究契约（第{expected}轮）"
         research["decisions"].append(dict(question=question, answer=reply))
+    review_scope = ("Review the proposed research questions, feasibility, gaps, and prior user decisions; "
+                    "this is research planning, not a finished analytical report. Do not demand findings, "
+                    "calculations or confidence ratings before execution. Keep genuinely distinct directions, "
+                    "and do not repeat already settled decisions. " + ANALYSIS_EVIDENCE_RULES)
     response = collaboration.run(generate, analysis_prompt("contract", "dialogue") +
                         "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
                         "Respect prior user decisions; no fabricated browsing or user confirmation. "
-                        "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action.",
+                        "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action. "
+                        + review_scope,
                         analysis_payload(folder, request, research, evidence),
-                        stage="analysis-dialogue", expected={"directions": "list", "recommendation": "str", "gaps": "list"}, checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}")
+                        stage="analysis-dialogue", expected={"directions": "list", "recommendation": "str", "gaps": "list"},
+                        checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}", review_scope=review_scope)
     common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
     research.update(response, revision=expected+1)
     analyze.write_research(folder, run, research, expected)
@@ -3239,9 +3256,11 @@ def analysis_execute_job(folder, state, generate):
             try:
                 reviewed = collaboration.run(generate, analysis_prompt("contract", "methods") +
                     "\nReturn the complete candidate object exactly as specified. No external facts or invented review. "
-                    "Challenge assumptions, alternatives, source dependence and uncertainty.",
+                    "Challenge assumptions, alternatives, source dependence and uncertainty. " + ANALYSIS_EVIDENCE_RULES,
                     dict(payload, validation_feedback=error), stage="analysis", expected={"review": "dict"},
-                    checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt, audit=review_audit)
+                    checkpoint=folder / "checkpoints" / run / "collaboration", attempt=attempt, audit=review_audit,
+                    review_scope="Review actual methods, findings, counterevidence and coverage against the confirmed "
+                                 "research contract. " + ANALYSIS_EVIDENCE_RULES)
                 review = reviewed["review"]
                 review["method"] = "same_context"
                 review["origin"] = "应用后台双子 Agent 证据审查；凭据 " + review_audit["receipt_hash"]
