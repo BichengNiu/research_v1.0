@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin, library_ingest, library_projects as projects, storage, workflow
+from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
 from test_synthesize import retrieval, candidate, TASK
 from test_atom_workflow import AtomWorkflow, word_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
@@ -108,14 +108,44 @@ class SharedProjects(unittest.TestCase):
         first,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         def unavailable(*args,**kwargs):
             raise AssertionError("identical review must not call the model")
-        second,reused = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
-        self.assertNotEqual(first,second)
-        self.assertEqual(verified[0]["decisions"],reused[0]["decisions"])
-        self.assertEqual(verified[0]["review_receipts"],reused[0]["review_receipts"])
+        state = projects.read_state(self.db,self.project)
+        files = list(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,)))
+        head = library_changes.head(self.db)
+        with patch.object(projects.selection,"publish_shared",side_effect=AssertionError("must reuse publication")):
+            second,reused = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
+            self.assertEqual((first,verified),(second,reused))
+            self.assertEqual(library_changes.head(self.db),head)
+            self.assertEqual(projects.read_state(self.db,self.project),state)
+            projects.create(self.root,"无关项目","无关问题")
+            head = library_changes.head(self.db)
+            self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(first,verified))
+            self.assertEqual(library_changes.head(self.db),head)
+        self.assertEqual(projects.runs(self.db,self.project),[first])
+        self.assertEqual(list(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),files)
         for job in reused[0]["jobs"]:
             source = next(row for row in reused[0]["inventory"] if row["source"]==job["source"])
             meta = library_admin.source_version(self.db,source["source_hash"])[2]
             self.assertEqual(job["parse_checksum"],meta["acceptance"]["parse_checksum"])
+
+    def test_selection_reuses_review_but_refreshes_changed_context(self):
+        first, original = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
+        def unavailable(*args,**kwargs):
+            raise AssertionError("unchanged review must not call the model")
+        atom = next(iter(original[2].values()))
+        library_admin.update_book(self.db,atom["source_hash"],{"title":"修订书目"},"report","核对")
+        second, updated = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
+        self.assertNotEqual(first,second)
+        self.assertNotEqual(original[0]["books"],updated[0]["books"])
+        self.assertEqual(original[0]["review_receipts"],updated[0]["review_receipts"])
+        self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(second,updated))
+        versions = list(updated[0]["candidate_versions"].values())
+        library_admin.record_origin(self.db,versions,"同一原始发布","核对来源")
+        third, verified = projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable)
+        self.assertNotEqual(second,third)
+        self.assertNotEqual(updated[0]["verification"],verified[0]["verification"])
+        self.assertEqual(updated[0]["review_receipts"],verified[0]["review_receipts"])
+        self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(third,verified))
+        self.assertEqual(projects.runs(self.db,self.project),[first,second,third])
 
     def test_delete_project_keeps_shared_evidence_and_other_project(self):
         other = projects.create(self.root, "其他研究", "石油GDP")

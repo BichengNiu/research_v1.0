@@ -73,13 +73,13 @@ def select(root, project_id, scope, confirmation, generate):
         request = dict(run=common.key([project_id, head, review_key])[:32], objective=info["objective"],
                        scope=scope, scope_confirmation=confirmation, candidate_hash=common.key(versions))
         previous = db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? AND review_key=? "
-                              "ORDER BY rowid DESC LIMIT 1", (project_id,review_key)).fetchone()
+                              "ORDER BY rowid DESC", (project_id,review_key)).fetchall()
         # The existing review engine keeps bounded model concurrency, receipts,
         # output-truncation splitting and explicit exclusion reasons.
         if previous:
-            library_artifacts.materialize(db,root,project_id,folder,run=previous[0])
-            old_plan, _, _, old_hash = workflow.retrieve.read_publication(folder,previous[0])
-            if old_hash != previous[1] or old_plan["candidate_versions"] != versions:
+            old_verified = _read_selection(db,root,project_id,folder,*previous[0])
+            old_plan = old_verified[0]
+            if old_plan["candidate_versions"] != versions:
                 raise ValueError("previous selection does not match database")
             decisions, receipts = old_plan["decisions"],old_plan["review_receipts"]
         else:
@@ -126,13 +126,21 @@ def select(root, project_id, scope, confirmation, generate):
                             review_receipts=receipts,policy=policy,inventory=inventory,jobs=jobs,
                             profiles=profiles,web_captures=captures,books=books,verification=verification,
                             increments={"decisions":delta} if delta else {})
-                verified = selection.publish_shared(folder,run,plan,chosen)
-                published = True
-                storage.freeze_selection(db,project_id,run,used)
-                db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
-                workflow.clear_run_checkpoints(folder,run)
-                library_artifacts.capture_run(db,root,project_id,folder,run)
+                for index, row in enumerate(previous):
+                    existing = old_verified if index == 0 else _read_selection(db,root,project_id,folder,*row)
+                    if existing[0]["selection"] == plan and existing[2] == chosen:
+                        run, verified = row[0], existing
+                        break
+                else:
+                    verified = selection.publish_shared(folder,run,plan,chosen)
+                    published = True
+                    storage.freeze_selection(db,project_id,run,used)
+                    db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
+                    workflow.clear_run_checkpoints(folder,run)
+                    library_artifacts.capture_run(db,root,project_id,folder,run)
                 state = read_state(db,project_id)
+                if state.get("catalog_run") == run and state.get("retrieve_run") == run:
+                    return run,verified
                 state.update(phase="evidence_review",revision=state["revision"]+1,catalog_run=run,retrieve_run=run,
                              frozen_books=books,feedback=[],synthesis_selection=None,
                              sources=[dict(source=source,label=book["fields"].get("title",{}).get("value",source))
@@ -158,17 +166,20 @@ def read_selection(root,project_id,run):
                          (project_id,run)).fetchone()
         if row is None:
             raise ValueError("unknown project selection")
-        folder = folder_for(root,project_id)
-        if not (folder/"output"/run).is_dir():
-            library_artifacts.materialize(db,root,project_id,folder,run=run)
-        verified = workflow.retrieve.read_publication(folder,run)
-        if verified[3] != row[0]:
-            raise ValueError("selection publication does not match database")
-        actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
-                                          (project_id,run))}
-        if actual != {verified[0]["candidate_versions"][eid] for eid in verified[2]}:
-            raise ValueError("selection references do not match database")
-        return verified
+        return _read_selection(db,root,project_id,folder_for(root,project_id),run,row[0])
+
+
+def _read_selection(db,root,project_id,folder,run,audit_hash):
+    if not (folder/"output"/run).is_dir():
+        library_artifacts.materialize(db,root,project_id,folder,run=run)
+    verified = workflow.retrieve.read_publication(folder,run)
+    if verified[3] != audit_hash:
+        raise ValueError("selection publication does not match database")
+    actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
+                                      (project_id,run))}
+    if actual != {verified[0]["candidate_versions"][eid] for eid in verified[2]}:
+        raise ValueError("selection references do not match database")
+    return verified
 
 
 def read_state(db,project_id):
