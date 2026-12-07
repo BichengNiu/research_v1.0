@@ -2477,7 +2477,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                          "treat source context as independent corroboration.")
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
-                  fidelity_note="双子 Agent 核对来源、数值、逻辑与摘要支持；以实际验收凭据为准", unresolved=[])
+                  fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
     def check(revision):
         nonlocal latest, validated
@@ -2567,7 +2567,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
-            candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
+            candidate["review"]["origin"] = "后台证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except collaboration.ReviewFormatError as exc:

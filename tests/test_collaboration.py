@@ -75,6 +75,27 @@ class CollaborationTests(unittest.TestCase):
                         c.run(model, "produce", source, stage="synthesis")
                     self.assertEqual(len(seen), 2 if status == "reject" else 0)
 
+    def test_synthesis_clean_or_major_only_uses_one_reviewer(self):
+        for severity, expected in ((None, 2), ("major", 4), ("critical", 5)):
+            calls = []
+            audit = {}
+            def model(prompt, data):
+                calls.append(prompt)
+                if prompt.startswith("COLLABORATION independent"):
+                    self.assertIn("logical support", prompt)
+                    return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
+                if prompt.startswith("COLLABORATION main"):
+                    return {"result": {"year": 2027}, "decisions": {
+                        key: {"status": "accept", "reason": "Corrected"} for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
+                                       for key in data["issues"]}, "regressions": []}
+                return {"year": 2027 if severity is None else 2026}
+            self.assertEqual(c.run(model, "produce", {}, stage="synthesis", audit=audit), {"year": 2027})
+            self.assertEqual(len(calls), expected)
+            self.assertNotIn("review-B", audit["steps"])
+            self.assertEqual("verify-B" in audit["steps"], severity == "critical")
+
     def test_synthesis_program_critical_cannot_be_rejected(self):
         def model(prompt, data):
             if prompt.startswith("COLLABORATION independent"):
@@ -152,15 +173,15 @@ class CollaborationTests(unittest.TestCase):
             self.assertEqual(calls.count("A"), 1)
             self.assertEqual(calls.count("B"), 2)
 
-    def test_synthesis_invalid_review_retries_only_failed_peer(self):
+    def test_synthesis_invalid_review_retries_only_failed_step(self):
         calls = []
         def model(prompt, payload):
             if prompt.startswith("COLLABORATION independent"):
                 role = "A" if "source fidelity" in prompt else "B"
                 calls.append(role)
-                if role == "B" and calls.count("B") == 1:
+                if role == "A" and calls.count("A") == 1:
                     return {"issues": [{k: v for k, v in ISSUE.items() if k != "suggestion"}]}
-                if role == "B":
+                if role == "A":
                     self.assertIn("suggestion", payload["validation_feedback"])
                 return {"issues": []}
             calls.append("draft")
@@ -169,10 +190,10 @@ class CollaborationTests(unittest.TestCase):
             options = dict(stage="synthesis", checkpoint=Path(temp))
             with self.assertRaises(c.ReviewFormatError) as error:
                 c.run(model, "produce", {}, **options)
-            self.assertEqual(error.exception.step, "review-B")
+            self.assertEqual(error.exception.step, "review-A")
             self.assertEqual(c.run(model, "produce", {}, retry_feedback=error.exception, **options),
                              {"year": 2027})
-            self.assertCountEqual(calls, ["draft", "A", "B", "B"])
+            self.assertCountEqual(calls, ["draft", "A", "A"])
 
     def test_disagreement_reaches_main_with_both_opinions(self):
         seen = []

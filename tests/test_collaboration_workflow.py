@@ -104,7 +104,7 @@ class CollaborationWorkflow(unittest.TestCase):
             app.analysis_execute_job(folder, state, model)
             self.assertEqual(state["phase"], "analysis_published")
             self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional")
-            self.assertEqual(Counter(stages), {"synthesis": 2, "analysis-dialogue": 2, "analysis": 2})
+            self.assertEqual(Counter(stages), {"synthesis": 1, "analysis-dialogue": 2, "analysis": 2})
             self.assertEqual(len(dialogue_drafts), 2)
             self.assertIn("evidence_ids", dialogue_drafts[1])
 
@@ -299,7 +299,7 @@ class CollaborationWorkflow(unittest.TestCase):
             with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(calls[:2], ["bad", "repair"])
-            self.assertEqual(calls[2:], ["review", "review"])
+            self.assertEqual(calls[2:], ["review"])
             self.assertEqual(state["phase"], "draft_review")
 
     def test_joint_comparison_preserved_in_body_and_abstract(self):
@@ -326,7 +326,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "review", "review"])
+            self.assertEqual(calls, ["draft", "review"])
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
@@ -350,7 +350,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertNotIn("<!-- P001 -->", prompt)
                 return draft
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "review", "review"])
+            self.assertEqual(calls, ["draft", "review"])
             self.assertEqual(state["phase"], "draft_review")
             _, work = app.common.run_paths(folder, "s", "synthesize")
             self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), markdown)
@@ -386,7 +386,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls.append("draft")
                 return bad
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "review", "review", "verdict", "verify", "verify"])
+            self.assertEqual(calls, ["draft", "review", "verdict", "verify"])
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
@@ -420,7 +420,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, Counter(draft=1, review=2, verdict=2, verify=2))
+            self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
 
     def test_synthesis_invalid_critical_decision_resumes_verdict_only(self):
@@ -457,7 +457,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, Counter(draft=1, review=2, verdict=2, verify=2))
+            self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=2))
             self.assertEqual(state["phase"], "draft_review")
 
     def test_synthesis_malformed_verification_resumes_only_failed_reviewer(self):
@@ -472,7 +472,7 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls["review"] += 1
-                    return {"issues": [dict(severity="major", target="limitations", problem="Missing scope",
+                    return {"issues": [dict(severity="critical", target="limitations", problem="Missing scope",
                         evidence="Fixture", suggestion="Specify scope")]} if "source fidelity" in prompt else {"issues": []}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
@@ -490,7 +490,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, Counter(draft=1, review=2, verdict=1, A=1, B=2))
+            self.assertEqual(calls, Counter(draft=1, review=1, verdict=1, A=1, B=2))
             self.assertEqual(state["phase"], "draft_review")
 
     def test_explicit_output_limit_splits_and_checkpoints_only_pending_blocks(self):
@@ -584,7 +584,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     role = "A" if "source fidelity" in prompt else "B"
                     calls[role] += 1
-                    if role == "B" and calls[role] == 1:
+                    if role == "A" and calls[role] == 1:
                         raise app.host.ModelTransportError("transport unavailable")
                     return {"issues": []}
                 calls["draft"] += 1
@@ -592,7 +592,7 @@ class CollaborationWorkflow(unittest.TestCase):
             with self.assertRaises(app.host.ModelTransportError):
                 app.synthesis_job(folder, state, model)
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"draft": 1, "A": 1, "B": 2})
+            self.assertEqual(calls, {"draft": 1, "A": 2})
             self.assertEqual(state["phase"], "draft_review")
 
     def test_publication_view_reuses_bytes_and_invalidates_changed_file(self):
@@ -658,7 +658,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown)
             app.synthesis_job(folder, state, model)
-            self.assertEqual(len(reviewed), 2)
+            self.assertEqual(len(reviewed), 1)
             app.publish(folder, state, None)
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
