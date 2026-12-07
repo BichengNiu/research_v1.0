@@ -210,8 +210,12 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     or row["status"] not in {"accept", "partial", "reject"} or not nonempty(row["reason"])):
                 raise ReviewBlocked("主 Agent 裁决格式无效")
             if issues[key]["severity"] == "critical" and row["status"] != "accept":
-                raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key,
-                                    issues={key: issues[key]})
+                # A synthesis reviewer can misread a source. A justified rejection
+                # still requires both independent verification results below.
+                if not (stage == "synthesis" and issues[key]["reviewer"] != "program"
+                        and row["status"] == "reject"):
+                    raise ReviewBlocked("关键错误不得拒绝或仅部分修正：" + key,
+                                        issues={key: issues[key]})
         try:
             obj(response["result"])
         except (ValueError, KeyError, TypeError) as exc:
@@ -225,7 +229,10 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                    "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. "
                    'Return {"result":<complete corrected original output object>,"decisions":'
                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
-                   "Critical issues must be fully corrected. Do not invent evidence or hide disagreement.",
+                   ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
+                    "with exact source evidence disproving it; both reviewers must verify the rejection. "
+                    if stage == "synthesis" else "Critical issues must be fully corrected. ") +
+                   "Never reject program-detected critical errors. Do not invent evidence or hide disagreement.",
                    dict(context, issues=issues, debate=debate), decision)
     def verify(role):
         return step("verify-" + role, "COLLABORATION targeted verification. " + ROLES[role] +

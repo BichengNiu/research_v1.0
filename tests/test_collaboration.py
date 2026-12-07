@@ -46,6 +46,44 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaises(c.ReviewBlocked):
             c.run(self.model(reject=True), "produce", {}, stage="test")
 
+    def test_synthesis_false_critical_requires_both_source_verifications(self):
+        source = {"E1": {"quote": "GDP fell 0.3 percent."}, "E2": {"quote": "Date: 2025-04-30"}}
+        false_issue = dict(severity="critical", target="E1", problem="E1 contains only a date",
+                           evidence="Date: 2025-04-30", suggestion="Remove 0.3")
+        result = {"value": "0.3", "source": "E1"}
+        for unresolved in (False, True):
+            for status in ("reject", "partial"):
+                seen = []
+                def model(prompt, data):
+                    if prompt.startswith("COLLABORATION independent"):
+                        return {"issues": [false_issue] if "source fidelity" in prompt else []}
+                    if prompt.startswith("COLLABORATION main"):
+                        return {"result": result, "decisions": {
+                            "A1": {"status": status, "reason": "E1 states GDP fell 0.3 percent."}}}
+                    if prompt.startswith("COLLABORATION targeted"):
+                        seen.append(prompt)
+                        return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
+                                                  "reason": "Check E1 exact quote"}}, "regressions": []}
+                    return result
+                if status == "reject" and not unresolved:
+                    self.assertEqual(c.run(model, "produce", source, stage="synthesis"), result)
+                    self.assertEqual(len(seen), 2)
+                else:
+                    with self.assertRaises(c.ReviewBlocked):
+                        c.run(model, "produce", source, stage="synthesis")
+                    self.assertEqual(len(seen), 2 if status == "reject" else 0)
+
+    def test_synthesis_program_critical_cannot_be_rejected(self):
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("COLLABORATION main"):
+                return {"result": {"year": 2026}, "decisions": {
+                    "P1": {"status": "reject", "reason": "Wrong year is fine"}}}
+            return {"year": 2026}
+        with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
+            c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
+
     def test_unresolved_issue_blocks(self):
         with self.assertRaises(c.ReviewBlocked) as error:
             c.run(self.model(unresolved=True), "produce", {}, stage="test")

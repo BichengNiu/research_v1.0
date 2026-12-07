@@ -2578,8 +2578,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
-                              "and abstract support. The program derives numbering, citations and mappings from "
-                              "this structured draft; assess substantive claims, not publication formatting."))
+                              "and abstract support. Check each cited ID against its own exact quote, not a neighboring "
+                              "record. Compare distinct quantitative values in adjacent separately cited claims; "
+                              "do not demand a combined citation or derived calculation. Scope limitations describe "
+                              "only the supplied evidence, not the full source documents. The program derives numbering, "
+                              "citations and mappings; assess substantive claims, not publication formatting."))
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
