@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-17"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-18"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -790,7 +790,7 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
                 edits.append(closed({"op": key_schema(["exclude_number"]), "id": key_schema(numbers),
                                      "decision": key_schema(["metadata", "context_only"]), "reason": string}))
             rows[block] = closed({
-                "outcome": key_schema(["reviewed", "empty", "unresolved"]),
+                "outcome": key_schema(["complete", "unresolved"]),
                 "reason": string, "edits": items_schema({"anyOf": edits}),
             })
         return closed({"reviews": closed(rows)})
@@ -864,9 +864,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
             'Recheck each target against first for fidelity and omissions. Return '
-            '{"reviews":{"block key":{"outcome":"reviewed","reason":"short reason","edits":[]}}}. '
-            'Use reviewed when substantive claims remain after edits, empty only when the source has no substantive claims, '
-            'or unresolved when a defect prevents a faithful record; state the reason. A missing first candidate is not an empty source. '
+            '{"reviews":{"block key":{"outcome":"complete","reason":"short reason","edits":[]}}}. '
+            'Use complete when the source has been checked, or unresolved when a defect prevents a faithful record. '
+            'If no candidate remains, explain why the source contains no substantive claim, or add the omitted claims. '
+            'The host derives inclusion from retained and added evidence. '
             'Return one review per target. Keep supported candidates unchanged. Only list changes in edits: '
             '{"op":"add","atom":{...}} for a missing or corrected claim, '
             '{"op":"reject","id":"e1","reason":"why"} for an unsupported candidate, or '
@@ -902,7 +903,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             prompt += ('For numeric_only blocks the full semantic review is already recorded. Every listed number for '
                        'those blocks is currently uncovered, even if it appeared in an earlier review. For EACH listed n ID, '
                        'add a source-supported numeric atom using that ID or an exclude_number edit with a supported reason. '
-                       'Use outcome reviewed for a completed numeric-only check; do not reject or revise accepted candidates. ')
+                       'Do not reject or revise accepted candidates. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -926,7 +927,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Copy source_id exactly from numbers or the current target excerpts (for example n1 or 1.1). '
             'Candidate IDs start with e; context IDs start with c and are supporting anchors only. '
             'The class is a taxonomy key. '
-            'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
+            'Each details entry is {"field":"geography","value":"中国"}; field must be one of: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
             'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
@@ -971,6 +972,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if excerpt is not None:
             atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
         for detail in atom.pop("details", []):
+            if not isinstance(detail, dict) or set(detail) != {"field", "value"}:
+                raise ValueError('details entries must be {"field":"allowed name","value":"source-supported value"}')
             field = detail["field"]
             if field not in COMPACT_ATOM_DETAILS or field in atom:
                 raise ValueError("invalid or duplicate atom detail")
@@ -1095,13 +1098,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 if not isinstance(row, dict) or set(row) != {"outcome", "reason", "edits"}:
                     raise ValueError("review must contain outcome, reason and edits")
                 outcome, reason, edits = (row[k] for k in ("outcome", "reason", "edits"))
-                if outcome not in ("reviewed", "empty", "unresolved") or not common.nonempty(reason) or not isinstance(edits, list):
+                if outcome not in ("complete", "unresolved") or not common.nonempty(reason) or not isinstance(edits, list):
                     raise ValueError("invalid review outcome, reason or edits")
                 if outcome == "unresolved":
                     raise ValueError(f"unresolved source review: {reason}")
                 numeric_only = key in compact.get("numeric_only", [])
-                if numeric_only and outcome != "reviewed":
-                    raise ValueError("numeric-only review must confirm completion with outcome reviewed")
                 reject, indexed, additions = {}, {}, []
                 shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
                           "exclude_number": {"op", "id", "decision", "reason"}}
@@ -1131,7 +1132,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                       or (str(atom.get("source_id")) in excerpts and any(
                                           detail.get("field") == "value" for detail in atom.get("details", [])
                                           if isinstance(detail, dict))))]
-                reviews[original_ids[key]] = dict(outcome=outcome, reason=reason,
+                reviews[original_ids[key]] = dict(reason=reason,
                                                   add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()},
@@ -1558,8 +1559,6 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         if invalid:
                             detail["invalid_additions"] = invalid
                     raise ValueError(json.dumps(detail, ensure_ascii=False))
-                if compact and not draft and ((review["outcome"] == "empty") != (not final)):
-                    raise ValueError("review outcome disagrees with final evidence; add omitted claims or explicitly confirm an empty source")
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
