@@ -1,5 +1,5 @@
 """Repeatable real-model acceptance on the same three-document baseline."""
-import os,json,threading,time,secrets,shutil,sys
+import argparse,os,json,threading,time,secrets,shutil,sys
 from pathlib import Path
 from contextlib import closing
 from tempfile import TemporaryDirectory
@@ -10,7 +10,11 @@ from streamlit.testing.v1 import AppTest
 key=os.environ["DEEPSEEK_API_KEY"]
 if not key:
     raise SystemExit("Missing configured repository secret DEEPSEEK_API_KEY")
-out=Path(sys.argv[1]).resolve()
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output",type=Path)
+parser.add_argument("--skip-analysis",action="store_true")
+args=parser.parse_args()
+out=args.output.resolve()
 out.mkdir(parents=True)
 lock=threading.Lock()
 calls=[]
@@ -164,41 +168,47 @@ def run():
             assert report["audit"]["status"] in {"passed","provisional"}
             shutil.copytree(folder/"output"/sr,out/"synthesis")
         step("synthesis-verify-content",verify_synthesis)
-        ar="live-analysis"
-        request=dict(retrieve_run=run,synthesis_run=sr,task=dict(objective=objective,language="zh-CN",scope_confirmation="测试研究者确认冻结证据范围"),selection=None)
-        step("analysis-discovery",lambda:job("analysis_explore_queued","analysis_review",analysis_run=ar,analysis_request=request,analysis_revision=0,analysis_reply=None))
-        for i in range(4):
-            _,research,_=app.analyze.context(folder,ar)
-            if research["proposal"] and not research["next_question"]:
-                break
-            reply="采用描述性比较与来源核对，比较两个发布时点的年化GDP估计，区分修正和独立佐证；只用已冻结证据，不作因果推断或预测。若证据不足直接说明，不再扩展研究范围。"
-            step("analysis-dialogue-"+str(i+1),lambda:job("analysis_focus_queued","analysis_review",analysis_revision=research["revision"],analysis_reply=reply))
-        else:
-            _,research,_=app.analyze.context(folder,ar)
-            assert research["proposal"] and not research["next_question"],"analysis dialogue did not converge within four replies"
-        step("analysis-execute-and-publish",lambda:job("analysis_execute_queued","analysis_published",analysis_revision=research["revision"]))
-        checked=app.analyze.verify(folder,ar)
-        assert checked["status"] in {"passed","provisional"}
-        final,_=app.analyze.paths(folder,ar)
-        shutil.copytree(final,out/"analysis")
+        if not args.skip_analysis:
+            ar="live-analysis"
+            request=dict(retrieve_run=run,synthesis_run=sr,task=dict(objective=objective,language="zh-CN",scope_confirmation="测试研究者确认冻结证据范围"),selection=None)
+            step("analysis-discovery",lambda:job("analysis_explore_queued","analysis_review",analysis_run=ar,analysis_request=request,analysis_revision=0,analysis_reply=None))
+            for i in range(4):
+                _,research,_=app.analyze.context(folder,ar)
+                if research["proposal"] and not research["next_question"]:
+                    break
+                reply="采用描述性比较与来源核对，比较两个发布时点的年化GDP估计，区分修正和独立佐证；只用已冻结证据，不作因果推断或预测。若证据不足直接说明，不再扩展研究范围。"
+                step("analysis-dialogue-"+str(i+1),lambda:job("analysis_focus_queued","analysis_review",analysis_revision=research["revision"],analysis_reply=reply))
+            else:
+                _,research,_=app.analyze.context(folder,ar)
+                assert research["proposal"] and not research["next_question"],"analysis dialogue did not converge within four replies"
+            step("analysis-execute-and-publish",lambda:job("analysis_execute_queued","analysis_published",analysis_revision=research["revision"]))
+            checked=app.analyze.verify(folder,ar)
+            assert checked["status"] in {"passed","provisional"}
+            final,_=app.analyze.paths(folder,ar)
+            shutil.copytree(final,out/"analysis")
         def restore():
             previous=state()
             shutil.rmtree(folder)
             assert projects.restore_project(root,pid)==previous
             projects.read_selection(root,pid,run)
-            assert app.analyze.verify(folder,ar)==checked
+            if args.skip_analysis:
+                assert previous["phase"]=="published"
+                snapshot,evidence=app.synthesize.upstream(folder,run)
+                assert app.synthesize._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
+            else:
+                assert app.analyze.verify(folder,ar)==checked
             ui=AppTest.from_file(str(app.ROOT/"streamlit_app.py"),default_timeout=30).run()
             assert not ui.exception
             ui.button(key="shared-open-"+pid).click().run()
             assert not ui.exception
             assert any(tab.label=="情报分析" for tab in ui.tabs)
-            print("LIVE_FINAL "+json.dumps({"analysis_audit":checked["status"],"project_phase":previous["phase"]},ensure_ascii=False),flush=True)
+            print("LIVE_FINAL "+json.dumps({"analysis_skipped":args.skip_analysis,"project_phase":previous["phase"]},ensure_ascii=False),flush=True)
         step("persistent-restore-and-ui",restore)
 
 try:
     run()
 finally:
-    summary={"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]=="persistent-restore-and-ui" and all(x["status"]=="passed" for x in stages)}
+    summary={"analysis_skipped":args.skip_analysis,"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]=="persistent-restore-and-ui" and all(x["status"]=="passed" for x in stages)}
     comparable={row["stage"] for row in stages if row["stage"] in {"batch1/initialize","batch1/extract-and-review","batch1/increment-and-commit","batch2/initialize","batch2/extract-and-review","batch2/increment-and-commit","full-library-semantic-selection","synthesis-generate-and-review"}}
     summary["comparable"]={"calls":sum(row["stage"] in comparable for row in calls),"tokens":sum(row.get("usage",{}).get("total_tokens",0) for row in calls if row["stage"] in comparable),"seconds":sum(row["seconds"] for row in stages if row["stage"] in comparable),"stages":sorted(comparable)}
     (out/"metrics.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")

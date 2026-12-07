@@ -483,7 +483,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"changes": {"limitations": ["模拟证据范围"]},
                             "decisions": {"A1": {"status": "accept", "reason": "Scope specified"}}}
                 if prompt.startswith("COLLABORATION targeted"):
-                    role = "A" if "source fidelity" in prompt else "B"
+                    role = "B" if prompt.startswith("COLLABORATION targeted verification. " + app.collaboration.ROLES["B"]) else "A"
                     calls[role] += 1
                     checks = {"A1": {"status": "resolved", "reason": "Scope specified"}}
                     if role == "B" and calls[role] == 1:

@@ -2,8 +2,13 @@ name: Increment live profile
 on:
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/increment-live-profile.yml', 'tests/live_pipeline_profile.py']
+    paths: ['.github/workflows/increment-live-profile.yml', 'tests/live_pipeline_profile.py', 'tests/live_increment_profile.py', 'research_app/**', 'skills/research-retrieve/**', 'skills/research-synthesize/**', 'streamlit_app.py']
   workflow_dispatch:
+    inputs:
+      include_analysis:
+        description: Include intelligence analysis in the live acceptance test
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -34,13 +39,16 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           PYTHONUTF8: '1'
+          INCLUDE_ANALYSIS: ${{ inputs.include_analysis }}
         shell: bash
         run: |
           set -euo pipefail
           failed=0
+          scope=(--skip-analysis)
+          if [[ "$INCLUDE_ANALYSIS" == "true" ]]; then scope=(); fi
           for trial in 1 2 3; do
             echo "LIVE_TRIAL_START $trial"
-            if python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial"; then
+            if python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial" "${scope[@]}"; then
               echo "LIVE_TRIAL_RESULT $trial passed"
             else
               echo "LIVE_TRIAL_RESULT $trial failed"
