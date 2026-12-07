@@ -1,5 +1,4 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
-import hashlib
 import csv
 from collections import defaultdict, deque
 from time import monotonic
@@ -110,62 +109,9 @@ def data_root():
     return Path(os.environ.get("RESEARCH_DATA_DIR", ROOT / ".research-data")).resolve()
 
 
-def owner_folder(owner):
-    return data_root() / hashlib.sha256(owner.encode()).hexdigest()
-
-
 def project_lock(folder, name="write", *, timeout=0):
     # Keep locks outside the project directory so it can be moved while locked on Windows.
     return FileLock(folder.parent / f".{folder.name}.{name}.lock", timeout=timeout)
-
-
-def purge_deleted_project(folder):
-    if folder.resolve() != folder:
-        raise ValueError("删除目录的位置无效。")
-    if folder.is_dir():
-        shutil.rmtree(folder)
-
-
-def projects(owner):
-    folder = owner_folder(owner)
-    for removed in (folder / ".deleted-projects").glob("*"):
-        if UUID.fullmatch(removed.name):
-            try:
-                with project_lock(folder / removed.name):
-                    purge_deleted_project(removed)
-            except (Timeout, OSError, ValueError):
-                # A later workbench visit can retry cleanup if a file is still open.
-                pass
-    entries = []
-    for path in folder.glob("*/state.json"):
-        if UUID.fullmatch(path.parent.name):
-            try:
-                entries.append((path.stat().st_mtime, path))
-            except FileNotFoundError:
-                continue
-    return [path for _, path in sorted(entries, reverse=True)]
-
-
-def delete_project(owner, project_id, *, require_idle=False):
-    if not UUID.fullmatch(project_id):
-        raise ValueError("项目不存在。")
-    workspace = owner_folder(owner)
-    folder = workspace / project_id
-    removed = workspace / ".deleted-projects" / project_id
-    if folder.resolve() != folder or removed.resolve() != removed:
-        raise ValueError("项目目录的位置无效。")
-    if not workspace.is_dir():
-        raise ValueError("项目不存在。")
-    with project_lock(folder), project_lock(folder, "credential"):
-        state_path = folder / "state.json"
-        if state_path.is_file():
-            if require_idle and read(state_path)["phase"] in JOBS:
-                raise ValueError("项目正在处理，任务结束后才能返回新建项目。")
-            removed.parent.mkdir(exist_ok=True)
-            folder.rename(removed)
-        elif not removed.is_dir():
-            raise ValueError("项目不存在或已删除。")
-        purge_deleted_project(removed)
 
 
 def read(path):
@@ -254,23 +200,6 @@ def resolve_ai_settings(provider, settings=None):
     return {"model_name": model_name, "reasoning_effort": reasoning_effort}
 
 
-def create(owner, name, uploads, online, *, provider='deepseek', api_key=None,
-           credential_secret=None, ai_settings=None):
-    errors = project_input_errors(name, uploads)
-    if errors:
-        raise ValueError("\n".join(errors))
-    folder = owner_folder(owner) / uuid4().hex
-    return create_at(folder, name, uploads, online, provider=provider, api_key=api_key,
-                     credential_secret=credential_secret, ai_settings=ai_settings)
-
-
-def create_at(folder, name, uploads, online, *, provider, api_key, credential_secret, ai_settings=None):
-    state = stage_project(folder, name, uploads, online, provider=provider, api_key=api_key,
-                          credential_secret=credential_secret, ai_settings=ai_settings)
-    save(folder / "state.json", state)
-    return folder
-
-
 def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
                   ai_settings=None, stage=nullcontext, source_prefix="sources"):
     with stage("核验 AI 设置和上传资料"):
@@ -306,11 +235,6 @@ def initialization_stage(project_id, label):
         raise
     else:
         emit(f"完成 ({monotonic() - start:.3f}s)")
-
-
-def initialize(owner, name, uploads, *, provider, api_key, credential_secret, ai_settings=None):
-    return initialize_workspace(owner_folder(owner), name, uploads, provider=provider, api_key=api_key,
-                                credential_secret=credential_secret, ai_settings=ai_settings)
 
 
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,

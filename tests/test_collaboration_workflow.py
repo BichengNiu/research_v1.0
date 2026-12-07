@@ -30,7 +30,7 @@ class CollaborationWorkflow(unittest.TestCase):
             return fixture.extraction(prompt, data)
 
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             app.bibliography(folder, state, model)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
@@ -110,7 +110,7 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_invalid_metadata_prevents_initialization(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.txt", b"Report")], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
             with patch.object(app.host, "model", return_value={"invalid": []}):
                 app.work_once(folder, "test-key")
             state = app.read_project(folder)
@@ -133,7 +133,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 result["reviews"][cid]["add"] = [item]
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
@@ -146,7 +146,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_failed_review_retries_only_unaccepted_blocks(self):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             state.update(retrieve_run="retry", feedback=[], correct=[])
             failed = []
@@ -184,7 +184,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(len(data["chunks"]), 1)
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
@@ -234,7 +234,7 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.txt", b"Report")], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
             state = app.read_project(folder)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature parse")):
                 app.bibliography(folder, state, lambda *_: {"fields": {}})
@@ -246,7 +246,7 @@ class CollaborationWorkflow(unittest.TestCase):
         fixture = atoms_fixture.AtomWorkflow()
         calls = []
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.txt", b"Oil output increased.")], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Oil output increased.")], False)
             state = app.read_project(folder)
             def model(prompt, data):
                 calls.append(prompt)
@@ -263,7 +263,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_unmapped_numbers_block_if_direct_review_misses_them(self):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Research", [("report.txt", b"Oil output increased 4%.")], False)
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Oil output increased 4%.")], False)
             state = app.read_project(folder)
             def model(prompt, data):
                 if "extraction pass" in prompt:
@@ -667,7 +667,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_first_pass_partial_success_is_persisted_across_interruption(self):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
-            folder = app.create("alice", "Resume", [("report.docx", atoms_fixture.word_document())], False)
+            folder = atoms_fixture.staged_project("alice", "Resume", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             completed = set()
@@ -1225,7 +1225,7 @@ class CollaborationWorkflow(unittest.TestCase):
             with TemporaryDirectory() as temp, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": temp, "RESEARCH_RETRIEVAL_WORKERS": "4"
             }):
-                folder = app.create("alice", "Concurrency", uploads, False)
+                folder = atoms_fixture.staged_project("alice", "Concurrency", uploads, False)
                 state = app.read_project(folder)
                 state.update(retrieve_run="catalog", feedback=[], correct=[])
                 start = time.perf_counter()

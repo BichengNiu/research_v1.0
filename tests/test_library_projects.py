@@ -124,6 +124,15 @@ class SharedProjects(unittest.TestCase):
         before = storage.current_atoms(self.db)
         with self.assertRaises(ValueError):
             projects.delete(self.root, self.project, state["revision"] - 1)
+        from filelock import Timeout
+        folder = projects.folder_for(self.root, self.project)
+        lock = workflow.project_lock
+        with lock(folder), patch.object(workflow, "project_lock",
+                                        side_effect=lambda path, name="write", **kw: lock(path, name, timeout=0)):
+            with self.assertRaises(Timeout):
+                projects.delete(self.root, self.project, state["revision"])
+        self.assertEqual(storage.current_atoms(self.db), before)
+        self.assertTrue(folder.is_dir())
         projects.delete(self.root, self.project, state["revision"])
         self.assertEqual(storage.current_atoms(self.db), before)
         self.assertEqual([p["id"] for p in projects.list_projects(self.db)], [other])

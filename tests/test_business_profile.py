@@ -109,7 +109,7 @@ class BusinessProfile(unittest.TestCase):
             self.enterContext(patch.object(module, name, side_effect=AssertionError("External AI/lookup forbidden")))
 
     def create(self, uploads):
-        return app.create("profile", "Synthetic test", uploads, False)
+        return atom_fixture.staged_project("profile", "Synthetic test", uploads, False)
 
     def test_01_ingestion_parse_and_metadata(self):
         raw = atom_fixture.word_document()

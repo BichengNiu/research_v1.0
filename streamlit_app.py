@@ -1309,13 +1309,6 @@ def shared_projects_page(*, create=False):
                     with st.expander("项目管理"):
                         if st.button("删除研究项目", key="shared-delete-" + row["id"]):
                             delete_shared_project(row["id"], state)
-    if chatgpt.local_mode():
-        archived = sorted(app.owner_folder("local-dev").glob("*/state.json"))
-        if archived:
-            with st.expander("历史项目（独立归档）"):
-                st.caption("原项目保留在原目录，不导入新数据库，也不再继续旧流程。")
-                for path in archived:
-                    st.text(str(path.parent))
 
 
 @st.dialog("删除研究项目")

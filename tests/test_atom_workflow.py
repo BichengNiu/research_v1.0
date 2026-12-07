@@ -5,8 +5,23 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
+from uuid import uuid4
 
 from research_app import workflow as app
+
+
+def stage_fixture(folder, name, uploads, online, *, provider="deepseek", api_key=None,
+                  credential_secret=None, ai_settings=None):
+    """Prepare a queued intake using the production staging primitive."""
+    state = app.stage_project(folder, name, uploads, online, provider=provider, api_key=api_key,
+                              credential_secret=credential_secret, ai_settings=ai_settings)
+    app.save(folder / "state.json", state)
+    return folder
+
+
+def staged_project(label, name, uploads, online, **options):
+    return stage_fixture(app.data_root() / "test-workspaces" / label / uuid4().hex,
+                         name, uploads, online, **options)
 
 
 def word_document():
@@ -216,7 +231,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_atom_review_adds_missed_evidence_and_repairs_only_invalid_chunk(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             repair_targets = []
 
             def generation(instructions, payload):
@@ -248,7 +263,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_two_questions_share_ids_incremental_ingest_and_selection_resumes(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
             extraction = Mock(side_effect=self.extraction, execution_identity=None)
             plan, audit, atoms, _ = self.run_catalog(folder, state, "catalog", extraction)
@@ -307,7 +322,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
             _, _, atoms, _ = self.run_catalog(folder, state, "catalog", self.extraction)
             calls = []
@@ -339,7 +354,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_invalid_research_decisions_do_not_publish(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             self.run_catalog(folder, app.read_project(folder), "catalog", self.extraction)
             request = app.new_selection(folder, "catalog", "Oil")
             with self.assertRaisesRegex(ValueError, "cover every supplied atom"):
@@ -348,7 +363,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_targeted_correction_reuses_unaffected_blocks(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
             plan, _, original, _ = self.run_catalog(folder, state, "original", self.extraction)
             target = next(row for row in original.values() if "tourism" in row["quote"])
@@ -370,7 +385,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_accepted_correction_retains_prior_document_revision(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Research", [("report.docx", word_document())], False)
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = app.read_project(folder)
             plan, audit, original, _ = self.run_catalog(folder, state, "catalog", self.extraction)
             job = plan["jobs"][0]

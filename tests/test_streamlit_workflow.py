@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from openpyxl import Workbook
 
 from research_app import workflow as app
-from test_atom_workflow import extract_bundle
+from test_atom_workflow import extract_bundle, stage_fixture, staged_project
 
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
@@ -27,7 +27,7 @@ def fixture_collaboration(generate, prompt, data, **options):
 def intake_fixture(name, uploads, online, *, provider="deepseek", api_key=None, credential_secret=None, ai_settings=None):
     from uuid import uuid4
     folder = app.data_root() / "unified" / ".intake" / uuid4().hex
-    return app.create_at(folder, name, uploads, online, provider=provider, api_key=api_key,
+    return stage_fixture(folder, name, uploads, online, provider=provider, api_key=api_key,
                          credential_secret=credential_secret, ai_settings=ai_settings)
 
 
@@ -45,7 +45,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_worker_blocks_without_persisting_credentials(self):
         key = "synthetic-test-api-key"
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Failure", [("report.txt", b"Test report")], False)
+            folder = staged_project("alice", "Failure", [("report.txt", b"Test report")], False)
             state = app.read_project(folder)
             phase = state["phase"]
             with patch.dict(app.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
@@ -65,7 +65,7 @@ class StreamlitWorkflow(unittest.TestCase):
             }}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Initialization", [
+            folder = staged_project("alice", "Initialization", [
                 ("clear.txt", b"Clear report\nAuthor One"),
                 ("conflict.txt", b"Another report\nAuthor Two"),
             ], True)
@@ -89,13 +89,13 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate, patch.object(app.chatgpt, "check_login") as login:
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}):
-                    cloud = app.create("cloud", "Cloud", [("source.txt", b"Report")], False,
+                    cloud = staged_project("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(cloud, None)
                     self.assertEqual(app.read(cloud / "state.json")["phase"], "blocked")
                     generate.assert_not_called()
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}):
-                    local = app.create("local-dev", "Local", [("source.txt", b"Report")], False,
+                    local = staged_project("local-dev", "Local", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(local, None)
                     state = app.read(local / "state.json")
@@ -191,7 +191,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_long_material_initialization_sends_one_metadata_batch(self):
         lines = ["Cover title", *(f"Body paragraph {index}" for index in range(60)), "Publisher: Example Press"]
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
+            folder = staged_project("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
             state = app.read_project(folder)
             generate = Mock(return_value={"fields": {}})
             app.bibliography(folder, state, generate)
@@ -279,8 +279,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             with patch.object(app.host, "model", side_effect=fake_model):
-                folder = app.create("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
-                self.assertFalse(app.projects("bob"))
+                folder = staged_project("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
+                self.assertFalse((app.data_root() / "test-workspaces" / "bob").exists())
                 state_path = folder / "state.json"
                 app.work_once(folder, "test-key")
                 state = app.read(state_path)
@@ -1180,7 +1180,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_long_request_flushes_actual_progress(self):
         from time import sleep
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder=app.create("alice","Progress",[("source.txt",b"Report")],False)
+            folder=staged_project("alice","Progress",[("source.txt",b"Report")],False)
             state=app.read_project(folder)
             state.update(retrieve_run="progress", feedback=[], correct=[])
             observed=[]
@@ -1422,7 +1422,9 @@ class StreamlitWorkflow(unittest.TestCase):
         from research_app import library_projects
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
-            old = app.create("local-dev", "历史项目", [("test.txt", b"Title")], False)
+            from hashlib import sha256
+            old = stage_fixture(Path(scratch) / sha256(b"local-dev").hexdigest() / ("a" * 32),
+                                "历史项目", [("test.txt", b"Title")], False)
             before = (old / "state.json").read_bytes()
             pid = library_projects.create(Path(scratch)/"unified", "新研究", "研究问题")
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
@@ -1430,7 +1432,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([heading.value for heading in ui.title], ["研究项目"])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
             self.assertEqual(ui.button(key="nav-home").proto.type, "primary")
-            self.assertTrue(any(p.label=="历史项目（独立归档）" for p in ui.expander))
+            self.assertFalse(any(p.label=="历史项目（独立归档）" for p in ui.expander))
             ui.button(key="shared-open-"+pid).click().run()
             self.assertFalse(ui.exception)
             self.assertEqual([tab.label for tab in ui.tabs], ["相关信息","信息综合","情报分析"])
@@ -1438,31 +1440,6 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
             self.assertEqual((old/"state.json").read_bytes(), before)
-
-    def test_project_deletion_waits_for_writes_and_retries_interrupted_cleanup(self):
-        from filelock import Timeout
-
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            folder = app.create("alice", "Report project", [("report.txt", b"Report")], False,
-                                api_key="project-key", credential_secret="test-secret")
-            with self.assertRaises(ValueError):
-                app.delete_project("bob", folder.name)
-            with app.project_lock(folder), self.assertRaises(Timeout):
-                app.delete_project("alice", folder.name)
-            self.assertTrue(folder.is_dir())
-
-            with patch.object(app.shutil, "rmtree", side_effect=PermissionError):
-                with self.assertRaises(PermissionError):
-                    app.delete_project("alice", folder.name)
-            removed = folder.parent / ".deleted-projects" / folder.name
-            self.assertTrue(removed.is_dir())
-            self.assertFalse(folder.exists())
-            app.work_once(folder, "project-key", expected_revision=0)
-            with self.assertRaises(ValueError):
-                app.save_project_key(folder, "project-key", "test-secret")
-            self.assertFalse(folder.exists())
-            self.assertEqual(app.projects("alice"), [])
-            self.assertFalse(removed.exists())
 
     def test_source_type_tabs_save_citation_fields_without_online_candidates(self):
         from streamlit.testing.v1 import AppTest
@@ -1692,8 +1669,8 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             original = self.image_document()
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
-                app.create("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
-            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
+                staged_project("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
+            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
             app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
@@ -1708,7 +1685,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_confirmed_visual_adapter_defers_parser_cache_until_retrieval(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
-            folder = app.create("alice", "图表核对", [("report.docx", original)], False)
+            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
             state = app.read_project(folder)
             app.bibliography(folder, state, lambda *_: {"fields": {}})
             app.save(folder / "state.json", state)
@@ -1771,20 +1748,19 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
             args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
             with self.assertRaisesRegex(ValueError, "second source failed"):
-                app.initialize("alice", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
-            self.assertFalse(app.projects("alice"))
-            self.assertFalse(list(app.owner_folder("alice").iterdir()))
+                app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
             with patch.object(app, "save_project_key", side_effect=OSError("disk failure")):
                 with self.assertRaises(OSError):
-                    app.initialize("alice", "Example", [("one.txt", b"One")], **args)
-            self.assertFalse(list(app.owner_folder("alice").iterdir()))
+                    app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_hosted_encrypted_keys_are_bound_to_a_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             secret = "synthetic-test-deployment-secret"
-            first = app.create("alice", "First", [("first.txt", b"First report")], False,
+            first = staged_project("alice", "First", [("first.txt", b"First report")], False,
                                api_key="first-key", credential_secret=secret)
-            second = app.create("bob", "Second", [("second.txt", b"Second report")], False)
+            second = staged_project("bob", "Second", [("second.txt", b"Second report")], False)
             protected = (first / ".deepseek-key").read_bytes()
             (second / ".deepseek-key").write_bytes(protected)
             self.assertEqual(app.read_project_key(first, secret), "first-key")
