@@ -2610,7 +2610,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "title, publisher, date and numeric content; this is complementary context, not independent "
                               "corroboration. Frozen source_context quotes may establish the title, author, publisher "
                               "or date of that exact source even when its selected numeric quote does not repeat them. "
-                              "Never infer missing metadata. Compare distinct quantitative values in adjacent separately cited claims; "
+                              "Never infer missing metadata. If the requested estimate stages cannot be established from the "
+                              "frozen evidence, a neutral comparison of the observed values and explicit coverage limitation "
+                              "is a valid evidence-bounded answer. Do not insist on unsupported stage attribution. "
+                              "Frozen increment decisions are advisory input, not evidence; do not demand changes to them "
+                              "or treat them as proof of revision. An explicit limitation is sufficient to disclose the gap. "
+                              "Compare distinct quantitative values in adjacent separately cited claims; "
                               "the second adjacent claim can state the qualitative comparison, e.g. first claim "
                               "'下降0.3%' citing only its source, second '相比前述估计，降幅较小，为0.2%' citing only "
                               "its own source. The adjacent first citation already supports the comparator. Accept "
@@ -3227,15 +3232,35 @@ def analysis_dialogue_job(folder, state, generate):
                     "this is research planning, not a finished analytical report. Do not demand findings, "
                     "calculations or confidence ratings before execution. Keep genuinely distinct directions, "
                     "and do not repeat already settled decisions. " + ANALYSIS_EVIDENCE_RULES)
-    response = collaboration.run(generate, analysis_prompt("contract", "dialogue") +
-                        "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
-                        "Respect prior user decisions; no fabricated browsing or user confirmation. "
-                        "This private-evidence model call has no web tools; identify supplementation needs explicitly. The researcher may use the separate public-search or URL-capture action. "
-                        + review_scope,
-                        analysis_payload(folder, request, research, evidence),
-                        stage="analysis-dialogue", expected={"directions": "list", "recommendation": "str", "gaps": "list"},
-                        checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}", review_scope=review_scope)
-    common.fields(response, ("directions","recommendation","proposal","next_question","gaps"), label="dialogue model response")
+    instructions = (analysis_prompt("contract", "dialogue") +
+                    "\nOnly return an object with directions, recommendation, proposal, next_question, gaps. "
+                    "Every direction must include question, value, hypothesis, method, gap, limitation and evidence_ids "
+                    "(use [] only for an explicitly identified evidence gap). Respect prior user decisions; "
+                    "no fabricated browsing or user confirmation. This private-evidence model call has no web tools; "
+                    "identify supplementation needs explicitly. The researcher may use separate public-search or "
+                    "URL-capture actions. " + review_scope)
+    payload = analysis_payload(folder, request, research, evidence)
+
+    def check(response):
+        common.fields(response, ("directions","recommendation","proposal","next_question","gaps"),
+                      label="dialogue model response")
+        analyze.validate_research(dict(research, **response, revision=expected+1), evidence)
+
+    error = ""
+    for attempt in range(3):
+        try:
+            response = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
+                            stage="analysis-dialogue", expected={"directions": "list", "recommendation": "str", "gaps": "list"},
+                            checkpoint=folder / "checkpoints" / run / f"dialogue-{expected}", attempt=attempt,
+                            review_scope=review_scope, validate_result=check)
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            error = collaboration.feedback(exc)
+        else:
+            break
+    else:
+        raise ValueError("研究对话未通过验收：" + error)
     research.update(response, revision=expected+1)
     analyze.write_research(folder, run, research, expected)
     state["analysis_revision"] = research["revision"]

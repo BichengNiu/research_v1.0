@@ -64,6 +64,7 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_synthesis_dialogue_and_analysis_reviewed_before_publication(self):
         stages = []
+        dialogue_drafts = []
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -86,6 +87,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if "Only return an object with directions" in prompt:
                     direction = dict(question="为何增长？", value="解释", hypothesis="候选机制", method="ACH",
                                      gap="缺实际数据", limitation="合成资料", evidence_ids=[next(iter(evidence))])
+                    dialogue_drafts.append(data.get("validation_feedback"))
+                    if len(dialogue_drafts) == 1:
+                        direction.pop("evidence_ids")
                     return dict(directions=[direction], recommendation="建议研究机制",
                                 proposal=analysis_fixture.CONTRACT, next_question=None, gaps=["缺统计"])
                 return analysis_fixture.valid_candidate(evidence)
@@ -102,6 +106,8 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(state["phase"], "analysis_published")
             self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional")
             self.assertEqual(Counter(stages), {"synthesis": 2, "analysis-dialogue": 2, "analysis": 2})
+            self.assertEqual(len(dialogue_drafts), 2)
+            self.assertIn("evidence_ids", dialogue_drafts[1])
 
     def test_invalid_metadata_prevents_initialization(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
