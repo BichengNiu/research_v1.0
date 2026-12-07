@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-20"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-21"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -795,14 +795,14 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
     if review_keys is not None:
         rows = {}
         for block, (candidates, numbers) in review_keys.items():
-            edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)})]
+            edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)}),
+                     closed({"op": key_schema(["unresolved"]), "reason": string})]
             if candidates:
                 edits.append(closed({"op": key_schema(["reject"]), "id": key_schema(candidates), "reason": string}))
             if numbers:
                 edits.append(closed({"op": key_schema(["exclude_number"]), "id": key_schema(numbers),
                                      "decision": key_schema(["metadata", "context_only"]), "reason": string}))
             rows[block] = closed({
-                "outcome": key_schema(["complete", "unresolved"]),
                 "reason": string, "edits": items_schema({"anyOf": edits}),
             })
         return closed({"reviews": closed(rows)})
@@ -878,15 +878,16 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
             'Recheck each target against first for fidelity and omissions. Return '
-            '{"reviews":{"block key":{"outcome":"complete","reason":"short reason","edits":[]}}}. '
-            'Use complete when the source has been checked, or unresolved when a defect prevents a faithful record. '
+            '{"reviews":{"block key":{"reason":"short reason","edits":[]}}}. '
             'If no candidate remains, explain why the source contains no substantive claim, or add the omitted claims. '
             'The host derives inclusion from retained and added evidence. '
             'Return one review per target. Keep supported candidates unchanged. Only list changes in edits: '
             '{"op":"add","atom":{...}} for a missing or corrected claim, '
             '{"op":"reject","id":"e1","reason":"why"} for an unsupported candidate, or '
             '{"op":"exclude_number","id":"n1","decision":"metadata","reason":"why"} for a non-substantive number '
-            '(decision is metadata or context_only). Use only IDs belonging to this target; context is for anchors only. '
+            '(decision is metadata or context_only). Only if a substantive issue cannot be corrected from the supplied source, '
+            'add {"op":"unresolved","reason":"specific remaining issue"}. Do not use unresolved for corrected defects, '
+            'empty sources or metadata. Use only IDs belonging to this target; context is for anchors only. '
             'When rejecting a covered number, add a supported correction or exclude it in the same review. '
             'Numbers with retained kept_by candidates are already covered. '
             'Check first_warnings, candidate_issues and fix against the source; correct defects or omit unsupported additions. '
@@ -1145,22 +1146,25 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             if key not in review_keys:
                 continue
             try:
-                if not isinstance(row, dict) or set(row) != {"outcome", "reason", "edits"}:
-                    raise ValueError("review must contain outcome, reason and edits")
-                outcome, reason, edits = (row[k] for k in ("outcome", "reason", "edits"))
-                if outcome not in ("complete", "unresolved") or not common.nonempty(reason) or not isinstance(edits, list):
-                    raise ValueError("invalid review outcome, reason or edits")
-                if outcome == "unresolved":
-                    raise ValueError(f"unresolved source review: {reason}")
-                reject, indexed, additions = {}, {}, []
+                if not isinstance(row, dict) or set(row) != {"reason", "edits"}:
+                    raise ValueError("review must contain reason and edits")
+                reason, edits = (row[k] for k in ("reason", "edits"))
+                if not common.nonempty(reason) or not isinstance(edits, list):
+                    raise ValueError("invalid review reason or edits")
+                reject, indexed, additions, unresolved = {}, {}, [], []
                 shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
-                          "exclude_number": {"op", "id", "decision", "reason"}}
+                          "exclude_number": {"op", "id", "decision", "reason"},
+                          "unresolved": {"op", "reason"}}
                 for edit in edits:
                     if not isinstance(edit, dict) or edit.get("op") not in shapes or set(edit) != shapes[edit["op"]]:
                         raise ValueError("invalid review edit")
                     op = edit["op"]
                     if op == "add":
                         additions.append(edit["atom"])
+                    elif op == "unresolved":
+                        if not common.nonempty(edit["reason"]):
+                            raise ValueError("unresolved issue needs a specific reason")
+                        unresolved.append(edit["reason"])
                     elif op == "reject":
                         eid = edit["id"]
                         if eid not in review_keys[key][0] or eid in reject:
@@ -1179,7 +1183,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                                   add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()},
-                                                  unresolved=[])
+                                                  unresolved=unresolved)
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 issues[original_ids[key]] = f"invalid review response for this block: {exc}"
         return {"reviews": reviews, "review_errors": issues}
