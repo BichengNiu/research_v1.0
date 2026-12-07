@@ -9,6 +9,13 @@ class RelatedRunner(unittest.TestCase):
         self.assertEqual(related(["research_app/collaboration.py"]),
                          ["test_collaboration", "test_collaboration_workflow"])
 
+    def test_contract_changes_keep_specialized_regression_coverage(self):
+        names = related(["skills/research-synthesize/scripts/synthesize.py",
+                         "skills/research-retrieve/scripts/increments.py"])
+        for name in ("test_synthesize", "test_collaboration_workflow", "test_information_increments",
+                     "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync"):
+            self.assertIn(name, names)
+
     def test_selection_includes_downstream(self):
         names = related(["skills/research-retrieve/scripts/selection.py"])
         self.assertIn("test_atom_workflow", names)

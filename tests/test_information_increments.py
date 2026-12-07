@@ -42,7 +42,8 @@ class InformationIncrements(TestCase):
         self.assertTrue(all(eid.startswith("T") and eid[1:].isdigit()
                             for payload in calls for eid in payload["targets"]))
         self.assertTrue(all(cid.startswith("C") and cid[1:].isdigit()
-                            for payload in calls for cid in payload["candidates"]))
+                            for payload in calls for target in payload["targets"].values()
+                            for cid in target["candidates"]))
         self.assertTrue(any(row["relation"] == "duplicate" and row["method"] == "exact" for row in result["decisions"].values()))
         previous = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
         self.assertEqual(increments.assess(self.root, "old-catalog", "new-catalog",
@@ -62,6 +63,18 @@ class InformationIncrements(TestCase):
         with self.assertRaises(ValueError):
             increments.decision(dict(relation="correction", related_ids=["unknown"], increment="New", reason="Reason"), {"b:old"}, True)
 
+    def test_annualized_rate_is_not_year_on_year(self):
+        atom = dict(next(iter(self.current.values())), basis="quarterly annualized rate")
+        previous = dict(atom, basis="quarterly annualized rate")
+        args = dict(target=atom, candidates={"b:x": ("old", previous)}, entries={}, origins={})
+        row = dict(relation="duplicate", related_ids=["b:x"], increment="", reason="同一季度年化降幅")
+        self.assertEqual(increments.decision(row, {"b:x"}, True, **args), row)
+        with self.assertRaisesRegex(ValueError, "annualized basis"):
+            increments.decision(dict(row, reason="同一季度同比降幅"), {"b:x"}, True, **args)
+        actual_yoy = dict(atom, basis="year-on-year")
+        self.assertEqual(increments.decision(dict(row, reason="比较同比与年化"), {"b:x"}, True,
+                                             **dict(args, target=actual_yoy))["relation"], "duplicate")
+
     def test_same_origin_cannot_be_independent(self):
         target = next(iter(self.current.values()))
         candidate = dict(target, source_hash="sha256:"+"1"*64)
@@ -79,6 +92,19 @@ class InformationIncrements(TestCase):
             increments.decision(row, {"b:x"}, True, **args)
         valid = dict(row, reason='Source states "Independently collected household survey evidence."')
         self.assertEqual(increments.decision(valid, {"b:x"}, True, **args), valid)
+        for quotation in ("Downwardly revised 0.5% annualized rate",
+                          "Independently reported the same statistic",
+                          "The data were not independently collected"):
+            with self.subTest(quotation=quotation), self.assertRaisesRegex(ValueError, "independent collection"):
+                increments.decision(dict(row, reason=f'Source states "{quotation}"'), {"b:x"}, True,
+                                    **dict(args, target=dict(target, quote=quotation)))
+        release = dict(target, summary="Same GDP release", original_institution="BEA",
+                       publication_date="2025-06-26", reference_period="2025Q1",
+                       indicator="GDP growth", value="0.5", unit="%", basis="annualized")
+        copy = dict(release, source="sources/reprint.txt", source_hash="sha256:"+"3"*64)
+        with self.assertRaisesRegex(ValueError, "same release"):
+            increments.decision(valid, {"b:x"}, True, target=release,
+                                candidates={"b:x":("old", copy)}, entries={}, origins={})
 
     def test_exact_copied_body_is_duplicate_not_corroboration(self):
         a = next(iter(self.current.values()))

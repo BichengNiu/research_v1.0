@@ -11,7 +11,7 @@ from pathlib import Path
 
 # The installed toolkit is one versioned distribution; Retrieve owns the shared contract.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/scripts'))
-from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty,
+from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, atomic,
                     fields, sequence, safe_path, read_bytes, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
 import information
@@ -79,7 +79,7 @@ def prepare(project, retrieve_run, run, task):
                             increment_context=increments.context(project, retrieve_run, evidence))
 
 
-def prepare_snapshot(project, run, task, snapshot, *, verification=None, increment_context=None):
+def prepare_snapshot(project, run, task, snapshot, *, verification=None, increment_context=None, source_context=None):
     """Internal handoff from an already verified snapshot in the same execution."""
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
@@ -90,6 +90,8 @@ def prepare_snapshot(project, run, task, snapshot, *, verification=None, increme
         request['verification'] = verification
     if increment_context:
         request['increments'] = increment_context
+    if source_context:
+        request['source_context'] = source_context
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -97,6 +99,17 @@ def prepare_snapshot(project, run, task, snapshot, *, verification=None, increme
         require(not work.exists() and not final.exists(), 'run already exists')
         prepared.rename(work)
     return {'status': 'prepared', 'work': str(work), 'input': snapshot, 'task': task}
+
+
+def validate_source_context(context, evidence):
+    require(isinstance(context, dict) and set(context) <= {row['source'] for row in evidence.values()},
+            'invalid source context')
+    for source, metadata in context.items():
+        require(isinstance(metadata, dict) and metadata
+                and set(metadata) <= {'title', 'author', 'publisher', 'date'}, 'invalid source metadata: ' + source)
+        for record in metadata.values():
+            fields(record, ('value', 'quote'), label='source context')
+            require(nonempty(record['value']) and nonempty(record['quote']), 'empty source context')
 
 
 def ids(value, pattern, label):
@@ -313,8 +326,7 @@ def validate_abstract(text, included, evidence):
     require(substantive(plain) and not re.search(r'\[E[^\]\n]*\]', plain), 'invalid abstract text/citation')
     reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
-    for cited in claim_groups(text,'abstract'):
-        check_claim_group(cited,evidence,'abstract')
+    claim_groups(text, 'abstract')
 
 
 def render_logic_tree(nodes, zh):
@@ -353,10 +365,113 @@ class InvalidAbstract(ValueError):
     """The candidate's abstract failed structural or citation validation."""
 
 
-def check_claim_group(cited,evidence,label):
-    quantitative={tuple(evidence[e].get(k) for k in ('indicator','geography','reference_period','value','unit','basis','qualifier','information_type','information_subtype')) for e in cited if evidence[e].get('value') is not None}
-    require(len(quantitative)<=1, 'citation cluster combines distinct quantitative claims: ' + label
-            + ' (' + ', '.join(cited) + ')')
+# The model supplies each substantive claim once; numbering and citations are derived.
+def draft_text(value, label):
+    require(nonempty(value) and '\n' not in value and '\r' not in value and
+            not re.search(r'<!--|-->|[\[\]<>|]|^#', value), 'invalid plain text: ' + label)
+    return value.strip()
+
+
+def render_claims(claims, evidence, zh, *, add_unit=None):
+    parts = []
+    for claim in sequence(claims, 'claims'):
+        fields(claim, ('text','evidence_ids') if add_unit is None else ('text','evidence_ids','relation'),
+               () if add_unit is None else ('note',), label='claim')
+        statement = draft_text(claim['text'], 'claim')
+        text = statement.rstrip('。！？；;!?.，,：:').rstrip()
+        require(substantive(text), 'empty claim')
+        refs = ids(claim['evidence_ids'], EID, 'claim')
+        require(refs <= evidence.keys(), 'unknown claim evidence')
+        marker = add_unit(claim, statement) if add_unit is not None else ''
+        parts.append(text + ''.join('[' + eid + ']' for eid in claim['evidence_ids']) + marker)
+    if not parts:
+        return ''
+    return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')
+
+
+def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offset=0):
+    """Create a single mapped block; each claim is used exactly once."""
+    kind = block.get('kind') if isinstance(block, dict) else None
+    def add_unit(claim, text):
+        uid = f'S{unit_offset + len(units)+1:03}'
+        units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids'],
+                          relation=draft_text(claim['relation'], 'relation')))
+        if 'note' not in claim:
+            return ''
+        nid = f'N{note_offset + len(notes)+1:03}'
+        notes.append(dict(id=nid, text=draft_text(claim['note'], 'note')))
+        return '[!' + nid + ']'
+
+    def render(claims):
+        value = render_claims(claims, evidence, zh, add_unit=add_unit)
+        require(bool(value), 'body block needs a claim')
+        return value
+
+    if kind == 'paragraph':
+        fields(block, ('kind','claims'), label='paragraph')
+        return render(block['claims'])
+    if kind in {'ul','ol'}:
+        fields(block, ('kind','items'), label='list')
+        return '\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
+                         for i,item in enumerate(sequence(block['items'],'items'),1))
+    if kind == 'table':
+        fields(block, ('kind','headers','rows'), label='table')
+        headers = [draft_text(v,'table header') for v in sequence(block['headers'],'headers')]
+        require(bool(headers), 'table needs headers')
+        rows = [headers, ['---']*len(headers)]
+        for row in sequence(block['rows'],'rows'):
+            require(isinstance(row,list) and len(row)==len(headers), 'table column count mismatch')
+            rows.append([draft_text(cell,'table label') if isinstance(cell,str) else render(cell)
+                         for cell in row])
+        return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
+    raise ValueError('invalid draft block kind')
+
+
+def compile_draft(draft, evidence, task, review):
+    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
+    zh = task['language'].lower().startswith('zh')
+    title = draft_text(draft['title'],'title')
+    lines, units, paragraphs, notes = ['# ' + title], [], [], []
+    counts = [0,0,0]
+    for block in sequence(draft['blocks'],'blocks'):
+        if isinstance(block,dict) and block.get('kind') == 'heading':
+            fields(block, ('kind','level','title'), label='heading')
+            level = block['level']
+            require(type(level) is int and 2<=level<=4, 'invalid heading level')
+            text = draft_text(block['title'],'heading')
+            if zh:
+                index = level-2
+                counts[index] += 1
+                counts[index+1:] = [0]*(2-index)
+                prefix = (chinese_number(counts[index])+'、', '（'+chinese_number(counts[index])+'）',
+                          str(counts[index])+'. ')[index]
+                text = prefix + text
+            lines.append('#'*level+' '+text)
+            continue
+        start = len(units)
+        body = compile_block(block,evidence,zh,units,notes)
+        require(len(units)>start, 'empty mapped body block')
+        pid = f'P{len(paragraphs)+1:03}'
+        paragraphs.append(dict(id=pid,unit_ids=[u['id'] for u in units[start:]]))
+        lines.append('<!-- '+pid+' -->\n'+body)
+    used = {}
+    for unit in units:
+        for eid in unit['evidence_ids']:
+            used[eid] = max(used.get(eid,0),len(unit['evidence_ids']))
+    important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
+    require(important <= evidence.keys(), 'unknown important evidence')
+    omissions = draft['omissions']
+    require(isinstance(omissions,dict) and omissions.keys() <= evidence.keys(),
+            'invalid or unknown omission evidence ID')
+    missing = sorted(set(evidence)-set(used)-{eid for eid, reason in omissions.items() if nonempty(reason)})
+    require(not missing, 'omissions must explain every unused evidence ID: ' + ', '.join(missing))
+    dispositions = {eid: dict(status='merged' if used[eid]>1 else 'included',important=eid in important)
+                    if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
+                    for eid in evidence}
+    abstract = render_claims(draft['abstract'], evidence, zh)
+    candidate = dict(abstract=abstract,units=units,paragraphs=paragraphs,notes=notes,
+                     dispositions=dispositions,limitations=draft['limitations'],review=review,references=[])
+    return candidate, '\n\n'.join(lines)+'\n'
 
 
 def validate_candidate(candidate, document, evidence, task):
@@ -401,7 +516,6 @@ def validate_candidate(candidate, document, evidence, task):
                 + f" ({len(groups)} clusters, {len(p['unit_ids'])} units)")
         for uid,cited in zip(p['unit_ids'],groups):
             require(set(cited)==units[uid], 'citation cluster/claim mismatch: '+pid)
-            check_claim_group(cited,evidence,pid)
         # Catch malformed bracket-style references as well as valid-looking unknown IDs.
         require(not re.search(r'\[\^?E[0-9A-Fa-f][^\]\n]*\]', CITE.sub('', text)), 'malformed evidence citation: ' + pid)
         seen.add(pid)
@@ -682,6 +796,7 @@ def finish(project, run):
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
     information.validate_context(request.get('verification', {}), evidence)
+    validate_source_context(request.get('source_context', {}), evidence)
     if request.get('increments') and request['increments'] != increments.context(project, request['input']['retrieve_run'], evidence):
         raise ValueError('frozen increment context changed')
     candidate = decode(read_bytes(work / 'candidate.json'))
@@ -734,8 +849,9 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context'), label='publication')
     information.validate_context(result.get('verification', {}), evidence)
+    validate_source_context(result.get('source_context', {}), evidence)
     if result.get('increments') and result['increments'] != increments.context(project, original, evidence):
         raise ValueError('frozen increment context changed')
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
@@ -758,20 +874,42 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
 
 
+def compile_file(project, run, path):
+    """Compile a reviewed standalone host draft against the frozen upstream."""
+    final, work = run_paths(project, run, 'synthesize')
+    require(work.is_dir() and not final.exists(), 'missing prepared run or already finalized')
+    request = load_record(work / 'request.json')
+    snapshot, evidence = upstream(project, request['input']['retrieve_run'])
+    require(request['input'] == snapshot, 'upstream changed since prepare')
+    obj = decode(read_bytes(Path(path)))
+    fields(obj, ('draft','review','references'), label='reviewed draft')
+    candidate, markdown = compile_draft(obj['draft'], evidence, request['task'], obj['review'])
+    candidate['references'] = obj['references']
+    validate_candidate(candidate, parse_document(markdown, zh=request['task']['language'].lower().startswith('zh')),
+                       evidence, request['task'])
+    write_json(work / 'candidate.json', candidate, overwrite=True)
+    atomic(work / 'candidate.md', markdown.encode('utf-8'))
+    return {'status':'prepared','work':str(work)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('prepare','finish','reuse'):
+    for name in ('prepare','compile','finish','reuse'):
         p = sub.add_parser(name)
         p.add_argument('--project', required=True)
         p.add_argument('--run', required=True)
-        if name != 'finish':
+        if name == 'compile':
+            p.add_argument('--draft', required=True)
+        elif name != 'finish':
             p.add_argument('--retrieve-run', required=True)
             p.add_argument('--task', required=True)
     args = parser.parse_args()
     def operation():
         if args.command == 'finish':
             return finish(args.project,args.run)
+        if args.command == 'compile':
+            return compile_file(args.project,args.run,args.draft)
         operation = prepare if args.command == 'prepare' else reuse
         return operation(args.project,args.retrieve_run,args.run,decode(read_bytes(Path(args.task))))
     return cli_result(operation)

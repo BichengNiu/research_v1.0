@@ -60,6 +60,38 @@ EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_sou
 ATOM_VERSION = 'atom-1'
 
 
+def numeric_meaning(atom):
+    """Conservative direction/type of the exact source occurrence; never change its value."""
+    quote, literal = atom.get('quote'), atom.get('value_literal')
+    start, offset = atom.get('value_start'), atom.get('quote_start')
+    if not isinstance(quote, str) or not isinstance(literal, str) or not literal or type(start) is not int or type(offset) is not int:
+        return None
+    pos = start - offset
+    if pos < 0 or quote[pos:pos+len(literal)] != literal:
+        return None
+    left = re.split(r'[。；;！？!?，,]', quote[max(0, pos-80):pos])[-1]
+    if re.search(r'未|没有|并非|不曾|不再|\b(?:not|never|no)\b', left, re.I):
+        return None
+    # Only the immediately governing expression is eligible.
+    qualifier = r'(?:约|近|大约|超过|不足|至少|至多|逾|了|\s)*'
+    english = r'(?:\s+(?:by|about|approximately|over|at least|at an annual rate of|at a rate of))*\s*'
+    if re.search(r'(?:下降|下跌|减少|收缩|降低|负增长)' + qualifier + r'$', left) or re.search(r'\b(?:decreased|declined|fell|dropped|contracted|shrank)' + english + r'$', left, re.I):
+        direction = 'down'
+    elif re.search(r'(?:增长|上升|上涨|增加|扩大|提高)' + qualifier + r'$', left) or re.search(r'\b(?:increased|grew|rose|expanded|climbed)' + english + r'$', left, re.I):
+        direction = 'up'
+    elif re.search(r'(?:为|达到|等于|录得|维持在)' + qualifier + r'$', left) or re.search(r'\b(?:was|were|is|stood at|reached|equaled)' + english + r'$', left, re.I):
+        direction = 'level'
+    else:
+        return None
+    # A change in the growth rate is distinct from growth of the underlying level.
+    rate = bool(re.search(r'增速|增长率|变化率|\bgrowth rate\b|\brate of growth\b', left, re.I))
+    sign = normalize_number(literal)[:1]
+    if (direction == 'up' and sign == '-') or (direction == 'down' and sign == '+'):
+        return None
+    return direction, rate
+
+
+
 def evidence_id(e):
     scope = [ATOM_VERSION, e['source'], e['source_hash']]
     return 'E'+key([scope,e['chunk_id'],e['quote'],e.get('quote_start'),e.get('value_start'),e['summary']])[:24]

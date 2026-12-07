@@ -46,6 +46,91 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaises(c.ReviewBlocked):
             c.run(self.model(reject=True), "produce", {}, stage="test")
 
+    def test_synthesis_false_critical_requires_both_source_verifications(self):
+        source = {"E1": {"quote": "GDP fell 0.3 percent."}, "E2": {"quote": "Date: 2025-04-30"}}
+        false_issue = dict(severity="critical", target="E1", problem="E1 contains only a date",
+                           evidence="Date: 2025-04-30", suggestion="Remove 0.3")
+        result = {"value": "0.3", "source": "E1"}
+        for unresolved in (False, True):
+            for status in ("reject", "partial"):
+                seen = []
+                def model(prompt, data):
+                    if prompt.startswith("COLLABORATION independent"):
+                        return {"issues": [false_issue] if "source fidelity" in prompt else []}
+                    if prompt.startswith("COLLABORATION main"):
+                        self.assertIn("use accept or reject, never partial", prompt)
+                        self.assertIn("fully correct the real defect", prompt)
+                        return {"changes": {}, "decisions": {
+                            "A1": {"status": status, "reason": "E1 states GDP fell 0.3 percent."}}}
+                    if prompt.startswith("COLLABORATION targeted"):
+                        seen.append(prompt)
+                        return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
+                                                  "reason": "Check E1 exact quote"}}, "regressions": []}
+                    return result
+                if status == "reject" and not unresolved:
+                    self.assertEqual(c.run(model, "produce", source, stage="synthesis"), result)
+                    self.assertEqual(len(seen), 2)
+                else:
+                    with self.assertRaises(c.ReviewBlocked):
+                        c.run(model, "produce", source, stage="synthesis")
+                    self.assertEqual(len(seen), 2 if status == "reject" else 0)
+
+    def test_synthesis_clean_or_major_only_uses_one_reviewer(self):
+        for severity, expected in ((None, 2), ("major", 4), ("critical", 5)):
+            calls = []
+            audit = {}
+            def model(prompt, data):
+                calls.append(prompt)
+                if prompt.startswith("COLLABORATION independent"):
+                    self.assertIn("logical support", prompt)
+                    return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
+                if prompt.startswith("COLLABORATION main"):
+                    return {"changes": {"year": 2027}, "decisions": {
+                        key: {"status": "accept", "reason": "Corrected"} for key in data["issues"]}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
+                                       for key in data["issues"]}, "regressions": []}
+                return {"year": 2027 if severity is None else 2026}
+            self.assertEqual(c.run(model, "produce", {}, stage="synthesis", audit=audit), {"year": 2027})
+            self.assertEqual(len(calls), expected)
+            self.assertNotIn("review-B", audit["steps"])
+            self.assertEqual("verify-B" in audit["steps"], severity == "critical")
+
+    def test_synthesis_program_critical_cannot_be_rejected(self):
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("COLLABORATION main"):
+                return {"changes": {}, "decisions": {
+                    "P1": {"status": "reject", "reason": "Wrong year is fine"}}}
+            return {"year": 2026}
+        with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
+            c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
+
+    def test_synthesis_patch_replaces_only_original_block_positions(self):
+        draft = {"title": "T", "blocks": [{"text": "a"}, {"text": "b"}, {"text": "c"}],
+                 "abstract": ["old"], "limitations": []}
+        changed = c.apply_synthesis_changes(draft, {"blocks": {"0": [{"text": "A"}], "2": [],
+                                                              "3": [{"text": "d"}]},
+                                                    "abstract": ["new"]})
+        self.assertEqual(changed, {"title": "T", "blocks": [{"text": "A"}, {"text": "b"}, {"text": "d"}],
+                                   "abstract": ["new"], "limitations": []})
+        self.assertEqual(draft["blocks"], [{"text": "a"}, {"text": "b"}, {"text": "c"}])
+        for patch in ({"unknown": 1}, {"blocks": []}, {"blocks": {"4": []}},
+                      {"blocks": {"01": []}}, {"blocks": {"0": {"text": "A"}}}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                c.apply_synthesis_changes(draft, patch)
+
+    def test_verification_ignores_only_exact_redundant_target(self):
+        material = {"A1": ISSUE}
+        def response(target):
+            return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms",
+                                       "target": target}}, "regressions": []}
+        self.assertEqual(c._verification(response(ISSUE["target"]), material)["checks"],
+                         {"A1": {"status": "resolved", "reason": "Source confirms"}})
+        with self.assertRaises(c.ReviewBlocked):
+            c._verification(response("different target"), material)
+
     def test_unresolved_issue_blocks(self):
         with self.assertRaises(c.ReviewBlocked) as error:
             c.run(self.model(unresolved=True), "produce", {}, stage="test")
@@ -102,6 +187,28 @@ class CollaborationTests(unittest.TestCase):
             self.assertEqual(calls.count("A"), 1)
             self.assertEqual(calls.count("B"), 2)
 
+    def test_synthesis_invalid_review_retries_only_failed_step(self):
+        calls = []
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                role = "A" if "source fidelity" in prompt else "B"
+                calls.append(role)
+                if role == "A" and calls.count("A") == 1:
+                    return {"issues": [{k: v for k, v in ISSUE.items() if k != "suggestion"}]}
+                if role == "A":
+                    self.assertIn("suggestion", payload["validation_feedback"])
+                return {"issues": []}
+            calls.append("draft")
+            return {"year": 2027}
+        with TemporaryDirectory() as temp:
+            options = dict(stage="synthesis", checkpoint=Path(temp))
+            with self.assertRaises(c.ReviewFormatError) as error:
+                c.run(model, "produce", {}, **options)
+            self.assertEqual(error.exception.step, "review-A")
+            self.assertEqual(c.run(model, "produce", {}, retry_feedback=error.exception, **options),
+                             {"year": 2027})
+            self.assertCountEqual(calls, ["draft", "A", "A"])
+
     def test_disagreement_reaches_main_with_both_opinions(self):
         seen = []
         def model(prompt, payload):
@@ -121,6 +228,7 @@ class CollaborationTests(unittest.TestCase):
                     "B1": {"status": "reject", "reason": "User requested current wording"}}}
             if prompt.startswith("COLLABORATION targeted"):
                 self.assertEqual(set(payload["issues"]), {"A1"})
+                self.assertEqual(set(payload["verdict"]["decisions"]), {"A1"})
                 return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}, "regressions": []}
             return {"year": 2026}
         self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})

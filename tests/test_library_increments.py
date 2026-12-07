@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import library_changes, library_increments, storage
+from research_app import host, library_admin, library_changes, library_increments, storage
 
 
 class SharedIncrements(unittest.TestCase):
@@ -64,9 +64,9 @@ class SharedIncrements(unittest.TestCase):
             eid, target = next(iter(payload["targets"].items()))
             self.assertTrue(target["complete"])
             self.assertEqual(eid, "T1")
-            self.assertEqual(target["candidates"], ["C1"])
-            self.assertNotIn(old, payload["candidates"])
-            self.assertEqual(payload["candidates"]["C1"]["summary"], first["summary"])
+            self.assertEqual(list(target["candidates"]), ["C1"])
+            self.assertNotIn(old, target["candidates"])
+            self.assertEqual(payload["candidate_pool"][target["candidates"]["C1"]]["summary"], first["summary"])
             return {"decisions": {eid: {"relation": "update", "related_ids": ["C1"],
                                        "increment": "新增2027年观测", "reason": "期间更新"}}}
         decisions, metrics = self.assess(second, meta, generate)
@@ -141,13 +141,20 @@ class SharedIncrements(unittest.TestCase):
             calls.append(payload)
             if len(calls) == 1:
                 first_target, second_target = payload["targets"].values()
+                refs = [pid for target in (first_target, second_target) for pid in target["candidates"].values()]
+                self.assertEqual(len(refs), 3)
+                self.assertEqual(len(payload["candidate_pool"]), 2)
+                self.assertEqual(set(refs), set(payload["candidate_pool"]))
+                self.assertEqual(sum(atom["summary"] == first["summary"]
+                                     for atom in payload["candidate_pool"].values()), 1)
                 foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
-                valid = second_target["candidates"][0]
+                valid = next(iter(second_target["candidates"]))
                 return {"decisions": {
                     "T1": dict(relation="update", related_ids=[foreign], increment="新增观测", reason="期间更新"),
                     "T2": dict(relation="update", related_ids=[valid], increment="新增观测", reason="期间更新")}}
             self.assertEqual(list(payload["targets"]), ["T1"])
-            self.assertEqual(list(payload["candidates"]), ["C1"])
+            self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
+            self.assertEqual(len(payload["candidate_pool"]), 1)
             self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
             return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
                                             increment="新增观测", reason="期间更新")}}
@@ -155,14 +162,50 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(metrics["model_calls"], 2)
         self.assertEqual(len(decisions), 2)
         self.assertEqual(decisions[storage.atom_version(second["source_hash"], second)]["related_ids"][0]["version_hash"], old)
-        replay, _ = library_increments.assess(self.db, atoms, entries,
+        replay, metrics = library_increments.assess(self.db, atoms, entries,
             lambda *_: self.fail("validated checkpoint should be reused"), self.root / "checkpoint")
         self.assertEqual(replay, decisions)
+        self.assertEqual((metrics["model_calls"], metrics["input_bytes"], metrics["output_bytes"]), (0, 0, 0))
+
+    def test_partial_checkpoint_survives_failure_and_binds_execution(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta2 = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        third, meta3 = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
+        second["publication_date"], third["publication_date"] = "2027-01-01", "2028-01-01"
+        atoms = {a["id"]: a for a in (second, third)}
+        entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
+                   for a, m in ((second, meta2), (third, meta3))}
+        valid = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
+        seen = []
+        def fail_one(_, payload):
+            seen.append(list(payload["targets"]))
+            return {"decisions": {alias: dict(valid, related_ids=["C999"]) if alias == "T1" else valid
+                                  for alias in payload["targets"]}}
+        checkpoint = self.root / "checkpoint"
+        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
+            library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
+        self.assertEqual(seen, [["T1", "T2"], ["T1"]])
+        self.assertEqual(len(list(checkpoint.glob("*.json"))), 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+        seen.clear()
+        def repair(_, payload):
+            seen.append(list(payload["targets"]))
+            return {"decisions": {alias: valid for alias in payload["targets"]}}
+        result, metrics = library_increments.assess(self.db, atoms, entries, repair, checkpoint)
+        self.assertEqual(seen, [["T1"]])
+        self.assertEqual(len(result), 2)
+        self.assertEqual(metrics["model_calls"], 1)
+        seen.clear()
+        repair.execution_identity = "changed-model"
+        library_increments.assess(self.db, atoms, entries, repair, checkpoint)
+        self.assertEqual(seen, [["T1", "T2"]])
 
     def test_isolated_repair_keeps_strict_decisions_envelope(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):
-            old = self.add(first, meta)
+            self.add(first, meta)
         second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
         calls = []
         def generate(prompt, payload):
@@ -171,15 +214,60 @@ class SharedIncrements(unittest.TestCase):
             row = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
             if len(calls) == 1:
                 return {"decisions": {"T1": dict(row, related_ids=["C999"])}}
-            if len(calls) == 2:
-                return {"T1": row}
-            self.assertIn("missing fields", payload["validation_feedback"])
-            self.assertEqual(payload["rejected_response"], {"T1": row})
-            self.assertEqual(list(payload["candidates"]), ["C1"])
-            return {"decisions": {"T1": row}}
+            self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
+            return {"T1": row}
+        with self.assertRaisesRegex(ValueError, "missing fields"):
+            self.assess(second, meta, generate)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+
+    def test_invalid_json_uses_one_isolated_repair_and_counts_request(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        def generate(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise host.InvalidModelOutput("malformed JSON")
+            self.assertIn("malformed JSON", payload["validation_feedback"])
+            return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
+                increment="2027年新增观测7.2%", reason="期间更新")}}
+        result, metrics = self.assess(second, meta, generate)
+        self.assertEqual(next(iter(result.values()))["relation"], "update")
+        self.assertEqual(metrics["model_calls"], 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_transport_error_stops_without_semantic_retry(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        def generate(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise host.InvalidModelOutput("malformed JSON")
+            raise host.ModelTransportError("provider unavailable")
+        with self.assertRaisesRegex(host.ModelTransportError, "provider unavailable"):
+            self.assess(second, meta, generate)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+
+    def test_new_increment_is_derived_from_the_accepted_target(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "独立的新信息")
+        def generate(prompt, payload):
+            return {"decisions": {"T1": dict(relation="new", related_ids=[],
+                                             increment="", reason="独立事项")}}
         decisions, metrics = self.assess(second, meta, generate)
-        self.assertEqual(metrics["model_calls"], 3)
-        self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
+        row, = decisions.values()
+        self.assertEqual(row["relation"], "new")
+        self.assertEqual(row["increment"], second["summary"])
+        self.assertEqual(metrics["model_calls"], 1)
 
     def test_repair_receives_invalid_increment_and_must_fill_it(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
@@ -215,6 +303,55 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
         self.assertFalse(list((self.root / "checkpoint").glob("*.json")))
 
+    def test_history_audit_preserves_frozen_records(self):
+        first, meta = self.atom("one", "BEA GDP decreased 0.5%", period="2025Q1", value="0.5")
+        first.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
+        second, meta2 = self.atom("two", first["summary"], period="2025Q1", value="0.5")
+        second.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+            new = self.add(second, meta2)
+            for version, atom, relation, compared, eligible, coverage in (
+                    (old, first, "new", 0, 0, "all"), (new, second, "new", 0, 1, "partial")):
+                library_increments.save(self.db, {version: dict(
+                    evidence_hash=library_increments.increments.evidence_version(atom), relation=relation,
+                    related_ids=[], increment=atom["summary"], reason="历史判断", compared=compared,
+                    eligible=eligible, coverage=coverage, method="model")})
+            self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
+            storage.freeze_selection(self.db, "P", "R", [new])
+        before = self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall()
+        head = library_changes.head(self.db)
+        self.db.execute("PRAGMA query_only=ON")
+        report = library_increments.audit_history(self.db)
+        self.assertEqual(report["checked"], 2)
+        rows = {row["target_hash"]: row for row in report["findings"]}
+        self.assertIn("novelty_scope_requires_review", rows[new]["reasons"])
+        self.assertIn("same_release_assertion_in_retained_history", rows[new]["reasons"])
+        self.assertEqual(rows[new]["matching_versions"], [old])
+        self.assertEqual(self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall(), before)
+        self.assertEqual(library_changes.head(self.db), head)
+        self.assertEqual(storage.selected_atoms(self.db, "P", "R"), [second])
+
+    def test_history_audit_reads_later_documented_origin_without_mutation(self):
+        first, meta = self.atom("one", "GDP increased 6.5%")
+        second, meta2 = self.atom("two", "Our own survey found GDP increased 6.5%")
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+            new = self.add(second, meta2)
+            library_increments.save(self.db, {new: dict(
+                evidence_hash=library_increments.increments.evidence_version(second),
+                relation="corroboration", related_ids=[{"version_hash": old, "evidence_id": first["id"]}],
+                increment=second["summary"], reason='Source states "Our own survey"',
+                compared=1, eligible=1, coverage="all", method="model")})
+        library_admin.record_origin(self.db, [old, new], "Shared original report", "Researcher traced common source")
+        before = self.db.execute("SELECT * FROM increments").fetchall()
+        self.db.execute("PRAGMA query_only=ON")
+        report = library_increments.audit_history(self.db)
+        row, = report["findings"]
+        self.assertEqual(row["target_hash"], new)
+        self.assertTrue(any("not independent corroboration" in reason for reason in row["reasons"]))
+        self.assertEqual(self.db.execute("SELECT * FROM increments").fetchall(), before)
+
     def test_large_corpus_does_not_claim_complete_coverage(self):
         with storage.transaction(self.db):
             for i in range(library_increments.POOL + 20):
@@ -222,6 +359,7 @@ class SharedIncrements(unittest.TestCase):
                 atom.update(subjects=["其他"], indicator="其他", geography="其他", original_institution="其他")
                 self.add(atom, meta)
         target, meta = self.atom("target", "石油GDP预计增长6.5%")
+        target.update(indicator=None, subjects=[])
         def generate(prompt, payload):
             return {"decisions": {eid: {"relation": "pending", "related_ids": [], "increment": "",
                                          "reason": "候选覆盖不足"}
@@ -230,6 +368,59 @@ class SharedIncrements(unittest.TestCase):
         row, = decisions.values()
         self.assertEqual(row["relation"], "pending")
         self.assertLess(row["compared"], row["eligible"])
+
+
+    def test_scoped_novelty_and_related_recall_at_scale(self):
+        from time import monotonic
+        prior = 0
+        for size in (100,1000,10000):
+            with storage.transaction(self.db):
+                for i in range(prior,size):
+                    atom,meta = self.atom("unrelated"+str(i),"其他无关天气报道")
+                    atom.update(subjects=["气象"],indicator="降雨",geography="加拿大",original_institution="其他")
+                    self.add(atom,meta)
+            prior = size
+            target,meta = self.atom("target","石油GDP预计增长6.5%")
+            start = monotonic()
+            decisions,_ = self.assess(target,meta,lambda *_: self.fail("no retrieved candidates"))
+            row, = decisions.values()
+            self.assertEqual(row["relation"],"new")
+            self.assertEqual(row["coverage"],"retrieved")
+            self.assertEqual(row["eligible"],size)
+            self.assertEqual(row["compared"],0)
+            self.assertIn("未穷尽全库语义",row["reason"])
+            print("SCOPED_RECALL_PROFILE",size,round((monotonic()-start)*1000,2))
+        first,meta = self.atom("matching","2025年石油GDP增速5.0%",period="2025",value="5.0")
+        with storage.transaction(self.db):
+            old = self.add(first,meta)
+        target,meta = self.atom("target","2026年石油GDP增速6.5%")
+        def generate(prompt,payload):
+            key, target = next(iter(payload["targets"].items()))
+            self.assertTrue(target["complete"])
+            self.assertEqual(target["coverage"],"retrieved")
+            self.assertEqual(len(target["candidates"]),1)
+            return {"decisions":{key:dict(relation="update",related_ids=list(target["candidates"]),
+                                          increment="新增2026年观测",reason="时期更新")}}
+        decisions,_ = self.assess(target,meta,generate)
+        row, = decisions.values()
+        self.assertEqual(row["related_ids"][0]["version_hash"],old)
+        self.assertEqual(row["coverage"],"retrieved")
+
+    def test_truncated_recall_never_claims_scope_complete(self):
+        with storage.transaction(self.db):
+            for i in range(library_increments.POOL+1):
+                atom,meta = self.atom(str(i),"石油GDP增速")
+                self.add(atom,meta)
+        target,meta = self.atom("target","石油GDP预计增长6.5%")
+        def generate(prompt,payload):
+            key,target = next(iter(payload["targets"].items()))
+            self.assertFalse(target["complete"])
+            self.assertEqual(target["coverage"],"partial")
+            return {"decisions":{key:dict(relation="pending",related_ids=[],increment="",reason="候选过多")}}
+        decisions,_ = self.assess(target,meta,generate)
+        row, = decisions.values()
+        self.assertEqual(row["relation"],"pending")
+        self.assertEqual(row["coverage"],"partial")
 
 
 if __name__ == "__main__":

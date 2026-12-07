@@ -250,7 +250,7 @@ class BusinessProfile(unittest.TestCase):
             if prompt.startswith("COLLABORATION"):
                 return peer(prompt, data)
             self.assertIn("Synthesize all evidence", prompt)
-            return {"candidate": candidate, "markdown": markdown}
+            return synthesis_fixture.model_draft(candidate, markdown)
         transport = SimulatedModel(writer)
         timed("synthesis_draft", lambda: app.synthesis_job(folder, state, app.collaboration.bounded(transport)),
               transport, evidence_count=4)

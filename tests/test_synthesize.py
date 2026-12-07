@@ -1,3 +1,4 @@
+import re
 #!/usr/bin/env python3
 """Reproducible integration/regression tests. No LLM, no network. All economic inputs are synthetic.
 Usage: python -m unittest discover -s tests -v
@@ -111,6 +112,35 @@ def candidate(es):
     return {'abstract': (blocks[0].split('\n',1)[1] if blocks else ''),'units':units,'dispositions':dispositions,'paragraphs':ps,'review':{'method':'same_context','origin':'合成测试夹具对照，非独立模型复查','coverage_note':'检查全部测试记录的处置及映射','fidelity_note':'按测试原句组织，未改变预测性质','unresolved':[]},'limitations':['合成测试数据，非真实经济数据。'],'notes':[],'references':[{'author':a,'date':None,'title':None,'description':'合成测试原件 '+a,'provenance':'合成测试原件','evidence_ids':[e['id'] for e in es.values() if e['original_institution']==a]} for a in sorted({e['original_institution'] for e in es.values()})]}, '# 测试材料\n\n'+'\n\n'.join(blocks)+'\n'
 
 
+def abstract_claims(text):
+    result, previous = [], 0
+    for group in s.GROUP.finditer(text):
+        claim = s.CLAIM_EDGE.sub('',text[previous:group.start()]).strip()
+        result.append(dict(text=claim,evidence_ids=s.CITE.findall(group.group())))
+        previous = group.end()
+    return result
+
+
+def model_draft(candidate, markdown):
+    document = s.parse_document(markdown, zh=True)
+    units = {row['id']:row for row in candidate['units']}
+    paragraphs = {row['id']:row['unit_ids'] for row in candidate['paragraphs']}
+    blocks = []
+    for kind, row in document['order'][1:]:
+        if kind == 'heading':
+            title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|[0-9]+\. )','',row['title'])
+            blocks.append(dict(kind='heading',level=row['level'],title=title))
+        else:
+            blocks.append(dict(kind='paragraph',claims=[
+                dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'],relation=units[uid]['relation'])
+                for uid in paragraphs[row]]))
+    return dict(title=document['tree'][0]['title'],blocks=blocks,abstract=abstract_claims(candidate['abstract']),
+                important_evidence=[eid for eid,d in candidate['dispositions'].items() if d['important']],
+                omissions={eid:d['reason'] for eid,d in candidate['dispositions'].items() if d['status']=='omitted'},
+                limitations=list(candidate['limitations']))
+
+
+
 class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -140,6 +170,48 @@ class Tests(unittest.TestCase):
         c,md=copy.deepcopy(self.c),self.md
         c,md=mutate(c,md)
         with self.assertRaises(ValueError): validate(c,md,self.es,TASK)
+
+
+    def test_structured_draft_compiles_one_source_of_truth(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claim = lambda eid: dict(text=evidence[eid]['quote'], evidence_ids=[eid], relation='来源主张')
+        draft = dict(title='研究材料', blocks=[
+            dict(kind='heading',level=2,title='关键事实'),
+            dict(kind='paragraph',claims=[claim(first),claim(second)]),
+            dict(kind='table',headers=['说明','证据'],rows=[['第二项',[claim(second)]]])],
+            abstract=[{k:v for k,v in claim(first).items() if k!='relation'},
+                      {k:v for k,v in claim(second).items() if k!='relation'}],
+            important_evidence=[first,second], omissions={eid:'不在测试范围' for eid in evidence if eid not in (first,second)},
+            limitations=[])
+        compiled, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        compiled['references'] = [{**row,'evidence_ids':[eid for eid in row['evidence_ids'] if eid in (first,second)]}
+                                  for row in self.c['references'] if any(eid in (first,second) for eid in row['evidence_ids'])]
+        doc = s.parse_document(md,zh=True)
+        stats = s.validate_candidate(compiled,doc,evidence,TASK)
+        self.assertEqual(stats['paragraph_count'],2)
+        self.assertEqual(stats['unit_count'],3)
+        self.assertEqual(stats['disposition_coverage'],1.0)
+        self.assertIn('## 一、关键事实',md)
+        self.assertIn('；',compiled['abstract'])
+        self.assertEqual(s.block_claim_groups(doc['blocks']['P001'],'P001'),[[first],[second]])
+        self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
+        bad = copy.deepcopy(draft)
+        bad['abstract'][0]['evidence_ids'] = ['E'+'f'*24]
+        with self.assertRaisesRegex(ValueError,'unknown claim evidence'):
+            s.compile_draft(bad,evidence,TASK,self.c['review'])
+        bad = copy.deepcopy(draft)
+        bad['omissions'] = {}
+        with self.assertRaisesRegex(ValueError,'omissions'):
+            s.compile_draft(bad,evidence,TASK,self.c['review'])
+        redundant = copy.deepcopy(draft)
+        redundant['omissions'][first] = '误列已引用证据'
+        actual, actual_md = s.compile_draft(redundant,evidence,TASK,self.c['review'])
+        expected, expected_md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual((actual, actual_md), (expected, expected_md))
+        redundant['omissions']['E' + '0'*24] = '未知证据'
+        with self.assertRaisesRegex(ValueError,'unknown omission'):
+            s.compile_draft(redundant,evidence,TASK,self.c['review'])
 
     def test_strict_json_both_readers(self):
         from common import decode
@@ -242,6 +314,22 @@ class Tests(unittest.TestCase):
             problems=[]; e=dict(value_literal=literal,value=value,unit=unit,value_start=text.index(literal),qualifier=None,relation_anchors=[])
             check_numeric(e,text,0,len(text),problems.append)
             self.assertEqual(not problems,expected,(text,literal,problems))
+
+    def test_audit_numeric_direction_and_change_type(self):
+        from validate import numeric_meaning
+        def atom(quote, literal='0.2%'):
+            return dict(quote=quote, quote_start=4, value_start=4+quote.index(literal),
+                        value_literal=literal)
+        for quote, expected in [('GDP增长0.2%', ('up', False)),
+                                ('GDP下降0.2%', ('down', False)),
+                                ('GDP增速下降0.2%', ('down', True)),
+                                ('GDP increased by 0.2%', ('up', False)),
+                                ('GDP did not increase by 0.2%', None)]:
+            with self.subTest(quote=quote):
+                self.assertEqual(numeric_meaning(atom(quote)), expected)
+        self.assertEqual(numeric_meaning(atom('GDP增长＋0.2%', '＋0.2%')), ('up', False))
+        self.assertEqual(numeric_meaning(atom('GDP增速为−0.2%', '−0.2%')), ('level', True))
+        self.assertIsNone(numeric_meaning(atom('GDP增长−0.2%', '−0.2%')))
 
     def test_failed_web_refresh_cannot_reuse_previous_capture(self):
         from ingest import import_web, SCHEMA
@@ -463,10 +551,10 @@ class Tests(unittest.TestCase):
         eids=[eid for u in selected for eid in u['evidence_ids']]
         p['unit_ids']=[selected[0]['id']]; selected[0]['evidence_ids']=eids
         c['units'].remove(selected[1]); c['dispositions'][eids[1]]['status']='merged'
-        md=self.replace_first_block(md,lambda b:'共同预测增长'+''.join('['+e+']' for e in eids)+'。')
-        with self.assertRaisesRegex(ValueError,'distinct quantitative claims'): validate(c,md,self.es,TASK)
-        es=copy.deepcopy(self.es); es[eids[1]]['value']=es[eids[0]]['value']
-        validate(c,md,es,TASK);_,h,publication=render(c,md,es,TASK,self.snap)
+        selected[0]['statement']='两机构分别预测增长6.5%和7.2%'
+        selected[0]['relation']='比较'
+        md=self.replace_first_block(md,lambda b:selected[0]['statement']+''.join('['+e+']' for e in eids)+'。')
+        validate(c,md,self.es,TASK);_,h,publication=render(c,md,self.es,TASK,self.snap)
         self.assertIn('等）<sup>[',h);self.assertEqual(len(publication['citation_groups'][0]['reference_numbers']),2)
 
     def test_chinese_first_line_indent(self):

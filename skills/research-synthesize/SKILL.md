@@ -30,9 +30,15 @@ python scripts/synthesize.py prepare --project PROJECT --retrieve-run RETRIEVE_R
 
 ## 3. 正文、摘要及审查
 
-生成 candidate.md 和 candidate.json，按契约逐主张紧邻引用、完整映射至单元。每个句段以引用簇结束，不在末尾附加未引用事实；不同预测或独立主张分开。双向核对证据覆盖、忠实性及递归逻辑支撑，重点检查差异、反证、限定、归属、口径与推理强度，兼顾可读性和可利用性。
+按模型契约生成结构化 draft，每个实质主张携带真实证据 ID；独立且无共同逻辑的主张分开，允许多证据支持比较。双向核对证据覆盖、忠实性及递归逻辑支撑，重点检查差异、反证、限定、归属、口径与推理强度，兼顾可读性和可利用性。
 
-正文审查完成后提炼摘要，逐主张核对正文支持，按同一引用语法保留后台证据。建立书目及附注，不手写生成章节、派生索引或引用链接。如实记录审查来源、发现、修正及未解决问题；实际隔离才记 independent_context。正文实质变化复核受影响内容与摘要。
+正文审查后提炼结构化摘要，逐主张核对正文支持。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
+
+```bash
+python scripts/synthesize.py compile --project PROJECT --run RUN --draft REVIEWED_DRAFT.json
+```
+
+程序生成 candidate.json 与 candidate.md；不手写编号、映射或引用。实际隔离才记 independent_context；正文变化后复核受影响内容与摘要。
 
 ## 4. 验收交付
 
