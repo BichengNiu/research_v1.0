@@ -30,6 +30,10 @@ class ReviewBlocked(ValueError):
         self.issues = issues or {}
 
 
+class ReviewFormatError(ReviewBlocked):
+    """A verification response is invalid; resume the same reviewed revision."""
+
+
 def feedback(exc):
     """Return review evidence as well as the error, for stage-specific repair."""
     detail = str(exc)
@@ -239,14 +243,24 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                    "Never reject program-detected critical errors. Do not invent evidence or hide disagreement.",
                    dict(context, issues=issues, debate=debate), decision)
     def verify(role):
+        def validate(response):
+            try:
+                return _verification(response, material)
+            except ReviewBlocked as exc:
+                if stage == "synthesis":
+                    raise ReviewFormatError(str(exc)) from exc
+                raise
         return step("verify-" + role, "COLLABORATION targeted verification. " + ROLES[role] +
                     " Check every material issue against the revised result and source. A rejected issue is resolved "
                     "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
                     "Inspect the entire revised result for new material errors or omissions, not only the listed issues. "
+                    "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
+                    "or major defects (do not report minor or preference items). "
                     'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.',
                     {"stage": stage, "task": review_context["task"], "input": payload,
-                     "issues": material, "verdict": verdict},
-                    lambda r: _verification(r, material))
+                     "issues": material, "verdict": {"result": verdict["result"],
+                         "decisions": {key: verdict["decisions"][key] for key in material}}},
+                    validate)
     checks = parallel(verify)
     regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
                    for index, issue in enumerate(result["regressions"], 1)}

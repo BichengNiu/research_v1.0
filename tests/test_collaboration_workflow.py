@@ -412,6 +412,39 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
+    def test_synthesis_malformed_verification_resumes_only_failed_reviewer(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            calls = Counter()
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    return {"issues": [dict(severity="major", target="limitations", problem="Missing scope",
+                        evidence="Fixture", suggestion="Specify scope")]} if "source fidelity" in prompt else {"issues": []}
+                if prompt.startswith("COLLABORATION main"):
+                    calls["verdict"] += 1
+                    return {"result": dict(draft, limitations=["模拟证据范围"]),
+                            "decisions": {"A1": {"status": "accept", "reason": "Scope specified"}}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    role = "A" if "source fidelity" in prompt else "B"
+                    calls[role] += 1
+                    checks = {"A1": {"status": "resolved", "reason": "Scope specified"}}
+                    if role == "B" and calls[role] == 1:
+                        checks["A2"] = {"status": "resolved", "reason": "Unknown ID"}
+                    return {"checks": checks, "regressions": []}
+                calls["draft"] += 1
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, Counter(draft=1, review=2, verdict=1, A=1, B=2))
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_explicit_output_limit_splits_and_checkpoints_only_pending_blocks(self):
         chunks = [{"chunk_id": str(i)} for i in range(4)]
         calls, snapshots = [], []

@@ -2554,31 +2554,39 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             return dict(previous, abstract=repaired["abstract"])
         return repaired
 
+    resume = None
     for attempt in range(3):
         review_audit = {}
         try:
-            # An invalid repair must not replace the original draft error or restart generation.
-            initial = None
-            if latest is not None and failure is not None:
-                try:
-                    initial = repair(latest, failure, "draft")
-                except (host.ModelTransportError, host.OutputTruncated):
-                    raise
-                except (ValueError, KeyError, TypeError) as exc:
-                    if attempt == 2:
-                        raise ValueError("定向修复失败：" + collaboration.feedback(exc)) from exc
-                    continue
-            error = collaboration.feedback(failure) if initial is None and failure is not None else ""
+            if resume is not None:
+                initial, error, review_attempt = resume
+            else:
+                # An invalid repair must not replace the original draft error or restart generation.
+                initial = None
+                if latest is not None and failure is not None:
+                    try:
+                        initial = repair(latest, failure, "draft")
+                    except (host.ModelTransportError, host.OutputTruncated):
+                        raise
+                    except (ValueError, KeyError, TypeError) as exc:
+                        if attempt == 2:
+                            raise ValueError("定向修复失败：" + collaboration.feedback(exc)) from exc
+                        continue
+                error = collaboration.feedback(failure) if initial is None and failure is not None else ""
+                review_attempt = attempt
+            resume = (initial, error, review_attempt)
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
                     "important_evidence": "list", "omissions": "dict", "limitations": "list"},
-                checkpoint=checkpoint / "collaboration", attempt=attempt,
+                checkpoint=checkpoint / "collaboration", attempt=review_attempt,
                 audit=review_audit, initial=initial, validate_result=check,
                 repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
                               "and abstract support. Check each cited ID against its own exact quote, not a neighboring "
-                              "record. Compare distinct quantitative values in adjacent separately cited claims; "
+                              "record. Evidence from the same source_id and source_hash may jointly establish document "
+                              "title, publisher, date and numeric content; this is complementary context, not independent "
+                              "corroboration. Compare distinct quantitative values in adjacent separately cited claims; "
                               "do not demand a combined citation or derived calculation. Scope gaps belong in the "
                               "limitations field, not cited claims or abstract. Check that gaps describe only supplied "
                               "evidence, not full source documents. The program derives numbering, "
@@ -2589,7 +2597,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             candidate["review"]["origin"] = "后台双子 Agent 证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
         except (host.ModelTransportError, host.OutputTruncated):
             raise
+        except collaboration.ReviewFormatError as exc:
+            failure = exc
+            continue
         except (ValueError, KeyError, TypeError) as exc:
+            resume = None
             failure = exc
             continue
         return candidate, markdown

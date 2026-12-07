@@ -159,6 +159,7 @@ class CollaborationTests(unittest.TestCase):
                     "B1": {"status": "reject", "reason": "User requested current wording"}}}
             if prompt.startswith("COLLABORATION targeted"):
                 self.assertEqual(set(payload["issues"]), {"A1"})
+                self.assertEqual(set(payload["verdict"]["decisions"]), {"A1"})
                 return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms 2027"}}, "regressions": []}
             return {"year": 2026}
         self.assertEqual(c.run(model, "produce", {"source": "2027"}, stage="test"), {"year": 2027})
