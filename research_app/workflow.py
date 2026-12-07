@@ -2455,6 +2455,26 @@ ABSTRACT_CLAIMS_RULE = (
 
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
+    # Source identity is already frozen by selection. Reuse only original, anchored
+    # bibliography for selected sources; do not infer metadata from filenames.
+    context = {}
+    for source in sorted({row["source"] for row in evidence.values()}):
+        fields = books[source]["fields"]
+        anchored = {}
+        for name in ("title", "publisher", "author", "date"):
+            field = fields.get(name, {})
+            if (field.get("status") == "原件提取" and common.nonempty(field.get("value"))
+                    and common.nonempty(field.get("quote")) and host.norm(field["value"])
+                    and host.norm(field["value"]) in host.norm(field["quote"])):
+                anchored[name] = {key: field[key] for key in ("value", "quote")}
+        if anchored:
+            context[source] = anchored
+    if context:
+        payload = dict(payload, source_context=context)
+        instructions += ("\nSource context contains frozen original bibliographic quotations for the cited atom's "
+                         "own source. Use them only to establish that document's title, author, publisher or date; "
+                         "cite the corresponding substantive evidence ID. Do not infer absent metadata or "
+                         "treat source context as independent corroboration.")
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="双子 Agent 核对来源、数值、逻辑与摘要支持；以实际验收凭据为准", unresolved=[])
@@ -2588,7 +2608,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "and abstract support. Check each cited ID against its own exact quote, not a neighboring "
                               "record. Evidence from the same source_id and source_hash may jointly establish document "
                               "title, publisher, date and numeric content; this is complementary context, not independent "
-                              "corroboration. Compare distinct quantitative values in adjacent separately cited claims; "
+                              "corroboration. Frozen source_context quotes may establish the title, author, publisher "
+                              "or date of that exact source even when its selected numeric quote does not repeat them. "
+                              "Never infer missing metadata. Compare distinct quantitative values in adjacent separately cited claims; "
                               "adjacent source claims suffice to establish a direct qualitative comparison. Do not "
                               "propose a combined citation of different values or require a derived difference. "
                               "If an unsupported calculation appears in a title, heading, claim, note or abstract, "

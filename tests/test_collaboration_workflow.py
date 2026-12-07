@@ -657,8 +657,21 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books={r["source"]: {"fields": {}} for r in evidence.values()},
                          history=[])
+            source = next(iter(evidence.values()))["source"]
+            state["frozen_books"][source]["fields"] = {
+                "title": {"value": "Original estimate", "quote": "Title: Original estimate",
+                          "source": "原文", "status": "原件提取"},
+                "date": {"value": "2025-04-30", "quote": "Date: 2025-04-30",
+                         "source": "原文", "status": "原件提取"},
+                "publisher": {"value": "Unverified", "source": "研究者录入", "status": "人工修订"},
+                "author": {"value": "Unsupported", "quote": "Different author",
+                           "source": "原文", "status": "原件提取"}}
             reviewed = []
             def model(prompt, payload):
+                data = payload["input"] if prompt.startswith("COLLABORATION independent") else payload
+                self.assertEqual(data["source_context"], {source: {
+                    "title": {"value": "Original estimate", "quote": "Title: Original estimate"},
+                    "date": {"value": "2025-04-30", "quote": "Date: 2025-04-30"}}})
                 if prompt.startswith("COLLABORATION independent"):
                     self.assertLess(len(payload["task"]), len(app.SYNTHESIS))
                     self.assertEqual(payload["input"]["evidence"], evidence)
