@@ -1120,19 +1120,24 @@ def publication_pending():
 
 
 def ensure_synced():
+    error = "无法打开统一资料库，请检查配置后重试。"
     try:
         deployment = shared_host()
+        error = "无法确认资料库同步状态，请重试。"
         if deployment.has_local_changes():
+            error = "本地事务已保存，但远端同步未完成；请重试同步。"
             deployment.sync()
         if deployment.has_local_changes():
+            error = "本地仍有未同步事务，请重试同步。"
             raise library_sync.SyncError("concurrent local writes remain")
+        error = "资料库已保存，但本地暂存清理未完成；请重试。"
         clean_committed_intakes(deployment.root)
     except library_sync.PublicationPending:
         publication_pending()
         return False
     except (library_sync.SyncError, OSError, Timeout, ValueError):
-        st.error("本地事务已保存，但远端同步未完成；请重试同步。")
-        if st.button("重试同步", type="primary"):
+        st.error(error)
+        if st.button("重试", type="primary"):
             st.rerun()
         return False
     return True
@@ -1161,13 +1166,16 @@ def online_library_ready():
     if not config_value("RESEARCH_DATA_REPO") or not config_value("RESEARCH_DATA_TOKEN"):
         st.error("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
         return False
+    error = "在线资料库无法打开，请检查私有仓库、Git LFS 和授权配置。"
     try:
         deployment = shared_host()
+        error = "无法确认资料库同步状态，请重试。"
         if deployment.has_local_changes():
             if ensure_synced():
                 st.rerun()
             return False
         previous = st.session_state.get("route")
+        error = "资料库已保存，但本地暂存清理未完成；请重试。"
         clean_committed_intakes(deployment.root)
         if st.session_state.get("route") != previous:
             st.rerun()
@@ -1175,7 +1183,9 @@ def online_library_ready():
         publication_pending()
         return False
     except (library_sync.SyncError, OSError, Timeout, ValueError):
-        st.error("在线资料库无法打开，请检查私有仓库、Git LFS 和授权配置。")
+        st.error(error)
+        if st.button("重试", type="primary"):
+            st.rerun()
         return False
     return True
 
