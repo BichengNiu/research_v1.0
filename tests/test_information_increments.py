@@ -83,6 +83,18 @@ class InformationIncrements(TestCase):
         self.assertEqual(increments.decision(dict(row, relation="update"), candidates, True,
                                              **dict(args, target=later))["relation"], "update")
 
+    def test_new_rejects_existing_numeric_series_across_periods(self):
+        prior = dict(next(iter(self.current.values())), original_institution="BEA",
+                     indicator="GDP", reference_period="2025Q1", unit="%", basis="annualized",
+                     geography="US", qualifier=None, value="0.5")
+        target = dict(prior, reference_period="2025Q2", value="3.0")
+        candidates = {"C1": ("old", prior)}
+        row = dict(relation="new", related_ids=[], increment="GDP 3.0%", reason="New period")
+        with self.assertRaisesRegex(ValueError, "existing numeric series.*C1"):
+            increments.decision(row, candidates, True, target=target, candidates=candidates)
+        self.assertEqual(increments.decision(row, candidates, True,
+                         target=dict(target, indicator="CPI"), candidates=candidates), row)
+
     def test_duplicate_different_value_and_superseded_update_reference_rejected(self):
         target = dict(next(iter(self.current.values())), original_institution="BEA",
                       indicator="GDP", reference_period="2025Q1", unit="%", basis="annualized",

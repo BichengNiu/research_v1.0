@@ -40,7 +40,8 @@ or re-estimated release; related_ids MUST contain exactly one ID, the latest
 preceding estimate of that same series and period. Never include superseded estimates.
 A second or third estimate supersedes the earlier estimate, even if not called an error.
 4. update: later observation period of the same series or substantive subsequent
-event development, not merely a later publication date. A revised value for the
+event development, not merely a later publication date. A new quarter or year of
+an existing series is update, not new. A revised value for the
 same observation period is correction, NEVER update. State the new observation;
 if comparing with the prior period use its latest valid estimate, not a superseded one.
 5. conflict: incompatible comparable assertions or differing estimates without
@@ -137,9 +138,11 @@ def same_statement(first, second):
             and all(first.get(k) == second.get(k) for k in fields))
 
 
-def same_numeric_series(first, second):
+def same_numeric_series(first, second, *, same_period=True):
     """Only identify a series when its explicit structured dimensions agree."""
-    required = ("original_institution", "indicator", "reference_period", "unit", "basis")
+    required = ("original_institution", "indicator", "unit", "basis")
+    if same_period:
+        required += ("reference_period",)
     optional = ("geography", "qualifier")
     return (first.get("value") is not None and second.get("value") is not None
             and all(nonempty(first.get(k)) and first[k] != "unknown" and first[k] == second.get(k)
@@ -191,6 +194,14 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                          + ", ".join(matching) + "; compare these before classifying a revision")
     if relation == "new" and (ids or not complete):
         raise ValueError("new information requires complete candidate coverage")
+    if relation == "new" and target is not None and candidates is not None:
+        related = [k for k, (_, atom) in candidates.items()
+                   if same_numeric_series(target, atom, same_period=False)
+                   and all(nonempty(row.get("reference_period")) and row["reference_period"] != "unknown"
+                           for row in (target, atom))]
+        if related:
+            raise ValueError("existing numeric series cannot be new; compare observation periods and releases: "
+                             + ", ".join(related))
     if relation not in {"new", "pending"} and not ids:
         raise ValueError("increment relation needs related evidence")
     if relation not in {"duplicate", "pending"} and not nonempty(row["increment"]):
