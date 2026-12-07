@@ -490,7 +490,7 @@ class Tests(unittest.TestCase):
         c=copy.deepcopy(self.c)
         uid=c['paragraphs'][0]['unit_ids'][0]
         c['paragraphs'][0]['unit_ids'].append(uid)
-        with self.assertRaisesRegex(ValueError,'duplicate unit mapping'):
+        with self.assertRaisesRegex(ValueError,'duplicate entries'):
             validate(c,self.md,self.es,TASK)
         c=copy.deepcopy(self.c)
         c['paragraphs'][1]['unit_ids'].append(uid)
