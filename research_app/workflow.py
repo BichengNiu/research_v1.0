@@ -2426,7 +2426,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                     if accepted.keys() == expected.keys():
                         selection.validate_decisions(accepted, expected)
                         return accepted
-                    error = "; ".join(errors + ["missing or invalid requested IDs: " + ", ".join(
+                    error = "; ".join(errors + ["selection must cover every supplied atom; missing or invalid requested IDs: " + ", ".join(
                         eid for eid in expected if eid not in accepted)])
                 except (host.OutputTruncated, host.ModelTransportError):
                     raise
