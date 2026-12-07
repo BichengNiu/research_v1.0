@@ -305,6 +305,47 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_invalid_synthesis_repair_is_not_cached(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            valid = synthesis_fixture.model_draft(candidate, markdown)
+            calls = Counter()
+            allow_repair = False
+
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    if calls["review"] == 1:
+                        raise app.host.ModelTransportError("interrupted after valid repair")
+                    return {"issues": []}
+                if "previous_draft" not in data:
+                    calls["draft"] += 1
+                    return dict(valid, blocks=[{"kind": "invalid"}])
+                calls["repair"] += 1
+                self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
+                blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
+                return {"changes": {"blocks": {"0": blocks}}}
+
+            with self.assertRaisesRegex(ValueError, "定向修复失败"):
+                app.synthesis_job(folder, state, model)
+            repairs = folder / "checkpoints" / "s" / "repairs"
+            self.assertEqual(list(repairs.glob("*.json")), [])
+            self.assertEqual(calls, {"draft": 1, "repair": 2})
+            allow_repair = True
+            with self.assertRaises(app.host.ModelTransportError):
+                app.synthesis_job(folder, state, model)
+            self.assertEqual(len(list(repairs.glob("*.json"))), 1)
+            self.assertEqual(calls, {"draft": 2, "repair": 3, "review": 1})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, {"draft": 3, "repair": 3, "review": 2})
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_joint_comparison_preserved_in_body_and_abstract(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")

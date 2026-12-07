@@ -2488,9 +2488,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
-    def check(revision):
-        nonlocal latest, validated
-        latest, validated = revision, None
+    def validate_revision(revision):
         candidate, markdown = synthesize.compile_draft(revision, evidence, task, dict(review))
         candidate["references"] = reference_rows(candidate, evidence, books)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
@@ -2498,7 +2496,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 or any(node["level"] > 3 for node in document["tree"])):
             raise ValueError("分节必须使用指定标题，最多两级节内标题")
         synthesize.validate_candidate(candidate, document, evidence, task)
-        validated = candidate, markdown
+        return candidate, markdown
+
+    def check(revision):
+        nonlocal latest, validated
+        latest, validated = revision, None
+        validated = validate_revision(revision)
 
     def repair(previous, error):
         feedback = collaboration.feedback(error)
@@ -2515,20 +2518,23 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 repair_prompt += (" For this repair, replace the original output contract with {changes:{changed_field:replacement}}. "
                                   + collaboration.SYNTHESIS_PATCH_RULE)
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
-        repair_key = common.key([attempt, collaboration.execution_key(generate), repair_prompt, repair_payload])
+        repair_key = common.key(["validated-repair", attempt, collaboration.execution_key(generate),
+                                 repair_prompt, repair_payload])
         repair_path = checkpoint / "repairs" / (repair_key + ".json")
-        if repair_path.is_file():
-            repaired = common.load_record(repair_path)
-        else:
-            repaired = generate(repair_prompt, repair_payload)
-            common.save_record(repair_path, repaired)
+        cached = repair_path.is_file()
+        repaired = common.load_record(repair_path) if cached else generate(repair_prompt, repair_payload)
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
-            return dict(previous, abstract=repaired["abstract"])
-        if patchable:
+            revision = dict(previous, abstract=repaired["abstract"])
+        elif patchable:
             common.fields(repaired, ("changes",), label="synthesis repair")
-            return collaboration.apply_synthesis_changes(previous, repaired["changes"])
-        return repaired
+            revision = collaboration.apply_synthesis_changes(previous, repaired["changes"])
+        else:
+            revision = repaired
+        validate_revision(revision)
+        if not cached:
+            common.save_record(repair_path, repaired)
+        return revision
 
     resume = None
     for attempt in range(3):
