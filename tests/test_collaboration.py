@@ -152,6 +152,28 @@ class CollaborationTests(unittest.TestCase):
             self.assertEqual(calls.count("A"), 1)
             self.assertEqual(calls.count("B"), 2)
 
+    def test_synthesis_invalid_review_retries_only_failed_peer(self):
+        calls = []
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                role = "A" if "source fidelity" in prompt else "B"
+                calls.append(role)
+                if role == "B" and calls.count("B") == 1:
+                    return {"issues": [{k: v for k, v in ISSUE.items() if k != "suggestion"}]}
+                if role == "B":
+                    self.assertIn("suggestion", payload["validation_feedback"])
+                return {"issues": []}
+            calls.append("draft")
+            return {"year": 2027}
+        with TemporaryDirectory() as temp:
+            options = dict(stage="synthesis", checkpoint=Path(temp))
+            with self.assertRaises(c.ReviewFormatError) as error:
+                c.run(model, "produce", {}, **options)
+            self.assertEqual(error.exception.step, "review-B")
+            self.assertEqual(c.run(model, "produce", {}, retry_feedback=error.exception, **options),
+                             {"year": 2027})
+            self.assertCountEqual(calls, ["draft", "A", "B", "B"])
+
     def test_disagreement_reaches_main_with_both_opinions(self):
         seen = []
         def model(prompt, payload):
