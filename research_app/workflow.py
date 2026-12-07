@@ -2506,20 +2506,17 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 for claims in groups:
                     inspect(claims)
             inspect(revised["abstract"], abstract=True)
-            targets = {str(i): {"original": claim, "groups": partitions, "abstract": abstract}
-                       for i, (_, _, claim, partitions, abstract) in enumerate(affected)}
+            targets = {f"{i}.{j}": {"original": claim["text"], "evidence_ids": group}
+                       for i, (_, _, claim, partitions, _) in enumerate(affected)
+                       for j, group in enumerate(partitions)}
             if not targets:
                 raise error
-            refs = {eid for target in targets.values() for eid in target["original"]["evidence_ids"]}
+            refs = {eid for target in targets.values() for eid in target["evidence_ids"]}
             repair_prompt = (
-                 "Repair only incompatible numeric claims. Return a nonempty repairs object with EVERY target ID in claims. "
-                "Example: {\"repairs\":{\"0\":[{\"text\":\"初值下降0.3%\",\"relation\":\"初值\"}, "
-                "{\"text\":\"修正值下降0.2%\",\"relation\":\"修正\"}]}}. "
-                "Each target has fixed evidence groups. Write exactly ONE single-claim sentence for each group, "
-                "in the supplied group order, supported only by that group's evidence. The host assigns evidence_ids; "
-                "do not output them or combine groups. For abstract=true return only {text} for each group. "
-                "Preserve source qualifications and the original note exactly once (optional note field). "
-                "No invented facts or values from another group.")
+                "Repair only incompatible numeric claims. Return a JSON object mapping EVERY supplied target ID "
+                "directly to one nonempty sentence, e.g. {\"0.0\":\"初值下降0.3%\",\"0.1\":\"修正值下降0.2%\"}. "
+                "Use only that target's evidence. Preserve attribution, time, units, qualifications and source meaning. "
+                "Do not combine targets, add other keys, or output references, notes or nested objects.")
             repair_payload = dict(language=task["language"], claims=targets,
                                   evidence={eid: evidence[eid] for eid in sorted(refs)},
                                   validation_feedback=feedback)
@@ -2539,23 +2536,19 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             repaired = generate(repair_prompt, repair_payload)
             common.save_record(repair_path, repaired)
         if numeric_only:
-            common.fields(repaired, ("repairs",), label="numeric claim repair")
-            replacements = repaired["repairs"]
-            if not isinstance(replacements, dict) or replacements.keys() != targets.keys():
-                raise ValueError("numeric repair must cover exactly the affected claims")
+            if not isinstance(repaired, dict) or repaired.keys() != targets.keys() or not all(
+                    isinstance(value, str) and value.strip() for value in repaired.values()):
+                raise ValueError("numeric repair must return exactly one text for every fixed evidence group")
             for i in reversed(range(len(affected))):
                 claims, index, original, partitions, abstract = affected[i]
-                replacement = replacements[str(i)]
-                if not isinstance(replacement, list) or len(replacement) != len(partitions):
-                    raise ValueError("numeric repair must return one claim for each fixed evidence group")
-                for claim in replacement:
-                    common.fields(claim, ("text",) if abstract else ("text", "relation"),
-                                  () if abstract else ("note",), label="numeric repair claim")
-                if [claim["note"] for claim in replacement if "note" in claim] != (
-                        [original["note"]] if "note" in original else []):
-                    raise ValueError("numeric repair changed existing notes")
-                claims[index:index+1] = [dict(claim, evidence_ids=group)
-                                         for claim, group in zip(replacement, partitions)]
+                replacement = [dict(text=repaired[f"{i}.{j}"], evidence_ids=group)
+                               for j, group in enumerate(partitions)]
+                if not abstract:
+                    for claim in replacement:
+                        claim["relation"] = "分列来源主张"
+                    if "note" in original:
+                        replacement[0]["note"] = original["note"]
+                claims[index:index+1] = replacement
             return revised
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")

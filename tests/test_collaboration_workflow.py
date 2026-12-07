@@ -1,3 +1,4 @@
+from copy import deepcopy
 """Real orchestration and existing stage validators with scripted model responses."""
 import os
 from pathlib import Path
@@ -309,21 +310,23 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
-                    self.assertEqual(data["draft"], correct)
+                    expected = deepcopy(correct)
+                    for claim in expected["blocks"][0]["claims"]:
+                        claim["relation"] = "分列来源主张"
+                    self.assertEqual(data["draft"], expected)
                     return {"issues": []}
                 if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
                     self.assertEqual(set(data["evidence"]), set(refs))
-                    self.assertEqual(len(data["claims"]), 2)
-                    self.assertEqual(data["claims"]["0"]["groups"], [[eid] for eid in refs])
-                    self.assertEqual(data["claims"]["1"]["groups"], [[eid] for eid in refs])
-                    self.assertTrue(data["claims"]["1"]["abstract"])
+                    self.assertEqual(len(data["claims"]), 4)
+                    for i in range(2):
+                        self.assertEqual([data["claims"][f"{i}.{j}"]["evidence_ids"] for j in range(2)],
+                                         [[eid] for eid in refs])
                     self.assertNotIn("previous_draft", data)
                     if calls.count("repair") == 1:
-                        return {"repairs": {}}
-                    return {"repairs": {"0": [{k:v for k,v in claim.items() if k != "evidence_ids"}
-                                             for claim in first],
-                                        "1": [{"text": claim["text"]} for claim in correct["abstract"]]}}
+                        return {}
+                    return {f"{i}.{j}": claim["text"] for i, claims in enumerate(
+                        (first, correct["abstract"])) for j, claim in enumerate(claims)}
                 calls.append("draft")
                 return bad
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -395,11 +398,11 @@ class CollaborationWorkflow(unittest.TestCase):
                                          "evidence": "材料未提供预测口径", "suggestion": "注明口径限制"}]}
                 if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
-                    self.assertEqual(len(data["claims"]), 1)
-                    self.assertTrue(data["claims"]["0"]["abstract"])
-                    self.assertEqual(data["claims"]["0"]["groups"], [[first], [second]])
-                    self.assertEqual(data["claims"]["0"]["original"], synthesis_fixture.abstract_claims(bad_abstract)[0])
-                    return {"repairs": {"0": [{"text": claim["text"]} for claim in synthesis_fixture.abstract_claims(fixed_abstract)]}}
+                    self.assertEqual(len(data["claims"]), 2)
+                    self.assertEqual([data["claims"][f"0.{j}"]["evidence_ids"] for j in range(2)],
+                                     [[first], [second]])
+                    self.assertEqual(data["claims"]["0.0"]["original"], synthesis_fixture.abstract_claims(bad_abstract)[0]["text"])
+                    return {f"0.{j}": claim["text"] for j, claim in enumerate(synthesis_fixture.abstract_claims(fixed_abstract))}
                 calls.append("draft")
                 return synthesis_fixture.model_draft(dict(candidate, abstract=bad_abstract), markdown)
 
