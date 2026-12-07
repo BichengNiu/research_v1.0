@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-22"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-23"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -83,7 +83,7 @@ COMPACT_SOURCE_FIELDS = (
     'Use the listed number ID whenever available. '
 )
 COMPACT_ATOM_FIELDS = (
-    'Use excerpt IDs in relation_anchors for supporting facts. '
+    'Use listed excerpt or number IDs in relation_anchors for supporting facts; the host resolves both to source excerpts. '
     'Do not copy excerpts or return block IDs in atoms. Use class codes from taxonomy and a '
     'brief why (one short phrase). Make the claim understandable on its own. Preserve attribution, dates, '
     'direction, conditions, comparisons, limits and uncertainty. '
@@ -785,7 +785,7 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
             "claim": string, "subjects": items_schema(string),
             "class": key_schema(COMPACT_SUBTYPES), "why": string,
             "details": items_schema(closed({"field": key_schema(COMPACT_ATOM_DETAILS), "value": string})),
-            "relation_anchors": items_schema(key_schema(excerpts)),
+            "relation_anchors": items_schema(key_schema([*excerpts, *number_keys])),
         })
 
     if numeric_only:
@@ -938,6 +938,12 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                                        if eid in candidate_ids and eid not in payload.get("candidate_issues", {})]}
                                           if token.get("evidence_ids") else {}))
                               for key, token in numeric_tokens.items()}
+    # A number ID and its containing excerpt identify the same source passage.
+    # Resolve both through a single request-local source map, never by model text.
+    anchor_sources = excerpts | {
+        key: excerpts[row["excerpt"]] for key, row in compact.get("numbers", {}).items()
+        if row["excerpt"] in excerpts
+    }
     review_keys = None
     if not extracting:
         review_keys = {key: ([], []) for key in compact["target"]}
@@ -1078,9 +1084,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         anchors = []
         for anchor in atom.get("relation_anchors", []):
             if isinstance(anchor, str):
-                excerpt = excerpts[anchor]
-                anchors.append(dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
-                                    quote_start=excerpt["start"]))
+                if anchor not in anchor_sources:
+                    raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
+                excerpt = anchor_sources[anchor]
+                resolved = dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
+                                quote_start=excerpt["start"])
+                if resolved not in anchors:
+                    anchors.append(resolved)
             else:
                 anchors.append(dict(anchor, chunk_id=original_ids[anchor["chunk_id"]]))
         if anchors:

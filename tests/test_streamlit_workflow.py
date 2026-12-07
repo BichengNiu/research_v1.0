@@ -704,7 +704,7 @@ class StreamlitWorkflow(unittest.TestCase):
         payload = dict(target=[target], adjacent=[target, context], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"],
-                    why="增速", details=[], relation_anchors=["c1.1"], **{"class": code})
+                    why="增速", details=[], relation_anchors=["c1.1", "n1", "1.1"], **{"class": code})
         extra = dict(atom, source_id="c1.1", claim="背景材料。", relation_anchors=[])
         def transport(_prompt, data, **_options):
             self.assertEqual(list(data["target"]), ["1"])
@@ -715,7 +715,16 @@ class StreamlitWorkflow(unittest.TestCase):
                                            **app.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["body"])
         self.assertEqual(result["extraction_errors"], {})
-        self.assertEqual(result["evidence"][0]["relation_anchors"][0]["chunk_id"], "heading")
+        self.assertEqual(result["evidence"][0]["relation_anchors"], [
+            dict(chunk_id="heading", quote="背景材料。", quote_start=0),
+            dict(chunk_id="body", quote="甲增长4%。", quote_start=0),
+        ])
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"},
+                                                               evidence=[dict(atom, relation_anchors=["n99"])])):
+            invalid = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                            **app.resolve_ai_settings("deepseek"))
+        self.assertFalse(invalid["evidence"])
+        self.assertIn("unknown supporting source ID", invalid["extraction_errors"]["body"])
 
     def test_compact_review_payload_omits_storage_fields_but_keeps_semantics(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
