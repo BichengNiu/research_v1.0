@@ -230,7 +230,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_two_review_gates_and_publication(self):
         def fake_model(system, data, *, api_key, **settings):
             self.assertEqual(api_key, "test-key")
-            if "bibliographic" in system:
+            if system.startswith("Read the supplied excerpts for bibliographic metadata"):
                 block = data["blocks"][0]
                 return {"fields": {"title": {"value": "Annual report", "quote": "Annual report",
                                              "chunk_id": block["chunk_id"]}}}

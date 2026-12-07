@@ -16,7 +16,9 @@ MAX_TARGETS = 12
 PROMPT = """Compare each target atom against its eligible earlier atoms.
 Return {"decisions":{"T1":{"relation":"update","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
 with exactly one decision per supplied target and these four fields. Candidate keys
-C1, C2, ... belong only to that target's candidates object; never copy other IDs.
+C1, C2, ... belong only to that target's candidates object. Each maps to a P key
+in candidate_pool containing the actual atom. Resolve these references when comparing;
+return only the local C keys, never P keys or another target's IDs.
 Use unique references. Apply these ordered rules to the substantive assertion:
 1. duplicate: same claim, period, value/direction, scope, qualification and original
 release/source. Paraphrase, translation, consistent rounding or another publisher
@@ -235,7 +237,19 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
 
         def request(data, error="", rejected=None):
             nonlocal calls, input_bytes, output_bytes
-            data = dict(data, validation_feedback=error)
+            # Transmit repeated candidate content once, without changing local aliases,
+            # per-target coverage, checkpoint identity or the comparison budget.
+            pool, by_content, packed = {}, {}, {}
+            for alias, target in data["targets"].items():
+                refs = {}
+                for cid, atom in target["candidates"].items():
+                    content = key(atom)
+                    if content not in by_content:
+                        pid = by_content[content] = f"P{len(pool)+1}"
+                        pool[pid] = atom
+                    refs[cid] = by_content[content]
+                packed[alias] = dict(target, candidates=refs)
+            data = dict(data, targets=packed, candidate_pool=pool, validation_feedback=error)
             if rejected is not None:
                 data["rejected_response"] = rejected
             calls += 1

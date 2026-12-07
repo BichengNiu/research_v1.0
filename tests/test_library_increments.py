@@ -66,7 +66,7 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(eid, "T1")
             self.assertEqual(list(target["candidates"]), ["C1"])
             self.assertNotIn(old, target["candidates"])
-            self.assertEqual(target["candidates"]["C1"]["summary"], first["summary"])
+            self.assertEqual(payload["candidate_pool"][target["candidates"]["C1"]]["summary"], first["summary"])
             return {"decisions": {eid: {"relation": "update", "related_ids": ["C1"],
                                        "increment": "新增2027年观测", "reason": "期间更新"}}}
         decisions, metrics = self.assess(second, meta, generate)
@@ -141,6 +141,12 @@ class SharedIncrements(unittest.TestCase):
             calls.append(payload)
             if len(calls) == 1:
                 first_target, second_target = payload["targets"].values()
+                refs = [pid for target in (first_target, second_target) for pid in target["candidates"].values()]
+                self.assertEqual(len(refs), 3)
+                self.assertEqual(len(payload["candidate_pool"]), 2)
+                self.assertEqual(set(refs), set(payload["candidate_pool"]))
+                self.assertEqual(sum(atom["summary"] == first["summary"]
+                                     for atom in payload["candidate_pool"].values()), 1)
                 foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
                 valid = next(iter(second_target["candidates"]))
                 return {"decisions": {
@@ -148,6 +154,7 @@ class SharedIncrements(unittest.TestCase):
                     "T2": dict(relation="update", related_ids=[valid], increment="新增观测", reason="期间更新")}}
             self.assertEqual(list(payload["targets"]), ["T1"])
             self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
+            self.assertEqual(len(payload["candidate_pool"]), 1)
             self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
             return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
                                             increment="新增观测", reason="期间更新")}}
