@@ -2,7 +2,7 @@ name: Retrieve live profile
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/retrieve-live-profile.yml', 'skills/research-retrieve/scripts/increments.py', 'research_app/library_increments.py', 'research_app/collaboration.py', 'skills/research-synthesize/scripts/synthesize.py']
+    paths: ['.github/workflows/retrieve-live-profile.yml', 'skills/research-retrieve/scripts/increments.py', 'research_app/library_increments.py', 'research_app/workflow.py', 'research_app/collaboration.py', 'skills/research-synthesize/scripts/synthesize.py']
   workflow_dispatch:
   pull_request:
     branches: [main]

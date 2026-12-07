@@ -901,6 +901,28 @@ class CollaborationWorkflow(unittest.TestCase):
                 "synthesis": {"run": "s"}, "retrieve": {"objective": "Research"}}}
             self.assertEqual(app.analysis_payload(folder, request, {}, evidence)["source_context"], expected)
 
+    def test_outline_capacity_is_calculated_by_program(self):
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+                    for i in range(474)}
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload)
+            self.assertNotIn("output_tokens", payload)
+            self.assertNotIn("bytes", payload["atoms"][0])
+            return dict(title="研究材料", sections=[dict(title="主题", items=list(range(474)))])
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "outline.json"
+            payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
+            outline = app.synthesis_outline(evidence, payload, model, path)
+            self.assertGreater(len(outline["sections"]), 1)
+            self.assertEqual([i for section in outline["sections"] for i in section["items"]], list(range(474)))
+            costs = [app.synthesis_atom_cost(row) for row in evidence.values()]
+            self.assertTrue(all(app.synthesis_fits(costs[i] for i in section["items"])
+                                for section in outline["sections"]))
+            self.assertEqual(app.synthesis_outline(evidence, payload,
+                lambda *_: self.fail("accepted outline must be reused"), path), outline)
+        self.assertEqual(len(calls), 1)
+
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep

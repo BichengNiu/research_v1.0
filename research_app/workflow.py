@@ -1,6 +1,6 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
 import csv
-from collections import defaultdict, deque
+from collections import defaultdict, deque, Counter
 from time import monotonic
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -2517,7 +2517,7 @@ def synthesis_outline(evidence, payload, generate, path):
     ids = list(evidence)
     costs = [synthesis_atom_cost(evidence[eid]) for eid in ids]
     max_items = max(1, len(ids) - 1)  # force an actual split after explicit output truncation
-    compact = [dict(index=i, bytes=costs[i][0], estimated_output_tokens=costs[i][1], **{k: row[k] for k in
+    compact = [dict(index=i, **{k: row[k] for k in
                 ("summary", "source", "subjects", "indicator", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row})
                for i, row in enumerate(evidence.values())]
@@ -2534,19 +2534,45 @@ def synthesis_outline(evidence, payload, generate, path):
             items = section["items"]
             if (not title(section["title"]) or section["title"] in headings
                     or not isinstance(items, list) or not items
-                    or any(type(i) is not int or not 0 <= i < len(ids) for i in items)
-                    or len(set(items)) != len(items) or seen.intersection(items)
-                    or len(items) > max_items
-                    or (len(items) > 1 and not synthesis_fits(costs[i] for i in items))):
-                raise ValueError("分节重复、超出预算或信息点索引无效")
+                    or any(type(i) is not int or not 0 <= i < len(ids) for i in items)):
+                raise ValueError("无效分节标题或证据索引：" + str(section["title"])[:120])
+            duplicate = sorted({i for i, count in Counter(items).items() if count > 1} | seen.intersection(items))
+            if duplicate:
+                raise ValueError("重复证据索引：" + str(duplicate))
             headings.add(section["title"])
             seen.update(items)
-        if seen != set(range(len(ids))):
-            raise ValueError("逻辑架构必须覆盖每条证据，不可遗漏")
+        if missing := set(range(len(ids))) - seen:
+            raise ValueError("缺少证据索引：" + str(sorted(missing)))
         return outline
 
+    def fit_sections(outline):
+        # The model groups evidence semantically; only the program calculates capacity.
+        sections = []
+        used_titles = {section["title"] for section in outline["sections"]}
+        for section in outline["sections"]:
+            parts, part = [], []
+            for i in section["items"]:
+                if part and (len(part) >= max_items or not synthesis_fits(costs[j] for j in (*part, i))):
+                    parts.append(part)
+                    part = []
+                part.append(i)
+            parts.append(part)
+            if len(parts) == 1:
+                sections.append(section)
+                continue
+            for n, items in enumerate(parts, 1):
+                heading = f'{section["title"]}（分节{n}/{len(parts)}）'
+                while heading in used_titles:
+                    heading += "·"
+                used_titles.add(heading)
+                sections.append(dict(title=heading, items=items))
+        return dict(title=outline["title"], sections=sections)
+
     if path.is_file():
-        return validate_outline(common.load_record(path))
+        outline = validate_outline(common.load_record(path))
+        if fit_sections(outline) != outline:
+            raise ValueError("已保存综合分节超出容量")
+        return outline
     error = ""
     for _ in range(3):
         try:
@@ -2554,15 +2580,11 @@ def synthesis_outline(evidence, payload, generate, path):
                 "Plan one coherent pyramid-structured synthesis. Return {title:string,sections:[{title:string,items:[zero-based integer indices]}]}. "
                 "Every atom must occur exactly once; put related, duplicate and conflicting claims together. "
                 "Use substantive unnumbered conclusion titles, no evidence IDs in titles. "
-                "Keep related claims together and use as few coherent sections as capacity permits. "
-                "For each section, sum estimated_output_tokens within output_tokens and sum bytes plus four "
-                "times estimated_output_tokens within input_bytes. Respect max_items. "
+                "Group by substantive topics in logical order, not by token budgets; the program splits oversized groups. "
                 "Do not select out evidence here; partition it for reviewed section writing.",
                 {"task": payload["task"], "scope": payload["scope"], "atoms": compact,
-                 "max_items": max_items, "output_tokens": SYNTHESIS_OUTPUT_TOKENS,
-                 "input_bytes": SYNTHESIS_INPUT_BYTES,
                  "validation_feedback": error})
-            outline = validate_outline(result)
+            outline = fit_sections(validate_outline(result))
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except (ValueError, KeyError, TypeError) as exc:
