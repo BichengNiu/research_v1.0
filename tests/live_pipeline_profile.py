@@ -2,6 +2,7 @@
 import os,json,threading,time,secrets,shutil,sys
 from pathlib import Path
 from contextlib import closing
+from functools import partial
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +30,12 @@ def observed(session,url,*args,**kwargs):
             data=response.json()
             row["usage"]=data.get("usage",{})
             row["finish"]=data.get("choices",[{}])[0].get("finish_reason")
+            if phase=="synthesis-generate-and-review":
+                prompt=kwargs["json"]["messages"][0]["content"]
+                content=data["choices"][0]["message"].get("content","")
+                row["prompt_prefix"]=prompt[:240]
+                row["response_content"]=content
+                print("LIVE_SYNTHESIS_RESPONSE "+json.dumps({"prompt":prompt[:240],"output":content},ensure_ascii=False),flush=True)
         return response
     finally:
         row["seconds"]=round(time.monotonic()-started,2)
@@ -189,10 +196,30 @@ def run():
             assert any(tab.label=="情报分析" for tab in ui.tabs)
             print("LIVE_FINAL "+json.dumps({"analysis_audit":checked["status"],"project_phase":previous["phase"]},ensure_ascii=False),flush=True)
         step("persistent-restore-and-ui",restore)
+def replay_synthesis(selection):
+    """Reproduce the failed public-source synthesis without new extraction calls."""
+    with TemporaryDirectory() as scratch:
+        folder=Path(scratch)
+        shutil.copytree(selection,folder/"output"/"replay")
+        plan,_,evidence,_=app.retrieve.read_publication(folder,"replay")
+        task=dict(objective=plan["objective"],language="zh-CN",methods=["thematic","comparative"],
+                  scope_confirmation="测试研究者确认冻结证据范围")
+        state=dict(retrieve_run="replay",synth_run="replay-synthesis",task=task,feedback=[],
+                   frozen_books=plan["books"],history=[])
+        generate=app.collaboration.bounded(partial(app.host.model,api_key=key,model_name=app.host.MODEL))
+        print("LIVE_REPLAY_EVIDENCE "+json.dumps(evidence,ensure_ascii=False),flush=True)
+        step("synthesis-generate-and-review",lambda:app.synthesis_job(folder,state,generate))
+        check(state,"draft_review")
+        step("synthesis-publish",lambda:app.publish(folder,state,None))
+        shutil.copytree(folder/"output"/"replay-synthesis",out/"synthesis")
+
 try:
-    run()
+    if len(sys.argv)==3:
+        replay_synthesis(Path(sys.argv[2]))
+    else:
+        run()
 finally:
-    summary={"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]=="persistent-restore-and-ui" and all(x["status"]=="passed" for x in stages)}
+    summary={"stages":stages,"calls":calls,"total_calls":len(calls),"tokens":sum(x.get("usage",{}).get("total_tokens",0) for x in calls),"passed":bool(stages) and stages[-1]["stage"]==("synthesis-publish" if len(sys.argv)==3 else "persistent-restore-and-ui") and all(x["status"]=="passed" for x in stages)}
     comparable={row["stage"] for row in stages if row["stage"] in {"batch1/initialize","batch1/extract-and-review","batch1/increment-and-commit","batch2/initialize","batch2/extract-and-review","batch2/increment-and-commit","full-library-semantic-selection","synthesis-generate-and-review"}}
     summary["comparable"]={"calls":sum(row["stage"] in comparable for row in calls),"tokens":sum(row.get("usage",{}).get("total_tokens",0) for row in calls if row["stage"] in comparable),"seconds":sum(row["seconds"] for row in stages if row["stage"] in comparable),"stages":sorted(comparable)}
     (out/"metrics.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
