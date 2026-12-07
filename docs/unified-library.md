@@ -10,7 +10,10 @@ implicit migration or deletion of historical projects is performed.
 1. Intake: upload documents or explicitly confirm a public HTTPS page. Reuse
    Retrieve bibliography review, image transcription, extraction and acceptance.
    Globally identical source bytes are skipped; new and revised information is
-   assessed against the existing library. Local Codex can search explicitly
+   assessed against the existing library and earlier distinct documents in the
+   same batch. Within one accepted document, identical assertions are linked
+   deterministically; different assertions are not re-reviewed as cross-document
+   increments. This scope does not imply factual verification. Local Codex can search explicitly
    approved public search terms without transmitting private evidence.
 2. Library and search: browse sources, correct bibliography, deactivate sources,
    search and filter current evidence, record corrections, withdrawal, origins

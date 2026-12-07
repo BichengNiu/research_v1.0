@@ -70,6 +70,7 @@ def assess(db, atoms, entries, generate, checkpoint):
     # Uncommitted target versions cannot yet have a researcher origin assignment.
     origins = {}
     earlier = {}
+    source_signatures = {}
     small = candidate_rows(db.execute(PROJECTION + " ORDER BY a.claim_id")) if count <= POOL and ordered else None
 
     def candidates():
@@ -84,15 +85,28 @@ def assess(db, atoms, entries, generate, checkpoint):
             for version, (old, metadata) in recalled.items():
                 entries.setdefault(old["source_id"], {"versions": {}})["versions"][old["source_hash"]] = metadata
                 eligible[version] = (version, old)
-            eligible.update(earlier)
+            digest = atom["source_hash"]
+            # Incremental value is relative to other documents, not to preceding
+            # sentences of the same already-reviewed document.
+            total = count
+            for other_digest, group in earlier.items():
+                if other_digest != digest:
+                    eligible.update(group)
+                    total += len(group)
             signature = increments.comparable_signature(atom)
+            same_document = source_signatures.setdefault(digest, {})
             exact = next((k for k, (_, other) in eligible.items()
                           if (increments.same_origin(atom, other, origins)
                               or increments.same_body(entries, atom, other))
                           and signature == increments.comparable_signature(other)), None)
-            yield eid, atom, eligible, count + len(earlier), exact, scope
-            version = storage.atom_version(atom["source_hash"], atom)
-            earlier[version] = (version, atom)
+            if exact is None and signature in same_document:
+                exact, prior = same_document[signature]
+                eligible[exact] = (exact, prior)
+                total += 1
+            yield eid, atom, eligible, total, exact, scope
+            version = storage.atom_version(digest, atom)
+            earlier.setdefault(digest, {})[version] = (version, atom)
+            same_document.setdefault(signature, (version, atom))
 
     def reference(version, atom):
         return {"version_hash": version, "evidence_id": atom["id"]}

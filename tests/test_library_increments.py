@@ -151,6 +151,26 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(next(iter(decisions.values()))["related_ids"][0]["version_hash"], old)
         self.assertEqual(metrics["model_calls"], 2)
 
+    def test_first_document_does_not_compare_its_own_claims_with_ai(self):
+        first, meta = self.atom("first", "石油GDP增速0%")
+        atoms = {}
+        for i in range(545):
+            row = dict(first, id=f"E{i:024x}", claim_id=f"C{i:024x}",
+                       summary=f"石油GDP增速{i}%", quote=f"石油GDP增速{i}%", value=str(i))
+            atoms[row["id"]] = row
+        repeated = dict(atoms[f"E{0:024x}"], id="Ezz", claim_id="Czz")
+        atoms[repeated["id"]] = repeated
+        entries = {first["source_id"]: {"versions": {first["source_hash"]: meta}}}
+        results, metrics = library_increments.assess(self.db, atoms, entries,
+            lambda *_: self.fail("a single document must not trigger cross-document comparison"),
+            self.root / "checkpoint")
+        self.assertEqual(metrics["model_calls"], 0)
+        self.assertEqual(len(results), 546)
+        self.assertEqual(metrics["counts"], {"new": 545, "duplicate": 1})
+        duplicate = results[storage.atom_version(repeated["source_hash"], repeated)]
+        self.assertEqual(duplicate["related_ids"][0]["evidence_id"], f"E{0:024x}")
+        self.assertEqual((duplicate["compared"], duplicate["eligible"]), (1, 1))
+
     def test_same_source_corroboration_cannot_be_asserted(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):

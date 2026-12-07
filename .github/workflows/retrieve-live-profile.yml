@@ -2,7 +2,7 @@ name: Retrieve live profile
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/retrieve-live-profile.yml', 'skills/research-retrieve/scripts/increments.py', 'research_app/collaboration.py', 'skills/research-synthesize/scripts/synthesize.py']
+    paths: ['.github/workflows/retrieve-live-profile.yml', 'skills/research-retrieve/scripts/increments.py', 'research_app/library_increments.py', 'research_app/collaboration.py', 'skills/research-synthesize/scripts/synthesize.py']
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -216,6 +216,7 @@ jobs:
                       results["historical_numeric_anchors"].update(
                           qualifier_aware_matched=len(normalized_matches), unmatched=missing)
                       emit("historical_numeric_anchors", **results["historical_numeric_anchors"])
+                      assert not missing, "historical numeric anchors missing or changed"
                       assert audit["status"] != "blocked"
                       assert state["phase"] == "evidence_review" and state["catalog_run"] == "live-catalog"
                       assert "selection" not in plan
@@ -231,8 +232,11 @@ jobs:
                       shutil.copytree(folder / "output" / "live-catalog", out / "publications" / "live-catalog")
                       app.save(folder / "state.json", state)
                       phase = "shared_ingest"
+                      before = len(calls)
                       assert step("shared_ingest", lambda: intake.publish_batch(
                           root, folder, app.job_generator(state, key, compact=False))) == 1
+                      results["first_document_ingest_calls"] = len(calls) - before
+                      assert results["first_document_ingest_calls"] == 0
                       intake.finish_committed_batches(root)
                       assert not folder.exists()
                       with closing(storage.open_library(root / "research.db")) as db:
