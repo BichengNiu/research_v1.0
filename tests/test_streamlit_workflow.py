@@ -1079,7 +1079,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(list(payload["numbers"]), ["n1"])
             corrected = dict(atoms[1], claim="B's reported rate was 6%.")
             corrected.pop("source_id")
-            return {"reviews": {"1": {"n1": {"atom": corrected}}}}
+            self.assertNotIn("source_id", _prompt)
+            self.assertNotIn("outcome", _prompt)
+            return {"numbers": {"n1": corrected}}
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), \
@@ -1091,40 +1093,47 @@ class StreamlitWorkflow(unittest.TestCase):
                          {"A was 4%.", "B's reported rate was 6%."})
 
     def test_numeric_repair_preserves_corrected_same_id_and_receipts(self):
-        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%.", "sources/001.txt")
+        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%, D was 9%.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
         atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.", subjects=[subject],
                       why="Observed rate", details=[], relation_anchors=[], **{"class": code})
-                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8)), 1)]
+                 for index, (subject, rate) in enumerate((("A", 4), ("B", 6), ("C", 8), ("D", 9)), 1)]
         review_calls = []
         def transport(_prompt, payload, **_options):
             if "first" not in payload:
-                return dict(reasons={"1": "Three rates"}, evidence=atoms)
+                return dict(reasons={"1": "Four rates"}, evidence=atoms)
             review_calls.append(payload)
             if "numeric_only" not in payload:
-                b, c = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8"))
-                return dict(reviews={"1": dict(outcome="complete", reason="Revise B and C", edits=[
+                b, c, d = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8", "9"))
+                return dict(reviews={"1": dict(outcome="complete", reason="Revise B, C and D", edits=[
                             dict(op="reject", id=b["id"], reason="Refine B"),
                             dict(op="reject", id=c["id"], reason="Refine C"),
+                            dict(op="reject", id=d["id"], reason="Refine D"),
                             dict(op="add", atom=dict(atoms[1], why="Corrected B"))])})
-            self.assertEqual(list(payload["numbers"]), ["n1"])
-            self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
+            self.assertNotIn("source_id", _prompt)
+            self.assertNotIn("outcome", _prompt)
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
-            self.assertNotIn("1", payload.get("fix", {}))
-            corrected = dict(atoms[2], why="Corrected C")
-            corrected.pop("source_id")
             if len(review_calls) == 2:
-                return dict(reviews={"1": {"n1": {"atom": corrected}, "n2": {"decision": "metadata", "reason": "unrequested"}}})
-            return dict(reviews={"1": {"n1": {"atom": corrected}}})
+                self.assertEqual([v["token"] for v in payload["numbers"].values()], ["8%", "9%"])
+                corrected = dict(atoms[2], why="Corrected C")
+                corrected.pop("source_id")
+                return dict(numbers={"n1": corrected, "n2": {"decision": "include"},
+                                     "n99": {"decision": "metadata", "reason": "unrequested"}})
+            self.assertEqual([v["token"] for v in payload["numbers"].values()], ["9%"])
+            self.assertIn("return direct atom fields", payload["fix"]["1"])
+            corrected = dict(atoms[3], why="Corrected D")
+            corrected.pop("source_id")
+            return dict(numbers={"n1": corrected})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(len(review_calls), 3)
         by_value = {row["value"]: row for row in bundle["evidence"]}
-        self.assertEqual(set(by_value), {"4", "6", "8"})
+        self.assertEqual(set(by_value), {"4", "6", "8", "9"})
         self.assertEqual(by_value["6"]["classification_reason"], "Corrected B")
         self.assertEqual(by_value["8"]["classification_reason"], "Corrected C")
+        self.assertEqual(by_value["9"]["classification_reason"], "Corrected D")
         self.assertFalse(bundle["reviews"][0].get("rejected_candidates"))
 
     def test_chatgpt_passes_output_schema_to_cli(self):
