@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-18"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-19"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -757,7 +757,7 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     return done
 
 
-def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys=None):
+def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys=None, numeric_only=()):
     string = {"type": "string"}
 
     def closed(properties):
@@ -770,10 +770,10 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
     def items_schema(items, enabled=True):
         return {"type": "array", "items": items, **({} if enabled else {"maxItems": 0})}
 
-    def atom_schema(blocks, numbers):
+    def atom_schema(blocks, numbers, *, include_source=True):
         sources = [key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]
         return closed({
-            "source_id": key_schema([*sources, *numbers]),
+            **({"source_id": key_schema([*sources, *numbers])} if include_source else {}),
             "claim": string, "subjects": items_schema(string),
             "class": key_schema(COMPACT_SUBTYPES), "why": string,
             "details": items_schema(closed({"field": key_schema(COMPACT_ATOM_DETAILS), "value": string})),
@@ -783,6 +783,12 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
     if review_keys is not None:
         rows = {}
         for block, (candidates, numbers) in review_keys.items():
+            if block in numeric_only:
+                rows[block] = closed({number: {"anyOf": [
+                    closed({"atom": atom_schema([block], [number], include_source=False)}),
+                    closed({"decision": key_schema(["metadata", "context_only", "unresolved"]), "reason": string}),
+                ]} for number in numbers})
+                continue
             edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)})]
             if candidates:
                 edits.append(closed({"op": key_schema(["reject"]), "id": key_schema(candidates), "reason": string}))
@@ -900,10 +906,14 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                            for eid, issues in payload["candidate_issues"].items()}
         if payload.get("numeric_only"):
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
-            prompt += ('For numeric_only blocks the full semantic review is already recorded. Every listed number for '
-                       'those blocks is currently uncovered, even if it appeared in an earlier review. For EACH listed n ID, '
-                       'add a source-supported numeric atom using that ID or an exclude_number edit with a supported reason. '
-                       'Do not reject or revise accepted candidates. ')
+            prompt += ('For blocks listed in numeric_only, do NOT use outcome/reason/edits. Instead return a map keyed by '
+                       'every n ID listed in numbers for that block, e.g. {"reviews":{"1":{"n1":{"decision":"metadata",'
+                       '"reason":"year label"},"n2":{"atom":{"claim":"source claim","subjects":["subject"],'
+                       '"class":"t1","why":"brief reason","details":[],"relation_anchors":[]}}}}}. '
+                       'Choose an atom for each substantive numeric occurrence, or decision metadata/context_only '
+                       'with its source-grounded reason for a non-substantive number; use unresolved if uncertain. '
+                       'The n key supplies source_id automatically; omit it inside atom. Every requested n ID needs '
+                       'its own answer. Ignore all other numbers and accepted claims. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -931,7 +941,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
-            'Return every target block key exactly once. Use edits:[] when no changes are needed. '
+            'Return every target block key exactly once. For normal review blocks use edits:[] when no changes are needed. '
             'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
@@ -944,7 +954,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
     else:
         options["output_schema"] = compact_extraction_schema(compact["target"], numeric_tokens,
-                                                             excerpts=excerpts, review_keys=review_keys)
+                                                             excerpts=excerpts, review_keys=review_keys,
+                                                             numeric_only=compact.get("numeric_only", ()))
         response = chatgpt.generate(prompt + COMPACT_ATOM_FIELDS, compact,
                                    model_name=model_name, reasoning_effort=reasoning_effort, **options)
 
@@ -1095,6 +1106,26 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             if key not in review_keys:
                 continue
             try:
+                if key in compact.get("numeric_only", []):
+                    expected_numbers = set(review_keys[key][1])
+                    if not isinstance(row, dict) or not set(row) <= expected_numbers:
+                        raise ValueError("numeric review must use only requested number IDs")
+                    additions, indexed = [], {}
+                    for number, result in row.items():
+                        if not isinstance(result, dict):
+                            raise ValueError(f"invalid numeric review for {number}")
+                        if set(result) == {"atom"} and isinstance(result["atom"], dict) and "source_id" not in result["atom"]:
+                            additions.append(expand_atom(dict(result["atom"], source_id=number), key))
+                        elif (set(result) == {"decision", "reason"} and common.nonempty(result["reason"])
+                              and result["decision"] in ("metadata", "context_only")):
+                            indexed[number_keys[number]] = result
+                        elif result.get("decision") == "unresolved":
+                            raise ValueError(f"unresolved numeric occurrence {number}: {result.get('reason', '')}")
+                        else:
+                            raise ValueError(f"numeric review for {number} needs an atom or supported exclusion")
+                    reviews[original_ids[key]] = dict(reason="指定数值补查", add=additions, numbers=indexed,
+                                                      reject={}, unresolved=[])
+                    continue
                 if not isinstance(row, dict) or set(row) != {"outcome", "reason", "edits"}:
                     raise ValueError("review must contain outcome, reason and edits")
                 outcome, reason, edits = (row[k] for k in ("outcome", "reason", "edits"))
@@ -1102,7 +1133,6 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     raise ValueError("invalid review outcome, reason or edits")
                 if outcome == "unresolved":
                     raise ValueError(f"unresolved source review: {reason}")
-                numeric_only = key in compact.get("numeric_only", [])
                 reject, indexed, additions = {}, {}, []
                 shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
                           "exclude_number": {"op", "id", "decision", "reason"}}
@@ -1126,12 +1156,6 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                             raise ValueError(f"duplicate numeric disposition {number!r}")
                         indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
-                if numeric_only:
-                    additions = [atom for atom in additions if isinstance(atom, dict)
-                                 and (atom.get("source_id") in review_keys[key][1]
-                                      or (str(atom.get("source_id")) in excerpts and any(
-                                          detail.get("field") == "value" for detail in atom.get("details", [])
-                                          if isinstance(detail, dict))))]
                 reviews[original_ids[key]] = dict(reason=reason,
                                                   add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
