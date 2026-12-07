@@ -259,8 +259,10 @@ class StreamlitWorkflow(unittest.TestCase):
                                     for excerpt, text in row["excerpts"].items() if "Sales recovered." in text],
                         "reasons": {block: "Reviewed" for block in data["target"]}}
             if "taxonomy" in data and "first" in data:
-                return {"reviews": {block: dict(reason="Checked", reject=[], add=[], numbers=[], unresolved=[])
-                                    for block in data["target"]}}
+                return {"reviews": {block: dict(
+                    outcome="reviewed" if block in data.get("numeric_only", []) or any(
+                        row["chunk_id"] == block for row in data["first"]) else "empty",
+                    reason="Checked", edits=[]) for block in data["target"]}}
             if "Compare each target atom" in system:
                 return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Independence not established")
                                       for eid in data["targets"]}}
@@ -566,8 +568,8 @@ class StreamlitWorkflow(unittest.TestCase):
             "details": [], "relation_anchors": [],
         }])
         revised = dict(first["evidence"][0], why="Observed source rate")
-        second = dict(reviews={"1": dict(reason="Checked against source", reject=[], add=[revised],
-                                        numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(outcome="reviewed", reason="Checked against source",
+                                        edits=[dict(op="add", atom=revised)])})
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), \
                 patch.object(app.chatgpt, "generate", side_effect=[first, second]) as transport:
@@ -599,7 +601,7 @@ class StreamlitWorkflow(unittest.TestCase):
             claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"],
             why="增速", details=[dict(field="geography", value="阿联酋")],
             relation_anchors=[], **{"class": code})])
-        second = dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(outcome="reviewed", reason="已核对", edits=[])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as transport:
             generate = app.job_generator(state, "test-key")
             self.assertTrue(app.uses_compact_atom_protocol(generate))
@@ -615,6 +617,26 @@ class StreamlitWorkflow(unittest.TestCase):
         atom, = bundle["evidence"]
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
+
+    def test_compact_review_distinguishes_empty_source_from_omitted_claim(self):
+        doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
+        atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"],
+                    why="Announcement", details=[], relation_anchors=[], **{"class": code})
+        calls = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "No claim captured"}, evidence=[])
+            calls.append(payload)
+            edits = [dict(op="add", atom=atom)] if len(calls) > 1 else []
+            return dict(reviews={"1": dict(outcome="reviewed", reason="Policy announcement", edits=edits)})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "review-outcome"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(calls), 2)
+        self.assertIn("review outcome disagrees", calls[1]["fix"]["1"])
+        self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
 
     def test_compact_optional_event_time_and_empty_candidate(self):
         text = "2026年12月6日发布政策。"
@@ -635,8 +657,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("event_time", payload["first"][0])
             self.assertTrue(payload.get("first_warnings"))
             corrected = dict(atom, details=[dict(field="event_time", value="2026年12月6日")])
-            return dict(reviews={"1": dict(reason="原文时间", reject=[], add=[corrected],
-                                            numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(outcome="reviewed", reason="原文时间",
+                                            edits=[dict(op="add", atom=corrected)])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "event-time"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -653,7 +675,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     why="announcement", details=[dict(field="event_time", value="2026-12-06")],
                     relation_anchors=[], **{"class": code})
         first = dict(reasons={"1": "source claim"}, evidence=[atom])
-        second = dict(reviews={"1": dict(reason="checked", reject=[], add=[atom], numbers=[], unresolved=[])})
+        second = dict(reviews={"1": dict(outcome="reviewed", reason="checked", edits=[dict(op="add", atom=atom)])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as model:
             bundle = extract_bundle(doc, {"parse_checksum": "unknown-event-time"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -714,7 +736,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue({"classification_reason", "value_start", "value_literal", "geography", "attribute_tags",
                              "information_type"}.isdisjoint(item))
             self.assertEqual(data["numbers"]["n1"]["kept_by"], ["e1"])
-            return dict(reviews={"1": dict(reason="已核对", reject=[], add=[], numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(outcome="reviewed", reason="已核对", edits=[])})
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
                                            **app.resolve_ai_settings("deepseek"))
@@ -808,10 +830,12 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(payload["numbers"]["n2"]["kept_by"], ["e1"])
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
             review = _options["output_schema"]["properties"]["reviews"]["properties"]["1"]["properties"]
-            self.assertEqual(review["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
-            self.assertEqual(review["numbers"]["items"]["properties"]["id"]["enum"], ["n1", "n2"])
+            operations = {row["properties"]["op"]["enum"][0]: row["properties"]
+                          for row in review["edits"]["items"]["anyOf"]}
+            self.assertEqual(operations["reject"]["id"]["enum"], ["e1"])
+            self.assertEqual(operations["exclude_number"]["id"]["enum"], ["n1", "n2"])
             other = dict(atom, source_id="n1", claim="甲减少4%。", subjects=["甲"])
-            return dict(reviews={"1": dict(reason="已复核", reject=[], add=[other], numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(outcome="reviewed", reason="已复核", edits=[dict(op="add", atom=other)])})
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
@@ -863,15 +887,19 @@ class StreamlitWorkflow(unittest.TestCase):
         def transport(_instructions, _payload, *, output_schema, **_options):
             rows = output_schema["properties"]["reviews"]["properties"]
             first, second = (rows[key]["properties"] for key in ("1", "2"))
-            self.assertEqual(first["reject"]["items"]["properties"]["id"]["enum"], ["e1"])
-            self.assertEqual(second["reject"]["maxItems"], 0)
-            self.assertEqual(second["add"]["items"]["properties"]["source_id"]["enum"], ["2.1", "n2"])
-            self.assertEqual(second["numbers"]["items"]["properties"]["id"]["enum"], ["n2"])
-            valid = dict(reason="Checked", add=[], reject=[], numbers=[
-                dict(id="n1", decision="metadata", reason="Local label"),
-                dict(id="n2", decision="context_only", reason="Foreign label"),
-                dict(id="n99", decision="metadata", reason="Unknown ID")], unresolved=[])
-            invalid = dict(valid, reject=[dict(id="unlisted", reason="Invalid ID")])
+            def operations(row):
+                return {item["properties"]["op"]["enum"][0]: item["properties"]
+                        for item in row["edits"]["items"]["anyOf"]}
+            first_ops, second_ops = operations(first), operations(second)
+            self.assertEqual(first_ops["reject"]["id"]["enum"], ["e1"])
+            self.assertNotIn("reject", second_ops)
+            self.assertEqual(second_ops["add"]["atom"]["properties"]["source_id"]["enum"], ["2.1", "n2"])
+            self.assertEqual(second_ops["exclude_number"]["id"]["enum"], ["n2"])
+            valid = dict(outcome="reviewed", reason="Checked", edits=[
+                dict(op="exclude_number", id="n1", decision="metadata", reason="Local label"),
+                dict(op="exclude_number", id="n2", decision="context_only", reason="Foreign label"),
+                dict(op="exclude_number", id="n99", decision="metadata", reason="Unknown ID")])
+            invalid = dict(valid, edits=[dict(op="reject", id="unlisted", reason="Invalid ID")])
             return {"reviews": {"1": valid, "2": invalid}}
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):
@@ -1043,13 +1071,13 @@ class StreamlitWorkflow(unittest.TestCase):
             if "numeric_only" not in payload:
                 old = next(row for row in payload["first"] if row["value"] == "6")
                 self.assertEqual(payload["numbers"]["n2"]["kept_by"], [old["id"]])
-                return {"reviews": {"1": dict(reason="B needs revision", reject={old["id"]: "Revise B"},
-                                               add=[], numbers={})}}
+                return {"reviews": {"1": dict(outcome="reviewed", reason="B needs revision",
+                                               edits=[dict(op="reject", id=old["id"], reason="Revise B")])}}
             self.assertEqual(payload["numeric_only"], ["1"])
             self.assertEqual(payload["first"], [])
             self.assertEqual(list(payload["numbers"]), ["n1"])
             corrected = dict(atoms[1], source_id="n1", claim="B's reported rate was 6%.")
-            return {"reviews": {"1": dict(reason="Restored reported B rate", reject={}, add=[corrected], numbers={})}}
+            return {"reviews": {"1": dict(outcome="reviewed", reason="Restored reported B rate", edits=[dict(op="add", atom=corrected)])}}
 
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), \
@@ -1074,20 +1102,20 @@ class StreamlitWorkflow(unittest.TestCase):
             review_calls.append(payload)
             if "numeric_only" not in payload:
                 b, c = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8"))
-                return dict(reviews={"1": dict(reason="Revise B and C",
-                            reject=[dict(id=b["id"], reason="Refine B"), dict(id=c["id"], reason="Refine C")],
-                            add=[dict(atoms[1], why="Corrected B")], numbers=[], unresolved=[])})
+                return dict(reviews={"1": dict(outcome="reviewed", reason="Revise B and C", edits=[
+                            dict(op="reject", id=b["id"], reason="Refine B"),
+                            dict(op="reject", id=c["id"], reason="Refine C"),
+                            dict(op="add", atom=dict(atoms[1], why="Corrected B"))])})
             self.assertEqual(list(payload["numbers"]), ["n1"])
             self.assertEqual(payload["numbers"]["n1"]["token"], "8%")
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
             self.assertNotIn("1", payload.get("fix", {}))
-            return dict(reviews={"1": dict(reason="Restore C", reject=[],
-                         add=[dict(atoms[1], source_id="n2", why="Unrequested revision"),
-                              dict(atoms[0], source_id="1.1", why="Unrequested claim"),
-                              dict(atoms[1], source_id="1.1", why="Unrequested numeric revision",
-                                   details=[dict(field="value", value="6"), dict(field="unit", value="%")]),
-                              dict(atoms[2], source_id="n1", why="Corrected C")],
-                         numbers=[], unresolved=[])})
+            return dict(reviews={"1": dict(outcome="reviewed", reason="Restore C", edits=[
+                         dict(op="add", atom=dict(atoms[1], source_id="n2", why="Unrequested revision")),
+                         dict(op="add", atom=dict(atoms[0], source_id="1.1", why="Unrequested claim")),
+                         dict(op="add", atom=dict(atoms[1], source_id="1.1", why="Unrequested numeric revision",
+                                   details=[dict(field="value", value="6"), dict(field="unit", value="%")])),
+                         dict(op="add", atom=dict(atoms[2], source_id="n1", why="Corrected C"))])})
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -1123,9 +1151,10 @@ class StreamlitWorkflow(unittest.TestCase):
                     "subjects": [subject], "class": "水平数据", "why": "Observed rate",
                     "details": [], "relation_anchors": [],
                 } for index, (subject, number) in enumerate((("A", 4), ("B", 6)), 1)])
-            return dict(reviews={"1": dict(reason="Discard the rates", add=[],
-                reject={row["id"]: "Context only" for row in payload["first"]},
-                numbers={key: ["context_only", "Context only"] for key in payload.get("numbers", {})})})
+            return dict(reviews={"1": dict(outcome="empty", reason="Discard the rates", edits=[
+                *[dict(op="reject", id=row["id"], reason="Context only") for row in payload["first"]],
+                *[dict(op="exclude_number", id=key, decision="context_only", reason="Context only")
+                  for key in payload.get("numbers", {})]])})
         with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
                 patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
             with self.assertRaisesRegex(app.BatchReviewError, "移除了本块所有已定位的数值证据"):
@@ -1388,9 +1417,10 @@ class StreamlitWorkflow(unittest.TestCase):
                                          for block, row in payload["target"].items()
                                          for excerpt, text in row["excerpts"].items() if text == "Annual report"],
                             "reasons": {block: "Reviewed" for block in payload["target"]}}
-                return {"reviews": {block: dict(reason="Checked against the source", reject=[], add=[],
-                                                numbers=[], unresolved=[])
-                                    for block in payload["target"]}}
+                return {"reviews": {block: dict(
+                    outcome="reviewed" if block in payload.get("numeric_only", []) or any(
+                        row["chunk_id"] == block for row in payload["first"]) else "empty",
+                    reason="Checked against the source", edits=[]) for block in payload["target"]}}
 
             with patch.object(app.host, "model", side_effect=model):
                 app.work_once(folder, "test-key", queued["revision"])

@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-16"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-17"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -783,14 +783,15 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
     if review_keys is not None:
         rows = {}
         for block, (candidates, numbers) in review_keys.items():
+            edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)})]
+            if candidates:
+                edits.append(closed({"op": key_schema(["reject"]), "id": key_schema(candidates), "reason": string}))
+            if numbers:
+                edits.append(closed({"op": key_schema(["exclude_number"]), "id": key_schema(numbers),
+                                     "decision": key_schema(["metadata", "context_only"]), "reason": string}))
             rows[block] = closed({
-                "reason": string,
-                "reject": items_schema(closed({"id": key_schema(candidates), "reason": string}), candidates),
-                "add": items_schema(atom_schema([block], numbers)),
-                "numbers": items_schema(closed({
-                    "id": key_schema(numbers), "decision": key_schema(["metadata", "context_only"]),
-                    "reason": string}), numbers),
-                "unresolved": items_schema(string),
+                "outcome": key_schema(["reviewed", "empty", "unresolved"]),
+                "reason": string, "edits": items_schema({"anyOf": edits}),
             })
         return closed({"reviews": closed(rows)})
     return closed({"reasons": closed(dict.fromkeys(target_keys, string)),
@@ -862,26 +863,20 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         number_keys = {f"n{index}": key for index, key in enumerate(payload["numeric_tokens"], 1)}
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
-            'Directly recheck each target against first, repairing mistakes and adding omissions. Return '
-            '{"reviews":{"block key":{"reason":"short reason","reject":[{"id":"candidate id","reason":"why"}],'
-            '"add":[atoms],"numbers":[{"id":"number id","decision":"metadata or context_only",'
-            '"reason":"why"}],"unresolved":[]}}}. Use details as {field,value} in added atoms. '
-            'Review every target except numeric_only blocks as a full review, including ordinary targets with no first candidates. '
-            'Context IDs start with c and are anchors only. '
-            'Return one review per target. Keep supported candidates by leaving them out of reject. '
-            'If first_warnings is supplied, recheck the indicated target especially for omitted claims. '
-            'Only add missing or corrected claims; use the listed short candidate ID in reject for corrections. '
-            'If you reject the last candidate for a number, replace it in add or dispose of it in numbers in the same review. '
-            'A number with kept_by is already covered if at least one of those candidates is retained. '
-            'Resolve every candidate_issues entry. For each invalid_additions entry in fix, correct its listed issues '
-            'using the source, or omit that addition if it is not a substantive supported claim. '
-            'If a candidate assigns a number to wording such as 加倍 '
-            'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
-            'with an excerpt source_id, no value/unit/value_literal, and the appropriate qualitative subtype. '
-            'For every number in numbers that has no final atom, either add an atom or record a supported '
-            'metadata/context_only disposition. Published levels, percentages, changes, price thresholds '
-            'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
-            'numeric atoms or replace them with corrected numeric atoms. Metadata includes dates, IDs and labels. '
+            'Recheck each target against first for fidelity and omissions. Return '
+            '{"reviews":{"block key":{"outcome":"reviewed","reason":"short reason","edits":[]}}}. '
+            'Use reviewed when substantive claims remain after edits, empty only when the source has no substantive claims, '
+            'or unresolved when a defect prevents a faithful record; state the reason. A missing first candidate is not an empty source. '
+            'Return one review per target. Keep supported candidates unchanged. Only list changes in edits: '
+            '{"op":"add","atom":{...}} for a missing or corrected claim, '
+            '{"op":"reject","id":"e1","reason":"why"} for an unsupported candidate, or '
+            '{"op":"exclude_number","id":"n1","decision":"metadata","reason":"why"} for a non-substantive number '
+            '(decision is metadata or context_only). Use only IDs belonging to this target; context is for anchors only. '
+            'When rejecting a covered number, add a supported correction or exclude it in the same review. '
+            'Numbers with retained kept_by candidates are already covered. '
+            'Check first_warnings, candidate_issues and fix against the source; correct defects or omit unsupported additions. '
+            'Published levels, percentages, changes, thresholds and forecasts are substantive, even in explanations. '
+            'Dates, IDs and labels may be metadata. Preserve qualitative wording such as 加倍 and 翻倍 without inventing a numeral. '
         )
         # Keep source and semantic assertions, not storage metadata or repeated reasoning.
         semantic_fields = {"summary", "subjects", "information_subtype", "value", "unit", "value_literal",
@@ -906,8 +901,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             compact["numeric_only"] = [short_ids[cid] for cid in payload["numeric_only"]]
             prompt += ('For numeric_only blocks the full semantic review is already recorded. Every listed number for '
                        'those blocks is currently uncovered, even if it appeared in an earlier review. For EACH listed n ID, '
-                       'add a source-supported numeric atom using that ID or explicitly give a supported disposition in numbers. '
-                       'Return empty reject and do not repeat previous claims or change reviewed evidence. ')
+                       'add a source-supported numeric atom using that ID or an exclude_number edit with a supported reason. '
+                       'Use outcome reviewed for a completed numeric-only check; do not reject or revise accepted candidates. ')
     if numeric_tokens:
         compact["numbers"] = {key: dict(chunk_id=short_ids[token["chunk_id"]], token=token["token"],
                                        excerpt=next((ref for start, end, ref in excerpt_ranges[token["chunk_id"]]
@@ -935,8 +930,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
-            'Only use unresolved for defects preventing a faithful record. Return every target block key exactly once. '
-            'Use empty arrays for unchanged review fields; never use strings for arrays. '
+            'Return every target block key exactly once. Use edits:[] when no changes are needed. '
+            'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
             'Only supply details needed to preserve the source claim. With an n ID omit value and value_literal; '
@@ -1097,35 +1092,50 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             if key not in review_keys:
                 continue
             try:
-                numbers = row["numbers"]
-                if isinstance(numbers, list):
-                    indexed = {item["id"]: dict(decision=item["decision"], reason=item["reason"]) for item in numbers}
-                    if len(indexed) != len(numbers):
-                        raise ValueError("duplicate numeric dispositions")
-                else:
-                    indexed = {number: dict(decision=decision, reason=reason)
-                               for number, (decision, reason) in numbers.items()}
+                if not isinstance(row, dict) or set(row) != {"outcome", "reason", "edits"}:
+                    raise ValueError("review must contain outcome, reason and edits")
+                outcome, reason, edits = (row[k] for k in ("outcome", "reason", "edits"))
+                if outcome not in ("reviewed", "empty", "unresolved") or not common.nonempty(reason) or not isinstance(edits, list):
+                    raise ValueError("invalid review outcome, reason or edits")
+                if outcome == "unresolved":
+                    raise ValueError(f"unresolved source review: {reason}")
                 numeric_only = key in compact.get("numeric_only", [])
-                # Ignore foreign decisions; actual target coverage is still verified by the host.
-                indexed = {number: decision for number, decision in indexed.items()
-                           if number in review_keys[key][1]}
+                if numeric_only and outcome != "reviewed":
+                    raise ValueError("numeric-only review must confirm completion with outcome reviewed")
+                reject, indexed, additions = {}, {}, []
+                shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
+                          "exclude_number": {"op", "id", "decision", "reason"}}
+                for edit in edits:
+                    if not isinstance(edit, dict) or edit.get("op") not in shapes or set(edit) != shapes[edit["op"]]:
+                        raise ValueError("invalid review edit")
+                    op = edit["op"]
+                    if op == "add":
+                        additions.append(edit["atom"])
+                    elif op == "reject":
+                        eid = edit["id"]
+                        if eid not in review_keys[key][0] or eid in reject:
+                            raise ValueError(f"invalid or repeated candidate ID {eid!r}")
+                        reject[eid] = edit["reason"]
+                    else:
+                        number = edit["id"]
+                        # Foreign numeric decisions cannot enter the target's receipts.
+                        if number not in review_keys[key][1]:
+                            continue
+                        if number in indexed:
+                            raise ValueError(f"duplicate numeric disposition {number!r}")
+                        indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
-                reject = row["reject"]
-                if isinstance(reject, list):
-                    by_id = {item["id"]: item["reason"] for item in reject}
-                    if len(by_id) != len(reject):
-                        raise ValueError("duplicate rejected candidates")
-                    reject = by_id
-                additions = row["add"]
                 if numeric_only:
                     additions = [atom for atom in additions if isinstance(atom, dict)
                                  and (atom.get("source_id") in review_keys[key][1]
                                       or (str(atom.get("source_id")) in excerpts and any(
                                           detail.get("field") == "value" for detail in atom.get("details", [])
                                           if isinstance(detail, dict))))]
-                reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in additions],
+                reviews[original_ids[key]] = dict(outcome=outcome, reason=reason,
+                                                  add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
-                                                  reject={candidate_keys[eid]: why for eid, why in reject.items()})
+                                                  reject={candidate_keys[eid]: why for eid, why in reject.items()},
+                                                  unresolved=[])
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 issues[original_ids[key]] = f"invalid review response for this block: {exc}"
         return {"reviews": reviews, "review_errors": issues}
@@ -1548,6 +1558,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         if invalid:
                             detail["invalid_additions"] = invalid
                     raise ValueError(json.dumps(detail, ensure_ascii=False))
+                if compact and not draft and ((review["outcome"] == "empty") != (not final)):
+                    raise ValueError("review outcome disagrees with final evidence; add omitted claims or explicitly confirm an empty source")
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
