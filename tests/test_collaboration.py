@@ -86,6 +86,16 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
 
+    def test_verification_ignores_only_exact_redundant_target(self):
+        material = {"A1": ISSUE}
+        def response(target):
+            return {"checks": {"A1": {"status": "resolved", "reason": "Source confirms",
+                                       "target": target}}, "regressions": []}
+        self.assertEqual(c._verification(response(ISSUE["target"]), material)["checks"],
+                         {"A1": {"status": "resolved", "reason": "Source confirms"}})
+        with self.assertRaises(c.ReviewBlocked):
+            c._verification(response("different target"), material)
+
     def test_unresolved_issue_blocks(self):
         with self.assertRaises(c.ReviewBlocked) as error:
             c.run(self.model(unresolved=True), "produce", {}, stage="test")
