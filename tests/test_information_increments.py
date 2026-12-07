@@ -80,6 +80,19 @@ class InformationIncrements(TestCase):
             increments.decision(row, {"b:x"}, True, **args)
         valid = dict(row, reason='Source states "Independently collected household survey evidence."')
         self.assertEqual(increments.decision(valid, {"b:x"}, True, **args), valid)
+        for quotation in ("Downwardly revised 0.5% annualized rate",
+                          "Independently reported the same statistic",
+                          "The data were not independently collected"):
+            with self.subTest(quotation=quotation), self.assertRaisesRegex(ValueError, "independent collection"):
+                increments.decision(dict(row, reason=f'Source states "{quotation}"'), {"b:x"}, True,
+                                    **dict(args, target=dict(target, quote=quotation)))
+        release = dict(target, summary="Same GDP release", original_institution="BEA",
+                       publication_date="2025-06-26", reference_period="2025Q1",
+                       indicator="GDP growth", value="0.5", unit="%", basis="annualized")
+        copy = dict(release, source="sources/reprint.txt", source_hash="sha256:"+"3"*64)
+        with self.assertRaisesRegex(ValueError, "same release"):
+            increments.decision(valid, {"b:x"}, True, target=release,
+                                candidates={"b:x":("old", copy)}, entries={}, origins={})
 
     def test_exact_copied_body_is_duplicate_not_corroboration(self):
         a = next(iter(self.current.values()))

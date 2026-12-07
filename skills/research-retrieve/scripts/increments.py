@@ -26,7 +26,9 @@ current assertion before comparing older values. Cite the matching release rathe
 than a superseded estimate. Unknown common origin requires pending, not independence.
 2. corroboration: equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
-in reason. Different publishers alone do not establish independence.
+in reason. The quoted words must explicitly document independent collection, sampling,
+survey or measurement (e.g. independently collected data, own survey, 独立调查).
+Independent reporting, an identical statistic or a quotation of the result is NOT independent data.
 3. correction: same issuer, indicator, definition and period, explicitly revised
 or re-estimated release; compare to the latest preceding estimate. A second or
 third estimate supersedes the earlier estimate, even if not called an error.
@@ -153,14 +155,19 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
     if relation == "corroboration" and candidates is not None:
-        if not all(not same_origin(target, candidates[k][1], origins)
+        if not all(k not in matching and not same_origin(target, candidates[k][1], origins)
                    and not same_body(entries, target, candidates[k][1])
                    and target["source_hash"] != candidates[k][1]["source_hash"] for k in ids):
-            raise ValueError("same-source or copied content is not independent corroboration")
+            raise ValueError("same release, same-source or copied content is not independent corroboration")
         quotes = [target.get("quote", ""), *(a.get("quote", "") for a in target.get("relation_anchors", []))]
         cited = re.findall(r'["“]([^"”]+)["”]', row["reason"])
-        if not any(len(text.strip()) >= 8 and any(text.strip() in q for q in quotes) for text in cited):
-            raise ValueError("independent corroboration requires exact source words documenting independent collection")
+        # A quotation of the result or an independently written article is not
+        # evidence of independent data acquisition. Unclear cases need human review.
+        collection = re.compile(r'\b(?:independent(?:ly)?\s+(?:data\s+)?(?:collect(?:ed|ion)|survey(?:ed|s)?|sampl(?:ed|ing)|measur(?:ed|ement|ements)|observ(?:ed|ation|ations))|(?:our|their) own (?:survey|sample|measurements|data collection))\b|(?:独立|自行)(?:进行|开展)?(?:采集|收集|调查|测量|观测|抽样|采样|统计|测算)', re.I)
+        if not any(len(text.strip()) >= 8 and collection.search(text)
+                   and not re.search(r'\b(?:not|never|no)\b|并非|没有|未独立', text, re.I)
+                   and any(text.strip() in q for q in quotes) for text in cited):
+            raise ValueError("independent corroboration requires exact source words documenting independent collection, not the reported result")
     return row
 
 
