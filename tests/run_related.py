@@ -20,6 +20,13 @@ UPSTREAM = (
 )
 ROUTES = {
     "tests/run_related.py": ("test_related_runner",),
+    "skills/research-master/SKILL.md": ("test_master_integration",),
+    "skills/research-retrieve/SKILL.md": ATOM + COLLAB + ("test_master_integration",),
+    "skills/research-retrieve/references/": ATOM + COLLAB + ("test_master_integration",),
+    "skills/research-synthesize/SKILL.md": ("test_synthesize", "test_collaboration_workflow"),
+    "skills/research-synthesize/references/": ("test_synthesize", "test_collaboration_workflow"),
+    "skills/research-analyze/SKILL.md": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
+    "skills/research-analyze/references/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
     "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_sync", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects"),
     "research_app/library_changes.py": ("test_shared_library", "test_library_changes", "test_library_sync"),

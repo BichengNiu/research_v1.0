@@ -5,6 +5,21 @@ class RelatedRunner(unittest.TestCase):
     def test_docs_only_runs_no_feature_tests(self):
         self.assertEqual(related(["README.md", "docs/acceptance.md"]), [])
 
+    def test_skill_instructions_route_to_affected_features(self):
+        for skill, expected in (
+            ("master", "test_master_integration"),
+            ("retrieve", "test_atom_workflow"),
+            ("synthesize", "test_synthesize"),
+            ("analyze", "test_analyze"),
+        ):
+            root = "skills/research-" + skill
+            with self.subTest(skill=skill):
+                self.assertIn(expected, related([root + "/SKILL.md"]))
+                if skill != "master":
+                    self.assertIn(expected, related([root + "/references/model.md"]))
+        self.assertNotIn("test_atom_workflow",
+                         related(["skills/research-synthesize/references/model.md"]))
+
     def test_collaboration_is_scoped(self):
         self.assertEqual(related(["research_app/collaboration.py"]),
                          ["test_collaboration", "test_collaboration_workflow"])
