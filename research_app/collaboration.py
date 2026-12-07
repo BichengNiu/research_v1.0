@@ -228,7 +228,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task and its exact output schema. "
                    "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. "
                    'Return {"result":<complete corrected original output object>,"decisions":'
-                   '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
+                   '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. ' +
                    ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
                     "with exact source evidence disproving it; both reviewers must verify the rejection. "
                     if stage == "synthesis" else "Critical issues must be fully corrected. ") +
