@@ -8,7 +8,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_ingest, library_projects as projects, storage, workflow
-from test_synthesize import retrieval, candidate, model_draft, TASK
+from test_synthesize import retrieval, candidate, TASK
 from test_atom_workflow import AtomWorkflow, word_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
@@ -145,6 +145,9 @@ class EndToEndLibrary(unittest.TestCase):
             fixture = AtomWorkflow()
             raw = word_document()
             def extract(prompt, data):
+                if "Compare each target atom" in prompt:
+                    return {"decisions": {alias: dict(relation="pending", related_ids=[],
+                        increment="", reason="同批不同主张待判断") for alias in data["targets"]}}
                 return fixture.extraction(prompt, data)
             transport = SimulatedModel(extract, delay=0)
             def initialize(uploads):
@@ -177,7 +180,7 @@ class EndToEndLibrary(unittest.TestCase):
             with closing(storage.open_library(root/"research.db")) as db:
                 self.assertEqual(len(storage.current_atoms(db)), 8)
                 self.assertEqual(db.execute("SELECT count(*) FROM increments WHERE json_extract(payload,'$.relation')='duplicate'").fetchone(), (4,))
-                project = projects.create(root, "Oil output", "Oil output")
+                project = projects.create(root, "Tourism views", "Tourism views")
                 def select_model(_, payload):
                     ids = [row["id"] for row in payload["atoms"]]
                     if "first" in payload:
@@ -186,14 +189,17 @@ class EndToEndLibrary(unittest.TestCase):
                 run, verified = projects.select(root, project, {"query":"tourism"}, "Tourism views", select_model)
                 self.assertEqual(len(verified[2]), 2)
                 evidence = verified[2]
-                c, md = candidate(evidence)
+                statement, = {row["summary"].rstrip(".。") for row in evidence.values()}
+                claim = dict(text=statement, evidence_ids=list(evidence))
                 def model(prompt, payload):
                     if prompt.startswith("COLLABORATION"):
                         return peer(prompt, payload)
                     if "Synthesize all evidence" in prompt:
-                        return model_draft(c, md)
+                        return dict(title="旅游需求展望", blocks=[dict(kind="paragraph",
+                            claims=[dict(claim, relation="同源观点归并")])], abstract=[claim],
+                            important_evidence=list(evidence), omissions={}, limitations=["模拟测试"])
                     if "Only return an object with directions" in prompt:
-                        direction = dict(question="为何增长？", value="解释", hypothesis="候选机制", method="ACH",
+                        direction = dict(question="旅游需求前景如何？", value="解释", hypothesis="需求改善", method="ACH",
                                          gap="缺实际数据", limitation="合成资料", evidence_ids=[next(iter(evidence))])
                         return dict(directions=[direction], recommendation="建议研究机制",
                                     proposal=CONTRACT, next_question=None, gaps=["缺统计"])
