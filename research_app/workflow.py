@@ -2552,12 +2552,19 @@ def synthesis_atom_cost(row):
     return len(common.canonical(row)), 140 + 2 * len(row["summary"])
 
 
-def synthesis_fits(costs):
-    size = output = 0
+def synthesis_fits(costs, *, overhead=0):
+    size, output = overhead, 0
     for row_bytes, row_output in costs:
         size += row_bytes
         output += row_output
     return output <= SYNTHESIS_OUTPUT_TOKENS and size + 4 * output <= SYNTHESIS_INPUT_BYTES
+
+
+def synthesis_request_fits(instructions, payload):
+    """Count the actual serialized input, plus the existing estimated output reserve."""
+    size = len(instructions.encode("utf-8")) + len(common.canonical(payload))
+    return synthesis_fits(((0, synthesis_atom_cost(row)[1]) for row in payload["evidence"].values()),
+                          overhead=size)
 
 
 def synthesis_outline(evidence, payload, generate, path):
@@ -3040,7 +3047,7 @@ def synthesis_job(folder, state, generate):
                          "update dependent logic and abstract only where needed.")
 
     checkpoint = folder / "checkpoints" / run
-    large = not synthesis_fits(synthesis_atom_cost(row) for row in evidence.values())
+    large = not synthesis_request_fits(instructions + ("\n" + SOURCE_CONTEXT_RULE if source_context else ""), payload)
     previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
                       if state["feedback"] and state["feedback"][-1].get("source_run") else None)
     previous_partitioned = bool(previous_large and (previous_large / "mapping.json").is_file())

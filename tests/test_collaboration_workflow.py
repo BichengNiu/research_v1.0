@@ -780,6 +780,16 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertTrue(app.synthesis_fits(app.synthesis_atom_cost(short) for _ in range(65)))
         self.assertFalse(app.synthesis_fits(app.synthesis_atom_cost(long) for _ in range(2)))
 
+    def test_synthesis_capacity_counts_full_request_context(self):
+        evidence = {"E" + "1" * 24: {"summary": "Oil growth", "quote": "Oil growth"}}
+        payload = {"task": synthesis_fixture.TASK, "scope": "Oil", "evidence": evidence}
+        with patch.object(app, "SYNTHESIS_INPUT_BYTES", 3000):
+            self.assertTrue(app.synthesis_request_fits("Synthesize", payload))
+            for field in ("source_context", "verification", "increments", "previous_candidate", "feedback"):
+                with self.subTest(field=field):
+                    self.assertFalse(app.synthesis_request_fits("Synthesize", dict(payload, **{field: "x" * 3000})))
+            self.assertFalse(app.synthesis_request_fits("x" * 3000, payload))
+
     def test_synthesis_review_scope_does_not_repeat_full_model_schema(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
