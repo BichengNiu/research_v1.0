@@ -332,6 +332,29 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(library_changes.head(self.db), head)
         self.assertEqual(storage.selected_atoms(self.db, "P", "R"), [second])
 
+    def test_history_audit_batches_reference_queries(self):
+        with storage.transaction(self.db):
+            refs = []
+            for i in range(8):
+                atom, meta = self.atom(str(i), "Claim " + str(i))
+                version = self.add(atom, meta)
+                refs.append({"version_hash": version, "evidence_id": atom["id"]})
+            target, meta = self.atom("target", "Additional context")
+            version = self.add(target, meta)
+            library_increments.save(self.db, {version: dict(
+                evidence_hash=library_increments.increments.evidence_version(target),
+                relation="supplement", related_ids=refs, increment="Additional context",
+                reason="Relevant detail", compared=8, eligible=8, coverage="all", method="model")})
+        statements = []
+        self.db.execute("PRAGMA query_only=ON")
+        self.db.set_trace_callback(statements.append)
+        try:
+            report = library_increments.audit_history(self.db)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(report, {"checked": 1, "flagged": 0, "findings": []})
+        self.assertEqual(sum(query.lstrip().upper().startswith("SELECT") for query in statements), 2)
+
     def test_history_audit_reads_later_documented_origin_without_mutation(self):
         first, meta = self.atom("one", "GDP increased 6.5%")
         second, meta2 = self.atom("two", "Our own survey found GDP increased 6.5%")

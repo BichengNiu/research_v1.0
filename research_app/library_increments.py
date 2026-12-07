@@ -118,21 +118,29 @@ def audit_history(db):
     """Read-only review queue, including inactive versions; not a reclassification."""
     findings = []
     checked = 0
-    for version, payload, atom_payload in db.execute(
-            "SELECT i.target_hash,i.payload,v.payload FROM increments i "
-            "JOIN atom_versions v ON v.hash=i.target_hash ORDER BY i.target_hash"):
+    for version, payload, atom_payload, source_metadata in db.execute(
+            "SELECT i.target_hash,i.payload,v.payload,s.metadata FROM increments i "
+            "JOIN atom_versions v ON v.hash=i.target_hash "
+            "JOIN source_versions s ON s.hash=v.source_hash ORDER BY i.target_hash"):
         checked += 1
         row, atom = json.loads(payload), json.loads(atom_payload)
         reasons, candidates, entries = [], {}, {}
         related = []
-        for ref in row.get("related_ids", []):
-            candidate = db.execute("SELECT v.payload,s.metadata FROM atom_versions v "
-                                   "JOIN source_versions s ON s.hash=v.source_hash WHERE v.hash=?",
-                                   (ref["version_hash"],)).fetchone()
+        refs = row.get("related_ids", [])
+        linked = {}
+        if refs:
+            linked = {version_hash: (json.loads(other), json.loads(metadata))
+                      for version_hash, other, metadata in db.execute(
+                          "SELECT v.hash,v.payload,s.metadata FROM atom_versions v "
+                          "JOIN source_versions s ON s.hash=v.source_hash "
+                          "WHERE v.hash IN (SELECT value FROM json_each(?))",
+                          (json.dumps([ref["version_hash"] for ref in refs]),))}
+        for ref in refs:
+            candidate = linked.get(ref["version_hash"])
             if candidate is None:
                 reasons.append("missing_reference")
                 continue
-            other, metadata = map(json.loads, candidate)
+            other, metadata = candidate
             k = ref["version_hash"]
             if k == version or ref["evidence_id"] != other["id"]:
                 reasons.append("invalid_reference_identity")
@@ -140,8 +148,7 @@ def audit_history(db):
             candidates[k] = (k, other)
             related.append(k)
             entries.setdefault(other["source_id"], {"versions": {}})["versions"][other["source_hash"]] = metadata
-        source = db.execute("SELECT metadata FROM source_versions WHERE hash=?", (atom["source_hash"],)).fetchone()
-        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = json.loads(source[0])
+        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = json.loads(source_metadata)
         if row.get("evidence_hash") != increments.evidence_version(atom):
             reasons.append("target_version_mismatch")
         coverage = row.get("coverage")
