@@ -69,21 +69,20 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-15"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-16"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
                         "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier")
 COMPACT_ATOM_FIELDS = (
-    'For listed numbers use their number ID and quote:null; the host locates the source excerpt. '
-    'Otherwise use an excerpt ID for quote and number:null. Use excerpt IDs in relation_anchors for necessary supporting facts. '
+    'Use exactly one source_id: a listed number ID for a numeric occurrence, otherwise a target excerpt ID. '
+    'The host restores the source location and printed value. Use excerpt IDs in relation_anchors for supporting facts. '
     'Do not copy excerpts or return block IDs in atoms. Use class codes from taxonomy and a '
     'brief why (one short phrase). Make the claim understandable on its own. Preserve attribution, dates, '
     'direction, conditions, comparisons, limits and uncertainty. Retain independent qualitative claims and '
     'also exact numerical claims not listed under numbers, such as indices without a unit. '
-    'For a listed number, use its number key only for primary source location. '
-    'For an unlisted number use null number and provide value, unit and exact printed value_literal in details. '
+    'For an unlisted numeric claim use an excerpt source_id and provide value, unit and exact printed value_literal in details. '
     'For example, "decreased at an annual rate of 0.2 percent" has printed value 0.2, '
     'literal "0.2 percent", unit %, and a claim expressing decrease. Never add a minus sign '
     'to the value or literal unless the source prints that sign. Use the listed number ID whenever available. '
@@ -772,13 +771,11 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
         return {"type": "array", "items": items, **({} if enabled else {"maxItems": 0})}
 
     def atom_schema(blocks, numbers):
-        number = {"type": "null"}
-        if numbers:
-            number = {"anyOf": [key_schema(numbers), number]}
+        sources = [key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]
         return closed({
-            "quote": {"anyOf": [key_schema([key for key, excerpt in excerpts.items() if excerpt["block"] in blocks]), {"type": "null"}]},
+            "source_id": key_schema([*sources, *numbers]),
             "claim": string, "subjects": items_schema(string),
-            "class": key_schema(COMPACT_SUBTYPES), "why": string, "number": number,
+            "class": key_schema(COMPACT_SUBTYPES), "why": string,
             "details": items_schema(closed({"field": key_schema(COMPACT_ATOM_DETAILS), "value": string})),
             "relation_anchors": items_schema(key_schema(excerpts)),
         })
@@ -858,7 +855,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use context excerpts only in relation_anchors. Return {"reasons":{"block key":"short reason"},"evidence":[atoms]}. '
             'Give every target a reason, including headings and blocks with no claims. Cover substantive numbered '
             'values in this pass; dates and labels alone do not require atoms. Keep the reason and why brief. '
-            'Put optional fields into details as {field,value}. Use null for number if it is unlisted or qualitative. '
+            'Put optional fields into details as {field,value}. '
         )
     else:
         # Request-local, typed numeric keys. Retain the original host indices for receipts.
@@ -880,7 +877,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'using the source, or omit that addition if it is not a substantive supported claim. '
             'If a candidate assigns a number to wording such as 加倍 '
             'or 翻倍 that has no printed numeral, reject it and add the supported qualitative claim '
-            'with null number, no value/unit/value_literal, and the appropriate qualitative subtype. '
+            'with an excerpt source_id, no value/unit/value_literal, and the appropriate qualitative subtype. '
             'For every number in numbers that has no final atom, either add an atom or record a supported '
             'metadata/context_only disposition. Published levels, percentages, changes, price thresholds '
             'and forecasts are substantive, even in supporting explanations; keep their source-anchored '
@@ -929,11 +926,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
     if api_key is not None:
         # DeepSeek JSON mode has no constrained schema; state the compact contract explicitly.
         prompt += (
-            ' Each atom is {"quote":"1.1","claim":"source claim","subjects":["subject"],'
-            '"class":"t1","why":"brief reason","number":null,"details":[],"relation_anchors":[]}. '
-            'All IDs must be copied exactly from the current input. Number IDs start with n (for example n1); '
-            'candidate IDs start with e; context IDs start with c. Never output a numeric value as its number ID. '
-            'Quote is an excerpt ID or null for listed numbers, not source text. The class is a taxonomy key. '
+            ' Each atom is {"source_id":"n1","claim":"source claim","subjects":["subject"],'
+            '"class":"t1","why":"brief reason","details":[],"relation_anchors":[]}. '
+            'Copy source_id exactly from numbers or the current target excerpts (for example n1 or 1.1). '
+            'Candidate IDs start with e; context IDs start with c and are supporting anchors only. '
+            'The class is a taxonomy key. '
             'For details use only field names: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
             'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
@@ -943,7 +940,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
             'Only supply details needed to preserve the source claim. With an n ID omit value and value_literal; '
-            'provide unit only if necessary for additional source context. With number:null and a numeric claim, '
+            'provide unit only if necessary for additional source context. With an excerpt ID for an unlisted numeric claim, '
             'exact value, unit and printed value_literal are required. '
             'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
         )
@@ -956,11 +953,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                    model_name=model_name, reasoning_effort=reasoning_effort, **options)
 
     def atom_block(row):
-        number = row.get("number")
-        token = numeric_tokens.get(str(number))
+        source_id = row.get("source_id")
+        token = numeric_tokens.get(str(source_id))
         if token is not None:
             return short_ids[token["chunk_id"]]
-        excerpt = excerpts.get(str(row.get("quote")))
+        excerpt = excerpts.get(str(source_id))
         return excerpt["block"] if excerpt else None
 
     def expand_atom(row, block=None):
@@ -971,21 +968,11 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         cid = original_ids[block_key]
         class_code = atom.pop("class")
         subtype = COMPACT_SUBTYPES.get(class_code, class_code)
-        number = atom.pop("number", None)
-        quote = atom.pop("quote", None)
-        excerpt = excerpts.get(str(quote))
-        if number is not None:
-            token = numeric_tokens.get(str(number))
-            if token is None:
-                raise ValueError(f"unknown number ID {number!r}; select a key from numbers")
-            if quote is not None:
-                raise ValueError("listed numeric atom must use quote:null")
-            excerpt = next((excerpts[key] for start, end, key in excerpt_ranges[cid]
-                            if start <= token["start"] and token["start"] + len(token["token"]) <= end), None)
-        elif excerpt is None:
-            raise ValueError("unknown quote excerpt ID")
-        if "block" in atom:
-            raise ValueError("atom must not contain a block field")
+        source_id = atom.pop("source_id")
+        if not isinstance(source_id, str) or {"block", "quote", "number"} & atom.keys():
+            raise ValueError("source_id is the only primary source locator")
+        number = source_id if source_id in numeric_tokens else None
+        excerpt = excerpts.get(compact["numbers"][number]["excerpt"] if number else source_id)
         if excerpt is not None:
             atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
         for detail in atom.pop("details", []):
@@ -1092,15 +1079,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 block = atom_block(row)
                 if block not in compact["target"]:
                     # Extra context-only records cannot enter the catalog.
-                    excerpt = excerpts.get(str(row.get("quote")))
-                    token = numeric_tokens.get(str(row.get("number")))
-                    affected = {cid for cid in (
-                        original_ids.get(excerpt["block"]) if excerpt else None,
-                        token["chunk_id"] if token else None) if cid in targets}
-                    if affected:
-                        for cid in affected:
-                            issues[cid] = f"invalid target block {block!r}; use target ID from input"
-                    elif block not in compact["context"]:
+                    if block not in compact["context"]:
                         unassigned += 1
                     continue
                 try:
@@ -1140,11 +1119,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 additions = row["add"]
                 if numeric_only:
                     additions = [atom for atom in additions if isinstance(atom, dict)
-                                 and (str(atom.get("number")) in review_keys[key][1]
-                                      or (atom.get("number") is None and
-                                          (atom.get("value") is not None or any(
-                                              detail.get("field") == "value" for detail in atom.get("details", [])
-                                              if isinstance(detail, dict)))))]
+                                 and (atom.get("source_id") in review_keys[key][1]
+                                      or (str(atom.get("source_id")) in excerpts and any(
+                                          detail.get("field") == "value" for detail in atom.get("details", [])
+                                          if isinstance(detail, dict))))]
                 reviews[original_ids[key]] = dict(row, add=[expand_atom(atom, key) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()})
