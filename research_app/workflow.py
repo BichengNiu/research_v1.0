@@ -930,7 +930,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if not isinstance(source_id, str):
             raise ValueError("source_id is the only primary source locator")
         number = source_id if source_id in numeric_tokens else None
-        excerpt = excerpts.get(compact["numbers"][number]["excerpt"] if number else source_id)
+        excerpt = anchor_sources.get(source_id)
         if excerpt is not None:
             atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
         for detail in atom.pop("details", []):
@@ -987,8 +987,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             literal = token["token"]
             atom.update(value_literal=literal, value_start=token["start"])
             # The selected numeric occurrence determines its exact source excerpt.
-            matching = next((excerpts[key] for start, end, key in excerpt_ranges[cid]
-                             if start <= token["start"] and token["start"] + len(literal) <= end), None)
+            matching = anchor_sources.get(number)
             if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
                                          excerpt["start"] + len(excerpt["quote"]) - len(literal)):
                 atom.update(quote=matching["quote"], quote_start=matching["start"])
@@ -3267,20 +3266,18 @@ def job_generator(state, api_key, *, compact=True):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
         chatgpt.check_login()
-        if compact and state.get("phase") == "retrieve_queued":
-            return collaboration.bounded(partial(compact_atom_call, **settings),
-                                         identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
-                                                   COMPACT_ATOM_PROTOCOL])
-        generate = partial(chatgpt.generate, **settings)
+        options = {}
+        transport = chatgpt.generate
     elif provider == "deepseek" and api_key:
-        if compact and state.get("phase") == "retrieve_queued":
-            return collaboration.bounded(partial(compact_atom_call, api_key=api_key, **settings),
-                                         identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
-                                                   COMPACT_ATOM_PROTOCOL])
-        generate = partial(host.model, api_key=api_key, **settings)
+        options = {"api_key": api_key}
+        transport = host.model
     else:
         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-    return collaboration.bounded(generate, identity=[provider, settings])
+    if compact and state.get("phase") == "retrieve_queued":
+        return collaboration.bounded(partial(compact_atom_call, **options, **settings),
+                                     identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
+                                               COMPACT_ATOM_PROTOCOL])
+    return collaboration.bounded(partial(transport, **options, **settings), identity=[provider, settings])
 
 
 def block_job(state, phase, exc, api_key):
