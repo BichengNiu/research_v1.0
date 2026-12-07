@@ -871,7 +871,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(schema["source_id"]["enum"], ["1.1", "1.2", "n1", "n2"])
             self.assertNotIn("quote", schema)
             self.assertNotIn("number", schema)
-            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1"])
+            self.assertEqual(schema["relation_anchors"]["items"]["enum"], ["1.1", "1.2", "c1.1", "n1", "n2"])
             self.assertEqual(list(data["context"]), ["c1"])
             return dict(reasons={"1": "两项指标"}, evidence=[atom])
 
