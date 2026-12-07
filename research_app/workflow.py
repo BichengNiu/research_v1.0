@@ -2474,36 +2474,40 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     def repair(previous, error, repair_stage):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
-        numeric_only = isinstance(error, synthesize.InvalidClaimGroup)
+        numeric_only = isinstance(error, synthesize.InvalidClaimGroup) or (
+            abstract_only and isinstance(error.__cause__, synthesize.InvalidClaimGroup))
         if numeric_only:
             revised = deepcopy(previous)
             affected = []
+            def inspect(claims, abstract=False):
+                for index, claim in enumerate(claims):
+                    try:
+                        synthesize.check_claim_group(claim["evidence_ids"], evidence, "claim")
+                    except synthesize.InvalidClaimGroup:
+                        partitions = []
+                        for eid in claim["evidence_ids"]:
+                            for group in partitions:
+                                if evidence[eid].get("value") is None or evidence[group[0]].get("value") is None:
+                                    continue
+                                try:
+                                    synthesize.check_claim_group([*group, eid], evidence, "repair group")
+                                except synthesize.InvalidClaimGroup:
+                                    continue
+                                group.append(eid)
+                                break
+                            else:
+                                partitions.append([eid])
+                        affected.append((claims, index, claim, partitions, abstract))
             for block in revised["blocks"]:
                 kind = block["kind"]
                 groups = ([block["claims"]] if kind == "paragraph" else block["items"] if kind in {"ul", "ol"}
                           else [cell for row in block["rows"] for cell in row if isinstance(cell, list)]
                           if kind == "table" else [])
                 for claims in groups:
-                    for index, claim in enumerate(claims):
-                        try:
-                            synthesize.check_claim_group(claim["evidence_ids"], evidence, "claim")
-                        except synthesize.InvalidClaimGroup:
-                            partitions = []
-                            for eid in claim["evidence_ids"]:
-                                for group in partitions:
-                                    if evidence[eid].get("value") is None or evidence[group[0]].get("value") is None:
-                                        continue
-                                    try:
-                                        synthesize.check_claim_group([*group, eid], evidence, "repair group")
-                                    except synthesize.InvalidClaimGroup:
-                                        continue
-                                    group.append(eid)
-                                    break
-                                else:
-                                    partitions.append([eid])
-                            affected.append((claims, index, claim, partitions))
-            targets = {str(i): {"original": claim, "groups": partitions}
-                       for i, (_, _, claim, partitions) in enumerate(affected)}
+                    inspect(claims)
+            inspect(revised["abstract"], abstract=True)
+            targets = {str(i): {"original": claim, "groups": partitions, "abstract": abstract}
+                       for i, (_, _, claim, partitions, abstract) in enumerate(affected)}
             if not targets:
                 raise error
             refs = {eid for target in targets.values() for eid in target["original"]["evidence_ids"]}
@@ -2511,8 +2515,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 "Repair only incompatible numeric claims. Return {repairs:{target_id:[{text,relation}]}}. "
                 "Each target has fixed evidence groups. Write exactly ONE single-claim sentence for each group, "
                 "in the supplied group order, supported only by that group's evidence. The host assigns evidence_ids; "
-                "do not output them or combine groups. Preserve source qualifications and the original note exactly "
-                "once (optional note field). No invented facts or values from another group.")
+                "do not output them or combine groups. For abstract=true return only {text} for each group. "
+                "Preserve source qualifications and the original note exactly once (optional note field). "
+                "No invented facts or values from another group.")
             repair_payload = dict(language=task["language"], claims=targets,
                                   evidence={eid: evidence[eid] for eid in sorted(refs)})
         elif abstract_only:
@@ -2536,12 +2541,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             if not isinstance(replacements, dict) or replacements.keys() != targets.keys():
                 raise ValueError("numeric repair must cover exactly the affected claims")
             for i in reversed(range(len(affected))):
-                claims, index, original, partitions = affected[i]
+                claims, index, original, partitions, abstract = affected[i]
                 replacement = replacements[str(i)]
                 if not isinstance(replacement, list) or len(replacement) != len(partitions):
                     raise ValueError("numeric repair must return one claim for each fixed evidence group")
                 for claim in replacement:
-                    common.fields(claim, ("text", "relation"), ("note",), label="numeric repair claim")
+                    common.fields(claim, ("text",) if abstract else ("text", "relation"),
+                                  () if abstract else ("note",), label="numeric repair claim")
                 if [claim["note"] for claim in replacement if "note" in claim] != (
                         [original["note"]] if "note" in original else []):
                     raise ValueError("numeric repair changed existing notes")

@@ -303,7 +303,8 @@ class CollaborationWorkflow(unittest.TestCase):
             refs = [eid for claim in first for eid in claim["evidence_ids"]]
             bad = dict(correct, blocks=[dict(correct["blocks"][0], claims=[
                 dict(text="两机构分别预计6.5%和7.2%", evidence_ids=refs, relation="不同预测")]),
-                *correct["blocks"][1:]])
+                *correct["blocks"][1:]], abstract=[
+                dict(text="两机构分别预计6.5%和7.2%", evidence_ids=refs)])
             calls = []
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
@@ -313,11 +314,14 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
                     self.assertEqual(set(data["evidence"]), set(refs))
-                    self.assertEqual(len(data["claims"]), 1)
+                    self.assertEqual(len(data["claims"]), 2)
                     self.assertEqual(data["claims"]["0"]["groups"], [[eid] for eid in refs])
+                    self.assertEqual(data["claims"]["1"]["groups"], [[eid] for eid in refs])
+                    self.assertTrue(data["claims"]["1"]["abstract"])
                     self.assertNotIn("previous_draft", data)
                     return {"repairs": {"0": [{k:v for k,v in claim.items() if k != "evidence_ids"}
-                                             for claim in first]}}
+                                             for claim in first],
+                                        "1": [{"text": claim["text"]} for claim in correct["abstract"]]}}
                 calls.append("draft")
                 return bad
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -387,13 +391,13 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(data["input"]["validation_feedback"], "")
                     return {"issues": [{"severity": "major", "target": "limitations", "problem": "口径不明",
                                          "evidence": "材料未提供预测口径", "suggestion": "注明口径限制"}]}
-                if prompt.startswith("Repair only the abstract"):
+                if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
-                    self.assertEqual(data["markdown"], markdown)
-                    self.assertEqual(data["abstract"], synthesis_fixture.abstract_claims(bad_abstract))
-                    self.assertIn(first, data["validation_feedback"])
-                    self.assertIn(second, data["validation_feedback"])
-                    return {"abstract": synthesis_fixture.abstract_claims(fixed_abstract)}
+                    self.assertEqual(len(data["claims"]), 1)
+                    self.assertTrue(data["claims"]["0"]["abstract"])
+                    self.assertEqual(data["claims"]["0"]["groups"], [[first], [second]])
+                    self.assertEqual(data["claims"]["0"]["original"], synthesis_fixture.abstract_claims(bad_abstract)[0])
+                    return {"repairs": {"0": [{"text": claim["text"]} for claim in synthesis_fixture.abstract_claims(fixed_abstract)]}}
                 calls.append("draft")
                 return synthesis_fixture.model_draft(dict(candidate, abstract=bad_abstract), markdown)
 
