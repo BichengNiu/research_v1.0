@@ -2491,7 +2491,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         synthesize.validate_candidate(candidate, document, evidence, task)
         validated = candidate, markdown
 
-    def repair(previous, error, repair_stage):
+    def repair(previous, error):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
         if abstract_only:
@@ -2500,9 +2500,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             repair_payload = dict(language=task["language"], markdown=markdown,
                                   abstract=previous["abstract"], validation_feedback=feedback)
         else:
+            patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
             repair_prompt = instructions + "\nRepair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
+            if patchable:
+                repair_prompt += (" For this repair, replace the original output contract with {changes:{changed_field:replacement}}. "
+                                  + collaboration.SYNTHESIS_PATCH_RULE)
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
-        repair_key = common.key([attempt, repair_stage, collaboration.execution_key(generate), repair_prompt, repair_payload])
+        repair_key = common.key([attempt, collaboration.execution_key(generate), repair_prompt, repair_payload])
         repair_path = checkpoint / "repairs" / (repair_key + ".json")
         if repair_path.is_file():
             repaired = common.load_record(repair_path)
@@ -2512,6 +2516,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
             return dict(previous, abstract=repaired["abstract"])
+        if patchable:
+            common.fields(repaired, ("changes",), label="synthesis repair")
+            return collaboration.apply_synthesis_changes(previous, repaired["changes"])
         return repaired
 
     resume = None
@@ -2525,7 +2532,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 initial = None
                 if latest is not None and failure is not None:
                     try:
-                        initial = repair(latest, failure, "draft")
+                        initial = repair(latest, failure)
                     except (host.ModelTransportError, host.OutputTruncated):
                         raise
                     except (ValueError, KeyError, TypeError) as exc:
@@ -2542,7 +2549,6 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 audit=review_audit, initial=initial, validate_result=check,
                 retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
                 invalid_output=host.InvalidModelOutput,
-                repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
                               "and abstract support. Check each cited ID against its own exact quote, not a neighboring "

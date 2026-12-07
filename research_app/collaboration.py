@@ -18,6 +18,12 @@ ROLES = {
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
 }
 MATERIAL = {"critical", "major"}
+SYNTHESIS_PATCH_RULE = (
+    "Return only changed fields, using their original schema. For blocks, use an object mapping each "
+    "original zero-based block index to a list of replacement blocks; [] deletes that block, "
+    "and the original block count appends blocks. Omit all unchanged fields and blocks. "
+    "Update the abstract, title and evidence dispositions only where the change affects them."
+)
 
 
 class CheckpointCorrupt(RuntimeError):
@@ -122,16 +128,40 @@ def _verification(response, material):
     return {"checks": checks, "regressions": regressions}
 
 
+def apply_synthesis_changes(draft, changes):
+    """Apply bounded replacements against the original draft; never rewrite unaffected blocks."""
+    if not isinstance(changes, dict) or not changes.keys() <= draft.keys():
+        raise ValueError("修订字段不属于原稿")
+    result = deepcopy(draft)
+    for field, value in changes.items():
+        if field != "blocks":
+            result[field] = deepcopy(value)
+            continue
+        blocks = draft[field]
+        if not isinstance(blocks, list) or not isinstance(value, dict):
+            raise ValueError("分段修订必须按原稿位置提供")
+        replacements = {}
+        for index, rows in value.items():
+            if (not isinstance(index, str) or not index.isascii() or not index.isdecimal()
+                    or str(int(index)) != index or int(index) > len(blocks) or not isinstance(rows, list)):
+                raise ValueError("无效的原稿分段位置或替换内容")
+            replacements[int(index)] = rows
+        result[field] = deepcopy([row for i, block in enumerate(blocks)
+                                  for row in replacements.get(i, [block])]
+                                 + replacements.get(len(blocks), []))
+    return result
+
+
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
         audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
-        repair_verdict=None, retry_feedback=None, invalid_output=None):
+        retry_feedback=None, invalid_output=None):
     """Main draft, isolated review, bounded correction and verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
-                    initial, list(required_issues), review_scope, repair_verdict is not None])
+                    initial, list(required_issues), review_scope])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -255,9 +285,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             return ReviewFormatError(message, step="verdict", issues=issues)
         return ReviewBlocked(message, issues=issues)
 
+    result_field = "changes" if stage == "synthesis" else "result"
+
     def decision(response):
-        if (not isinstance(response, dict) or set(response) != {"result", "decisions"}
-                or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
+        if (not isinstance(response, dict) or set(response) != {result_field, "decisions"}
+                or not isinstance(response[result_field], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(decision_issues)):
             raise decision_error("主 Agent 未逐项裁决")
         for key, row in response["decisions"].items():
@@ -271,19 +303,23 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                         and row["status"] == "reject"):
                     raise decision_error("关键错误不得拒绝或仅部分修正：" + key,
                                          issues={key: issues[key]})
-        try:
-            obj(response["result"])
-        except (ValueError, KeyError, TypeError) as exc:
-            if repair_verdict is None:
-                raise
-            response["result"] = repair_verdict(response["result"], exc)
-            obj(response["result"])
+        if stage == "synthesis":
+            try:
+                result = apply_synthesis_changes(draft, response["changes"])
+                obj(result)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise decision_error("定向修订未通过校验：" + str(exc)) from exc
+            return {"result": result, "decisions": response["decisions"], "changes": response["changes"]}
+        obj(response["result"])
         return response
 
-    verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task and its exact output schema. "
-                   "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. "
-                   'Return {"result":<complete corrected original output object>,"decisions":'
+    verdict = step("verdict", "COLLABORATION main adjudication. Follow the original task. "
+                   "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
+                   ('Return {"changes":{changed_field:replacement},"decisions":'
+                    if stage == "synthesis" else
+                    'Return {"result":<complete corrected original output object>,"decisions":') +
                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. ' +
+                   (SYNTHESIS_PATCH_RULE + " " if stage == "synthesis" else "") +
                    ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
                     "with exact source evidence disproving it; both reviewers must verify the rejection. "
                     "For critical issues, use accept or reject, never partial. If an issue includes both a real "
@@ -307,13 +343,17 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         return step("verify-" + role, "COLLABORATION targeted verification. " + focus(role) +
                     " Check every material issue against the revised result and source. A rejected issue is resolved "
                     "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                    "Inspect the entire revised result for new material errors or omissions, not only the listed issues. "
+                    + ("Check the changed fields and affected logical, coverage and abstract dependencies for new "
+                       "material defects; do not reopen unchanged wording preferences. "
+                       if stage == "synthesis" else
+                       "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +
                     "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
                     "or major defects (do not report minor or preference items). "
                     'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.' + review_rules,
                     {"stage": stage, "task": review_context["task"], "input": payload,
                      "issues": material, "verdict": {"result": verdict["result"],
-                         "decisions": {key: verdict["decisions"][key] for key in material}}},
+                         "decisions": {key: verdict["decisions"][key] for key in material}},
+                     **({"changes": verdict["changes"]} if stage == "synthesis" else {})},
                     validate)
     # Ordinary synthesis uses one reviewer. Critical or disputed material findings
     # receive a second independent source check before publication.

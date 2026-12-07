@@ -60,7 +60,7 @@ class CollaborationTests(unittest.TestCase):
                     if prompt.startswith("COLLABORATION main"):
                         self.assertIn("use accept or reject, never partial", prompt)
                         self.assertIn("fully correct the real defect", prompt)
-                        return {"result": result, "decisions": {
+                        return {"changes": {}, "decisions": {
                             "A1": {"status": status, "reason": "E1 states GDP fell 0.3 percent."}}}
                     if prompt.startswith("COLLABORATION targeted"):
                         seen.append(prompt)
@@ -85,7 +85,7 @@ class CollaborationTests(unittest.TestCase):
                     self.assertIn("logical support", prompt)
                     return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
                 if prompt.startswith("COLLABORATION main"):
-                    return {"result": {"year": 2027}, "decisions": {
+                    return {"changes": {"year": 2027}, "decisions": {
                         key: {"status": "accept", "reason": "Corrected"} for key in data["issues"]}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
@@ -101,11 +101,25 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
             if prompt.startswith("COLLABORATION main"):
-                return {"result": {"year": 2026}, "decisions": {
+                return {"changes": {}, "decisions": {
                     "P1": {"status": "reject", "reason": "Wrong year is fine"}}}
             return {"year": 2026}
         with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
+
+    def test_synthesis_patch_replaces_only_original_block_positions(self):
+        draft = {"title": "T", "blocks": [{"text": "a"}, {"text": "b"}, {"text": "c"}],
+                 "abstract": ["old"], "limitations": []}
+        changed = c.apply_synthesis_changes(draft, {"blocks": {"0": [{"text": "A"}], "2": [],
+                                                              "3": [{"text": "d"}]},
+                                                    "abstract": ["new"]})
+        self.assertEqual(changed, {"title": "T", "blocks": [{"text": "A"}, {"text": "b"}, {"text": "d"}],
+                                   "abstract": ["new"], "limitations": []})
+        self.assertEqual(draft["blocks"], [{"text": "a"}, {"text": "b"}, {"text": "c"}])
+        for patch in ({"unknown": 1}, {"blocks": []}, {"blocks": {"4": []}},
+                      {"blocks": {"01": []}}, {"blocks": {"0": {"text": "A"}}}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                c.apply_synthesis_changes(draft, patch)
 
     def test_verification_ignores_only_exact_redundant_target(self):
         material = {"A1": ISSUE}
