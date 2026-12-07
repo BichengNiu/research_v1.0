@@ -1,195 +1,28 @@
-name: Staged research contract simplification
+name: Staged research contract verification
 on:
+  push:
+    branches: [ci/simplify-research-contract]
   pull_request:
     branches: [main]
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 jobs:
   verify:
-    if: github.head_ref == 'ci/simplify-research-contract'
+    if: github.ref_name == 'ci/simplify-research-contract' || github.head_ref == 'ci/simplify-research-contract'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ci/simplify-research-contract
-          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-app.txt ruff==0.17.6
-      - run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Stage 3 - Distinguish bounded retrieval scope from full corpus coverage
+      - name: Audit committed changes
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          def load(path):
-              global p,s
-              p=Path(path);s=p.read_text(encoding="utf-8")
-          def edit(a,b):
-              global s
-              assert s.count(a)==1,(str(p),a[:100],s.count(a))
-              s=s.replace(a,b)
-          def save():
-              p.write_text(s,encoding="utf-8")
-          
-          load("research_app/library_increments.py")
-          edit("    return list(dict.fromkeys(words))[:48]","    return list(dict.fromkeys(words))")
-          edit('    for token in re.findall(r"[a-z0-9]{3,}|[\\u4e00-\\u9fff]+", text):', '    for token in re.findall(r"[a-z0-9]{3,}|[\\u4e00-\\u9fff]+", text):\n        if token.isdecimal():\n            continue')
-          edit('''    phrases = terms(atom)
-              long = [p for p in phrases if len(p) >= 3]
-              short = [p for p in phrases if len(p) < 3]''','''    phrases = terms(atom)
-              indicator = atom.get("indicator")
-              subjects = atom.get("subjects", [])
-              known = lambda v: isinstance(v, str) and search.normalize(v) not in {"", "unknown"}
-              # A complete lexical/structured query is not exhaustive semantic coverage.
-              complete = len(phrases) <= 48 and known(indicator) and any(known(v) for v in subjects)
-              long = [p for p in phrases[:48] if len(p) >= 3]
-              short = [p for p in phrases[:48] if len(p) < 3]''')
-          edit('''        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                              "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
-                              (" OR ".join(search.fts_phrase(p) for p in long), POOL)).fetchall())''','''        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                              "WHERE atom_search MATCH ? ORDER BY bm25(atom_search),a.claim_id LIMIT ?",
-                              (" OR ".join(search.fts_phrase(p) for p in long), POOL + 1)).fetchall()
-                  complete = complete and len(matched) <= POOL
-                  rows.extend(matched[:POOL])''')
-          edit('''        rows.extend(db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                              "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL)).fetchall())
-              return candidate_rows(rows)''','''        matched = db.execute(PROJECTION + " JOIN atom_search ON atom_search.rowid=a.rowid "
-                              "WHERE " + where + " ORDER BY a.claim_id LIMIT ?", (*short, POOL + 1)).fetchall()
-                  complete = complete and len(matched) <= POOL
-                  rows.extend(matched[:POOL])
-              return candidate_rows(rows), complete''')
-          edit('''            recalled = small if small is not None else recall(db, atom, body_hash)''','''            if small is not None:
-                          recalled, scope = small, "all"
-                      else:
-                          recalled, complete = recall(db, atom, body_hash)
-                          scope = "retrieved" if complete else "partial"''')
-          edit('            yield eid, atom, eligible, count + len(earlier), exact','            yield eid, atom, eligible, count + len(earlier), exact, scope')
-          save()
-          
-          load("skills/research-retrieve/scripts/increments.py")
-          edit('7. new: no earlier related claim, event or tracked series; only if complete=true.',
-               '7. new: no related claim, event or tracked series within the supplied complete comparison scope; only if complete=true. A retrieved scope is limited to complete structured/lexical recall, not exhaustive semantic corpus coverage.')
-          edit('    def store(eid, target, row, candidates, compared, eligible, method):',
-               '''    def store(eid, target, row, candidates, compared, eligible, method, coverage):
-                  reason = row["reason"]
-                  if row["relation"] == "new" and coverage == "retrieved":
-                      reason = "仅限完整的结构化与全文检索范围，未穷尽全库语义：" + reason''')
-          edit('''                            increment=row["increment"], reason=row["reason"], compared=compared,
-                                      eligible=eligible, method=method)''','''                            increment=row["increment"], reason=reason, compared=compared,
-                                      eligible=eligible, method=method, coverage=coverage)''')
-          edit('target_ids = {eid: f"T{i}" for i, (eid, _, _, _) in enumerate(pending, 1)}',
-               'target_ids = {eid: f"T{i}" for i, (eid, _, _, _, _) in enumerate(pending, 1)}')
-          edit('        for eid, atom, candidates, count in pending:\n            for k, (_, row) in candidates.items():',
-               '        for eid, atom, candidates, count, coverage in pending:\n            for k, (_, row) in candidates.items():')
-          edit('''                              "complete": len(candidates) == count}''',
-               '''                              "complete": coverage in {"all", "retrieved"}, "coverage": coverage}''')
-          edit('            eid, atom, candidates, count = item','            eid, atom, candidates, _, coverage = item')
-          edit('row = decision(raw, local, len(local) == count, target=atom,',
-               'row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,')
-          edit('''        for eid, atom, candidates, count in pending:
-                      store(eid, atom, rows[eid], candidates, len(candidates), count, "model")''',
-               '''        for eid, atom, candidates, count, coverage in pending:
-                      store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)''')
-          edit('    for eid, atom, eligible, count, exact in rows:',
-               '    for eid, atom, eligible, count, exact, scope in rows:')
-          edit('            store(eid, atom, row, eligible, 1, count, "exact")',
-               '            store(eid, atom, row, eligible, 1, count, "exact", "exact")')
-          edit('reason="基准与此前新增信息均为空"), {}, 0, 0, "exact")',
-               'reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")')
-          edit('''        if not candidates:
-                      store(eid, atom, dict(relation="pending", related_ids=[], increment="",
-                                            reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity")
-                      continue''','''        coverage = ("all" if len(candidates) == count else
-                              "retrieved" if scope == "retrieved" and len(candidates) == len(eligible) else "partial")
-                  if not candidates:
-                      if coverage == "retrieved":
-                          store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
-                                                reason="完整检索未召回候选"), {}, 0, count, "retrieval", coverage)
-                      else:
-                          store(eid, atom, dict(relation="pending", related_ids=[], increment="",
-                                                reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity", coverage)
-                      continue''')
-          edit('for _, a, c, _ in pending)','for _, a, c, _, _ in pending)')
-          edit('        pending.append((eid, atom, candidates, count))','        pending.append((eid, atom, candidates, count, coverage))')
-          edit('        yield eid, atom, eligible, len(eligible), exact','        yield eid, atom, eligible, len(eligible), exact, "all"')
-          save()
-          
-          load("tests/test_library_increments.py")
-          edit('''        target, meta = self.atom("target", "石油GDP预计增长6.5%")
-                  def generate(prompt, payload):''','''        target, meta = self.atom("target", "石油GDP预计增长6.5%")
-                  target.update(indicator=None, subjects=[])
-                  def generate(prompt, payload):''')
-          a=s.index('\n\nif __name__')
-          s=s[:a]+'''
-          
-              def test_scoped_novelty_and_related_recall_at_scale(self):
-                  from time import monotonic
-                  prior = 0
-                  for size in (100,1000,10000):
-                      with storage.transaction(self.db):
-                          for i in range(prior,size):
-                              atom,meta = self.atom("unrelated"+str(i),"其他无关天气报道")
-                              atom.update(subjects=["气象"],indicator="降雨",geography="加拿大",original_institution="其他")
-                              self.add(atom,meta)
-                      prior = size
-                      target,meta = self.atom("target","石油GDP预计增长6.5%")
-                      start = monotonic()
-                      decisions,_ = self.assess(target,meta,lambda *_: self.fail("no retrieved candidates"))
-                      row, = decisions.values()
-                      self.assertEqual(row["relation"],"new")
-                      self.assertEqual(row["coverage"],"retrieved")
-                      self.assertEqual(row["eligible"],size)
-                      self.assertEqual(row["compared"],0)
-                      self.assertIn("未穷尽全库语义",row["reason"])
-                      print("SCOPED_RECALL_PROFILE",size,round((monotonic()-start)*1000,2))
-                  first,meta = self.atom("matching","2025年石油GDP增速5.0%",period="2025",value="5.0")
-                  with storage.transaction(self.db):
-                      old = self.add(first,meta)
-                  target,meta = self.atom("target","2026年石油GDP增速6.5%")
-                  def generate(prompt,payload):
-                      key, target = next(iter(payload["targets"].items()))
-                      self.assertTrue(target["complete"])
-                      self.assertEqual(target["coverage"],"retrieved")
-                      self.assertEqual(len(target["candidates"]),1)
-                      return {"decisions":{key:dict(relation="update",related_ids=target["candidates"],
-                                                    increment="新增2026年观测",reason="时期更新")}}
-                  decisions,_ = self.assess(target,meta,generate)
-                  row, = decisions.values()
-                  self.assertEqual(row["related_ids"][0]["version_hash"],old)
-                  self.assertEqual(row["coverage"],"retrieved")
-          
-              def test_truncated_recall_never_claims_scope_complete(self):
-                  with storage.transaction(self.db):
-                      for i in range(library_increments.POOL+1):
-                          atom,meta = self.atom(str(i),"石油GDP增速")
-                          self.add(atom,meta)
-                  target,meta = self.atom("target","石油GDP预计增长6.5%")
-                  def generate(prompt,payload):
-                      key,target = next(iter(payload["targets"].items()))
-                      self.assertFalse(target["complete"])
-                      self.assertEqual(target["coverage"],"partial")
-                      return {"decisions":{key:dict(relation="pending",related_ids=[],increment="",reason="候选过多")}}
-                  decisions,_ = self.assess(target,meta,generate)
-                  row, = decisions.values()
-                  self.assertEqual(row["relation"],"pending")
-                  self.assertEqual(row["coverage"],"partial")
-          '''+s[a:]
-          save()
-          
-          manifest=Path("SHA256SUMS.txt")
-          manifest.write_text("\n".join(hashlib.sha256(Path(name).read_bytes()).hexdigest()+"  "+name for name in (line.split("  ",1)[1] for line in manifest.read_text(encoding="utf-8").splitlines()))+"\n",encoding="utf-8")
-          
-          PY
           git diff --check
-          ruff check --select F401,F601,F811,F821,F841,PLE research_app/library_increments.py skills/research-retrieve/scripts/increments.py tests/test_library_increments.py
+          ruff check --select F401,F601,F811,F821,F841,PLE research_app/workflow.py research_app/library_increments.py skills/research-synthesize/scripts/synthesize.py skills/research-retrieve/scripts/increments.py tests/test_synthesize.py tests/test_collaboration_workflow.py tests/test_library_increments.py
           sha256sum -c SHA256SUMS.txt
-          python tests/run_related.py --test test_library_increments --test test_information_increments --test test_library_ingest --test test_library_query --test test_library_sync
-          git add -u
-          git commit -m 'Record scoped novelty without claiming exhaustive corpus coverage'
-          git push origin HEAD:ci/simplify-research-contract
+      - name: Verify synthesis contract and downstream interfaces
+        run: python tests/run_related.py --test test_synthesize --test test_collaboration_workflow --test test_analyze --test test_business_profile
+      - name: Verify increment recall and library integration
+        run: python tests/run_related.py --test test_library_increments --test test_information_increments --test test_library_ingest --test test_library_query --test test_library_sync
