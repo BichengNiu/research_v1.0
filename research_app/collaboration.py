@@ -181,7 +181,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         step_hashes["input-draft"] = key(draft)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
     review_context = dict(context, task=review_scope) if review_scope is not None else context
-    review_rules = "\nBinding stage review rules: " + review_scope if review_scope else ""
+    review_rules = f"\nBinding {stage} review rules: " + review_scope if review_scope else ""
 
     def parallel(fn):
         futures = {role: _REVIEW_POOL.submit(fn, role) for role in ROLES}
