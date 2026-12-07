@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import wraps
 from threading import BoundedSemaphore
 import json
+import re
 from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
@@ -19,15 +20,16 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    "The response is a patch, NOT a full draft. The changes object contains only changed fields. "
-    "For changes.blocks the ONLY valid type is a JSON object, never an array. "
-    'Example changes value: {"blocks":{"2":[{"kind":"heading","level":2,"title":"Revised heading"}],"4":[]}}. '
-    "Keys are quoted original zero-based block positions. Values are arrays of replacement blocks; "
-    "an empty array deletes that block and the original block count appends blocks. "
-    "Omit unchanged fields and blocks. Update the abstract, title and evidence dispositions only where affected. "
+    'Return only changed locations in one flat changes object. Example: '
+    '{"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}],"block:4":[]}. '
+    'Use block:N with the original zero-based block position and a list of replacement blocks. '
+    'An empty list deletes a block; the original block count appends. Never return the entire blocks field. '
+    'For a single paragraph claim use claim:N:M with one replacement claim object. '
+    'For an abstract claim use abstract:N with one replacement abstract claim. '
+    'Do not combine an individual claim change with replacement of its whole block or abstract. '
+    'Other existing top-level fields may be replaced only if affected. '
     'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
-    "Each body claim requires text, evidence_ids and relation; abstract claims require only text and evidence_ids. "
-    "Do not add citation markers, Markdown syntax or internal semicolons to claim text."
+    'Abstract claims have only text and evidence_ids. No citation markers, Markdown or internal semicolons.'
 )
 
 
@@ -134,26 +136,46 @@ def _verification(response, material):
 
 
 def apply_synthesis_changes(draft, changes):
-    """Apply bounded replacements against the original draft; never rewrite unaffected blocks."""
-    if not isinstance(changes, dict) or not changes.keys() <= draft.keys():
-        raise ValueError("修订字段不属于原稿")
+    """Apply flat replacements at original positions, preserving every other claim."""
+    if not isinstance(changes, dict):
+        raise ValueError("修订必须为 JSON 对象")
     result = deepcopy(draft)
+    blocks = result.get("blocks")
+    replacements = {}
+    claim_changes = set()
     for field, value in changes.items():
-        if field != "blocks":
+        block = re.fullmatch(r"block:(0|[1-9][0-9]*)", field)
+        claim = re.fullmatch(r"claim:(0|[1-9][0-9]*):(0|[1-9][0-9]*)", field)
+        abstract = re.fullmatch(r"abstract:(0|[1-9][0-9]*)", field)
+        if block:
+            index = int(block[1])
+            if not isinstance(blocks, list) or index > len(blocks) or not isinstance(value, list):
+                raise ValueError("无效分段位置或替换内容：" + field)
+            replacements[index] = deepcopy(value)
+        elif claim:
+            i, j = map(int, claim.groups())
+            if (not isinstance(blocks, list) or i >= len(blocks)
+                    or not isinstance(blocks[i], dict) or blocks[i].get("kind") != "paragraph"
+                    or not isinstance(blocks[i].get("claims"), list) or j >= len(blocks[i]["claims"])
+                    or not isinstance(value, dict)):
+                raise ValueError("无效主张位置或替换内容：" + field)
+            blocks[i]["claims"][j] = deepcopy(value)
+            claim_changes.add(i)
+        elif abstract:
+            index = int(abstract[1])
+            if ("abstract" in changes or not isinstance(result.get("abstract"), list)
+                    or index >= len(result["abstract"]) or not isinstance(value, dict)):
+                raise ValueError("无效摘要主张位置或重叠修改：" + field)
+            result["abstract"][index] = deepcopy(value)
+        elif field == "blocks" or field not in draft:
+            raise ValueError("修订位置不属于原稿；分段使用 block:N，禁止整个 blocks 字段：" + field)
+        else:
             result[field] = deepcopy(value)
-            continue
-        blocks = draft[field]
-        if not isinstance(blocks, list) or not isinstance(value, dict):
-            raise ValueError('分段修订必须按原稿位置提供: changes.blocks must be a JSON object, not an array; use {"0":[replacement_block]}')
-        replacements = {}
-        for index, rows in value.items():
-            if (not isinstance(index, str) or not index.isascii() or not index.isdecimal()
-                    or str(int(index)) != index or int(index) > len(blocks) or not isinstance(rows, list)):
-                raise ValueError("无效的原稿分段位置或替换内容")
-            replacements[int(index)] = rows
-        result[field] = deepcopy([row for i, block in enumerate(blocks)
-                                  for row in replacements.get(i, [block])]
-                                 + replacements.get(len(blocks), []))
+    if claim_changes & replacements.keys():
+        raise ValueError("段落与其中主张的修订位置重叠")
+    if replacements:
+        result["blocks"] = [row for i, block in enumerate(blocks)
+                            for row in replacements.get(i, [block])] + replacements.get(len(blocks), [])
     return result
 
 
@@ -366,8 +388,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             return step("verify-" + role + suffix, "COLLABORATION targeted verification. " + focus(role) +
                         " Check every material issue against the revised result and source. A rejected issue is resolved "
                         "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                        + ("Read only verdict.result as the current draft. changed_fields lists affected top-level "
-                           "fields, not text or an alternative draft. Check their logical, coverage and abstract "
+                        + ("Read only verdict.result as the current draft. changed_fields lists original changed "
+                           "locations, not text or an alternative draft. Check their logical, coverage and abstract "
                            "dependencies for new material defects; do not reopen unchanged wording preferences. "
                            if stage == "synthesis" else
                            "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +

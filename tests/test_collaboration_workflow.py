@@ -208,7 +208,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION cross"):
                     self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
-                    return {"changes": {"blocks": {str(i): [block] for i, block in enumerate(correct["blocks"])}},
+                    return {"changes": {f"block:{i}": [block] for i, block in enumerate(correct["blocks"])},
                             "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
@@ -297,7 +297,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return draft
                 calls.append("repair")
                 self.assertTrue(data["validation_feedback"])
-                return {"changes": {"blocks": {"0": synthesis_fixture.model_draft(candidate, markdown)["blocks"]}}}
+                return {"changes": {"block:0": synthesis_fixture.model_draft(candidate, markdown)["blocks"]}}
             with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(calls[:2], ["bad", "repair"])
@@ -334,7 +334,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 else:
                     self.assertNotIn("rejected_repair", data)
                 blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
-                return {"changes": {"blocks": {"0": blocks}}}
+                return {"changes": {"block:0": blocks}}
 
             with self.assertRaisesRegex(ValueError, "定向修复失败"):
                 app.synthesis_job(folder, state, model)
@@ -487,13 +487,13 @@ class CollaborationWorkflow(unittest.TestCase):
                                              evidence="Fixture", suggestion="Preserve text")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
-                    self.assertIn("never an array", prompt)
+                    self.assertIn("Never return the entire blocks field", prompt)
                     self.assertNotIn("模型输出契约", data["task"])
                     if calls["verdict"] == 1:
                         changes = {"blocks": draft["blocks"]}
                     else:
-                        self.assertIn("JSON object, not an array", data["validation_feedback"])
-                        changes = {"blocks": {"0": [draft["blocks"][0]]}}
+                        self.assertIn("block:N", data["validation_feedback"])
+                        changes = {"block:0": [draft["blocks"][0]]}
                     return {"changes": changes, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1

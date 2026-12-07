@@ -109,15 +109,27 @@ class CollaborationTests(unittest.TestCase):
     def test_synthesis_patch_replaces_only_original_block_positions(self):
         draft = {"title": "T", "blocks": [{"text": "a"}, {"text": "b"}, {"text": "c"}],
                  "abstract": ["old"], "limitations": []}
-        changed = c.apply_synthesis_changes(draft, {"blocks": {"0": [{"text": "A"}], "2": [],
-                                                              "3": [{"text": "d"}]},
-                                                    "abstract": ["new"]})
+        changed = c.apply_synthesis_changes(draft, {"block:0": [{"text": "A"}], "block:2": [],
+                                                    "block:3": [{"text": "d"}], "abstract": ["new"]})
         self.assertEqual(changed, {"title": "T", "blocks": [{"text": "A"}, {"text": "b"}, {"text": "d"}],
                                    "abstract": ["new"], "limitations": []})
         self.assertEqual(draft["blocks"], [{"text": "a"}, {"text": "b"}, {"text": "c"}])
-        for patch in ({"unknown": 1}, {"blocks": []}, {"blocks": {"4": []}},
-                      {"blocks": {"01": []}}, {"blocks": {"0": {"text": "A"}}}):
+        for patch in ({"unknown": 1}, {"blocks": []}, {"block:4": []},
+                      {"block:01": []}, {"block:0": {"text": "A"}}):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
+                c.apply_synthesis_changes(draft, patch)
+
+    def test_synthesis_claim_patch_preserves_other_claims(self):
+        draft = {"blocks": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
+                 "abstract": [{"text": "A"}, {"text": "B"}]}
+        changed = c.apply_synthesis_changes(draft, {"claim:0:1": {"text": "C"},
+                                                    "abstract:1": {"text": "C"}})
+        self.assertEqual(changed["blocks"][0]["claims"], [{"text": "A"}, {"text": "C"}])
+        self.assertEqual(changed["abstract"], [{"text": "A"}, {"text": "C"}])
+        self.assertEqual(draft["blocks"][0]["claims"][1], {"text": "B"})
+        for patch in ({"claim:0:2": {"text": "C"}}, {"claim:0:1": {"text": "C"}, "block:0": []},
+                      {"abstract:1": {"text": "C"}, "abstract": []}):
+            with self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
 
     def test_verification_ignores_only_exact_redundant_target(self):
