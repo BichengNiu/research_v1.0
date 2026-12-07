@@ -113,7 +113,7 @@ def _verification(response, material):
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
         audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
-        repair_verdict=None, retry_feedback=None):
+        repair_verdict=None, retry_feedback=None, invalid_output=None):
     """Main draft, two isolated reviews, conditional debate, main decision, targeted verification.
 
     Each successful substep is content-addressed and saved within the project. The caller still
@@ -134,7 +134,12 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             if retry_feedback is not None and retry_feedback.step == name:
                 request["validation_feedback"] = feedback(retry_feedback)
                 prompt += "\nCorrect the rejected response contract described in validation_feedback."
-            response = generate(prompt, request)
+            try:
+                response = generate(prompt, request)
+            except ValueError as exc:
+                if stage == "synthesis" and type(exc) is invalid_output:
+                    raise ReviewFormatError(str(exc), step=name) from exc
+                raise
         checked = check(response)
         if path is not None and not path.exists():
             save_record(path, response)

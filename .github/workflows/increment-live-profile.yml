@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
   public-increments:
     runs-on: ubuntu-latest
@@ -31,13 +30,6 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements-app.txt
       - run: sha256sum -c SHA256SUMS.txt
-      - name: Diagnose the prior failed public-source synthesis
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: |
-          gh run download 47763187951 --repo "${GITHUB_REPOSITORY}" --name deepseek-pipeline-trials --dir /tmp/live-replay
-          python -u tests/live_pipeline_profile.py live-e2e/replay /tmp/live-replay/trial-1/selection
       - name: Three independent consecutive production trials
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -45,9 +37,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          failed=0
           for trial in 1 2 3; do
-            python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial"
+            echo "LIVE_TRIAL_START $trial"
+            if python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial"; then
+              echo "LIVE_TRIAL_RESULT $trial passed"
+            else
+              echo "LIVE_TRIAL_RESULT $trial failed"
+              failed=$((failed+1))
+            fi
           done
+          echo "LIVE_STABILITY_RESULT $((3-failed))/3 passed"
+          test "$failed" -eq 0
       - name: Preserve acceptance metrics and results
         if: always()
         uses: actions/upload-artifact@v6

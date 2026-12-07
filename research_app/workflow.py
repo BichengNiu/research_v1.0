@@ -2581,6 +2581,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 checkpoint=checkpoint / "collaboration", attempt=review_attempt,
                 audit=review_audit, initial=initial, validate_result=check,
                 retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
+                invalid_output=host.InvalidModelOutput,
                 repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
