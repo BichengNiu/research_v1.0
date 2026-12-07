@@ -32,7 +32,6 @@ from research_app import collaboration
 import ingest
 import information
 import increments
-from research_app.search import related_candidates
 import retrieve
 import selection
 import synthesize
@@ -1967,34 +1966,20 @@ def clear_run_checkpoints(folder, run):
         shutil.rmtree(path)
 
 
-def increment_baseline(folder, state):
-    base = state.get("increment_base")
-    previous = state.get("catalog_run")
-    if not base and previous and previous != state.get("retrieve_run") and increments.path_for(folder, previous).exists():
-        base = previous
-    return base
-
-
-def finish_catalog(folder, state, run, generate):
-    if base := increment_baseline(folder, state):
-        state["progress"] = dict(state.get("progress", {}), stage="increment")
-        save(folder / "state.json", state)
-        increments.assess(folder, base, run, generate, related_candidates,
-                          invalid_output=(host.InvalidModelOutput,))
-        state.pop("increment_base", None)
+def finish_catalog(folder, state, run):
     clear_run_checkpoints(folder, run)
     state["catalog_run"] = run
     state["phase"] = "evidence_review"
 
 
-def retrieve_job(folder, state, generate, *, compare=None):
+def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
         if audit["status"] == "blocked":
             raise ValueError("此检索运行存在未解决问题，请新建检索运行。")
-        finish_catalog(folder, state, run, compare or generate)
+        finish_catalog(folder, state, run)
         return
     plan = retrieve.load_plan(work) if work.exists() else None
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
@@ -2057,7 +2042,7 @@ def retrieve_job(folder, state, generate, *, compare=None):
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
-    finish_catalog(folder, state, run, compare or generate)
+    finish_catalog(folder, state, run)
 
 
 def reference_rows(candidate, evidence, books):
@@ -3261,8 +3246,6 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
     state["books"][source]=dict(fields=fields,candidates=[],note="",preview=[],images=[],
                                  confirmed=False,auto_confirmed=False,source_type="webpage")
-    if state.get("catalog_run"):
-        state["increment_base"] = state["catalog_run"]
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",
@@ -3325,10 +3308,7 @@ def work_once(folder, api_key, expected_revision=None):
                 return
             try:
                 generate = job_generator(state, api_key) if phase in AI_JOBS else None
-                if phase == "retrieve_queued" and increment_baseline(folder, state):
-                    retrieve_job(folder, state, generate, compare=job_generator(state, api_key, compact=False))
-                else:
-                    JOBS[phase](folder, state, generate)
+                JOBS[phase](folder, state, generate)
             except Exception as exc:
                 block_job(state, phase, exc, api_key)
             state["revision"] += 1

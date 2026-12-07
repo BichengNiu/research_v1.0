@@ -308,8 +308,6 @@ def retrieval_progress(state):
     elif stage == "finish":
         if state["phase"] == "blocked":
             st.caption("证据验收未完成。")
-    elif stage == "increment":
-        st.caption("正在比对新增信息的实质增量。" if state["phase"] != "blocked" else "增量评估尚未完成，继续处理时复用已验收提取结果。")
     if counts.get("total", 0) > 1:
         st.progress(counts["done"] / counts["total"],
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
@@ -345,7 +343,7 @@ def live_status(folder, key):
     if state["phase"] not in app.JOBS:
         st.rerun()
     background_worker().submit(folder, key, state["revision"])
-    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") in {"finish", "increment"}
+    finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
     st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
     if state["phase"] in {"bibliography_queued"}:
         done, total = len(state["books"]), len(state["sources"])
