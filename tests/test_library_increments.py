@@ -214,6 +214,20 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
 
+    def test_new_increment_is_derived_from_the_accepted_target(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "独立的新信息")
+        def generate(prompt, payload):
+            return {"decisions": {"T1": dict(relation="new", related_ids=[],
+                                             increment="", reason="独立事项")}}
+        decisions, metrics = self.assess(second, meta, generate)
+        row, = decisions.values()
+        self.assertEqual(row["relation"], "new")
+        self.assertEqual(row["increment"], second["summary"])
+        self.assertEqual(metrics["model_calls"], 1)
+
     def test_repair_receives_invalid_increment_and_must_fill_it(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):
