@@ -19,7 +19,7 @@ MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "
     "revises_same_observation": "correction", "later_observation_or_event": "update",
 }
 PROMPT = """Compare each target atom against its eligible earlier atoms.
-Return {"decisions":{"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
+Return {"decisions":{"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"2025Q2实际GDP年化增长3.0%","reason":"期间更新"}}}
 with exactly one decision per supplied target and these four fields. Candidate keys
 C1, C2, ... belong only to that target's candidates object. Each maps to a P key
 in candidate_pool containing the actual atom. Resolve these references when comparing;
@@ -58,7 +58,7 @@ explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
 already present; mere attribution or rewording is not a supplement.
 7. new: no related claim, event or series in the complete comparison scope;
-requires complete=true. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
+requires complete=true. With complete=false and no identified related assertion, use pending instead. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
 8. pending: uncertain relationship, independence or coverage; never force an increment.
 Compare units, direction, period, basis, qualifiers, issuer and release dates.
 Preserve the actual measurement basis: quarterly annualized rates (年化率) are not
@@ -378,6 +378,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                         or raw["relation"] not in MODEL_RELATIONS):
                     raise ValueError("choose a semantic relation: " + ", ".join(MODEL_RELATIONS))
                 raw = dict(raw, relation=MODEL_RELATIONS[raw["relation"]])
+                # Novelty is bounded by the actual candidate coverage, not the model's confidence.
+                if (raw["relation"] == "new" and coverage == "partial" and raw.get("related_ids") == []
+                        and isinstance(raw.get("increment"), str) and nonempty(raw.get("reason"))):
+                    raw.update(relation="pending", increment="",
+                               reason="候选范围不完整，不能确认全新信息：" + raw["reason"])
                 # The target itself supplies the increment for a wholly new assertion.
                 if raw["relation"] == "new" and isinstance(raw.get("increment"), str):
                     raw["increment"] = atom["summary"]
@@ -393,6 +398,10 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                             raw["reason"] = "同一观测序列的前期引用已定位至最新明确估计"
                         else:
                             raw["reason"] = "同一观测的后续修订，引用最新明确的先前估计"
+                    if (raw["relation"] == "update" and isinstance(raw.get("increment"), str)
+                            and all(same_numeric_series(atom, local[k][1], same_period=False)
+                                    for k in raw["related_ids"])):
+                        raw["increment"] = atom["summary"]
                     if (raw["relation"] == "correction" and len(raw["related_ids"]) == 1
                             and atom.get("value") is not None):
                         prior = local[raw["related_ids"][0]][1]

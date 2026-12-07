@@ -2,7 +2,7 @@ name: Increment live profile
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/increment-live-profile.yml']
+    paths: ['.github/workflows/increment-live-profile.yml', 'skills/research-retrieve/scripts/increments.py']
   pull_request:
     branches: [main]
     paths: ['.github/workflows/increment-live-profile.yml', 'tests/live_pipeline_profile.py', 'tests/live_increment_profile.py', 'research_app/**', 'skills/research-retrieve/**', 'skills/research-synthesize/**', 'streamlit_app.py']

@@ -185,6 +185,25 @@ class InformationIncrements(TestCase):
         self.assertEqual(increments.comparable_signature(a), increments.comparable_signature(b))
         self.assertFalse(increments.same_origin(a, b, {}))
 
+    def test_partial_scope_cannot_publish_unproven_novelty(self):
+        atom = next(iter(self.current.values()))
+        prior = dict(next(iter(self.old.values())), summary="Different earlier claim",
+                     indicator="other indicator")
+        rows = [(atom["id"], atom, {"prior": ("old", prior)}, 100, None, "partial")]
+        calls = []
+        def model(_, payload):
+            calls.append(payload)
+            self.assertFalse(payload["targets"]["T1"]["complete"])
+            return {"decisions": {"T1": dict(relation="new", related_ids=[],
+                                            increment="", reason="No matching claim in supplied candidates")}}
+        decisions, metrics = increments.compare_candidates(rows, model, related_candidates, {}, {},
+                                                           self.root / "partial-test")
+        row = decisions[atom["id"]]
+        self.assertEqual((row["relation"], row["increment"], row["coverage"]), ("pending", "", "partial"))
+        self.assertIn("候选范围不完整", row["reason"])
+        self.assertEqual(metrics["model_calls"], 1)
+        self.assertEqual(len(calls), 1)
+
     def test_rank_aliases_and_no_hard_filter(self):
         rows = {"a":{"summary":"Oil output in United Arab Emirates","subjects":["UAE"]},
                 "b":{"summary":"Weather in Canada","subjects":["Canada"]}}

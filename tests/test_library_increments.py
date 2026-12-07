@@ -57,9 +57,11 @@ class SharedIncrements(unittest.TestCase):
 
     def test_update_uses_earlier_version(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        first.update(unit="%", basis="annualized")
         with storage.transaction(self.db):
             old = self.add(first, meta)
         second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        second.update(unit="%", basis="annualized")
         def generate(prompt, payload):
             eid, target = next(iter(payload["targets"].items()))
             self.assertTrue(target["complete"])
@@ -73,6 +75,7 @@ class SharedIncrements(unittest.TestCase):
         row = next(iter(decisions.values()))
         self.assertEqual(row["relation"], "update")
         self.assertEqual(row["related_ids"], [{"version_hash": old, "evidence_id": first["id"]}])
+        self.assertEqual(row["increment"], second["summary"])
         self.assertEqual(metrics["model_calls"], 1)
 
     def test_revision_uses_anchored_publication_context_and_numeric_peers(self):
