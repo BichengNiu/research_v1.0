@@ -25,7 +25,7 @@ SYNTHESIS_PATCH_RULE = (
     'for example {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
     'An empty array deletes that block; the last listed address appends blocks. '
     'When changing a paragraph, preserve all unaffected claims in that paragraph. '
-    'Never return blocks or individual body claim addresses. '
+    'Never return the entire blocks field or individual body claim addresses. '
     'Use abstract for the complete updated abstract array, preserving unaffected claims. '
     'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '

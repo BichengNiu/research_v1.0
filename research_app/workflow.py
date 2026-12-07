@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-23"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-24"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -992,7 +992,12 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         return excerpt["block"] if excerpt else None
 
     def expand_atom(row, block=None):
-        atom = dict(row)
+        if not isinstance(row, dict) or {"block", "quote", "number"} & row.keys():
+            raise ValueError("source_id is the only primary source locator")
+        # Project semantic fields explicitly. Review envelope fields have no
+        # place in an evidence record and cannot become persisted atom metadata.
+        atom = {key: row[key] for key in ("source_id", "claim", "subjects", "class", "why",
+                                          "details", "relation_anchors") if key in row}
         block_key = atom_block(atom)
         if block_key not in compact["target"] or (block is not None and block_key != block):
             raise ValueError(f"atom must belong to its target block, not {block_key!r}")
@@ -1000,7 +1005,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         class_code = atom.pop("class")
         subtype = COMPACT_SUBTYPES.get(class_code, class_code)
         source_id = atom.pop("source_id")
-        if not isinstance(source_id, str) or {"block", "quote", "number"} & atom.keys():
+        if not isinstance(source_id, str):
             raise ValueError("source_id is the only primary source locator")
         number = source_id if source_id in numeric_tokens else None
         excerpt = excerpts.get(compact["numbers"][number]["excerpt"] if number else source_id)
@@ -1076,6 +1081,10 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     unit = "%"
                 if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
                     atom["unit"] = unit
+        if number is None and atom.get("value") is None:
+            # Credit ratings, qualitative labels and other codes stay in the
+            # claim and verbatim quote, not in the quantitative value anchor.
+            atom.pop("value_literal", None)
         if type(atom.get("value")) in (int, float):
             atom["value"] = str(atom["value"])
         if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):

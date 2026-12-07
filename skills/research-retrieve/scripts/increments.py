@@ -35,7 +35,8 @@ release/source. Paraphrase, translation, consistent rounding or another publishe
 reporting an already recorded revision is not new information. Check all supplied
 candidates (especially same_statement, same_body and same_origin hints) for the
 current assertion before comparing older values. Cite the matching release rather
-than a superseded estimate. The same source or release is not the same assertion:
+than a superseded estimate. The host already resolves exact same-release assertions.
+The same source or release is not the same assertion:
 a numerical fact is not a duplicate of a publication date, title or other metadata.
 A numerical correction must refer to an actual earlier numerical estimate.
 Unknown common origin requires pending, not independence.
@@ -64,10 +65,11 @@ Preserve the actual measurement basis: quarterly annualized rates (年化率) ar
 year-on-year rates (同比). Do not introduce a basis absent from the source.
 For new use related_ids=[] and increment=""; the host derives the full target
 summary as its increment. For duplicate use increment=""; pending may use [] and "".
-For supplement, later_observation_or_event, revises_same_observation, conflict and
-corroboration, related_ids and increment MUST both be nonempty. State the substantive
-difference, including old and new values for a revised estimate. Use only these
-semantic relation names; the host maps them to stored business labels. A nonempty
+For supplement, later_observation_or_event, conflict and corroboration, related_ids and
+increment MUST both be nonempty. For a numeric revision, give the related ID and
+leave increment empty; the host supplies both accepted statements. In reason
+explain why the same observation was revised; do not recalculate or paraphrase
+numeric direction. Use only these semantic relation names. A nonempty
 reason explains why that label is correct, not a substitute for increment.
 Use concise Chinese strings, preserving facts and values. Check every row before
 returning it. If validation_feedback is supplied, fix the exact rejected field(s)
@@ -193,6 +195,24 @@ def release_date(atom):
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
         return None
+
+
+def latest_preceding(target, prior_id, candidates):
+    """Resolve a known observation to its latest unambiguous preceding estimate."""
+    prior = candidates[prior_id][1]
+    before, day = release_date(target), release_date(prior)
+    if before is None or day is None:
+        return prior_id
+    newer = {k: release_date(atom) for k, (_, atom) in candidates.items()
+             if same_numeric_series(prior, atom)}
+    newer = {k: date for k, date in newer.items() if date is not None and day < date < before}
+    if not newer:
+        return prior_id
+    latest = [k for k, date in newer.items() if date == max(newer.values())]
+    first = candidates[latest[0]][1]
+    if all(same_statement(first, candidates[k][1]) for k in latest[1:]):
+        return latest[0]
+    return prior_id
 
 
 def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):
@@ -361,6 +381,23 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 # The target itself supplies the increment for a wholly new assertion.
                 if raw["relation"] == "new" and isinstance(raw.get("increment"), str):
                     raw["increment"] = atom["summary"]
+                ids = raw.get("related_ids")
+                if (raw["relation"] in {"update", "correction"} and isinstance(ids, list)
+                        and ids and all(isinstance(k, str) and k in local for k in ids)
+                        and len(ids) == len(set(ids))):
+                    resolved = [latest_preceding(atom, k, local) for k in ids]
+                    if resolved != ids:
+                        raw["related_ids"] = list(dict.fromkeys(resolved))
+                        if raw["relation"] == "update":
+                            raw["increment"] = atom["summary"]
+                            raw["reason"] = "同一观测序列的前期引用已定位至最新明确估计"
+                        else:
+                            raw["reason"] = "同一观测的后续修订，引用最新明确的先前估计"
+                    if (raw["relation"] == "correction" and len(raw["related_ids"]) == 1
+                            and atom.get("value") is not None):
+                        prior = local[raw["related_ids"][0]][1]
+                        if prior.get("value") is not None:
+                            raw["increment"] = "此前：" + prior["summary"] + "；本次：" + atom["summary"]
                 row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:
@@ -470,6 +507,12 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
+        same_release = next((k for k in ordered if same_statement(atom, eligible[k][1])), None)
+        if same_release is not None:
+            store(eid, atom, dict(relation="duplicate", related_ids=[same_release], increment="",
+                                  reason="原始机构、发布日及实质主张字段一致"),
+                  eligible, 1, count, "exact", "exact")
+            continue
         candidates = {}
         size = len(canonical(compact(atom, entries)))
         for k in ordered[:MAX_CANDIDATES]:

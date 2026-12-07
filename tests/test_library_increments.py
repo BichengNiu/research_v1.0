@@ -106,6 +106,28 @@ class SharedIncrements(unittest.TestCase):
         result, = results.values()
         self.assertEqual(result["relation"], "correction")
         self.assertEqual(result["related_ids"][0]["version_hash"], old)
+        self.assertEqual(result["increment"], "此前：" + first["summary"] + "；本次：" + second["summary"])
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_latest_prior_reference_is_resolved_without_another_model_call(self):
+        first, meta = self.atom("first", "GDP decreased 0.3%", period="2025Q1", value="0.3")
+        latest, latest_meta = self.atom("latest", "GDP decreased 0.5%", period="2025Q1", value="0.5")
+        target, target_meta = self.atom("next", "GDP increased 3.0%", period="2025Q2", value="3.0")
+        for row, day in zip((first, latest, target), ("2025-04-30", "2025-06-26", "2025-07-30")):
+            row.update(original_institution="BEA", basis="annualized", unit="%", publication_date=day)
+        with storage.transaction(self.db):
+            self.add(first, meta)
+            expected = self.add(latest, latest_meta)
+        def generate(_, payload):
+            row = payload["targets"]["T1"]
+            stale = next(k for k, p in row["candidates"].items() if payload["candidate_pool"][p]["value"] == "0.3")
+            return {"decisions": {"T1": dict(relation="later_observation_or_event", related_ids=[stale],
+                                             increment="Previous 0.3%", reason="New period")}}
+        decisions, metrics = self.assess(target, target_meta, generate)
+        result, = decisions.values()
+        self.assertEqual(result["relation"], "update")
+        self.assertEqual(result["related_ids"][0]["version_hash"], expected)
+        self.assertEqual(result["increment"], target["summary"])
         self.assertEqual(metrics["model_calls"], 1)
 
     def test_invalid_alias_rejected_and_precise_feedback_repairs(self):
@@ -138,23 +160,12 @@ class SharedIncrements(unittest.TestCase):
         copy, copy_meta = self.atom("reprint", current["summary"], period="2025Q1", value="0.5")
         copy.update(original_institution="BEA", publication_date="2025-06-26",
                     basis="annualized rate", unit="%", attribution="Media reports BEA third estimate")
-        feedback = []
-        def generate(prompt, payload):
-            target = payload["targets"]["T1"]
-            matching, = target["same_statement"]
-            stale, = [ref for ref in target["candidates"] if ref != matching]
-            feedback.append(payload["validation_feedback"])
-            if len(feedback) == 1:
-                return {"decisions": {"T1": dict(relation="revises_same_observation", related_ids=[stale],
-                                                increment="修订为0.5%", reason="较旧值修订")}}
-            return {"decisions": {"T1": dict(relation="duplicate", related_ids=[matching],
-                                            increment="", reason="同一原始发布已记录")}}
-        decisions, metrics = self.assess(copy, copy_meta, generate)
+        decisions, metrics = self.assess(copy, copy_meta, lambda *_: self.fail("exact release duplicate called AI"))
         result, = decisions.values()
         self.assertEqual(result["relation"], "duplicate")
         self.assertEqual(result["related_ids"][0]["version_hash"], known)
-        self.assertIn("current assertion already appears", feedback[1])
-        self.assertEqual(metrics["model_calls"], 2)
+        self.assertEqual(metrics["model_calls"], 0)
+        self.assertEqual(result["method"], "exact")
         self.assertFalse(library_increments.increments.same_statement(copy, dict(current, original_institution="Other")))
         self.assertFalse(library_increments.increments.same_statement(copy, dict(current, publication_date="2025-06-27")))
 

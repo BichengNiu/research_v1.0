@@ -683,6 +683,25 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertNotIn("event_time", accepted)
         self.assertIn("6 December 2026", accepted["quote"])
 
+    def test_compact_atom_projects_semantics_and_preserves_qualitative_rating(self):
+        text = "穆迪维持阿联酋Aa2主权信用评级。"
+        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        chunk, = doc["chunks"]
+        payload = dict(target=[app.model_block(chunk)], adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "客观状态")
+        atom = dict(source_id="1.1", claim=text, subjects=["阿联酋评级"], why="信用评级",
+                    details=[dict(field="value_literal", value="Aa2")], relation_anchors=[], edits=[],
+                    **{"class": code})
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "评级"}, evidence=[atom])):
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        accepted, = app.attach_candidates(result["evidence"], doc, {chunk["chunk_id"]: chunk}, "Report").values()
+        self.assertNotIn("edits", accepted)
+        self.assertNotIn("value_literal", accepted)
+        self.assertIn("Aa2", accepted["summary"])
+        self.assertIn("Aa2", accepted["quote"])
+        self.assertEqual(app.validate.atom_issues(doc, accepted, chunk, {chunk["chunk_id"]: chunk}), [])
+
     def test_compact_extract_keeps_valid_peers_on_invalid_atom(self):
         blocks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)
                   for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]
