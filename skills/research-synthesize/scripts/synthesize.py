@@ -79,7 +79,7 @@ def prepare(project, retrieve_run, run, task):
                             increment_context=increments.context(project, retrieve_run, evidence))
 
 
-def prepare_snapshot(project, run, task, snapshot, *, verification=None, increment_context=None):
+def prepare_snapshot(project, run, task, snapshot, *, verification=None, increment_context=None, source_context=None):
     """Internal handoff from an already verified snapshot in the same execution."""
     final, work = run_paths(project, run, 'synthesize')
     ensure_available(project,run)
@@ -90,6 +90,8 @@ def prepare_snapshot(project, run, task, snapshot, *, verification=None, increme
         request['verification'] = verification
     if increment_context:
         request['increments'] = increment_context
+    if source_context:
+        request['source_context'] = source_context
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=work.parent) as tmp:
         prepared = Path(tmp) / 'request'
         prepared.mkdir()
@@ -97,6 +99,17 @@ def prepare_snapshot(project, run, task, snapshot, *, verification=None, increme
         require(not work.exists() and not final.exists(), 'run already exists')
         prepared.rename(work)
     return {'status': 'prepared', 'work': str(work), 'input': snapshot, 'task': task}
+
+
+def validate_source_context(context, evidence):
+    require(isinstance(context, dict) and set(context) <= {row['source'] for row in evidence.values()},
+            'invalid source context')
+    for source, metadata in context.items():
+        require(isinstance(metadata, dict) and metadata
+                and set(metadata) <= {'title', 'author', 'publisher', 'date'}, 'invalid source metadata: ' + source)
+        for record in metadata.values():
+            fields(record, ('value', 'quote'), label='source context')
+            require(nonempty(record['value']) and nonempty(record['quote']), 'empty source context')
 
 
 def ids(value, pattern, label):
@@ -783,6 +796,7 @@ def finish(project, run):
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(snapshot == request['input'], 'upstream changed since prepare; create new run')
     information.validate_context(request.get('verification', {}), evidence)
+    validate_source_context(request.get('source_context', {}), evidence)
     if request.get('increments') and request['increments'] != increments.context(project, request['input']['retrieve_run'], evidence):
         raise ValueError('frozen increment context changed')
     candidate = decode(read_bytes(work / 'candidate.json'))
@@ -835,8 +849,9 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context'), label='publication')
     information.validate_context(result.get('verification', {}), evidence)
+    validate_source_context(result.get('source_context', {}), evidence)
     if result.get('increments') and result['increments'] != increments.context(project, original, evidence):
         raise ValueError('frozen increment context changed')
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')

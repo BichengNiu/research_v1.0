@@ -208,11 +208,14 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION cross"):
                     self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
-                    return {"result": correct, "decisions": {
-                        key: dict(status="accept", reason="Restored source year") for key in data["issues"]}}
+                    return {"changes": {"blocks": {str(i): [block] for i, block in enumerate(correct["blocks"])}},
+                            "decisions": {key: dict(status="accept", reason="Restored source year")
+                                          for key in data["issues"]}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
                                                 reason="Source comparison") for key in data["issues"]}, "regressions": []}
+                if "previous_draft" in data:
+                    return {"changes": {}}
                 draft = synthesis_fixture.model_draft(candidate, markdown)
                 for block in draft["blocks"]:
                     for claim in block["claims"]:
@@ -661,6 +664,12 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             self.assertEqual(len(reviewed), 1)
             app.publish(folder, state, None)
+            published = app.common.unseal(app.common.read_json(folder / "output/s/synthesis.json"))
+            expected = app.synthesis_source_context(evidence, state["frozen_books"])
+            self.assertEqual(published["source_context"], expected)
+            request = {"task": analysis_fixture.TASK_A, "input": {
+                "synthesis": {"run": "s"}, "retrieve": {"objective": "Research"}}}
+            self.assertEqual(app.analysis_payload(folder, request, {}, evidence)["source_context"], expected)
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock

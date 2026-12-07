@@ -2454,7 +2454,15 @@ ABSTRACT_CLAIMS_RULE = (
 )
 
 
-def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
+SOURCE_CONTEXT_RULE = (
+    "Anchored source_context title, author, publisher and date describe only the corresponding document. "
+    "Use them with its exact evidence quotes to establish attribution, release identity and time; "
+    "distinguish missing atom fields from missing source facts. Never infer metadata from filenames "
+    "or count source context as independent corroboration."
+)
+
+
+def synthesis_source_context(evidence, books):
     # Source identity is already frozen by selection. Reuse only original, anchored
     # bibliography for selected sources; do not infer metadata from filenames.
     context = {}
@@ -2469,12 +2477,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 anchored[name] = {key: field[key] for key in ("value", "quote")}
         if anchored:
             context[source] = anchored
-    if context:
+    return context
+
+
+def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
+    if context := synthesis_source_context(evidence, books):
         payload = dict(payload, source_context=context)
-        instructions += ("\nSource context contains frozen original bibliographic quotations for the cited atom's "
-                         "own source. Use them only to establish that document's title, author, publisher or date; "
-                         "cite the corresponding substantive evidence ID. Do not infer absent metadata or "
-                         "treat source context as independent corroboration.")
+        instructions += "\n" + SOURCE_CONTEXT_RULE
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
@@ -2549,27 +2558,15 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 audit=review_audit, initial=initial, validate_result=check,
                 retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
                 invalid_output=host.InvalidModelOutput,
-                review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
-                              "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
-                              "and abstract support. Check each cited ID against its own exact quote, not a neighboring "
-                              "record. Evidence from the same source_id and source_hash may jointly establish document "
-                              "title, publisher, date and numeric content; this is complementary context, not independent "
-                              "corroboration. Frozen source_context quotes may establish the title, author, publisher "
-                              "or date of that exact source even when its selected numeric quote does not repeat them. "
-                              "Never infer missing metadata. If the requested estimate stages cannot be established from the "
-                              "frozen evidence, a neutral comparison of the observed values and explicit coverage limitation "
-                              "is a valid evidence-bounded answer. Do not insist on unsupported stage attribution. "
-                              "Frozen increment decisions are advisory input, not evidence; do not demand changes to them "
-                              "or treat them as proof of revision. An explicit limitation is sufficient to disclose the gap. "
-                              "Allow comparisons and synthesis jointly supported by multiple evidence IDs. Preserve each value, "
-                              "unit, attribution, time, direction and qualification; never merge unlike values into one fact. "
-                              "Distinguish source statements from supported calculations and inferences; do not hide "
-                              "unsupported claims in notes, headings or abstracts. "
-                              "Do not use a filename as source metadata or repeat assertions within body or abstract. "
-                              "Scope gaps belong in the "
-                              "limitations field, not cited claims or abstract. Check that gaps describe only supplied "
-                              "evidence, not full source documents. The program derives numbering, "
-                              "citations and mappings; assess substantive claims, not publication formatting."))
+                review_scope=("Check material coverage, source fidelity, attribution, numbers, comparability, "
+                              "counterevidence, uncertainty, logical support and abstract consistency. "
+                              "Allow comparisons jointly supported by multiple evidence IDs; preserve each value, "
+                              "unit, date, attribution and qualification. Distinguish supported calculations from "
+                              "source statements and inferences. Do not hide unsupported claims in notes, headings or abstracts. "
+                              "Treat increments and verification judgments as context, not independent evidence. "
+                              "Disclose gaps in limitations without inferring facts about unseen source content; "
+                              "a supported partial answer with explicit limits is valid. "
+                              "Do not review publication formatting or rewrite valid wording. " + SOURCE_CONTEXT_RULE))
             if latest is not revision or validated is None:
                 check(revision)
             candidate, markdown = validated
@@ -2825,6 +2822,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         "Abstract must summarize reviewed section claims, each with its exact included evidence IDs. "
         "Review cross-section defects and abstract support; do not repeat within-section review unless relevant. "
         "When supplied, respect scoped researcher verification and explicit same-origin relationships. "
+        + SOURCE_CONTEXT_RULE + " "
         "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use []."
         + ABSTRACT_CLAIMS_RULE)
     for round_index in range(3):
@@ -2843,6 +2841,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             global_payload["verification"] = payload["verification"]
         if payload.get("increments"):
             global_payload["increments"] = payload["increments"]
+        if payload.get("source_context"):
+            global_payload["source_context"] = payload["source_context"]
         def check_global(result):
             common.fields(result, ("abstract", "issues"), label="global synthesis")
             if group_issues(result["issues"]):
@@ -3027,6 +3027,7 @@ def synthesis_job(folder, state, generate):
     verification = information.verification_context(folder, evidence, run=retrieval)
     delta = increments.context(folder, retrieval, evidence)
     books_hash = common.key(state["frozen_books"])
+    source_context = synthesis_source_context(evidence, state["frozen_books"])
     if not state["feedback"]:
         for row in reversed(state.get("history", [])):
             if (row["retrieve_run"] == retrieval and row["task"] == task
@@ -3038,18 +3039,22 @@ def synthesis_job(folder, state, generate):
                     return
     _, work = common.run_paths(folder, run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification, increment_context=delta)
+        synthesize.prepare_snapshot(folder, run, task, snapshot, verification=verification, increment_context=delta,
+                                    source_context=source_context)
     else:
         frozen = common.load_record(work / "request.json")
         verification = frozen.get("verification", {})
         delta = frozen.get("increments", {})
-        if frozen["input"] != snapshot or frozen["task"] != task:
-            raise ValueError("综合冻结输入或任务已变化，请新建运行。")
+        if (frozen["input"] != snapshot or frozen["task"] != task
+                or frozen.get("source_context", {}) != source_context):
+            raise ValueError("综合冻结输入、任务或来源上下文已变化，请新建运行。")
     instructions = (
         "Synthesize all evidence under this task. Return the structured draft defined below. "
         "The host derives numbering, citation markers, mappings, bibliography and review receipt.\n" + SYNTHESIS)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
+    if source_context:
+        payload["source_context"] = source_context
     if verification:
         payload["verification"] = verification
         instructions += "\nVerification records are researcher judgments, not additional source evidence. Respect scope, cite original evidence, and do not count documented same-origin records as independent corroboration."
@@ -3061,8 +3066,9 @@ def synthesis_job(folder, state, generate):
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
             raise ValueError("修订原稿与当前冻结任务不一致")
-        if previous_request.get("verification", {}) != verification or previous_request.get("increments", {}) != delta:
-            raise ValueError("核验或增量记录已更新，请重新综合而非沿用原稿局部修订。")
+        if (previous_request.get("verification", {}) != verification or previous_request.get("increments", {}) != delta
+                or previous_request.get("source_context", {}) != source_context):
+            raise ValueError("核验、增量或来源上下文已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
             "candidate": read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
@@ -3126,12 +3132,18 @@ def analysis_prompt(*references):
 def analysis_payload(folder, request, research, evidence):
     source = request["input"]["synthesis"]
     synthesis = None
+    source_context = {}
     if source:
         final, _ = common.run_paths(folder, source["run"], "synthesize")
         synthesis = (final / "synthesis.md").read_text(encoding="utf-8")
+        published = common.unseal(common.read_json(final / "synthesis.json"))
+        sources = {row["source"] for row in evidence.values()}
+        source_context = {name: fields for name, fields in published.get("source_context", {}).items()
+                          if name in sources}
     return dict(task=request["task"], scope=request["input"]["retrieve"]["objective"],
                 research=research, evidence=evidence, synthesis=synthesis,
-                web_search_available=False, **{key: request[key] for key in ("verification", "increments") if request.get(key)})
+                web_search_available=False, **({"source_context": source_context} if source_context else {}),
+                **{key: request[key] for key in ("verification", "increments") if request.get(key)})
 
 
 ANALYSIS_EVIDENCE_RULES = (
@@ -3141,7 +3153,8 @@ ANALYSIS_EVIDENCE_RULES = (
     "other derived quantity needs to be labeled as a calculation with its inputs. A displayed decimal place "
     "does not establish the rounding method. Frozen evidence and input assessments are read-only: review "
     "the proposed output, not demand changes to input records. Increment assessments and synthesis are "
-    "context, not independent source evidence; distinguish absent metadata from contradictions in quotes."
+    "context, not independent source evidence; distinguish absent metadata from contradictions in quotes. "
+    + SOURCE_CONTEXT_RULE
 )
 
 
