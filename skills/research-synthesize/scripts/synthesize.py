@@ -17,7 +17,6 @@ from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode
 import information
 import increments
 from retrieve import read_publication
-from validate import normalize_number
 
 VERSION = '0.5.1'
 SCHEMA = 'synthesis-9'
@@ -314,8 +313,7 @@ def validate_abstract(text, included, evidence):
     require(substantive(plain) and not re.search(r'\[E[^\]\n]*\]', plain), 'invalid abstract text/citation')
     reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
-    for cited in claim_groups(text,'abstract'):
-        check_claim_group(cited,evidence,'abstract')
+    claim_groups(text, 'abstract')
 
 
 def render_logic_tree(nodes, zh):
@@ -352,55 +350,6 @@ def validate_review(review):
 
 class InvalidAbstract(ValueError):
     """The candidate's abstract failed structural or citation validation."""
-
-
-def numeric_meaning(atom):
-    """Conservative direction/type of the exact source occurrence; never change its value."""
-    quote, literal = atom.get('quote'), atom.get('value_literal')
-    start, offset = atom.get('value_start'), atom.get('quote_start')
-    if not isinstance(quote, str) or not isinstance(literal, str) or not literal or type(start) is not int or type(offset) is not int:
-        return None
-    pos = start - offset
-    if pos < 0 or quote[pos:pos+len(literal)] != literal:
-        return None
-    left = re.split(r'[。；;！？!?，,]', quote[max(0, pos-80):pos])[-1]
-    if re.search(r'未|没有|并非|不曾|不再|\b(?:not|never|no)\b', left, re.I):
-        return None
-    # Only the immediately governing expression is eligible.
-    qualifier = r'(?:约|近|大约|超过|不足|至少|至多|逾|了|\s)*'
-    english = r'(?:\s+(?:by|about|approximately|over|at least|at an annual rate of|at a rate of))*\s*'
-    if re.search(r'(?:下降|下跌|减少|收缩|降低|负增长)' + qualifier + r'$', left) or re.search(r'\b(?:decreased|declined|fell|dropped|contracted|shrank)' + english + r'$', left, re.I):
-        direction = 'down'
-    elif re.search(r'(?:增长|上升|上涨|增加|扩大|提高)' + qualifier + r'$', left) or re.search(r'\b(?:increased|grew|rose|expanded|climbed)' + english + r'$', left, re.I):
-        direction = 'up'
-    elif re.search(r'(?:为|达到|等于|录得|维持在)' + qualifier + r'$', left) or re.search(r'\b(?:was|were|is|stood at|reached|equaled)' + english + r'$', left, re.I):
-        direction = 'level'
-    else:
-        return None
-    # A change in the growth rate is distinct from growth of the underlying level.
-    rate = bool(re.search(r'增速|增长率|变化率|\bgrowth rate\b|\brate of growth\b', left, re.I))
-    sign = normalize_number(literal)[:1]
-    if (direction == 'up' and sign == '-') or (direction == 'down' and sign == '+'):
-        return None
-    return direction, rate
-
-
-class InvalidClaimGroup(ValueError):
-    """A citation group joins incompatible quantitative evidence."""
-
-
-def check_claim_group(cited,evidence,label):
-    numeric = [evidence[e] for e in cited if evidence[e].get('value') is not None]
-    quantitative={tuple(atom.get(k) for k in ('indicator','geography','reference_period','value','unit','basis','qualifier','information_type','information_subtype')) for atom in numeric}
-    if len(quantitative)>1:
-        raise InvalidClaimGroup('citation cluster combines distinct quantitative claims: ' + label
-                                + ' (' + ', '.join(cited) + ')')
-    if len(numeric) > 1:
-        meanings = {numeric_meaning(atom) for atom in numeric}
-        if None in meanings or len(meanings)!=1:
-            raise InvalidClaimGroup('citation cluster combines uncertain or different numeric direction/type: ' + label
-                                    + ' (' + ', '.join(cited) + ')')
-
 
 
 # The model supplies each substantive claim once; numbering and citations are derived.
@@ -554,7 +503,6 @@ def validate_candidate(candidate, document, evidence, task):
                 + f" ({len(groups)} clusters, {len(p['unit_ids'])} units)")
         for uid,cited in zip(p['unit_ids'],groups):
             require(set(cited)==units[uid], 'citation cluster/claim mismatch: '+pid)
-            check_claim_group(cited,evidence,pid)
         # Catch malformed bracket-style references as well as valid-looking unknown IDs.
         require(not re.search(r'\[\^?E[0-9A-Fa-f][^\]\n]*\]', CITE.sub('', text)), 'malformed evidence citation: ' + pid)
         seen.add(pid)

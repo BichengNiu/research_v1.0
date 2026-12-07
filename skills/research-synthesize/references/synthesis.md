@@ -36,7 +36,7 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 
 ## 4. 确定性候选数据
 
-程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；未用证据须有遗漏理由，重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖与数值一致性由程序验收；格式验收不能代替语义复查。
+程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；未用证据须有遗漏理由，重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖由程序验收；数值表达、可比性与语义支持由实际审查判断，格式验收不能代替语义复查。
 
 review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（未解决问题列表，非空阻止交付）。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。
 
@@ -48,7 +48,7 @@ review 包含 method（same_context 或 independent_context）、origin（实际
 
 - `references` 是逐份文献的数组。每项必填 `author`（APA 作者名或机构全名，可 null）、`date`（YYYY、YYYY-MM、YYYY-MM-DD 或 null）、`title`（真实标题或 null）、`provenance`（具体原件、章节/页或标题定位及元数据依据）、`evidence_ids`（引用该文献的证据 ID）。可选 `short_author`（已知机构简称）、`publisher`、`url`（真实 http/https 链接）、`description`（标题缺失时必填，客观资料描述）。证据只归属一份直接使用的文献，所有且仅纳入证据必须映射。按原件确认作品边界，不按机构名把不同报告合并；同一作品不得因添加转引说明或改写作者而重复登记；按规范化作者、题名或缺题描述、日期、容器及卷期页码、版本等元数据与 URL 检查重复；不同作者的同名同年作品不自动归并，作者别名与转引由宿主按原件核对。转载与原始作品区分，不将未见原报告冒充直接阅读。已有 publication_date 不得与书目冲突。未知作者、年份、标题如实留空；数据年份、预测年份不能替代出版年份；不能根据报告主题创造书名。书目显示字段不得包含内部证据、附注或加粗标记；渲染仅解释原始候选输入，不重复解释已生成 HTML。元数据语义真实性由 AI 对照原件检查。
 
-- `finish` 自动将单一作品的连续证据引用转换成 `(ENBD, 2026)` 式作者—年份超链接；同一主张多份作品采用用户指定混合格式 `(世界银行等)` 加可点击的上标 `[1, 2, 3]`，编号是参考文献行号，不是证据编号；不同预测各用单独引用。同一作者同年多作品自动 a/b 区分。引用簇、unit_id 与真实证据 ID 的对应关系保留在 `publication.citation_groups`。HTML 每行参考文献提供可展开的原文及位置，不需从正文猜测证据。HTML 与 Markdown 采用文末可回跳附注；实体页脚脚注需分页格式转换。
+- `finish` 自动将单一作品的连续证据引用转换成 `(ENBD, 2026)` 式作者—年份超链接；同一主张多份作品采用用户指定混合格式 `(世界银行等)` 加可点击的上标 `[1, 2, 3]`，编号是参考文献行号，不是证据编号；不同预测分别陈述或以明确比较共同引用，保留各自归属。同一作者同年多作品自动 a/b 区分。引用簇、unit_id 与真实证据 ID 的对应关系保留在 `publication.citation_groups`。HTML 每行参考文献提供可展开的原文及位置，不需从正文猜测证据。HTML 与 Markdown 采用文末可回跳附注；实体页脚脚注需分页格式转换。
 
 - 书目按作者排序、同作者日期及标题排序；报告采用 APA 7 风格的作者、日期、斜体题名、不同于作者的出版机构及已知 URL。缺日期用 n.d.；缺题名用方括号事实描述，缺作者用题名/描述置首。用户指定的编号及多来源压缩是 APA 书目 + 自定义文内混合格式，不声称严格 APA 文内格式。默认 `type: report`；另支持 `book`（可选 edition）、`journal_article`（container 为期刊名，可选 volume、issue、pages）、`chapter`（container 为书名、editors 为 APA 编辑者格式，可选 edition、pages）、`webpage`。DOI 使用真实 https://doi.org/ 链接写入 url。个人作者及编辑者按 APA 姓氏、名字首字母及标点写入，short_author 写入适当的文内姓氏表达（如 Smith et al.）；不同类型必填字段不足时不得猜测。暂不涵盖法律、影音、数据集等专门 APA 类型。
 

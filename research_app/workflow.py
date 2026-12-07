@@ -2449,7 +2449,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
 
 ABSTRACT_CLAIMS_RULE = (
     " Return abstract as a list of {text,evidence_ids} claims, without hand-written citations. "
-    "Each distinct value and attribution has its own claim and supporting evidence IDs. "
+    "A comparison may cite several distinct values; preserve their individual attribution and context. "
     "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications."
 )
 
@@ -2494,52 +2494,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     def repair(previous, error, repair_stage):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
-        numeric_only = isinstance(error, synthesize.InvalidClaimGroup) or (
-            abstract_only and isinstance(error.__cause__, synthesize.InvalidClaimGroup))
-        if numeric_only:
-            revised = deepcopy(previous)
-            affected = []
-            def inspect(claims, abstract=False):
-                for index, claim in enumerate(claims):
-                    try:
-                        synthesize.check_claim_group(claim["evidence_ids"], evidence, "claim")
-                    except synthesize.InvalidClaimGroup:
-                        partitions = []
-                        for eid in claim["evidence_ids"]:
-                            for group in partitions:
-                                if evidence[eid].get("value") is None or evidence[group[0]].get("value") is None:
-                                    continue
-                                try:
-                                    synthesize.check_claim_group([*group, eid], evidence, "repair group")
-                                except synthesize.InvalidClaimGroup:
-                                    continue
-                                group.append(eid)
-                                break
-                            else:
-                                partitions.append([eid])
-                        affected.append((claims, index, claim, partitions, abstract))
-            for block in revised["blocks"]:
-                kind = block["kind"]
-                groups = ([block["claims"]] if kind == "paragraph" else block["items"] if kind in {"ul", "ol"}
-                          else [cell for row in block["rows"] for cell in row if isinstance(cell, list)]
-                          if kind == "table" else [])
-                for claims in groups:
-                    inspect(claims)
-            inspect(revised["abstract"], abstract=True)
-            targets = {f"{i}.{j}": [{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}
-                                    for eid in group]
-                       for i, (_, _, _, partitions, _) in enumerate(affected)
-                       for j, group in enumerate(partitions)}
-            if not targets:
-                raise error
-            repair_prompt = (
-                "Repair only incompatible numeric claims. Return a JSON object mapping EVERY supplied target ID "
-                "directly to one nonempty sentence in the requested language. Each target contains its own source "
-                "summary and exact quote. Express only that source assertion; do not compare with other targets, "
-                "calculate differences, add attribution absent from this target, or infer missing information. "
-                "Preserve time, direction, units and qualifications. Return no other keys or nested objects.")
-            repair_payload = dict(language=task["language"], claims=targets)
-        elif abstract_only:
+        if abstract_only:
             repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
             _, markdown = synthesize.compile_draft(previous, evidence, task, review)
             repair_payload = dict(language=task["language"], markdown=markdown,
@@ -2554,21 +2509,6 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         else:
             repaired = generate(repair_prompt, repair_payload)
             common.save_record(repair_path, repaired)
-        if numeric_only:
-            if not isinstance(repaired, dict) or repaired.keys() != targets.keys() or not all(
-                    isinstance(value, str) and value.strip() for value in repaired.values()):
-                raise ValueError("numeric repair must return exactly one text for every fixed evidence group")
-            for i in reversed(range(len(affected))):
-                claims, index, original, partitions, abstract = affected[i]
-                replacement = [dict(text=repaired[f"{i}.{j}"], evidence_ids=group)
-                               for j, group in enumerate(partitions)]
-                if not abstract:
-                    for claim in replacement:
-                        claim["relation"] = "分列来源主张"
-                    if "note" in original:
-                        replacement[0]["note"] = original["note"]
-                claims[index:index+1] = replacement
-            return revised
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
             return dict(previous, abstract=repaired["abstract"])
@@ -2615,17 +2555,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "is a valid evidence-bounded answer. Do not insist on unsupported stage attribution. "
                               "Frozen increment decisions are advisory input, not evidence; do not demand changes to them "
                               "or treat them as proof of revision. An explicit limitation is sufficient to disclose the gap. "
-                              "Compare distinct quantitative values in adjacent separately cited claims; "
-                              "the second adjacent claim can state the qualitative comparison, e.g. first claim "
-                              "'下降0.3%' citing only its source, second '相比前述估计，降幅较小，为0.2%' citing only "
-                              "its own source. The adjacent first citation already supports the comparator. Accept "
-                              "this in body and abstract; do not demand a third comparison claim, combined citation "
-                              "or derived difference. A title or metadata atom can support its actual metadata only, "
-                              "not the numeric value or comparability. Do not use a filename as source metadata. "
-                              "If an unsupported calculation appears in a title, heading, claim, note or abstract, "
-                              "remove it from all affected fields; do not move it to a note or invent a new comparison "
-                              "claim. Keep each supported source assertion once per body or abstract; headings may "
-                              "summarize the qualitative comparison without new numbers. Scope gaps belong in the "
+                              "Allow comparisons and synthesis jointly supported by multiple evidence IDs. Preserve each value, "
+                              "unit, attribution, time, direction and qualification; never merge unlike values into one fact. "
+                              "Distinguish source statements from supported calculations and inferences. "
+                              "Do not use a filename as source metadata or repeat assertions within body or abstract. "
+                              "Scope gaps belong in the "
                               "limitations field, not cited claims or abstract. Check that gaps describe only supplied "
                               "evidence, not full source documents. The program derives numbering, "
                               "citations and mappings; assess substantive claims, not publication formatting."))

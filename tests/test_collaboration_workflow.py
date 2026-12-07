@@ -303,49 +303,33 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_numeric_conflict_repairs_body_and_abstract_together(self):
+    def test_joint_comparison_preserved_in_body_and_abstract(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
-            correct = synthesis_fixture.model_draft(candidate, markdown)
-            first = correct["blocks"][0]["claims"]
-            refs = [eid for claim in first for eid in claim["evidence_ids"]]
-            bad = dict(correct, blocks=[dict(correct["blocks"][0], claims=[
-                dict(text="两机构分别预计6.5%和7.2%", evidence_ids=refs, relation="不同预测")]),
-                *correct["blocks"][1:]], abstract=[
-                dict(text="两机构分别预计6.5%和7.2%", evidence_ids=refs)])
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            refs = [eid for claim in draft["blocks"][0]["claims"] for eid in claim["evidence_ids"]]
+            text = "两机构分别预计增长6.5%和7.2%"
+            draft["blocks"][0]["claims"] = [dict(text=text, evidence_ids=refs, relation="比较")]
+            draft["abstract"] = [dict(text=text, evidence_ids=refs)]
             calls = []
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
-                    expected = deepcopy(correct)
-                    for claim in expected["blocks"][0]["claims"]:
-                        claim["relation"] = "分列来源主张"
-                    self.assertEqual(data["draft"], expected)
+                    self.assertEqual(data["draft"], draft)
                     return {"issues": []}
-                if prompt.startswith("Repair only incompatible numeric claims"):
-                    calls.append("repair")
-                    self.assertEqual(set(data), {"language", "claims"})
-                    self.assertEqual(len(data["claims"]), 4)
-                    for i in range(2):
-                        self.assertEqual([data["claims"][f"{i}.{j}"] for j in range(2)],
-                                         [[{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}]
-                                          for eid in refs])
-                    self.assertNotIn("previous_draft", data)
-                    if calls.count("repair") == 1:
-                        return {}
-                    return {f"{i}.{j}": claim["text"] for i, claims in enumerate(
-                        (first, correct["abstract"])) for j, claim in enumerate(claims)}
                 calls.append("draft")
-                return bad
+                self.assertNotIn("previous_draft", data)
+                return draft
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "repair", "repair", "review", "review"])
-            self.assertEqual(state["phase"], "draft_review")
+            self.assertEqual(calls, ["draft", "review", "review"])
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
 
     def test_generated_markers_and_citations_are_program_owned(self):
         with TemporaryDirectory() as temp:
@@ -372,7 +356,7 @@ class CollaborationWorkflow(unittest.TestCase):
             _, work = app.common.run_paths(folder, "s", "synthesize")
             self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), markdown)
 
-    def test_conflicting_abstract_citations_are_repaired_without_rewriting_body(self):
+    def test_unsupported_comparison_is_corrected_by_semantic_review(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -381,45 +365,29 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             candidate, markdown = synthesis_fixture.candidate(evidence)
+            correct = synthesis_fixture.model_draft(candidate, markdown)
             figures = {str(row["value"]): eid for eid, row in evidence.items() if row["value"] is not None}
-            first, second = figures["6.5"], figures["7.2"]
-            bad_abstract = f"两机构预计增长6.5%至7.2%[{first}][{second}]。"
-            fixed_abstract = f"机构A预计增长6.5%[{first}]；机构B预计增长7.2%[{second}]。"
+            bad = dict(correct, abstract=[dict(text="两机构均预测增长8%", evidence_ids=[figures["6.5"], figures["7.2"]])])
             calls = []
-
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION targeted verification"):
                     calls.append("verify")
-                    result = data["verdict"]["result"]
-                    self.assertEqual(result["abstract"], synthesis_fixture.abstract_claims(fixed_abstract))
-                    self.assertIn("预测口径不明。", result["limitations"])
-                    return {"checks": {key: {"status": "resolved", "reason": "已注明口径限制"}
+                    self.assertEqual(data["verdict"]["result"], correct)
+                    return {"checks": {key: {"status": "resolved", "reason": "数值已改正"}
                                        for key in data["issues"]}, "regressions": []}
                 if prompt.startswith("COLLABORATION main adjudication"):
                     calls.append("verdict")
-                    revised = dict(candidate, abstract=bad_abstract,
-                                   limitations=[*candidate["limitations"], "预测口径不明。"])
-                    return {"result": synthesis_fixture.model_draft(revised, markdown),
-                            "decisions": {key: {"status": "accept", "reason": "已注明口径限制"}
-                                          for key in data["issues"]}}
+                    return {"result": correct, "decisions": {key: {"status": "accept", "reason": "修正错误数值"}
+                                                               for key in data["issues"]}}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
-                    self.assertEqual(data["draft"], synthesis_fixture.model_draft(dict(candidate, abstract=fixed_abstract), markdown))
-                    self.assertEqual(data["input"]["validation_feedback"], "")
-                    return {"issues": [{"severity": "major", "target": "limitations", "problem": "口径不明",
-                                         "evidence": "材料未提供预测口径", "suggestion": "注明口径限制"}]}
-                if prompt.startswith("Repair only incompatible numeric claims"):
-                    calls.append("repair")
-                    self.assertEqual(len(data["claims"]), 2)
-                    self.assertEqual([data["claims"][f"0.{j}"] for j in range(2)],
-                                     [[{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}]
-                                      for eid in (first, second)])
-                    return {f"0.{j}": claim["text"] for j, claim in enumerate(synthesis_fixture.abstract_claims(fixed_abstract))}
+                    self.assertEqual(data["draft"], bad)
+                    return {"issues": [{"severity": "major", "target": "abstract[0]", "problem": "数值错误",
+                                         "evidence": "原文为6.5%及7.2%", "suggestion": "修正数值"}]}
                 calls.append("draft")
-                return synthesis_fixture.model_draft(dict(candidate, abstract=bad_abstract), markdown)
-
+                return bad
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "repair", "review", "review", "verdict", "repair", "verify", "verify"])
+            self.assertEqual(calls, ["draft", "review", "review", "verdict", "verify", "verify"])
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 

@@ -280,8 +280,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     "For critical issues, use accept or reject, never partial. If an issue includes both a real "
                     "defect and a false allegation, fully correct the real defect, use accept, and explain the "
                     "false allegation with exact evidence in the reason. Reject only a wholly disproved issue. "
-                    "For synthesis, every distinct quantitative value must remain separately cited, even for "
-                    "comparison or scope statements. Put evidence gaps only in limitations; never cite metadata "
+                    "For synthesis, joint citations may support comparisons, but preserve each source value and its context. "
+                    "Put evidence gaps only in limitations; never cite metadata "
                     "as proof of absence. Use exact original schema: a paragraph has only kind and claims; note "
                     "is permitted only within an individual body claim. Preserve unaffected claims. "
                     if stage == "synthesis" else "Critical issues must be fully corrected. ") +
