@@ -315,6 +315,22 @@ class Tests(unittest.TestCase):
             check_numeric(e,text,0,len(text),problems.append)
             self.assertEqual(not problems,expected,(text,literal,problems))
 
+    def test_audit_numeric_direction_and_change_type(self):
+        from validate import numeric_meaning
+        def atom(quote, literal='0.2%'):
+            return dict(quote=quote, quote_start=4, value_start=4+quote.index(literal),
+                        value_literal=literal)
+        for quote, expected in [('GDP增长0.2%', ('up', False)),
+                                ('GDP下降0.2%', ('down', False)),
+                                ('GDP增速下降0.2%', ('down', True)),
+                                ('GDP increased by 0.2%', ('up', False)),
+                                ('GDP did not increase by 0.2%', None)]:
+            with self.subTest(quote=quote):
+                self.assertEqual(numeric_meaning(atom(quote)), expected)
+        self.assertEqual(numeric_meaning(atom('GDP增长＋0.2%', '＋0.2%')), ('up', False))
+        self.assertEqual(numeric_meaning(atom('GDP增速为−0.2%', '−0.2%')), ('level', True))
+        self.assertIsNone(numeric_meaning(atom('GDP增长−0.2%', '−0.2%')))
+
     def test_failed_web_refresh_cannot_reuse_previous_capture(self):
         from ingest import import_web, SCHEMA
         from common import read_json

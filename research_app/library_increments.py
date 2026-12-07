@@ -172,7 +172,7 @@ def audit_history(db):
             for _, other in candidates.values():
                 if other.get("value") is None:
                     continue
-                first, second = map(workflow.synthesize.numeric_meaning, (atom, other))
+                first, second = map(workflow.validate.numeric_meaning, (atom, other))
                 if first is None or second is None or first != second:
                     reasons.append("numeric_direction_or_type_requires_review")
         # Same-release matches elsewhere in retained history are review hints,

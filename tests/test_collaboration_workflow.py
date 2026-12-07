@@ -435,7 +435,7 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION"):
                     self.assertIn("Binding synthesis review rules:", prompt)
-                    self.assertIn("do not move it to a note", prompt)
+                    self.assertIn("unsupported claims in notes, headings or abstracts", prompt)
                 if prompt.startswith("COLLABORATION independent"):
                     calls["review"] += 1
                     return {"issues": [dict(severity="critical", target="limitations",
