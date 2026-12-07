@@ -307,6 +307,30 @@ class Tests(unittest.TestCase):
             check_numeric(e,text,0,len(text),problems.append)
             self.assertEqual(not problems,expected,(text,literal,problems))
 
+    def test_numeric_direction_and_change_type_guard(self):
+        def atom(quote, literal='0.2%', **changes):
+            return dict(dict(quote=quote, quote_start=4, value_start=4+quote.index(literal),
+                             value_literal=literal, value='0.2', unit='%', indicator='GDP增速',
+                             reference_period='2026', information_type='事实数据'), **changes)
+        up = atom('GDP增长0.2%')
+        for other in (atom('GDP增长约0.2%'), atom('GDP increased by 0.2%')):
+            s.check_claim_group(['a','b'], {'a':up,'b':other}, 'test')
+        for other in (atom('GDP下降0.2%'), atom('GDP decreased by 0.2%'),
+                      atom('GDP增速为0.2%'), atom('GDP增速下降0.2%'),
+                      atom('GDP变化0.2%'), atom('GDP增长0.2%', value_start=0)):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError,'numeric direction/type'):
+                s.check_claim_group(['a','b'], {'a':up,'b':other}, 'test')
+            s.check_claim_group(['b'], {'b':other}, 'test')
+        for other in (atom('GDP增长0.2个百分点', '0.2个百分点', unit='个百分点'),
+                      atom('GDP增长0.2%', qualifier='约'),
+                      atom('GDP增长0.2%', information_type='预测/估计数据'),
+                      atom('GDP增长0.2%—0.4%', '0.2%—0.4%', value='0.2—0.4')):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError,'distinct quantitative'):
+                s.check_claim_group(['a','b'], {'a':up,'b':other}, 'test')
+        self.assertEqual(s.numeric_meaning(atom('GDP增长＋0.2%', '＋0.2%')), ('up', False))
+        self.assertEqual(s.numeric_meaning(atom('GDP增速为−0.2%', '−0.2%', value='-0.2')), ('level', True))
+        self.assertIsNone(s.numeric_meaning(atom('GDP增长−0.2%', '−0.2%', value='-0.2')))
+
     def test_failed_web_refresh_cannot_reuse_previous_capture(self):
         from ingest import import_web, SCHEMA
         from common import read_json
