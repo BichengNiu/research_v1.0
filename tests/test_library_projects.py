@@ -66,6 +66,20 @@ class SharedProjects(unittest.TestCase):
         _,_,analysis_evidence = workflow.analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
 
+    def test_shared_job_redacts_before_truncation(self):
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        key = "synthetic-test-api-key"
+        message = "x" * 3990 + key
+        def fail(*args):
+            raise ValueError(message)
+        with patch.dict(workflow.JOBS, {"synthesis_queued": fail}):
+            blocked = projects.run_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                       api_key=key, generate=self.model, retrieve_run=run)
+        self.assertEqual(blocked["phase"], "blocked")
+        self.assertEqual(blocked["retry"], "synthesis_queued")
+        self.assertEqual(blocked["error"], "x" * 3990 + "[密钥已隐藏]")
+
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         state = projects.read_state(self.db,self.project)

@@ -3415,6 +3415,15 @@ def job_generator(state, api_key, *, compact=True):
     return collaboration.bounded(generate, identity=[provider, settings])
 
 
+def block_job(state, phase, exc, api_key):
+    message = str(exc)
+    if api_key:
+        message = message.replace(api_key, "[密钥已隐藏]")
+    if not isinstance(exc, ValueError):
+        message = f"{type(exc).__name__}: {message}"
+    state.update(phase="blocked", retry=phase, error=message[:4000])
+
+
 def work_once(folder, api_key, expected_revision=None):
     try:
         with project_lock(folder):
@@ -3437,7 +3446,7 @@ def work_once(folder, api_key, expected_revision=None):
                 else:
                     JOBS[phase](folder, state, generate)
             except Exception as exc:
-                state.update(phase="blocked", retry=phase, error=str(exc)[:4000])
+                block_job(state, phase, exc, api_key)
             state["revision"] += 1
             save(path, state)
     except Timeout:

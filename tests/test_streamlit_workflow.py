@@ -42,6 +42,20 @@ class StreamlitWorkflow(unittest.TestCase):
         if CREDENTIAL_SECRET:
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
+    def test_worker_blocks_without_persisting_credentials(self):
+        key = "synthetic-test-api-key"
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = app.create("alice", "Failure", [("report.txt", b"Test report")], False)
+            state = app.read_project(folder)
+            phase = state["phase"]
+            with patch.dict(app.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
+                app.work_once(folder, key)
+            blocked = app.read_project(folder)
+            self.assertEqual(blocked["phase"], "blocked")
+            self.assertEqual(blocked["retry"], phase)
+            self.assertIn("RuntimeError", blocked["error"])
+            self.assertNotIn(key, blocked["error"])
+
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
         def extract(_instructions, payload, *, api_key, **settings):
             first, second = payload["blocks"]
