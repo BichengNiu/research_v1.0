@@ -58,6 +58,8 @@ class CollaborationTests(unittest.TestCase):
                     if prompt.startswith("COLLABORATION independent"):
                         return {"issues": [false_issue] if "source fidelity" in prompt else []}
                     if prompt.startswith("COLLABORATION main"):
+                        self.assertIn("use accept or reject, never partial", prompt)
+                        self.assertIn("fully correct the real defect", prompt)
                         return {"result": result, "decisions": {
                             "A1": {"status": status, "reason": "E1 states GDP fell 0.3 percent."}}}
                     if prompt.startswith("COLLABORATION targeted"):
