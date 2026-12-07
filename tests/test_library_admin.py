@@ -24,8 +24,8 @@ class SharedAdministration(unittest.TestCase):
         state.update(phase="evidence_review", catalog_run="fixture-catalog")
         workflow.save(folder / "state.json", state)
         def compare(prompt, payload):
-            return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="模拟判断")
-                                  for eid in payload["targets"]}}
+            return {eid: dict(relation="pending", related_ids=[], increment="", reason="模拟判断")
+                                  for eid in payload["targets"]}
         library_ingest.publish_batch(self.root, folder, compare)
         self.db = storage.open_library(self.root / "research.db")
         self.addCleanup(self.db.close)

@@ -114,9 +114,9 @@ class SharedCatalogUI(unittest.TestCase):
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
             app.save(folder/"state.json", state)
             ui.run()
-            with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
+            with patch.object(app, "job_generator", return_value=lambda p,x: {
                 eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
-                for eid in x["targets"]}}):
+                for eid in x["targets"]}):
                 next(b for b in ui.button if b.label == "确认入库").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
@@ -278,9 +278,9 @@ class SharedCatalogUI(unittest.TestCase):
                 ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
                 next(b for b in ui.button if b.label == "继续处理资料").click().run()
-                with patch.object(app, "job_generator", return_value=lambda p,x: {"decisions": {
+                with patch.object(app, "job_generator", return_value=lambda p,x: {
                     eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
-                    for eid in x["targets"]}}):
+                    for eid in x["targets"]}):
                     next(b for b in ui.button if b.label == "确认入库").click().run()
                 self.assertFalse(ui.exception)
                 self.assertTrue(folder.exists())

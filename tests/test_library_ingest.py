@@ -22,9 +22,9 @@ class SharedIntake(unittest.TestCase):
 
     @staticmethod
     def compare(prompt, payload):
-        return {"decisions": {eid: {"relation": "pending", "related_ids": [],
+        return {eid: {"relation": "pending", "related_ids": [],
                                    "increment": "", "reason": "模拟判断，待独立复核"}
-                              for eid in payload["targets"]}}
+                              for eid in payload["targets"]}
 
     def accepted(self, folder):
         # Existing deterministic annotations exercise the actual Retrieve plan/commit/finish.

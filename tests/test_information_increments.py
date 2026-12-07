@@ -28,8 +28,8 @@ class InformationIncrements(TestCase):
         calls = []
         def model(_, payload):
             calls.append(payload)
-            return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Needs review")
-                                  for eid in payload["targets"]}}
+            return {eid: dict(relation="pending", related_ids=[], increment="", reason="Needs review")
+                                  for eid in payload["targets"]}
         start = monotonic()
         result = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
         expected = increments.changed(self.old, self.current)
@@ -194,8 +194,8 @@ class InformationIncrements(TestCase):
         def model(_, payload):
             calls.append(payload)
             self.assertFalse(payload["targets"]["T1"]["complete"])
-            return {"decisions": {"T1": dict(relation="new", related_ids=[],
-                                            increment="", reason="No matching claim in supplied candidates")}}
+            return {"T1": dict(relation="new", related_ids=[],
+                                            increment="", reason="No matching claim in supplied candidates")}
         decisions, metrics = increments.compare_candidates(rows, model, related_candidates, {}, {},
                                                            self.root / "partial-test")
         row = decisions[atom["id"]]
@@ -210,7 +210,7 @@ class InformationIncrements(TestCase):
         self.assertEqual(related_candidates({"summary":"阿联酋石油", "subjects":["阿联酋"]}, rows), ["a","b"])
 
     def test_downstream_and_history_across_unchanged_catalog(self):
-        model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
+        model = lambda _,p: {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}
         first = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
         retrieval(self.root, "unchanged")
         second = increments.assess(self.root, "new-catalog", "unchanged-catalog",
@@ -229,7 +229,7 @@ class InformationIncrements(TestCase):
         self.assertEqual(increments.restrict_context(request["increments"], {}), {})
 
     def test_tampered_record_and_wrong_baseline(self):
-        model = lambda _,p: {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}}
+        model = lambda _,p: {eid: dict(relation="pending", related_ids=[], increment="", reason="Unclear") for eid in p["targets"]}
         result = increments.assess(self.root, "old-catalog", "new-catalog", model, related_candidates)
         path = increments.path_for(self.root, "new-catalog")
         result["base_hash"] = "wrong"

@@ -19,8 +19,8 @@ MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "
     "revises_same_observation": "correction", "later_observation_or_event": "update",
 }
 PROMPT = """Compare each target atom against its eligible earlier atoms.
-Return {"decisions":{"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"2025Q2实际GDP年化增长3.0%","reason":"期间更新"}}}
-with exactly one decision per supplied target and these four fields. Candidate keys
+Return {"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"2025Q2实际GDP年化增长3.0%","reason":"期间更新"}}
+with exactly one top-level key per supplied target (copy its actual T key), no wrapper, and these four fields. Candidate keys
 C1, C2, ... belong only to that target's candidates object. Each maps to a P key
 in candidate_pool containing the actual atom. Resolve these references when comparing;
 return only the local C keys, never P keys or another target's IDs.
@@ -362,11 +362,9 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             targets[alias] = target
 
         def response_rows(response, expected):
-            fields(response, ("decisions",), label="increment response")
-            rows = response["decisions"]
-            if not isinstance(rows, dict) or rows.keys() != expected.keys():
-                raise ValueError("decisions must contain exactly these target IDs: " + ", ".join(expected))
-            return rows
+            if not isinstance(response, dict) or response.keys() != expected.keys():
+                raise ValueError("increment response must contain exactly these top-level target IDs: " + ", ".join(expected))
+            return response
 
         def check_target(raw, item):
             eid, atom, candidates, _, coverage = item
@@ -464,11 +462,9 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 raw, envelope_error = {}, str(exc)
             else:
                 try:
-                    fields(response, ("decisions",), label="increment response")
-                    raw = response["decisions"]
-                    if not isinstance(raw, dict) or not raw.keys() <= missing.keys():
-                        raise ValueError("invalid decision target IDs")
-                    envelope_error = ""
+                    if not isinstance(response, dict) or not response.keys() <= missing.keys():
+                        raise ValueError("invalid top-level decision target IDs; return only: " + ", ".join(missing))
+                    raw, envelope_error = response, ""
                 except (ValueError, KeyError, TypeError) as exc:
                     raw, envelope_error = {}, str(exc)
             invalid = []

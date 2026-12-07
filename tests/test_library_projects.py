@@ -28,8 +28,8 @@ class SharedProjects(unittest.TestCase):
         state = workflow.read_project(folder)
         state.update(phase="evidence_review",catalog_run="fixture-catalog")
         workflow.save(folder/"state.json",state)
-        library_ingest.publish_batch(self.root,folder,lambda p,x: {"decisions":{
-            eid:dict(relation="pending",related_ids=[],increment="",reason="模拟") for eid in x["targets"]}})
+        library_ingest.publish_batch(self.root,folder,lambda p,x: {
+            eid:dict(relation="pending",related_ids=[],increment="",reason="模拟") for eid in x["targets"]})
         self.db = storage.open_library(self.root/"research.db")
         self.addCleanup(self.db.close)
         self.project = projects.create(self.root,"石油","石油GDP预测")
@@ -215,8 +215,8 @@ class EndToEndLibrary(unittest.TestCase):
             raw = word_document()
             def extract(prompt, data):
                 if "Compare each target atom" in prompt:
-                    return {"decisions": {alias: dict(relation="pending", related_ids=[],
-                        increment="", reason="同批不同主张待判断") for alias in data["targets"]}}
+                    return {alias: dict(relation="pending", related_ids=[],
+                        increment="", reason="同批不同主张待判断") for alias in data["targets"]}
                 return fixture.extraction(prompt, data)
             transport = SimulatedModel(extract, delay=0)
             def initialize(uploads):
