@@ -381,6 +381,9 @@ def markdown_text(text):
 def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
+        # A null optional note carries no assertion or rendering content.
+        if add_unit is not None and isinstance(claim, dict) and claim.get('note') is None:
+            claim.pop('note', None)
         fields(claim, ('text','evidence_ids') if add_unit is None else ('text','evidence_ids','relation'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
@@ -414,6 +417,9 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         return value
 
     if kind == 'paragraph':
+        # Remove only an empty note placeholder, never nonempty misplaced content.
+        if block.get('note') is None:
+            block.pop('note', None)
         fields(block, ('kind','claims'), label='paragraph')
         return render(block['claims'])
     if kind in {'ul','ol'}:
@@ -439,6 +445,7 @@ def compile_draft(draft, evidence, task, review):
     title = draft_text(draft['title'],'title')
     lines, units, paragraphs, notes = ['# ' + title], [], [], []
     counts = [0,0,0]
+    errors = []
     for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
@@ -462,7 +469,9 @@ def compile_draft(draft, evidence, task, review):
             paragraphs.append(dict(id=pid,unit_ids=[u['id'] for u in units[start:]]))
             lines.append('<!-- '+pid+' -->\n'+body)
         except (ValueError, KeyError, TypeError) as exc:
-            raise ValueError(f'block:{block_index}: {exc}') from exc
+            errors.append(f'block:{block_index}: {exc}')
+    if errors:
+        raise ValueError('; '.join(errors))
     used = {}
     for unit in units:
         for eid in unit['evidence_ids']:

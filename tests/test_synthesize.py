@@ -213,6 +213,26 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unknown omission'):
             s.compile_draft(redundant,evidence,TASK,self.c['review'])
 
+    def test_empty_notes_are_removed_and_other_block_errors_are_aggregated(self):
+        evidence = self.es
+        eid = next(iter(evidence))
+        claim = dict(text=evidence[eid]['quote'], evidence_ids=[eid], relation='来源主张')
+        draft = dict(title='研究材料', blocks=[dict(kind='paragraph',claims=[dict(claim)]) for _ in range(3)],
+                     abstract=[dict(text=claim['text'],evidence_ids=[eid])], important_evidence=[eid],
+                     omissions={e:'范围外' for e in evidence if e != eid}, limitations=[])
+        expected = s.compile_draft(copy.deepcopy(draft),evidence,TASK,self.c['review'])
+        empty = copy.deepcopy(draft)
+        for block in empty['blocks']:
+            block['note'] = None
+            block['claims'][0]['note'] = None
+        self.assertEqual(s.compile_draft(empty,evidence,TASK,self.c['review']), expected)
+        self.assertEqual(empty, draft)
+        bad = copy.deepcopy(draft)
+        bad['blocks'][0]['note'] = '不得静默丢弃非空附注'
+        bad['blocks'][2]['unknown'] = None
+        with self.assertRaisesRegex(ValueError,r"block:0:.*note.*block:2:.*unknown"):
+            s.compile_draft(bad,evidence,TASK,self.c['review'])
+
     def test_literal_absolute_value_survives_compilation_and_publication(self):
         evidence = self.es
         first, second = list(evidence)[:2]

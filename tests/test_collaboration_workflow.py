@@ -450,11 +450,20 @@ class CollaborationWorkflow(unittest.TestCase):
             draft = synthesis_fixture.model_draft(candidate, markdown)
             stale = next(eid for eid, row in candidate["dispositions"].items() if row["status"] != "omitted")
             draft["omissions"][stale] = "stale reason for an included atom"
+            for block in draft["blocks"]:
+                if block.get("kind") == "paragraph":
+                    block["note"] = None
+                    for claim in block["claims"]:
+                        claim["note"] = None
             calls = []
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertNotIn(stale, data["draft"]["omissions"])
+                    for block in data["draft"]["blocks"]:
+                        if block.get("kind") == "paragraph":
+                            self.assertNotIn("note", block)
+                            self.assertTrue(all("note" not in claim for claim in block["claims"]))
                     return {"issues": []}
                 calls.append("draft")
                 return draft
