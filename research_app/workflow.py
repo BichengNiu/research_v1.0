@@ -161,13 +161,13 @@ def project_input_errors(name, uploads):
     return errors
 
 
-def upload_inventory(uploads, prefix, *, existing_count=0, existing_size=0, existing_hashes=()):
-    if len(uploads) + existing_count > MAX_PROJECT_SOURCES:
+def upload_inventory(uploads, prefix):
+    if len(uploads) > MAX_PROJECT_SOURCES:
         raise ValueError("资料数量超过 20 份，请减少上传文件")
-    if sum(len(raw) for _, raw in uploads) + existing_size > MAX_PROJECT_BYTES:
+    if sum(len(raw) for _, raw in uploads) > MAX_PROJECT_BYTES:
         raise ValueError("资料总大小超过 60 MiB，请减少上传文件")
     inventory = []
-    seen = set(existing_hashes)
+    seen = set()
     for index, (filename, raw) in enumerate(uploads, 1):
         filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
         suffix = Path(filename).suffix.lower().lstrip(".")
@@ -272,65 +272,6 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
             with stage("发布项目"):
                 folder.rename(destination)
     return destination
-
-
-def activate_upload(folder, state):
-    batch = state.get("pending_upload")
-    if batch is None:
-        return
-    if not UUID.fullmatch(batch):
-        raise ValueError("补充资料的批次标识无效")
-    destination = folder / "sources" / batch
-    if not destination.is_dir():
-        (folder / ".pending-sources" / batch).replace(destination)
-    del state["pending_upload"]
-
-
-def can_add_sources(state):
-    return (
-        state["phase"] not in JOBS
-        and not state.get("pending_upload")
-        and not (state["phase"] == "blocked" and state.get("retry") in
-                 {"bibliography_queued"})
-    )
-
-
-def append_sources(folder, revision, uploads):
-    if not uploads:
-        raise ValueError("请选择需要添加的资料")
-    with project_lock(folder):
-        path = folder / "state.json"
-        state = read_project(folder)
-        if state is None or state["revision"] != revision:
-            raise ValueError("项目已更新，请核对当前资料后重试")
-        if not can_add_sources(state):
-            raise ValueError("当前资料处理完成后才能再次添加。")
-        batch = uuid4().hex
-        existing_size = sum(common.source_path(folder / "sources", row["source"]).stat().st_size
-                            for row in state["sources"])
-        added = upload_inventory(uploads, f"sources/{batch}", existing_count=len(state["sources"]),
-                                 existing_size=existing_size,
-                                 existing_hashes=[row["hash"] for row in state["sources"]])
-        stage = folder / ".pending-sources" / batch
-        stage.parent.mkdir(exist_ok=True)
-        with TemporaryDirectory(dir=folder) as temporary:
-            for record, (_, raw) in zip(added, uploads, strict=True):
-                common.atomic(Path(temporary) / Path(record["source"]).name, raw)
-            Path(temporary).replace(stage)
-
-        if state.get("catalog_run"):
-            state["increment_base"] = state["catalog_run"]
-        for field in ("task", "frozen_books", "retrieve_run", "synth_run", "correct",
-                      "catalog_run", "synthesis_selection",
-                      "progress", "parse_issues", "retry", "error",
-                      "analysis_run", "analysis_request", "analysis_revision", "analysis_reply",
-                      "analysis_web_query", "analysis_web_url", "analysis_web_results",
-                      "analysis_return_phase"):
-            state.pop(field, None)
-        state.update(sources=state["sources"] + added, pending_upload=batch, feedback=[],
-                     phase="bibliography_queued", revision=revision + 1)
-        # The worker can finish activating this batch after a restart. Uncommitted files stay outside sources.
-        save(path, state)
 
 
 def mutate(folder, revision, expected, **changes):
@@ -3468,7 +3409,6 @@ def work_once(folder, api_key, expected_revision=None):
             if phase in AI_JOBS and provider == "deepseek" and not api_key:
                 return
             try:
-                activate_upload(folder, state)
                 generate = job_generator(state, api_key) if phase in AI_JOBS else None
                 if phase == "retrieve_queued" and increment_baseline(folder, state):
                     retrieve_job(folder, state, generate, compare=job_generator(state, api_key, compact=False))

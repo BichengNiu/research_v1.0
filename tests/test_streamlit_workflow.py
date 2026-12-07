@@ -261,9 +261,6 @@ class StreamlitWorkflow(unittest.TestCase):
             if "taxonomy" in data and "first" in data:
                 return {"reviews": {block: dict(
                     reason="Checked", edits=[]) for block in data["target"]}}
-            if "Compare each target atom" in system:
-                return {"decisions": {eid: dict(relation="pending", related_ids=[], increment="", reason="Independence not established")
-                                      for eid in data["targets"]}}
             if "Select evidence" in system:
                 if "first" in data:
                     return {"decisions": dict.fromkeys(data["first"])}
@@ -324,45 +321,6 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(publication["publication"]["references"][0]["title"], "Annual report")
                 self.assertNotIn("test-key", state_path.read_text(encoding="utf-8"))
 
-                supplement = b"Supplementary report\nSales recovered."
-                app.append_sources(folder, state["revision"], [("supplement.txt", supplement)])
-                queued = app.read(state_path)
-                self.assertEqual(queued["phase"], "bibliography_queued")
-                new_source = queued["sources"][-1]["source"]
-                self.assertFalse((folder / new_source).exists())
-                app.work_once(folder, "test-key", expected_revision=state["revision"])
-                self.assertEqual(app.read(state_path), queued)
-                app.work_once(folder, None, expected_revision=queued["revision"])
-                self.assertEqual(app.read(state_path), queued)
-                app.work_once(folder, "test-key", expected_revision=queued["revision"])
-                reset = app.read(state_path)
-                self.assertEqual(reset["phase"], "bibliography_review", reset)
-                self.assertEqual(reset["books"]["sources/001.txt"], state["books"]["sources/001.txt"])
-                self.assertFalse(reset["books"][new_source]["confirmed"])
-                self.assertEqual((folder / new_source).read_bytes(), supplement)
-                for field in ("scope", "task", "frozen_books", "retrieve_run", "synth_run", "pending_upload"):
-                    self.assertNotIn(field, reset)
-                self.assertEqual(reset["history"], state["history"])
-                self.assertEqual(app.read(folder / "output/synth/synthesis.json"), publication)
-                history = dict(reset, **reset["history"][0])
-                self.assertEqual(len(app.retrieve.read_publication(folder, history["retrieve_run"])[0]["jobs"]), 1)
-
-                confirmed_books = {source: dict(book, confirmed=True) for source, book in reset["books"].items()}
-                app.mutate(folder, reset["revision"], reset["phase"], phase="retrieve_queued",
-                           retrieve_run="retrieve-updated",
-                           books=confirmed_books, frozen_books=confirmed_books)
-                app.work_once(folder, "test-key")
-                updated = app.read(state_path)
-                self.assertEqual(updated["phase"], "evidence_review", updated)
-                self.assertEqual({job["source"] for job in app.retrieve.read_publication(folder, updated["catalog_run"])[0]["jobs"]},
-                                 {"sources/001.txt", new_source})
-                _, _, evidence, _ = app.retrieve.read_publication(folder, "retrieve-updated")
-                self.assertEqual({row["source"]: row["report_label"] for row in evidence.values()},
-                                 {"sources/001.txt": "annual.txt", new_source: "supplement.txt"})
-                delta = app.increments.read_assessment(folder, "retrieve-updated")
-                self.assertEqual(delta["base_run"], "retrieve")
-                self.assertEqual(len(delta["decisions"]), 1)
-                self.assertNotIn("increment_base", updated)
 
     def test_numeric_qualifier_comes_from_anchored_original_text(self):
         text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"
@@ -1729,24 +1687,14 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
 
-    def test_duplicate_upload_rejected_without_mutating_project(self):
+    def test_duplicate_upload_rejected_without_creating_batch(self):
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ):
             original = self.image_document()
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
                 staged_project("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
-            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(folder / "state.json", state)
-            before = app.read_project(folder)
-            with self.assertRaisesRegex(ValueError, "内容完全相同"):
-                app.append_sources(folder, before["revision"], [("copy.docx", original)])
-            self.assertEqual(app.read_project(folder), before)
-            self.assertFalse((folder / ".pending-sources").exists())
-            app.append_sources(folder, before["revision"], [("report.txt", b"Different text")])
-            self.assertEqual(len(app.read_project(folder)["sources"]), 2)
+            self.assertFalse(list((app.data_root() / "test-workspaces").rglob("state.json")))
 
     def test_confirmed_visual_adapter_defers_parser_cache_until_retrieval(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):

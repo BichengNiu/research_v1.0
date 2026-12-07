@@ -937,8 +937,6 @@ def project_job_status(folder, state):
     provider = project_provider(state)
     key = credential(provider, folder)
     if phase in app.AI_JOBS and provider == "deepseek" and not key:
-        if state.get("pending_upload"):
-            st.info("资料已上传。连接 DeepSeek 后，AI 会提取资料信息。")
         if st.button("输入 DeepSeek API Key 以继续任务"):
             project_key_dialog(folder)
     elif phase in app.JOBS:
