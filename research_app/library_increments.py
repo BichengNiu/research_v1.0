@@ -97,7 +97,8 @@ def assess(db, atoms, entries, generate, checkpoint):
         return {"version_hash": version, "evidence_id": atom["id"]}
 
     results, metrics = increments.compare_candidates(candidates(), generate, search.related_candidates,
-                                     entries, origins, checkpoint, reference=reference)
+                                     entries, origins, checkpoint, reference=reference,
+                                     invalid_output=(workflow.host.InvalidModelOutput,))
     return {storage.atom_version(ordered[eid]["source_hash"], ordered[eid]): row
             for eid, row in results.items()}, metrics
 

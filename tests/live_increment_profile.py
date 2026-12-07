@@ -108,7 +108,8 @@ def main():
         start = monotonic()
         def generate(prompt, payload):
             return app.host.model(prompt, payload, api_key=api_key, model_name=app.host.MODEL)
-        result = increments.assess(root, "before", "after", generate, related_candidates)
+        result = increments.assess(root, "before", "after", generate, related_candidates,
+                          invalid_output=(app.host.InvalidModelOutput,))
         elapsed = monotonic()-start
         records = []
         for eid, row in result["decisions"].items():
@@ -118,7 +119,8 @@ def main():
                                 increment=row["increment"]))
         correct = sum(row["expected"] == row["actual"] for row in records)
         before = len(usage)
-        increments.assess(root, "before", "after", generate, related_candidates)
+        increments.assess(root, "before", "after", generate, related_candidates,
+                          invalid_output=(app.host.InvalidModelOutput,))
         assert len(usage) == before, "assessment reuse called the model"
         print("INCREMENT_LIVE " + json.dumps(dict(records=records, correct=correct, total=len(records),
               accuracy=correct/len(records), seconds=elapsed, model_calls=len(usage),

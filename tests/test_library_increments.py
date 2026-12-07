@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import library_changes, library_increments, storage
+from research_app import host, library_changes, library_increments, storage
 
 
 class SharedIncrements(unittest.TestCase):
@@ -210,6 +210,40 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
             return {"T1": row}
         with self.assertRaisesRegex(ValueError, "missing fields"):
+            self.assess(second, meta, generate)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+
+    def test_invalid_json_uses_one_isolated_repair_and_counts_request(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        def generate(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise host.InvalidModelOutput("malformed JSON")
+            self.assertIn("malformed JSON", payload["validation_feedback"])
+            return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
+                increment="2027年新增观测7.2%", reason="期间更新")}}
+        result, metrics = self.assess(second, meta, generate)
+        self.assertEqual(next(iter(result.values()))["relation"], "update")
+        self.assertEqual(metrics["model_calls"], 2)
+        self.assertEqual(len(calls), 2)
+
+    def test_transport_error_stops_without_semantic_retry(self):
+        first, meta = self.atom("one", "2026年石油GDP增速6.5%")
+        with storage.transaction(self.db):
+            self.add(first, meta)
+        second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
+        calls = []
+        def generate(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise host.InvalidModelOutput("malformed JSON")
+            raise host.ModelTransportError("provider unavailable")
+        with self.assertRaisesRegex(host.ModelTransportError, "provider unavailable"):
             self.assess(second, meta, generate)
         self.assertEqual(len(calls), 2)
         self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)

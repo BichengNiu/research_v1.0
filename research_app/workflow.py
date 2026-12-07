@@ -2028,7 +2028,8 @@ def finish_catalog(folder, state, run, generate):
     if base := increment_baseline(folder, state):
         state["progress"] = dict(state.get("progress", {}), stage="increment")
         save(folder / "state.json", state)
-        increments.assess(folder, base, run, generate, related_candidates)
+        increments.assess(folder, base, run, generate, related_candidates,
+                          invalid_output=(host.InvalidModelOutput,))
         state.pop("increment_base", None)
     clear_run_checkpoints(folder, run)
     state["catalog_run"] = run

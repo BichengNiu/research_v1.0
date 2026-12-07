@@ -164,7 +164,7 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     return row
 
 
-def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, reference=ref):
+def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, reference=ref, invalid_output=()):
     """Shared assessment engine: each row supplies eligible candidates and total coverage."""
     results = {}
     pending = []
@@ -231,9 +231,9 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             data = dict(data, validation_feedback=error)
             if rejected is not None:
                 data["rejected_response"] = rejected
-            response = generate(PROMPT, data)
             calls += 1
             input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+            response = generate(PROMPT, data)
             output_bytes += len(canonical(response))
             return response
 
@@ -259,15 +259,19 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             save_record(paths[eid], raw)
 
         if missing:
-            response = request({"targets": missing})
             try:
-                fields(response, ("decisions",), label="increment response")
-                raw = response["decisions"]
-                if not isinstance(raw, dict) or not raw.keys() <= missing.keys():
-                    raise ValueError("invalid decision target IDs")
-                envelope_error = ""
-            except (ValueError, KeyError, TypeError) as exc:
+                response = request({"targets": missing})
+            except invalid_output as exc:
                 raw, envelope_error = {}, str(exc)
+            else:
+                try:
+                    fields(response, ("decisions",), label="increment response")
+                    raw = response["decisions"]
+                    if not isinstance(raw, dict) or not raw.keys() <= missing.keys():
+                        raise ValueError("invalid decision target IDs")
+                    envelope_error = ""
+                except (ValueError, KeyError, TypeError) as exc:
+                    raw, envelope_error = {}, str(exc)
             invalid = []
             # Persist every independently valid decision before attempting repairs.
             for item in pending:
@@ -286,7 +290,12 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 alias = target_ids[item[0]]
                 isolated = {"targets": {alias: targets[alias]}}
                 try:
-                    repaired = response_rows(request(isolated, error, raw.get(alias)), isolated["targets"])
+                    response = request(isolated, error, raw.get(alias))
+                except invalid_output as exc:
+                    errors.append(str(exc))
+                    continue
+                try:
+                    repaired = response_rows(response, isolated["targets"])
                     accept(item, repaired[alias])
                 except (ValueError, KeyError, TypeError) as exc:
                     errors.append(str(exc))
@@ -352,7 +361,7 @@ def catalog_candidates(old, additions, base_run, run, entries, origins):
         yield eid, atom, eligible, len(eligible), exact, "all"
 
 
-def assess(project, base_run, run, generate, rank, *, current=None):
+def assess(project, base_run, run, generate, rank, *, current=None, invalid_output=()):
     """One comparison pass over new/revised atoms; validated per-target checkpoints."""
     if base_run == run:
         raise ValueError("increment baseline must precede current catalog")
@@ -381,7 +390,7 @@ def assess(project, base_run, run, generate, rank, *, current=None):
     checkpoint = project_root(project) / "checkpoints" / run / "increments" / identity
     results, metrics = compare_candidates(
         catalog_candidates(old, additions, base_run, run, entries, origins),
-        generate, rank, entries, origins, checkpoint)
+        generate, rank, entries, origins, checkpoint, invalid_output=invalid_output)
     result = dict(rule=RULE, base_run=base_run, base_hash=base_hash, run=run, catalog_hash=current_hash,
                   identity=identity, previous_assessment_hash=previous_hash,
                   assessed_at=datetime.now(timezone.utc).isoformat(),
