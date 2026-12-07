@@ -42,7 +42,8 @@ class InformationIncrements(TestCase):
         self.assertTrue(all(eid.startswith("T") and eid[1:].isdigit()
                             for payload in calls for eid in payload["targets"]))
         self.assertTrue(all(cid.startswith("C") and cid[1:].isdigit()
-                            for payload in calls for cid in payload["candidates"]))
+                            for payload in calls for target in payload["targets"].values()
+                            for cid in target["candidates"]))
         self.assertTrue(any(row["relation"] == "duplicate" and row["method"] == "exact" for row in result["decisions"].values()))
         previous = common.file_digest(self.root / "output/old-catalog/evidence.jsonl")[0]
         self.assertEqual(increments.assess(self.root, "old-catalog", "new-catalog",
