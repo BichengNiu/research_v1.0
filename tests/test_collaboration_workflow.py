@@ -22,7 +22,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if "Select evidence" in prompt:
                 seen.append("selection")
                 if "first" in data:
-                    return {"reviewed_ids": list(data["first"]), "changes": {
+                    return {"decisions": dict.fromkeys(data["first"]) | {
                         data["atoms"][0]["id"]: {"role": "direct", "reason": "Relevant to the question"}}}
                 return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
                                       for row in data["atoms"]}}
@@ -694,7 +694,7 @@ class CollaborationWorkflow(unittest.TestCase):
             try:
                 time.sleep(.03)
                 if "first" in payload:
-                    return {"reviewed_ids": list(payload["first"]), "changes": {}}
+                    return {"decisions": dict.fromkeys(payload["first"])}
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Relevant"}
                                       for row in payload["atoms"]}}
             finally:
@@ -1035,7 +1035,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if reviewing and len(ids) > 2:
                 raise app.host.OutputTruncated("fixture limit")
             if reviewing:
-                return {"reviewed_ids": ids, "changes": {}}
+                return {"decisions": dict.fromkeys(ids)}
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
         with TemporaryDirectory() as temp, \
                 patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")), \
@@ -1060,7 +1060,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 ids = ids[:2]
             if reviewing:
                 self.assertEqual(set(payload["first"]), set(ids))
-                return {"reviewed_ids": ids[:2], "changes": {}}
+                return {"decisions": dict.fromkeys(ids[:2])}
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
         with (TemporaryDirectory() as temp,
               patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
@@ -1070,6 +1070,39 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, [(False, ["0", "1", "2", "3"]), (False, ["0", "1", "2", "3"]),
                                      (False, ["2", "3"]), (True, ["0", "1", "2", "3"]), (True, ["2", "3"])])
             self.assertEqual(set(publish.call_args.args[4]), set(atoms))
+
+    def test_selection_retries_invalid_rows_without_repeating_valid_ones(self):
+        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(3)}
+        calls = []
+        valid = {"role": "direct", "reason": "Relevant"}
+        def model(prompt, payload):
+            ids = [row["id"] for row in payload["atoms"]]
+            reviewing = "first" in payload
+            calls.append((reviewing, ids))
+            self.assertIn(app.json.dumps(ids), prompt)
+            if len(calls) == 1:
+                return {"decisions": {"0": valid, "1": {"role": "unknown", "reason": "bad"}}}
+            if len(calls) == 2:
+                self.assertEqual(ids, ["1", "2"])
+                self.assertIn("1: invalid selection", prompt)
+                return {"decisions": {"0": valid, "1": valid, "2": valid}}
+            if len(calls) == 3:
+                self.assertIn("unknown or already accepted IDs: 0", prompt)
+                return {"decisions": dict.fromkeys(ids, valid)}
+            if len(calls) == 4:
+                return {"decisions": {"0": None, "1": {"role": "exclude", "reason": ""}, "2": None}}
+            self.assertEqual(ids, ["1"])
+            return {"decisions": {"1": {"role": "exclude", "reason": "Outside scope"}}}
+        with (TemporaryDirectory() as temp,
+              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
+              patch.object(app.selection, "publish") as publish):
+            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+            app.prepare_selection(Path(temp), request, model)
+            self.assertEqual(calls, [(False, ["0", "1", "2"]), (False, ["1", "2"]),
+                                     (False, ["1", "2"]), (True, ["0", "1", "2"]), (True, ["1"])])
+            decisions = publish.call_args.args[4]
+            self.assertEqual(set(decisions), set(atoms))
+            self.assertEqual(decisions[f"E{1:024x}"]["role"], "exclude")
 
     def test_identical_selection_and_synthesis_reuse(self):
         with TemporaryDirectory() as temp:

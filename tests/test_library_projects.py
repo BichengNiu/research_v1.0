@@ -37,7 +37,7 @@ class SharedProjects(unittest.TestCase):
     def model(self,prompt,payload):
         ids = [row["id"] for row in payload["atoms"]]
         if "first" in payload:
-            return {"reviewed_ids":ids,"changes":{}}
+            return {"decisions": dict.fromkeys(ids)}
         return {"decisions":{eid:dict(role="direct",reason="测试选证") for eid in ids}}
 
     def test_shared_selection_and_existing_downstream(self):
@@ -184,7 +184,7 @@ class EndToEndLibrary(unittest.TestCase):
                 def select_model(_, payload):
                     ids = [row["id"] for row in payload["atoms"]]
                     if "first" in payload:
-                        return {"reviewed_ids": ids, "changes": {}}
+                        return {"decisions": dict.fromkeys(ids)}
                     return {"decisions": {eid: dict(role="direct", reason="Fixture scope") for eid in ids}}
                 run, verified = projects.select(root, project, {"query":"tourism"}, "Tourism views", select_model)
                 self.assertEqual(len(verified[2]), 2)

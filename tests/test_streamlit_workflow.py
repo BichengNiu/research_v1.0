@@ -252,7 +252,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                       for eid in data["targets"]}}
             if "Select evidence" in system:
                 if "first" in data:
-                    return {"reviewed_ids": list(data["first"]), "changes": {}}
+                    return {"decisions": dict.fromkeys(data["first"])}
                 return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
                                       for row in data["atoms"]}}
             eid = next(iter(data["evidence"]))

@@ -263,7 +263,7 @@ class AtomWorkflow(unittest.TestCase):
             def choose(_, payload):
                 second = "tourism" in payload["objective"]
                 if "first" in payload:
-                    return {"reviewed_ids": list(payload["first"]), "changes": {}}
+                    return {"decisions": dict.fromkeys(payload["first"])}
                 return {"decisions": {
                     row["id"]: dict(
                         role="direct" if row["value"] or (second and "tourism" in row["subjects"]) else "exclude",
@@ -315,7 +315,7 @@ class AtomWorkflow(unittest.TestCase):
                 ids = [row["id"] for row in payload["atoms"]]
                 calls.append(("review" if "first" in payload else "first", len(ids)))
                 if "first" in payload:
-                    return {"reviewed_ids": ids, "changes": {}}
+                    return {"decisions": dict.fromkeys(ids)}
                 return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
             request = app.new_selection(folder, "catalog", "Oil")
             app.prepare_selection(folder, request, model)

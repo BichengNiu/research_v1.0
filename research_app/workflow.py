@@ -2201,20 +2201,17 @@ def new_selection(folder, catalog_run, objective, *, policy=None):
 
 SELECTION_PROMPT = (
     "Select evidence for this research question from already accepted source claims. "
-    'Return a JSON object such as {"decisions":{"0":{"role":"direct","reason":"Direct evidence"}}}. '
-    "Return exactly one decision for each requested string ID. Roles are direct, "
-    "indirect, necessary_context, or exclude. Include counterevidence, conflicting sources "
-    "and context needed to interpret claims. Respect time, entities and scope. "
-    "Do not edit or invent claims. Use the supplied short IDs as JSON keys. Give one concise, specific reason per decision.")
+    "Return a JSON object with only decisions, mapping each requested ID to an object "
+    "with role and a concise specific reason. Roles: direct, indirect, necessary_context, exclude. "
+    "Include counterevidence, conflicting sources and context needed to interpret claims. "
+    "Respect time, entities and scope. Do not edit or invent claims.")
 SELECTION_REVIEW = (
-    "Select evidence: directly review the first decisions against every supplied atom and the question. "
+    "Select evidence: independently review each first decision against its supplied atom and the question. "
     "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
-    "correct both false inclusions and exclusions. Return "
-    'JSON example: {"reviewed_ids":["0","1"],"changes":{"1":{"role":"exclude","reason":"Outside scope"}}}. '
-    "List every requested string ID exactly once in reviewed_ids, even when no changes are needed. "
-    "Only return changed decisions; unchanged first decisions remain valid. "
-    "Use direct, indirect, necessary_context, or exclude. Give a reason for each change. "
-    "Do not invent or alter evidence. Use the supplied short IDs.")
+    "correct false inclusions and exclusions. Return a JSON object with only decisions. "
+    "Map each requested ID to null if its first decision is correct, or a replacement object "
+    "with role and concise specific reason if it needs correction. "
+    "Roles: direct, indirect, necessary_context, exclude. Do not edit or invent evidence.")
 
 
 def ordered_model_tasks(items, worker, generate):
@@ -2285,7 +2282,7 @@ def selection_batches(rows, *, max_bytes=None):
 
 
 def selection_policy(execution_identity):
-    return common.key(["selection-direct-5", SELECTION_PROMPT, SELECTION_REVIEW,
+    return common.key(["selection-direct-6", SELECTION_PROMPT, SELECTION_REVIEW,
                        execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
 
 
@@ -2392,45 +2389,50 @@ def review_selection(folder, request, generate, atoms, prior, policy):
             expected = ids if expected is None else expected
             error = ""
             accepted = {}
-            for _ in range(3):
+            stalled = 0
+            while stalled < 3:
                 pending = {eid: row for eid, row in expected.items() if eid not in accepted}
                 request_data = dict(data, atoms=list(pending.values()), validation_feedback=error)
                 if initial is not None:
                     request_data["first"] = {eid: initial[eid] for eid in pending}
-                contract = prompt + "\nReturn valid JSON only. Requested string IDs: " + json.dumps(list(pending))
+                example_id = next(iter(pending))
+                example = {"decisions": {example_id: None if initial is not None else
+                           {"role": "direct", "reason": "specific reason"}}}
+                contract = (prompt + "\nReturn valid JSON only. Requested string IDs: " + json.dumps(list(pending))
+                            + "\nExample shape (illustrative decision only): " + json.dumps(example)
+                            + "\nCopy the exact requested ID keys; do not renumber them. Cover each requested ID.")
                 if error:
                     contract += "\nCorrect the rejected response: " + error
+                before = len(accepted)
                 try:
                     response = generate(contract, request_data)
-                except host.OutputTruncated:
-                    raise
-                except host.InvalidModelOutput as exc:
-                    error = str(exc)
-                    continue
-                try:
-                    if initial is None:
-                        common.fields(response, ("decisions",), label="research selection response")
-                        result = response["decisions"]
-                        if not isinstance(result, dict) or not result.keys() <= pending.keys():
-                            raise ValueError("selection returned an unknown or already accepted ID")
-                    else:
-                        common.fields(response, ("reviewed_ids", "changes"), label="research selection review")
-                        reviewed, changes = response["reviewed_ids"], response["changes"]
-                        if (not isinstance(reviewed, list) or not all(isinstance(eid, str) for eid in reviewed)
-                                or len(reviewed) != len(set(reviewed)) or not set(reviewed) <= pending.keys()):
-                            raise ValueError("selection review returned duplicate or unknown IDs")
-                        if not isinstance(changes, dict) or not changes.keys() <= set(reviewed):
-                            raise ValueError("selection changes must refer to reviewed IDs")
-                        result = {eid: changes.get(eid, initial[eid]) for eid in reviewed}
-                    selection.validate_decisions(result, {eid: pending[eid] for eid in result})
-                    accepted.update(result)
+                    common.fields(response, ("decisions",), label="research selection response")
+                    result = response["decisions"]
+                    if not isinstance(result, dict):
+                        raise ValueError("decisions must be an object keyed by requested IDs")
+                    unknown = result.keys() - pending.keys()
+                    if unknown:
+                        raise ValueError("selection returned unknown or already accepted IDs: " + ", ".join(sorted(unknown)))
+                    errors = []
+                    for eid, row in result.items():
+                        if initial is not None and row is None:
+                            row = initial[eid]
+                        try:
+                            selection.validate_decisions({eid: row}, {eid: pending[eid]})
+                        except (ValueError, KeyError, TypeError) as exc:
+                            errors.append(eid + ": " + str(exc))
+                        else:
+                            accepted[eid] = row
                     if accepted.keys() == expected.keys():
                         selection.validate_decisions(accepted, expected)
                         return accepted
-                    error = "selection must cover every supplied atom exactly; missing requested IDs: " + ", ".join(
-                        eid for eid in expected if eid not in accepted)
-                except (ValueError, KeyError, TypeError) as exc:
+                    error = "; ".join(errors + ["missing or invalid requested IDs: " + ", ".join(
+                        eid for eid in expected if eid not in accepted)])
+                except host.OutputTruncated:
+                    raise
+                except (ValueError, KeyError, TypeError, host.InvalidModelOutput) as exc:
                     error = str(exc)
+                stalled = 0 if len(accepted) > before else stalled + 1
             raise ValueError("选证校验失败：" + error)
 
         try:
