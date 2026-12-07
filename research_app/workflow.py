@@ -69,7 +69,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-21"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-22"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -703,8 +703,8 @@ class BatchReviewError(ValueError):
 
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
-                    on_timeout_split=None, partition=None):
-    """Repair pending blocks, with at most one split for a timed-out request per stage."""
+                    on_timeout_split=None, handoff=None):
+    """Complete a stage, deferring explicitly handed-off blocks to the next stage."""
     done, errors = dict(accepted or {}), {}
     deferred = set()
     timeout_split_used = False
@@ -749,15 +749,17 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
             if save_partial and result and len(done) < len(chunks):
                 save_partial(done)
 
+    def outstanding(row):
+        cid = row["chunk_id"]
+        return cid not in done and (handoff is None or cid not in handoff)
+
     for attempt in range(3):
-        pending = [row for row in chunks if row["chunk_id"] not in done and row["chunk_id"] not in deferred]
+        pending = [row for row in chunks if outstanding(row) and row["chunk_id"] not in deferred]
         if not pending:
             break
         on_attempt(attempt, pending)
-        for group in partition(pending) if partition else [pending]:
-            if group:
-                evaluate_pending(group, attempt)
-    pending = [row for row in chunks if row["chunk_id"] not in done]
+        evaluate_pending(pending, attempt)
+    pending = [row for row in chunks if outstanding(row)]
     if pending:
         raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
     return done
@@ -1635,13 +1637,17 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 errors.pop(cid, None)
         return completed
 
-    def partition(pending):
-        return ([row for row in pending if row["chunk_id"] not in numeric_repairs],
-                [row for row in pending if row["chunk_id"] in numeric_repairs])
+    def timeout_split(count, part):
+        show_stage("review_timeout_split", split_blocks=count, split_part=part)
 
-    return complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
-                           partition=partition, on_timeout_split=lambda count, part: show_stage(
-                               "review_timeout_split", split_blocks=count, split_part=part))
+    # Semantic review and numeric adjudication are separate tasks. A validated
+    # semantic draft may enter numeric adjudication even on its last attempt.
+    verified = complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
+                               handoff=numeric_repairs, on_timeout_split=timeout_split)
+    if not numeric_repairs:
+        return verified
+    return complete_blocks(group, evaluate, lambda attempt, pending: stage(attempt + 1, pending),
+                           "指定数值补查仍有", verified, save_accepted, on_timeout_split=timeout_split)
 
 
 def retrieval_worker_count():

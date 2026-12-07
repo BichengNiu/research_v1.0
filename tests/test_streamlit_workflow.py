@@ -1103,6 +1103,9 @@ class StreamlitWorkflow(unittest.TestCase):
                 return dict(reasons={"1": "Four rates"}, evidence=atoms)
             review_calls.append(payload)
             if "numeric_only" not in payload:
+                if len(review_calls) <= 2:
+                    raise app.host.InvalidModelOutput("Simulated semantic response format error")
+                self.assertEqual(len(review_calls), 3)
                 b, c, d = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8", "9"))
                 return dict(reviews={"1": dict(reason="Revise B, C and D", edits=[
                             dict(op="reject", id=b["id"], reason="Refine B"),
@@ -1112,7 +1115,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("source_id", _prompt)
             self.assertNotIn("outcome", _prompt)
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
-            if len(review_calls) == 2:
+            if len(review_calls) == 4:
                 self.assertEqual([v["token"] for v in payload["numbers"].values()], ["8%", "9%"])
                 corrected = dict(atoms[2], why="Corrected C")
                 corrected.pop("source_id")
@@ -1126,7 +1129,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
-        self.assertEqual(len(review_calls), 3)
+        self.assertEqual(len(review_calls), 5)
         by_value = {row["value"]: row for row in bundle["evidence"]}
         self.assertEqual(set(by_value), {"4", "6", "8", "9"})
         self.assertEqual(by_value["6"]["classification_reason"], "Corrected B")
