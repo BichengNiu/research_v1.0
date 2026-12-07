@@ -125,8 +125,16 @@ class SharedIntake(unittest.TestCase):
             self.assertEqual(library_changes.head(db)[0], 0)
 
     def test_assessment_failure_and_concurrent_write_do_not_publish(self):
-        folder, _ = self.initialize([("first.txt",
-            "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode())])
+        first, _ = self.initialize([("first.txt", "机构A预计2026年石油GDP增长6.5%。\n".encode())])
+        self.accepted(first)
+        self.assertEqual(library_ingest.publish_batch(self.root, first,
+            lambda *_: self.fail("first document must not call comparison model")), 1)
+        library_ingest.finish_batch(self.root, first)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            baseline = storage.current_atoms(db)
+            baseline_count = db.execute("SELECT count(*) FROM increments").fetchone()
+        folder, _ = self.initialize([("second.txt",
+            "机构A认为石油增产是增长动力。\n".encode())])
         self.accepted(folder)
         with self.assertRaises(ValueError):
             library_ingest.publish_batch(self.root, folder, lambda *_: {"invalid": True})
@@ -139,8 +147,8 @@ class SharedIntake(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "library changed"):
             library_ingest.publish_batch(self.root, folder, concurrent)
         with closing(storage.open_library(self.root / "research.db")) as db:
-            self.assertEqual(storage.current_atoms(db), [])
-            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), (0,))
+            self.assertEqual(storage.current_atoms(db), baseline)
+            self.assertEqual(db.execute("SELECT count(*) FROM increments").fetchone(), baseline_count)
             self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone(), (1,))
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
 
