@@ -278,6 +278,20 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaisesRegex(c.ReviewBlocked, "新的重大问题"):
             c.run(model, "produce", {}, stage="test")
 
+    def test_unresolved_issues_and_regressions_are_both_reported(self):
+        original = self.model(unresolved=True)
+        def model(prompt, payload):
+            result = original(prompt, payload)
+            if prompt.startswith("COLLABORATION targeted"):
+                result["regressions"] = [dict(ISSUE, problem="New unsupported claim")]
+            return result
+        with self.assertRaises(c.ReviewBlocked) as error:
+            c.run(model, "produce", {}, stage="test")
+        self.assertIn("重大问题尚未解决", str(error.exception))
+        self.assertIn("新的重大问题", str(error.exception))
+        self.assertEqual(error.exception.issues["A1"]["verification"]["A"]["status"], "unresolved")
+        self.assertEqual(error.exception.issues["A-new-1"]["problem"], "New unsupported claim")
+
     def test_receipt_binds_result_and_review_steps(self):
         with TemporaryDirectory() as temp:
             audit = {}

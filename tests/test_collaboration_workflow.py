@@ -329,6 +329,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(valid, blocks=[{"kind": "invalid"}])
                 calls["repair"] += 1
                 self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
+                if calls["repair"] == 2:
+                    self.assertTrue(data["rejected_repair"])
+                    self.assertIn("complete valid JSON", prompt)
+                else:
+                    self.assertNotIn("rejected_repair", data)
                 blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
                 return {"changes": {"blocks": {"0": blocks}}}
 
@@ -416,7 +421,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION targeted verification"):
                     calls.append("verify")
                     self.assertEqual(data["verdict"]["result"], correct)
-                    self.assertEqual(data["changes"], {"abstract": correct["abstract"]})
+                    self.assertEqual(data["changed_fields"], ["abstract"])
+                    self.assertNotIn("changes", data)
                     return {"checks": {key: {"status": "resolved", "reason": "数值已改正"}
                                        for key in data["issues"]}, "regressions": []}
                 if prompt.startswith("COLLABORATION main adjudication"):

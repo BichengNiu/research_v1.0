@@ -346,8 +346,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         return step("verify-" + role, "COLLABORATION targeted verification. " + focus(role) +
                     " Check every material issue against the revised result and source. A rejected issue is resolved "
                     "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                    + ("Check the changed fields and affected logical, coverage and abstract dependencies for new "
-                       "material defects; do not reopen unchanged wording preferences. "
+                    + ("Read only verdict.result as the current draft. changed_fields lists affected top-level "
+                       "fields, not text or an alternative draft. Check their logical, coverage and abstract "
+                       "dependencies for new material defects; do not reopen unchanged wording preferences. "
                        if stage == "synthesis" else
                        "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +
                     "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
@@ -356,7 +357,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     {"stage": stage, "task": review_context["task"], "input": payload,
                      "issues": material, "verdict": {"result": verdict["result"],
                          "decisions": {key: verdict["decisions"][key] for key in material}},
-                     **({"changes": verdict["changes"]} if stage == "synthesis" else {})},
+                     **({"changed_fields": sorted(verdict["changes"])} if stage == "synthesis" else {})},
                     validate)
     # Ordinary synthesis uses one reviewer. Critical or disputed material findings
     # receive a second independent source check before publication.
@@ -368,14 +369,17 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     checks = parallel(verify, verify_roles)
     regressions = {f"{role}-new-{index}": issue for role, result in checks.items()
                    for index, issue in enumerate(result["regressions"], 1)}
-    if regressions:
-        raise ReviewBlocked("修订引入新的重大问题", issues=regressions)
     checks = {role: result["checks"] for role, result in checks.items()}
     unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
                   if row["status"] == "unresolved"]
-    if unresolved:
+    if unresolved or regressions:
         failed = {key: dict(issue, verification={role: rows[key] for role, rows in checks.items()})
                   for key, issue in material.items()
                   if any(rows[key]["status"] == "unresolved" for rows in checks.values())}
-        raise ReviewBlocked("重大问题尚未解决：" + ", ".join(unresolved), issues=failed)
+        messages = []
+        if unresolved:
+            messages.append("重大问题尚未解决：" + ", ".join(unresolved))
+        if regressions:
+            messages.append("修订引入新的重大问题")
+        raise ReviewBlocked("；".join(messages), issues=failed | regressions)
     return complete(verdict["result"], issues, verdict["decisions"])

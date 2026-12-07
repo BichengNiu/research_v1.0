@@ -2427,7 +2427,8 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                     if accepted.keys() == expected.keys():
                         selection.validate_decisions(accepted, expected)
                         return accepted
-                    error = "Missing requested IDs: " + ", ".join(eid for eid in expected if eid not in accepted)
+                    error = "selection must cover every supplied atom exactly; missing requested IDs: " + ", ".join(
+                        eid for eid in expected if eid not in accepted)
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
             raise ValueError("选证校验失败：" + error)
@@ -2518,6 +2519,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         latest, validated = revision, None
         validated = validate_revision(revision)
 
+    repair_feedback = ""
+
     def repair(previous, error):
         feedback = collaboration.feedback(error)
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
@@ -2530,10 +2533,18 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
             repair_prompt = "Repair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
             if patchable:
-                repair_prompt += ' Return {"changes":{changed_field:replacement}}. ' + collaboration.SYNTHESIS_PATCH_RULE
+                repair_prompt += (' Return exactly one JSON object with key "changes"; for example '
+                                  '{"changes":{"title":"Corrected title"}}. '
+                                  + collaboration.SYNTHESIS_PATCH_RULE + " " + ABSTRACT_CLAIMS_RULE
+                                  + " " + SOURCE_CONTEXT_RULE)
             else:
                 repair_prompt += "\n" + instructions
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
+        if repair_feedback:
+            repair_payload["rejected_repair"] = repair_feedback
+            repair_prompt += ("\nThe previous repair was rejected. Correct the specific error in rejected_repair "
+                              "while resolving the original validation_feedback. Return complete valid JSON, "
+                              "including every closing bracket and brace.")
         repair_key = common.key(["validated-repair", attempt, collaboration.execution_key(generate),
                                  repair_prompt, repair_payload])
         repair_path = checkpoint / "repairs" / (repair_key + ".json")
@@ -2564,11 +2575,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 if latest is not None and failure is not None:
                     try:
                         initial = repair(latest, failure)
+                        repair_feedback = ""
                     except (host.ModelTransportError, host.OutputTruncated):
                         raise
                     except (ValueError, KeyError, TypeError) as exc:
+                        repair_feedback = collaboration.feedback(exc)
                         if attempt == 2:
-                            raise ValueError("定向修复失败：" + collaboration.feedback(exc)) from exc
+                            raise ValueError("定向修复失败：" + repair_feedback) from exc
                         continue
                 error = collaboration.feedback(failure) if initial is None and failure is not None else ""
                 review_attempt = attempt
