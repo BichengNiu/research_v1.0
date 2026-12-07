@@ -199,7 +199,6 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     target[name] = hints
             targets[alias] = target
 
-
         def response_rows(response, expected):
             fields(response, ("decisions",), label="increment response")
             rows = response["decisions"]
@@ -346,7 +345,7 @@ def catalog_candidates(old, additions, base_run, run, entries, origins):
 
 
 def assess(project, base_run, run, generate, rank, *, current=None):
-    """One comparison pass over new/revised atoms; validated batch checkpoints."""
+    """One comparison pass over new/revised atoms; validated per-target checkpoints."""
     if base_run == run:
         raise ValueError("increment baseline must precede current catalog")
     path = path_for(project, run)

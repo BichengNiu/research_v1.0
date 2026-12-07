@@ -34,9 +34,9 @@ python scripts/synthesize.py prepare --project PROJECT --retrieve-run RETRIEVE_R
 
 正文审查后提炼结构化摘要，逐主张核对正文支持。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
 
-\`\`\`bash
+```bash
 python scripts/synthesize.py compile --project PROJECT --run RUN --draft REVIEWED_DRAFT.json
-\`\`\`
+```
 
 程序生成 candidate.json 与 candidate.md；不手写编号、映射或引用。实际隔离才记 independent_context；正文变化后复核受影响内容与摘要。
 

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: python -m pip install -r requirements-app.txt
+      - run: python -m pip install -r requirements-app.txt ruff==0.17.6
       - run: sha256sum -c SHA256SUMS.txt
       - name: Run related features
         env:
@@ -37,6 +37,17 @@ jobs:
             python tests/run_related.py --test "$EXPLICIT_TEST"
           else
             git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git diff --check "$BASE_SHA" HEAD
             mapfile -d '' -t changed < <(git diff --name-only -z "$BASE_SHA" HEAD)
+            python_files=()
+            for path in "${changed[@]}"; do
+              case "$path" in
+                research_app/*.py|skills/*/scripts/*.py|tests/*.py|streamlit_app.py)
+                  if [[ -f "$path" ]]; then python_files+=("$path"); fi ;;
+              esac
+            done
+            if (( ${#python_files[@]} )); then
+              ruff check --select F401,F601,F811,F821,F841,PLE "${python_files[@]}"
+            fi
             python tests/run_related.py "${changed[@]}"
           fi

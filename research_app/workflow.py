@@ -2454,7 +2454,6 @@ ABSTRACT_CLAIMS_RULE = (
 
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None):
-    instructions += ABSTRACT_CLAIMS_RULE
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="双子 Agent 核对来源、数值、逻辑与摘要支持；以实际验收凭据为准", unresolved=[])
