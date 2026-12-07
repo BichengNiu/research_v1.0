@@ -140,6 +140,7 @@ def substantive(text):
 
 
 LIST_ITEM = re.compile(r'^([-*]|[0-9]+\.) (.+)$')
+TABLE_SEPARATOR = re.compile(r'(?<!\\)\|')
 
 
 def check_inline_syntax(text, *, bold=False):
@@ -151,10 +152,10 @@ def check_inline_syntax(text, *, bold=False):
 def parse_block(body, pid):
     """Limited candidate grammar; rejects unsupported block syntax."""
     lines = body.splitlines()
-    if any('|' in line for line in lines):
+    if any(TABLE_SEPARATOR.search(line) for line in lines):
         require(len(lines) >= 3 and all(line.startswith('|') and line.endswith('|') for line in lines),
                 'invalid table structure: ' + pid)
-        rows = [[cell.strip() for cell in line[1:-1].split('|')] for line in lines]
+        rows = [[cell.strip() for cell in TABLE_SEPARATOR.split(line[1:-1])] for line in lines]
         require(all(len(row) == len(rows[0]) for row in rows), 'table column count mismatch: ' + pid)
         require(all(substantive(cell) for cell in rows[0]) and
                 not any(CITE.search(cell) or NOTE.search(cell) for cell in rows[0]) and
@@ -241,7 +242,7 @@ def parse_document(text, *, zh=False):
             require(current is not None, 'unmapped Markdown content: ' + line[:80])
             require(not re.search(r'<!--|-->|<[/!?]?[A-Za-z]|`|!\[|^(?: {4}|\t)|^\s*~~~', line), 'unsupported HTML/comment/code/image/indent in body')
             require(not re.match(r'^\s*#{1,6}(?:\s|$)|^\s*(?:=+|-+|(?:\*\s*){3,}|(?:_\s*){3,})\s*$|^\s*>', line), 'unsupported heading or block syntax in body')
-            if '|' not in line:
+            if not TABLE_SEPARATOR.search(line):
                 check_inline_syntax(re.sub(r'^\* ', '',line),bold=True)
             lines.append(line)
     flush()
@@ -368,8 +369,13 @@ class InvalidAbstract(ValueError):
 # The model supplies each substantive claim once; numbering and citations are derived.
 def draft_text(value, label):
     require(nonempty(value) and '\n' not in value and '\r' not in value and
-            not re.search(r'<!--|-->|[\[\]<>|]|^#', value), 'invalid plain text: ' + label)
+            not re.search(r'<!--|-->|[\[\]<>]|^#', value), 'invalid plain text: ' + label)
     return value.strip()
+
+
+def markdown_text(text):
+    """Escape literal pipes before the program adds table delimiters."""
+    return text.replace('|', r'\|')
 
 
 def render_claims(claims, evidence, zh, *, add_unit=None):
@@ -383,7 +389,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         refs = ids(claim['evidence_ids'], EID, 'claim')
         require(refs <= evidence.keys(), 'unknown claim evidence')
         marker = add_unit(claim, statement) if add_unit is not None else ''
-        parts.append(text + ''.join('[' + eid + ']' for eid in claim['evidence_ids']) + marker)
+        parts.append(markdown_text(text) + ''.join('[' + eid + ']' for eid in claim['evidence_ids']) + marker)
     if not parts:
         return ''
     return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')
@@ -416,12 +422,12 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
                          for i,item in enumerate(sequence(block['items'],'items'),1))
     if kind == 'table':
         fields(block, ('kind','headers','rows'), label='table')
-        headers = [draft_text(v,'table header') for v in sequence(block['headers'],'headers')]
+        headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
         for row in sequence(block['rows'],'rows'):
             require(isinstance(row,list) and len(row)==len(headers), 'table column count mismatch')
-            rows.append([draft_text(cell,'table label') if isinstance(cell,str) else render(cell)
+            rows.append([markdown_text(draft_text(cell,'table label')) if isinstance(cell,str) else render(cell)
                          for cell in row])
         return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
     raise ValueError('invalid draft block kind')
@@ -650,6 +656,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
     notes['general'] = general
     note_num = {n:i for i,n in enumerate(note_order,1)}
     def esc(s): return html.escape(str(s), quote=True)
+    def literal(s): return esc(s).replace(r'\|', '&#124;')
     def note_link(n):
         i = note_num[n]
         label = ('注' if zh else 'n') + str(i)
@@ -678,7 +685,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
         # Interpret only original input tokens; never reprocess generated HTML.
         parts, end = [], 0
         for match in INLINE.finditer(line):
-            parts.append(esc(line[end:match.start()]))
+            parts.append(literal(line[end:match.start()]))
             if match[1]:
                 parts.append(note_link(match[1]))
             elif match[2]:
@@ -686,7 +693,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
             else:
                 parts.append(citation(match))
             end = match.end()
-        parts.append(esc(line[end:]))
+        parts.append(literal(line[end:]))
         return ''.join(parts)
 
     for kind, value in document['order']:
@@ -702,7 +709,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
                 # Abstract's validated evidence IDs remain in candidate/JSON only.
                 abstract_title = '摘要' if zh else 'Abstract'
                 abstract = CITE.sub('', candidate['abstract']) or ('本次未纳入有效证据，无法形成实质性综合摘要。' if zh else 'No evidence was included; a substantive abstract cannot be produced.')
-                abstract_html = esc(abstract)
+                abstract_html = literal(abstract)
                 md_lines.extend(['---', '', '**'+abstract_title+'**', '', ('\u3000\u3000' if zh else '')+abstract_html, '', '---', ''])
                 html_lines.append('<section class="abstract"><h2>'+abstract_title+'</h2><p>'+abstract_html+'</p></section>')
                 diagram_md, diagram_html = render_logic_tree(tree, zh)

@@ -213,6 +213,34 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unknown omission'):
             s.compile_draft(redundant,evidence,TASK,self.c['review'])
 
+    def test_literal_absolute_value_survives_compilation_and_publication(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        formula = '按所列数值计算，差值为|7.2−6.5|=0.7个百分点'
+        claim = dict(text=formula,evidence_ids=[first,second],relation='差值计算')
+        draft = dict(title='比较',blocks=[dict(kind='paragraph',claims=[claim]),
+            dict(kind='table',headers=['|差值|','证据'],rows=[['|数值|',[claim]]])],
+            abstract=[dict(text=formula,evidence_ids=[first,second])],
+            important_evidence=[first,second],omissions={eid:'范围外' for eid in evidence if eid not in (first,second)},
+            limitations=[])
+        compiled, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        compiled['references'] = [{**row,'evidence_ids':[eid for eid in row['evidence_ids'] if eid in (first,second)]}
+                                  for row in self.c['references'] if any(eid in (first,second) for eid in row['evidence_ids'])]
+        self.assertEqual(compiled['units'][0]['statement'],formula)
+        self.assertIn(r'\|7.2−6.5\|',md)
+        doc = s.parse_document(md,zh=True)
+        self.assertEqual(doc['blocks']['P001']['kind'],'paragraph')
+        self.assertEqual(len(doc['blocks']['P002']['rows'][2]),2)
+        s.validate_candidate(compiled,doc,evidence,TASK)
+        rendered, page, publication = render(compiled,md,evidence,TASK,self.snap)
+        for output in (rendered,page):
+            self.assertIn('&#124;7.2−6.5&#124;',output)
+            self.assertIn('&#124;数值&#124;',output)
+        self.assertEqual(len(publication['citation_groups']),2)
+        for invalid in ('<script>attack</script>', '[E'+'0'*24+']', '未映射\n新段'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError,'invalid plain text'):
+                s.draft_text(invalid,'claim')
+
     def test_strict_json_both_readers(self):
         from common import decode
         for data in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}'):
