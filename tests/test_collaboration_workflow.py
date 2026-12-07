@@ -909,7 +909,7 @@ class CollaborationWorkflow(unittest.TestCase):
             calls.append(payload)
             self.assertNotIn("output_tokens", payload)
             self.assertNotIn("bytes", payload["atoms"][0])
-            return dict(title="研究材料", sections=[dict(title="主题", items=list(range(474)))])
+            return dict(title="研究材料", topics=["主题"])
         with TemporaryDirectory() as temp:
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
@@ -922,6 +922,29 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(app.synthesis_outline(evidence, payload,
                 lambda *_: self.fail("accepted outline must be reused"), path), outline)
         self.assertEqual(len(calls), 1)
+
+    def test_outline_assignments_cover_every_atom_in_bounded_batches(self):
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+                    for i in range(493)}
+        batches = []
+        def model(prompt, data):
+            if prompt.startswith("Plan one coherent"):
+                return {"title": "研究材料", "topics": ["第一类", "第二类"]}
+            self.assertTrue(prompt.startswith("Assign each supplied atom"))
+            indices = [row["index"] for row in data["atoms"]]
+            batches.append(indices)
+            return {"assignments": {str(i): i % 2 for i in indices}}
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "outline.json"
+            payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
+            outline = app.synthesis_outline(evidence, payload, model, path)
+            self.assertGreater(len(batches), 1)
+            self.assertEqual([i for batch in batches for i in batch], list(range(493)))
+            self.assertEqual(sorted(i for section in outline["sections"] for i in section["items"]), list(range(493)))
+            for section in outline["sections"]:
+                self.assertEqual(len({i % 2 for i in section["items"]}), 1)
+            self.assertEqual(app.synthesis_outline(evidence, payload,
+                lambda *_: self.fail("accepted outline must be reused"), path), outline)
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
@@ -939,8 +962,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"issues": []}
             if prompt.startswith("Plan one coherent"):
                 calls["outline"] += 1
-                return dict(title="研究材料", sections=[dict(title=f"主题 {i//24+1}", items=list(range(i, min(i+24, 70))))
-                                                        for i in range(0, 70, 24)])
+                return dict(title="研究材料", topics=["主题 1", "主题 2", "主题 3"])
+            if prompt.startswith("Assign each supplied atom"):
+                return {"assignments": {str(row["index"]): row["index"] // 24 for row in data["atoms"]}}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
                 return {"abstract": synthesis_fixture.abstract_claims(next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
@@ -981,8 +1005,9 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"issues": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
-                    return dict(title="石油经济材料", sections=[dict(title="第一组判断", items=[0, 1]),
-                                                               dict(title="第二组判断", items=[2, 3])])
+                    return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
+                if prompt.startswith("Assign each supplied atom"):
+                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
                     return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
@@ -1070,8 +1095,9 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"issues": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
-                    return dict(title="石油经济材料", sections=[dict(title="第一组判断", items=[0, 1]),
-                                                               dict(title="第二组判断", items=[2, 3])])
+                    return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
+                if prompt.startswith("Assign each supplied atom"):
+                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
                     self.assertTrue(all(row["markdown"] for row in payload["sections"]))
@@ -1126,8 +1152,9 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"issues": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
-                    return {"title": "研究材料", "sections": [
-                        {"title": "第一组", "items": [0, 1]}, {"title": "第二组", "items": [2, 3]}]}
+                    return {"title": "研究材料", "topics": ["第一组", "第二组"]}
+                if prompt.startswith("Assign each supplied atom"):
+                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "markdown", "section_index"} for row in payload["sections"]))

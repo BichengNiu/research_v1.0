@@ -2513,7 +2513,7 @@ def synthesis_request_fits(instructions, payload):
 
 
 def synthesis_outline(evidence, payload, generate, path):
-    """One global grouping pass on compact claims; every atom is assigned exactly once."""
+    """Plan semantic topics, assign bounded batches, then allocate section capacity."""
     ids = list(evidence)
     costs = [synthesis_atom_cost(evidence[eid]) for eid in ids]
     max_items = max(1, len(ids) - 1)  # force an actual split after explicit output truncation
@@ -2573,26 +2573,68 @@ def synthesis_outline(evidence, payload, generate, path):
         if fit_sections(outline) != outline:
             raise ValueError("已保存综合分节超出容量")
         return outline
-    error = ""
-    for _ in range(3):
-        try:
-            result = generate(
-                "Plan one coherent pyramid-structured synthesis. Return {title:string,sections:[{title:string,items:[zero-based integer indices]}]}. "
-                "Every atom must occur exactly once; put related, duplicate and conflicting claims together. "
-                "Use substantive unnumbered conclusion titles, no evidence IDs in titles. "
-                "Group by substantive topics in logical order, not by token budgets; the program splits oversized groups. "
-                "Do not select out evidence here; partition it for reviewed section writing.",
-                {"task": payload["task"], "scope": payload["scope"], "atoms": compact,
-                 "validation_feedback": error})
-            outline = fit_sections(validate_outline(result))
-        except (host.ModelTransportError, host.OutputTruncated):
-            raise
-        except (ValueError, KeyError, TypeError) as exc:
-            error = str(exc)
-            continue
-        common.save_record(path, outline)
-        return outline
-    raise ValueError("综合逻辑架构校验失败：" + error)
+    def checked(checkpoint, prompt, data, validate):
+        if checkpoint.is_file():
+            return validate(common.load_record(checkpoint))
+        error = ""
+        for _ in range(3):
+            try:
+                result = validate(generate(prompt, dict(data, validation_feedback=error)))
+            except (host.ModelTransportError, host.OutputTruncated):
+                raise
+            except (ValueError, KeyError, TypeError) as exc:
+                error = str(exc)
+                continue
+            common.save_record(checkpoint, result)
+            return result
+        raise ValueError("综合逻辑架构校验失败：" + error)
+
+    def validate_topics(result):
+        common.fields(result, ("title", "topics"), label="synthesis topics")
+        topics = result["topics"]
+        if (not title(result["title"]) or not isinstance(topics, list) or not topics
+                or not all(title(topic) for topic in topics) or len(set(topics)) != len(topics)):
+            raise ValueError("主题标题必须非空、互不重复且不含编号标记")
+        return result
+
+    plan = checked(path.with_name("outline-topics.json"),
+        "Plan one coherent pyramid-structured synthesis. Return {title:string,topics:[string]}. "
+        "Identify a small set of distinct substantive conclusion titles that together cover all supplied evidence. "
+        "Group related, duplicate and conflicting assertions under the same topic. "
+        "Do not return evidence indices, draft text or capacity calculations.",
+        dict(task=payload["task"], scope=payload["scope"], atoms=compact), validate_topics)
+    topics = plan["topics"]
+    groups = [[] for _ in topics]
+    if len(topics) == 1:
+        groups[0] = list(range(len(ids)))
+    else:
+        # Small batches avoid asking the model to enumerate hundreds of indices at once.
+        for start, stop in selection_batches(compact, max_bytes=24000):
+            data = dict(task=payload["task"], scope=payload["scope"],
+                        topics=topics, atoms=compact[start:stop])
+            expected = {str(i) for i in range(start, stop)}
+            def validate_assignments(result):
+                common.fields(result, ("assignments",), label="topic assignments")
+                assignments = result["assignments"]
+                if not isinstance(assignments, dict):
+                    raise ValueError("assignments must be an object keyed by supplied indices")
+                if assignments.keys() != expected:
+                    raise ValueError("Missing indices: " + str(sorted(expected - assignments.keys()))
+                                     + "; unexpected indices: " + str(sorted(assignments.keys() - expected)))
+                if any(type(i) is not int or not 0 <= i < len(topics) for i in assignments.values()):
+                    raise ValueError("Topic number must be an integer from 0 to " + str(len(topics)-1))
+                return result
+            result = checked(path.with_name(f"outline-assignment-{start}.json"),
+                'Assign each supplied atom to its best matching topic. Return {"assignments":{"0":0,"1":1}}. '
+                "Keys must be the actual supplied atom indices as strings. Values are zero-based indices "
+                "in topics. Assign every atom exactly once, without dropping evidence or adding topics.",
+                data, validate_assignments)
+            for i in range(start, stop):
+                groups[result["assignments"][str(i)]].append(i)
+    outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
+        dict(title=topic, items=items) for topic, items in zip(topics, groups) if items])))
+    common.save_record(path, outline)
+    return outline
 
 
 def assemble_sections(outline, sections, task):
