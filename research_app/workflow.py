@@ -2539,11 +2539,22 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     def validate_revision(revision):
         candidate, markdown = synthesize.compile_draft(revision, evidence, task, dict(review))
         candidate["references"] = reference_rows(candidate, evidence, books)
-        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-        if section_title is not None and (document["tree"][0]["title"] != section_title
-                or any(node["level"] > 3 for node in document["tree"])):
-            raise ValueError("分节必须使用指定标题，最多两级节内标题")
-        synthesize.validate_candidate(candidate, document, evidence, task)
+        try:
+            document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
+            if section_title is not None and (document["tree"][0]["title"] != section_title
+                    or any(node["level"] > 3 for node in document["tree"])):
+                raise ValueError("分节必须使用指定标题，最多两级节内标题")
+            synthesize.validate_candidate(candidate, document, evidence, task)
+        except synthesize.InvalidAbstract:
+            raise
+        except ValueError as exc:
+            # Published paragraph IDs exclude headings; repair addresses use original draft indexes.
+            indexes = (i for i, block in enumerate(revision["blocks"]) if block["kind"] != "heading")
+            addresses = {row["id"]: f"block:{i}" for row, i in zip(candidate["paragraphs"], indexes, strict=True)}
+            detail = re.sub(r"\bP[0-9]{3,}\b", lambda m: addresses.get(m.group(), m.group()), str(exc))
+            if detail != str(exc):
+                raise ValueError(detail) from exc
+            raise
         # The compiler derives coverage from actual body citations. Do not expose
         # stale reasons for included evidence to the reviewer or the next repair.
         revision["omissions"] = {eid: row["reason"] for eid, row in candidate["dispositions"].items()

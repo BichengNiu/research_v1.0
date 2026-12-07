@@ -337,6 +337,41 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "repair", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_mapped_paragraph_error_uses_original_block_address(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            valid = synthesis_fixture.model_draft(candidate, markdown)
+            first, second = valid["blocks"]
+            valid["blocks"] = [dict(kind="heading", level=2, title="预测"), first,
+                               dict(kind="heading", level=2, title="增长动力"), second]
+            original = second["claims"][0]["text"].rstrip("。")
+            invalid = dict(second, claims=[dict(second["claims"][0], text=original+"；"+original),
+                                          *second["claims"][1:]])
+            calls = []
+
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertEqual(data["draft"]["blocks"], valid["blocks"])
+                    return {"issues": []}
+                if "previous_draft" not in data:
+                    calls.append("draft")
+                    return dict(valid, blocks=[*valid["blocks"][:3], invalid])
+                calls.append("repair")
+                self.assertIn("uncited sentence or compound claim: block:3", data["validation_feedback"])
+                self.assertNotIn("P002", data["validation_feedback"])
+                return {"block:3": [second]}
+
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "repair", "review"])
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_invalid_synthesis_repair_is_not_cached(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")

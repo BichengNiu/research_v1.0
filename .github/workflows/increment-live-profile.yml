@@ -48,7 +48,9 @@ jobs:
           if [[ "$INCLUDE_ANALYSIS" == "true" ]]; then scope=(); fi
           for trial in 1 2 3 4 5; do
             echo "LIVE_TRIAL_START $trial"
-            if python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial" "${scope[@]}"; then
+            trial_scope=("${scope[@]}")
+            if [[ "$trial" == "5" ]]; then trial_scope+=(--require-table); fi
+            if python -u tests/live_pipeline_profile.py "live-e2e/trial-$trial" "${trial_scope[@]}"; then
               echo "LIVE_TRIAL_RESULT $trial passed"
             else
               echo "LIVE_TRIAL_RESULT $trial failed"
