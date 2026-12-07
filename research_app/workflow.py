@@ -2604,14 +2604,15 @@ def synthesis_outline(evidence, payload, generate, path):
         "Do not return evidence indices, draft text or capacity calculations.",
         dict(task=payload["task"], scope=payload["scope"], atoms=compact), validate_topics)
     topics = plan["topics"]
-    groups = [[] for _ in topics]
+    topic_ids = {f"T{i}": topic for i, topic in enumerate(topics, 1)}
+    groups = {key: [] for key in topic_ids}
     if len(topics) == 1:
-        groups[0] = list(range(len(ids)))
+        groups["T1"] = list(range(len(ids)))
     else:
         # Small batches avoid asking the model to enumerate hundreds of indices at once.
         for start, stop in selection_batches(compact, max_bytes=24000):
             data = dict(task=payload["task"], scope=payload["scope"],
-                        topics=topics, atoms=compact[start:stop])
+                        topics=topic_ids, atoms=compact[start:stop])
             expected = {str(i) for i in range(start, stop)}
             def validate_assignments(result):
                 common.fields(result, ("assignments",), label="topic assignments")
@@ -2621,18 +2622,18 @@ def synthesis_outline(evidence, payload, generate, path):
                 if assignments.keys() != expected:
                     raise ValueError("Missing indices: " + str(sorted(expected - assignments.keys()))
                                      + "; unexpected indices: " + str(sorted(assignments.keys() - expected)))
-                if any(type(i) is not int or not 0 <= i < len(topics) for i in assignments.values()):
-                    raise ValueError("Topic number must be an integer from 0 to " + str(len(topics)-1))
+                if any(not isinstance(key, str) or key not in topic_ids for key in assignments.values()):
+                    raise ValueError("Unknown topic ID; use one of " + ", ".join(topic_ids))
                 return result
             result = checked(path.with_name(f"outline-assignment-{start}.json"),
-                'Assign each supplied atom to its best matching topic. Return {"assignments":{"0":0,"1":1}}. '
-                "Keys must be the actual supplied atom indices as strings. Values are zero-based indices "
-                "in topics. Assign every atom exactly once, without dropping evidence or adding topics.",
+                'Assign each supplied atom to its best matching topic. Return {"assignments":{"0":"T1","1":"T2"}}. '
+                "Keys must be the actual supplied atom indices as strings. Copy the exact topic ID "
+                "from the topics object as each value. Assign every atom exactly once.",
                 data, validate_assignments)
             for i in range(start, stop):
                 groups[result["assignments"][str(i)]].append(i)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
-        dict(title=topic, items=items) for topic, items in zip(topics, groups) if items])))
+        dict(title=topic, items=groups[key]) for key, topic in topic_ids.items() if groups[key]])))
     common.save_record(path, outline)
     return outline
 

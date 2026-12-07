@@ -933,7 +933,8 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertTrue(prompt.startswith("Assign each supplied atom"))
             indices = [row["index"] for row in data["atoms"]]
             batches.append(indices)
-            return {"assignments": {str(i): i % 2 for i in indices}}
+            self.assertEqual(data["topics"], {"T1": "第一类", "T2": "第二类"})
+            return {"assignments": {str(i): f"T{i % 2 + 1}" for i in indices}}
         with TemporaryDirectory() as temp:
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
@@ -964,7 +965,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls["outline"] += 1
                 return dict(title="研究材料", topics=["主题 1", "主题 2", "主题 3"])
             if prompt.startswith("Assign each supplied atom"):
-                return {"assignments": {str(row["index"]): row["index"] // 24 for row in data["atoms"]}}
+                return {"assignments": {str(row["index"]): f'T{row["index"] // 24 + 1}' for row in data["atoms"]}}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
                 return {"abstract": synthesis_fixture.abstract_claims(next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
@@ -1007,7 +1008,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
+                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
                     return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
@@ -1097,7 +1098,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
+                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
                     self.assertTrue(all(row["markdown"] for row in payload["sections"]))
@@ -1154,7 +1155,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): row["index"] // 2 for row in payload["atoms"]}}
+                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "markdown", "section_index"} for row in payload["sections"]))
