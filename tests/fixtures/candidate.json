@@ -1087,6 +1087,102 @@
         "E8927c1c39c158567a84db898"
       ],
       "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S137",
+      "statement": "UAE 2026Q2 石油GDP增速：-13.6%",
+      "evidence_ids": [
+        "E5b814625ad360e56e0966693"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S138",
+      "statement": "Saudi Arabia 2026Q2 石油GDP增速：近-25%",
+      "evidence_ids": [
+        "Ef14f56af819e55ac4ede13e9"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S139",
+      "statement": "Saudi Arabia｜2026｜石油产量增速：约-15%（全年）",
+      "evidence_ids": [
+        "E9bae816b27ee9931e3f2db60"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S140",
+      "statement": "UAE 2026 原油产量增速：小幅增长",
+      "evidence_ids": [
+        "Ebf6f76899eb539e83932499e"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S141",
+      "statement": "Saudi Arabia 2026 原油产量增速：约-15%",
+      "evidence_ids": [
+        "E009035e39fd9e7a2fa935d62"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S142",
+      "statement": "UAE｜2026｜石油GDP增速：0.8%（全年）",
+      "evidence_ids": [
+        "E36fd63e1e3543cf17d10ca46"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S143",
+      "statement": "UAE｜2027｜原油产量增速：39%（配额解除假设）",
+      "evidence_ids": [
+        "E9bcdea05c979075f83ddff19"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S144",
+      "statement": "UAE｜2027-07｜石油日产量：500万桶/日（7月产量）",
+      "evidence_ids": [
+        "E9cd27f7ef2bbedf537ff5263"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S145",
+      "statement": "UAE｜2027｜油气GDP增速：25.1%（全年）",
+      "evidence_ids": [
+        "Ede8f6aa9684bc30d47dbde92"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S146",
+      "statement": "ENBD称2026年地区冲突使阿联酋和沙特石油生产与出口受阻。",
+      "evidence_ids": [
+        "E3df66b72d5e5d0b2abfa41ac"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S147",
+      "statement": "石油增产驱动整体增长，但不能据此推断非油同步复苏。",
+      "evidence_ids": [
+        "Ec8a1457c6af3b26f16f5683e"
+      ],
+      "relation": "测试夹具中的单项证据主张"
+    },
+    {
+      "id": "S148",
+      "statement": "ISPI称阿布扎比受益于石油增产及制造和国防工业。",
+      "evidence_ids": [
+        "E96a1cb68750b90b7f135fcef"
+      ],
+      "relation": "测试夹具中的单项证据主张"
     }
   ],
   "dispositions": {
@@ -1661,14 +1757,14 @@
     {
       "id": "P003",
       "unit_ids": [
-        "S006",
-        "S007",
+        "S137",
+        "S138",
         "S013",
         "S014",
         "S015",
-        "S010",
-        "S011",
-        "S012",
+        "S139",
+        "S140",
+        "S141",
         "S016",
         "S017",
         "S018"
@@ -1677,7 +1773,7 @@
     {
       "id": "P004",
       "unit_ids": [
-        "S016",
+        "S142",
         "S019",
         "S020",
         "S021"
@@ -1708,13 +1804,13 @@
       "unit_ids": [
         "S032",
         "S033",
-        "S026",
+        "S143",
         "S034",
         "S035",
-        "S029",
+        "S144",
         "S036",
         "S037",
-        "S030",
+        "S145",
         "S038",
         "S039",
         "S040"
@@ -1745,7 +1841,7 @@
     {
       "id": "P010",
       "unit_ids": [
-        "S001",
+        "S146",
         "S053",
         "S054",
         "S055",
@@ -1836,7 +1932,7 @@
         "S105",
         "S106",
         "S107",
-        "S077"
+        "S147"
       ]
     },
     {
@@ -1888,7 +1984,7 @@
       "unit_ids": [
         "S132",
         "S133",
-        "S107",
+        "S148",
         "S134",
         "S135"
       ]

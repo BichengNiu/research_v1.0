@@ -486,6 +486,23 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'claim text mismatch'):
             validate(c,md.replace('| 增长 |','| 下降 |'),self.es,TASK)
 
+    def test_unit_mapped_exactly_once(self):
+        c=copy.deepcopy(self.c)
+        uid=c['paragraphs'][0]['unit_ids'][0]
+        c['paragraphs'][0]['unit_ids'].append(uid)
+        with self.assertRaisesRegex(ValueError,'duplicate unit mapping'):
+            validate(c,self.md,self.es,TASK)
+        c=copy.deepcopy(self.c)
+        c['paragraphs'][1]['unit_ids'].append(uid)
+        with self.assertRaisesRegex(ValueError,'duplicate unit mapping'):
+            validate(c,self.md,self.es,TASK)
+        c=copy.deepcopy(self.c)
+        first=c['paragraphs'][0]
+        c['paragraphs'].append(dict(id='P003',unit_ids=first['unit_ids'][:]))
+        body=self.md.split('<!-- P001 -->\n',1)[1].split('\n',1)[0]
+        with self.assertRaisesRegex(ValueError,'duplicate unit mapping'):
+            validate(c,self.md+'\n<!-- P003 -->\n'+body+'\n',self.es,TASK)
+
     def test_missing_disposition(self):
         def m(c,md): c['dispositions'].pop(next(iter(c['dispositions']))); return c,md
         self.invalid(m)

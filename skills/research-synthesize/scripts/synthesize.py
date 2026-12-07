@@ -544,6 +544,8 @@ def validate_candidate(candidate, document, evidence, task):
         require(isinstance(pid, str) and pid in blocks and pid not in seen, 'unknown/duplicate paragraph')
         refs = ids(p['unit_ids'], r'S[0-9]{3,}', pid)
         require(refs <= units.keys(), 'unknown unit in ' + pid)
+        require(len(refs)==len(p['unit_ids']) and not refs & used_units,
+                'duplicate unit mapping: '+pid)
         text = '\n'.join(block_lines(blocks[pid]))
         reject_manual_citations(CITE.sub('', text), pid)
         groups=block_claim_groups(blocks[pid],pid)
