@@ -2580,6 +2580,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                     "important_evidence": "list", "omissions": "dict", "limitations": "list"},
                 checkpoint=checkpoint / "collaboration", attempt=review_attempt,
                 audit=review_audit, initial=initial, validate_result=check,
+                retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
                 repair_verdict=lambda previous, exc: repair(previous, exc, "verdict"),
                 review_scope=("Check the task, all evidence coverage, exact source support, attribution, numeric "
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
@@ -2587,7 +2588,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "record. Evidence from the same source_id and source_hash may jointly establish document "
                               "title, publisher, date and numeric content; this is complementary context, not independent "
                               "corroboration. Compare distinct quantitative values in adjacent separately cited claims; "
-                              "do not demand a combined citation or derived calculation. Scope gaps belong in the "
+                              "adjacent source claims suffice to establish a direct qualitative comparison. Do not "
+                              "propose a combined citation of different values or require a derived difference. "
+                              "If an unsupported calculation appears in a title, heading, claim, note or abstract, "
+                              "remove it from all affected fields; do not move it to a note or invent a new comparison "
+                              "claim. Keep each supported source assertion once per body or abstract; headings may "
+                              "summarize the qualitative comparison without new numbers. Scope gaps belong in the "
                               "limitations field, not cited claims or abstract. Check that gaps describe only supplied "
                               "evidence, not full source documents. The program derives numbering, "
                               "citations and mappings; assess substantive claims, not publication formatting."))
