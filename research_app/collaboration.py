@@ -27,6 +27,7 @@ SYNTHESIS_PATCH_RULE = (
     'for example {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
     'An empty array deletes that block; the last listed address appends blocks. '
     'When changing a paragraph, preserve all unaffected claims in that paragraph. '
+    'Replace only the addressed block; unchanged neighboring blocks are retained automatically. Never copy them into a replacement array. '
     'Never return the entire blocks field or individual body claim addresses. '
     'Use abstract for the complete updated abstract array, preserving unaffected claims. '
     'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
@@ -173,8 +174,20 @@ def apply_synthesis_changes(draft, changes):
         else:
             result[field] = deepcopy(value)
     if replacements:
-        result["blocks"] = [row for i, block in enumerate(blocks)
-                            for row in replacements.get(i, [block])] + replacements.get(len(blocks), [])
+        revised = []
+        previous_changed = False
+        for i in range(len(blocks) + 1):
+            changed = i in replacements
+            for row in replacements.get(i, [blocks[i]] if i < len(blocks) else []):
+                # Collapse only exact adjacent paragraph copies introduced by a patch.
+                # Keep unchanged neighbors and never merge differing claims or section headings.
+                if (revised and (changed or previous_changed) and isinstance(row, dict)
+                        and row.get("kind") == "paragraph" and row == revised[-1]):
+                    previous_changed = previous_changed and changed
+                    continue
+                revised.append(row)
+                previous_changed = changed
+        result["blocks"] = revised
     return result
 
 

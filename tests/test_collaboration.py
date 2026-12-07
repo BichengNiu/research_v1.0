@@ -119,6 +119,24 @@ class CollaborationTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
 
+    def test_synthesis_patch_does_not_duplicate_unchanged_neighbor(self):
+        a = {"kind": "paragraph", "claims": [{"text": "A", "evidence_ids": ["E1"]}]}
+        b = {"kind": "paragraph", "claims": [{"text": "B", "evidence_ids": ["E2"]}]}
+        revised = {"kind": "paragraph", "claims": [{"text": "Revised A", "evidence_ids": ["E1"]}]}
+        draft = {"blocks": [a, b]}
+        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, b]})["blocks"],
+                         [revised, b])
+        self.assertEqual(c.apply_synthesis_changes(draft, {"block:1": [a, revised]})["blocks"],
+                         [a, revised])
+        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, revised]})["blocks"],
+                         [revised, b])
+        different = {"kind": "paragraph", "claims": [{"text": "B", "evidence_ids": ["E3"]}]}
+        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, different]})["blocks"],
+                         [revised, different, b])
+        self.assertEqual(c.apply_synthesis_changes({"blocks": [a, a, b]},
+                         {"block:2": [revised]})["blocks"], [a, a, revised])
+        self.assertEqual(draft["blocks"], [a, b])
+
     def test_synthesis_block_revision_has_no_overlapping_child_addresses(self):
         draft = {"blocks": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]},
                             {"kind": "paragraph", "claims": [{"text": "D"}]}],
