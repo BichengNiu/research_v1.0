@@ -105,6 +105,22 @@ class InformationIncrements(TestCase):
         self.assertEqual(increments.decision(dict(update, related_ids=["C2"]), candidates, True,
                                             **dict(args, target=later))["relation"], "update")
 
+    def test_numeric_assertion_is_not_a_duplicate_or_correction_of_metadata(self):
+        target = dict(next(iter(self.current.values())), value="0.3",
+                      summary="GDP decreased 0.3%", quote="GDP decreased 0.3%")
+        metadata = dict(target, value=None, summary="Release date: April 30",
+                        quote="Date: 2025-04-30")
+        duplicate = dict(relation="duplicate", related_ids=["C1"], increment="", reason="Same source")
+        for first, second in ((target, metadata), (metadata, target)):
+            candidates = {"C1": ("old", second)}
+            with self.assertRaisesRegex(ValueError, "equivalent numeric content"):
+                increments.decision(duplicate, candidates, True, target=first,
+                                    candidates=candidates, entries={}, origins={})
+        candidates = {"C1": ("old", metadata)}
+        with self.assertRaisesRegex(ValueError, "earlier numeric estimate"):
+            increments.decision(dict(duplicate, relation="correction", increment="Revised GDP"),
+                                candidates, True, target=target, candidates=candidates, entries={}, origins={})
+
     def test_annualized_rate_is_not_year_on_year(self):
         atom = dict(next(iter(self.current.values())), basis="quarterly annualized rate")
         previous = dict(atom, basis="quarterly annualized rate")

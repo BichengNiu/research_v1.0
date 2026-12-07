@@ -26,7 +26,10 @@ release/source. Paraphrase, translation, consistent rounding or another publishe
 reporting an already recorded revision is not new information. Check all supplied
 candidates (especially same_statement, same_body and same_origin hints) for the
 current assertion before comparing older values. Cite the matching release rather
-than a superseded estimate. Unknown common origin requires pending, not independence.
+than a superseded estimate. The same source or release is not the same assertion:
+a numerical fact is not a duplicate of a publication date, title or other metadata.
+A numerical correction must refer to an actual earlier numerical estimate.
+Unknown common origin requires pending, not independence.
 2. corroboration: equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
 in reason. The quoted words must explicitly document independent collection, sampling,
@@ -198,11 +201,15 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
         if relation == "duplicate":
             for k in ids:
                 prior = candidates[k][1]
+                if (target.get("value") is None) != (prior.get("value") is None):
+                    raise ValueError("duplicate requires equivalent numeric content, not a metadata-only reference: " + k)
                 if same_numeric_series(target, prior) and different_printed_values(target, prior):
                     raise ValueError("duplicate contains a different comparable numeric value: " + k)
         if relation == "correction":
             if len(ids) != 1:
                 raise ValueError("correction requires exactly one latest preceding estimate ID")
+            if target.get("value") is not None and candidates[ids[0]][1].get("value") is None:
+                raise ValueError("numeric correction requires an earlier numeric estimate, not metadata: " + ids[0])
             target_date = release_date(target)
             dated = {k: release_date(atom) for k, (_, atom) in candidates.items()
                      if same_numeric_series(target, atom)}
