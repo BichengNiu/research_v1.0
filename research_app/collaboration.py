@@ -20,10 +20,13 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    'Return only changed locations in one flat JSON object. Copy exact keys from patch_targets; '
-    'never calculate or guess a position. For block:N return a list of replacement blocks; '
-    'an empty list deletes the block, and the indicated append position adds blocks. '
-    'Never return the entire blocks field. For claim:N:M or abstract:N return ONE object, not a list. '
+    'Return only changed locations in one flat JSON object. patch_targets lists addresses grouped by required JSON value type; it is not an output template. '
+    'Read the draft for original content. Copy exact listed addresses; never guess a position. '
+    'For block:N return an array of complete replacement block objects, e.g. {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
+    'An empty array deletes the block; the last listed block address appends blocks. '
+    'Never return the entire blocks field or echo patch_targets. '
+    'For claim:N:M or abstract:N return ONE complete claim object, never a text string or array. '
+    'Example: {"claim:1:0":{"text":"Corrected fact","evidence_ids":["existing ID"],"relation":"fact"}}. '
     'Do not combine an individual claim change with replacement of its whole block or abstract. '
     'For one omission use omission:EID with its reason string, preserving all other reasons. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
@@ -135,23 +138,18 @@ def _verification(response, material):
 
 
 def synthesis_patch_targets(draft):
-    """Expose request-local addresses; previews identify content without copying the draft."""
-    targets = {}
+    """Expose request-local addresses grouped by required replacement type."""
+    targets = {"block_arrays": [], "body_claim_objects": [], "abstract_claim_objects": []}
     blocks = draft.get("blocks")
     if isinstance(blocks, list):
+        targets["block_arrays"] = [f"block:{i}" for i in range(len(blocks) + 1)]
         for i, block in enumerate(blocks):
-            kind = block.get("kind") if isinstance(block, dict) else None
-            claims = block.get("claims") if kind == "paragraph" else None
-            preview = block.get("title", "") if kind == "heading" else ""
-            targets[f"block:{i}"] = f"{kind}: {str(preview)[:80]}"
+            claims = block.get("claims") if isinstance(block, dict) and block.get("kind") == "paragraph" else None
             if isinstance(claims, list):
-                for j, claim in enumerate(claims):
-                    targets[f"claim:{i}:{j}"] = str(claim.get("text", "") if isinstance(claim, dict) else claim)[:80]
-        targets[f"block:{len(blocks)}"] = "append new blocks"
+                targets["body_claim_objects"].extend(f"claim:{i}:{j}" for j in range(len(claims)))
     abstract = draft.get("abstract")
     if isinstance(abstract, list):
-        for i, claim in enumerate(abstract):
-            targets[f"abstract:{i}"] = str(claim.get("text", "") if isinstance(claim, dict) else claim)[:80]
+        targets["abstract_claim_objects"] = [f"abstract:{i}" for i in range(len(abstract))]
     return targets
 
 

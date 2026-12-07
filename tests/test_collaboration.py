@@ -137,12 +137,11 @@ class CollaborationTests(unittest.TestCase):
                             {"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
                  "abstract": [{"text": "A"}]}
         self.assertEqual(c.synthesis_patch_targets(draft),
-                         {"block:0": "heading: Heading", "block:1": "paragraph: ",
-                          "claim:1:0": "A", "claim:1:1": "B", "block:2": "append new blocks",
-                          "abstract:0": "A"})
+                         {"block_arrays": ["block:0", "block:1", "block:2"],
+                          "body_claim_objects": ["claim:1:0", "claim:1:1"],
+                          "abstract_claim_objects": ["abstract:0"]})
         edited = c.apply_synthesis_changes(draft, {"block:0": []})
-        self.assertEqual(c.synthesis_patch_targets(edited)["claim:0:1"], "B")
-        self.assertNotIn("claim:1:1", c.synthesis_patch_targets(edited))
+        self.assertEqual(c.synthesis_patch_targets(edited)["body_claim_objects"], ["claim:0:0", "claim:0:1"])
 
     def test_synthesis_omission_patch_preserves_other_reasons(self):
         a, b = "E" + "a" * 24, "E" + "b" * 24

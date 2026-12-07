@@ -327,7 +327,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(valid, blocks=[{"kind": "invalid"}])
                 calls["repair"] += 1
                 self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
-                self.assertEqual(data["patch_targets"]["block:0"], "invalid: ")
+                self.assertIn("block:0", data["patch_targets"]["block_arrays"])
                 self.assertIn("block:0: invalid draft block kind", data["validation_feedback"])
                 if calls["repair"] == 2:
                     self.assertTrue(data["rejected_repair"])
@@ -521,7 +521,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     self.assertIn("Never return the entire blocks field", prompt)
-                    self.assertIn("block:0", data["patch_targets"])
+                    self.assertIn("block:0", data["patch_targets"]["block_arrays"])
                     self.assertNotIn("模型输出契约", data["task"])
                     if calls["verdict"] == 1:
                         changes = {"blocks": draft["blocks"]}
