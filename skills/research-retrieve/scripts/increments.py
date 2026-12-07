@@ -14,12 +14,21 @@ RULE = "increment-1"
 MAX_CANDIDATES = 24
 MAX_BYTES = 48000
 MAX_TARGETS = 12
+# Temporal semantic decisions are deliberately distinct from the stored business labels.
+MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "update"}} | {
+    "revises_same_observation": "correction", "later_observation_or_event": "update",
+}
 PROMPT = """Compare each target atom against its eligible earlier atoms.
-Return {"decisions":{"T1":{"relation":"update","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
+Return {"decisions":{"T1":{"relation":"later_observation_or_event","related_ids":["C1"],"increment":"新增观测","reason":"期间更新"}}}
 with exactly one decision per supplied target and these four fields. Candidate keys
 C1, C2, ... belong only to that target's candidates object. Each maps to a P key
 in candidate_pool containing the actual atom. Resolve these references when comparing;
 return only the local C keys, never P keys or another target's IDs.
+source_context contains anchored document title, publisher, author and date; use it
+to identify the publication and estimate vintage, not as independent evidence.
+equivalence_candidates lists candidates with the same numeric/non-numeric form.
+A duplicate must come from that list; a numeric revision must reference a numeric peer.
+If a numeric claim has no numeric peer, it cannot be a duplicate or numeric revision.
 Use unique references. Apply these ordered rules to the substantive assertion:
 1. duplicate: same claim, period, value/direction, scope, qualification and original
 release/source. Paraphrase, translation, consistent rounding or another publisher
@@ -35,15 +44,14 @@ quote exact source words from the target quote or relation anchors in double quo
 in reason. The quoted words must explicitly document independent collection, sampling,
 survey or measurement (e.g. independently collected data, own survey, 独立调查).
 Independent reporting, an identical statistic or a quotation of the result is NOT independent data.
-3. correction: same issuer, indicator, definition and period, explicitly revised
-or re-estimated release; related_ids MUST contain exactly one ID, the latest
-preceding estimate of that same series and period. Never include superseded estimates.
-A second or third estimate supersedes the earlier estimate, even if not called an error.
-4. update: later observation period of the same series or substantive subsequent
-event development, not merely a later publication date. A new quarter or year of
-an existing series is update, not new. A revised value for the
-same observation period is correction, NEVER update. State the new observation;
-if comparing with the prior period use its latest valid estimate, not a superseded one.
+3. revises_same_observation: a later estimate replaces an earlier estimate for the
+same issuer, indicator, definition and observation period. Include exactly one ID:
+the latest preceding estimate. A second or third estimate supersedes the earlier
+estimate even if not called an error. Check source_context and source quotes.
+4. later_observation_or_event: a different, later observation period of an existing
+series, or a substantive subsequent event development. A later publication date
+alone is NOT a later observation. Compare observation periods before selecting
+between 3 and 4. Use the latest valid estimate of the prior observation.
 5. conflict: incompatible comparable assertions or differing estimates without
 explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
@@ -56,9 +64,10 @@ Preserve the actual measurement basis: quarterly annualized rates (年化率) ar
 year-on-year rates (同比). Do not introduce a basis absent from the source.
 For new use related_ids=[] and increment=""; the host derives the full target
 summary as its increment. For duplicate use increment=""; pending may use [] and "".
-For supplement, update, correction, conflict and corroboration, related_ids and
-increment MUST both be nonempty. Write the substantive difference in increment,
-not just a relation label; correction states the old and new values. A nonempty
+For supplement, later_observation_or_event, revises_same_observation, conflict and
+corroboration, related_ids and increment MUST both be nonempty. State the substantive
+difference, including old and new values for a revised estimate. Use only these
+semantic relation names; the host maps them to stored business labels. A nonempty
 reason explains why that label is correct, not a substitute for increment.
 Use concise Chinese strings, preserving facts and values. Check every row before
 returning it. If validation_feedback is supplied, fix the exact rejected field(s)
@@ -71,8 +80,22 @@ TEXT_FIELDS = ("summary", "quote", "subjects", "indicator", "geography", "refere
                "relation_anchors", "source", "report_label", "web_source")
 
 
-def compact(atom):
-    return {k: atom[k] for k in TEXT_FIELDS if atom.get(k) is not None}
+def compact(atom, entries=None):
+    row = {k: atom[k] for k in TEXT_FIELDS if atom.get(k) is not None}
+    if entries is not None:
+        fields = version_details(entries, atom).get("bibliography", {})
+        context = {}
+        for name in ("title", "publisher", "author", "date"):
+            field = fields.get(name, {})
+            if (field.get("status") == "原件提取" and nonempty(field.get("value"))
+                    and nonempty(field.get("quote"))):
+                normalized = "".join(ch for ch in field["value"].casefold() if ch.isalnum())
+                quote = "".join(ch for ch in field["quote"].casefold() if ch.isalnum())
+                if normalized and normalized in quote:
+                    context[name] = {"value": field["value"], "quote": field["quote"]}
+        if context:
+            row["source_context"] = context
+    return row
 
 
 def path_for(project, run):
@@ -302,7 +325,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             alias = target_ids[eid]
             ids = {f"C{i}": k for i, k in enumerate(candidates, 1)}
             local_ids[eid] = ids
-            target = {"atom": compact(atom), "candidates": {c: compact(candidates[k][1]) for c, k in ids.items()},
+            target = {"atom": compact(atom, entries),
+                      "candidates": {c: compact(candidates[k][1], entries) for c, k in ids.items()},
+                      "equivalence_candidates": [c for c, k in ids.items()
+                                                 if (atom.get("value") is None) ==
+                                                 (candidates[k][1].get("value") is None)],
                       "complete": coverage in {"all", "retrieved"}, "coverage": coverage}
             for name, matches in (
                 ("same_body", lambda row: same_body(entries, atom, row)),
@@ -326,11 +353,14 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             alias = target_ids[eid]
             originals = local_ids[eid]
             local = {c: candidates[k] for c, k in originals.items()}
-            # A wholly new assertion is the target itself; derive its increment
-            # deterministically, rather than ask the model to paraphrase it.
-            if isinstance(raw, dict) and raw.get("relation") == "new" and isinstance(raw.get("increment"), str):
-                raw = dict(raw, increment=atom["summary"])
             try:
+                if (not isinstance(raw, dict) or not isinstance(raw.get("relation"), str)
+                        or raw["relation"] not in MODEL_RELATIONS):
+                    raise ValueError("choose a semantic relation: " + ", ".join(MODEL_RELATIONS))
+                raw = dict(raw, relation=MODEL_RELATIONS[raw["relation"]])
+                # The target itself supplies the increment for a wholly new assertion.
+                if raw["relation"] == "new" and isinstance(raw.get("increment"), str):
+                    raw["increment"] = atom["summary"]
                 row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:
@@ -441,9 +471,9 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
         candidates = {}
-        size = len(canonical(compact(atom)))
+        size = len(canonical(compact(atom, entries)))
         for k in ordered[:MAX_CANDIDATES]:
-            length = len(canonical(compact(eligible[k][1])))
+            length = len(canonical(compact(eligible[k][1], entries)))
             if size + length > MAX_BYTES // 2:
                 break
             candidates[k] = eligible[k]
@@ -460,7 +490,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             continue
         # Budget each target and its own candidate context.
         cost = size + 1000
-        used = sum(len(canonical(compact(a))) + sum(len(canonical(compact(v[1]))) for v in c.values()) + 1000
+        used = sum(len(canonical(compact(a, entries))) + sum(len(canonical(compact(v[1], entries))) for v in c.values()) + 1000
                    for _, a, c, _, _ in pending)
         if pending and (len(pending) >= MAX_TARGETS or used + cost > MAX_BYTES):
             flush()

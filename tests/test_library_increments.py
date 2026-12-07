@@ -67,12 +67,45 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(list(target["candidates"]), ["C1"])
             self.assertNotIn(old, target["candidates"])
             self.assertEqual(payload["candidate_pool"][target["candidates"]["C1"]]["summary"], first["summary"])
-            return {"decisions": {eid: {"relation": "update", "related_ids": ["C1"],
+            return {"decisions": {eid: {"relation": "later_observation_or_event", "related_ids": ["C1"],
                                        "increment": "新增2027年观测", "reason": "期间更新"}}}
         decisions, metrics = self.assess(second, meta, generate)
         row = next(iter(decisions.values()))
         self.assertEqual(row["relation"], "update")
         self.assertEqual(row["related_ids"], [{"version_hash": old, "evidence_id": first["id"]}])
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_revision_uses_anchored_publication_context_and_numeric_peers(self):
+        first, meta = self.atom("advance", "GDP decreased 0.3%", period="2025Q1", value="0.3")
+        title = "GDP advance estimate"
+        meta["bibliography"] = {"title": dict(value=title, quote="Title: " + title, status="原件提取")}
+        metadata, metadata_fields = self.atom("header", title, value=None)
+        with storage.transaction(self.db):
+            old = self.add(first, meta)
+            self.add(metadata, metadata_fields)
+        second, second_meta = self.atom("second", "GDP decreased 0.2%", period="2025Q1", value="0.2")
+        second_title = "GDP second estimate"
+        second_meta["bibliography"] = {
+            "title": dict(value=second_title, quote="Title: " + second_title, status="原件提取"),
+            "publisher": dict(value="Unanchored", quote="Other text", status="原件提取"),
+        }
+
+        def generate(prompt, payload):
+            target = payload["targets"]["T1"]
+            self.assertEqual(target["atom"]["source_context"], {
+                "title": {"value": second_title, "quote": "Title: " + second_title}})
+            peer, = target["equivalence_candidates"]
+            prior = payload["candidate_pool"][target["candidates"][peer]]
+            self.assertEqual(prior["source_context"]["title"]["value"], title)
+            self.assertEqual(prior["value"], "0.3")
+            self.assertEqual(len(target["candidates"]), 2)
+            return {"decisions": {"T1": dict(relation="revises_same_observation", related_ids=[peer],
+                                             increment="0.3% to 0.2%", reason="Same observation revised")}}
+
+        results, metrics = self.assess(second, second_meta, generate)
+        result, = results.values()
+        self.assertEqual(result["relation"], "correction")
+        self.assertEqual(result["related_ids"][0]["version_hash"], old)
         self.assertEqual(metrics["model_calls"], 1)
 
     def test_invalid_alias_rejected_and_precise_feedback_repairs(self):
@@ -84,7 +117,7 @@ class SharedIncrements(unittest.TestCase):
         def generate(prompt, payload):
             feedback.append(payload["validation_feedback"])
             reference = "C999" if len(feedback) == 1 else "C1"
-            return {"decisions": {"T1": dict(relation="update", related_ids=[reference],
+            return {"decisions": {"T1": dict(relation="later_observation_or_event", related_ids=[reference],
                                             increment="新增2027年观测", reason="期间更新")}}
         decisions, metrics = self.assess(second, meta, generate)
         self.assertEqual(feedback[0], "")
@@ -112,7 +145,7 @@ class SharedIncrements(unittest.TestCase):
             stale, = [ref for ref in target["candidates"] if ref != matching]
             feedback.append(payload["validation_feedback"])
             if len(feedback) == 1:
-                return {"decisions": {"T1": dict(relation="correction", related_ids=[stale],
+                return {"decisions": {"T1": dict(relation="revises_same_observation", related_ids=[stale],
                                                 increment="修订为0.5%", reason="较旧值修订")}}
             return {"decisions": {"T1": dict(relation="duplicate", related_ids=[matching],
                                             increment="", reason="同一原始发布已记录")}}
@@ -150,13 +183,13 @@ class SharedIncrements(unittest.TestCase):
                 foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
                 valid = next(iter(second_target["candidates"]))
                 return {"decisions": {
-                    "T1": dict(relation="update", related_ids=[foreign], increment="新增观测", reason="期间更新"),
-                    "T2": dict(relation="update", related_ids=[valid], increment="新增观测", reason="期间更新")}}
+                    "T1": dict(relation="later_observation_or_event", related_ids=[foreign], increment="新增观测", reason="期间更新"),
+                    "T2": dict(relation="later_observation_or_event", related_ids=[valid], increment="新增观测", reason="期间更新")}}
             self.assertEqual(list(payload["targets"]), ["T1"])
             self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
             self.assertEqual(len(payload["candidate_pool"]), 1)
             self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
-            return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
+            return {"decisions": {"T1": dict(relation="later_observation_or_event", related_ids=["C1"],
                                             increment="新增观测", reason="期间更新")}}
         decisions, metrics = library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
         self.assertEqual(metrics["model_calls"], 2)
@@ -177,7 +210,7 @@ class SharedIncrements(unittest.TestCase):
         atoms = {a["id"]: a for a in (second, third)}
         entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}
                    for a, m in ((second, meta2), (third, meta3))}
-        valid = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
+        valid = dict(relation="later_observation_or_event", related_ids=["C1"], increment="新增观测", reason="期间更新")
         seen = []
         def fail_one(_, payload):
             seen.append(list(payload["targets"]))
@@ -211,7 +244,7 @@ class SharedIncrements(unittest.TestCase):
         def generate(prompt, payload):
             calls.append(payload)
             self.assertIn('"decisions":{"T1":', prompt)
-            row = dict(relation="update", related_ids=["C1"], increment="新增观测", reason="期间更新")
+            row = dict(relation="later_observation_or_event", related_ids=["C1"], increment="新增观测", reason="期间更新")
             if len(calls) == 1:
                 return {"decisions": {"T1": dict(row, related_ids=["C999"])}}
             self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
@@ -232,7 +265,7 @@ class SharedIncrements(unittest.TestCase):
             if len(calls) == 1:
                 raise host.InvalidModelOutput("malformed JSON")
             self.assertIn("malformed JSON", payload["validation_feedback"])
-            return {"decisions": {"T1": dict(relation="update", related_ids=["C1"],
+            return {"decisions": {"T1": dict(relation="later_observation_or_event", related_ids=["C1"],
                 increment="2027年新增观测7.2%", reason="期间更新")}}
         result, metrics = self.assess(second, meta, generate)
         self.assertEqual(next(iter(result.values()))["relation"], "update")
@@ -275,7 +308,7 @@ class SharedIncrements(unittest.TestCase):
             old = self.add(first, meta)
         second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
         calls = []
-        invalid = dict(relation="update", related_ids=["C1"], increment="", reason="期间更新")
+        invalid = dict(relation="later_observation_or_event", related_ids=["C1"], increment="", reason="期间更新")
         def generate(prompt, payload):
             calls.append(payload)
             self.assertIn("increment MUST", prompt)
@@ -296,7 +329,7 @@ class SharedIncrements(unittest.TestCase):
             self.add(first, meta)
         second, meta = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
         def generate(prompt, payload):
-            return {"decisions": {"T1": dict(relation="update", related_ids=["C999"],
+            return {"decisions": {"T1": dict(relation="later_observation_or_event", related_ids=["C999"],
                                             increment="新增2027年观测", reason="期间更新")}}
         with self.assertRaisesRegex(ValueError, "T1: related_ids"):
             self.assess(second, meta, generate)
@@ -422,7 +455,7 @@ class SharedIncrements(unittest.TestCase):
             self.assertTrue(target["complete"])
             self.assertEqual(target["coverage"],"retrieved")
             self.assertEqual(len(target["candidates"]),1)
-            return {"decisions":{key:dict(relation="update",related_ids=list(target["candidates"]),
+            return {"decisions":{key:dict(relation="later_observation_or_event",related_ids=list(target["candidates"]),
                                           increment="新增2026年观测",reason="时期更新")}}
         decisions,_ = self.assess(target,meta,generate)
         row, = decisions.values()

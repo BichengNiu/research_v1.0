@@ -26,12 +26,12 @@ def terms(atom):
     return list(dict.fromkeys(words))
 
 
-PROJECTION = "SELECT v.hash,v.payload,json_extract(s.metadata,'$.body_hash') " + search.CURRENT
+PROJECTION = "SELECT v.hash,v.payload,s.metadata " + search.CURRENT
 
 
 def candidate_rows(rows):
-    return {version: (json.loads(payload), {"body_hash": body_hash})
-            for version, payload, body_hash in rows}
+    return {version: (json.loads(payload), json.loads(metadata))
+            for version, payload, metadata in rows}
 
 
 def recall(db, atom, body_hash):
