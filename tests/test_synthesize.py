@@ -204,6 +204,14 @@ class Tests(unittest.TestCase):
         bad['omissions'] = {}
         with self.assertRaisesRegex(ValueError,'omissions'):
             s.compile_draft(bad,evidence,TASK,self.c['review'])
+        redundant = copy.deepcopy(draft)
+        redundant['omissions'][first] = '误列已引用证据'
+        actual, actual_md = s.compile_draft(redundant,evidence,TASK,self.c['review'])
+        expected, expected_md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual((actual, actual_md), (expected, expected_md))
+        redundant['omissions']['E' + '0'*24] = '未知证据'
+        with self.assertRaisesRegex(ValueError,'unknown omission'):
+            s.compile_draft(redundant,evidence,TASK,self.c['review'])
 
     def test_strict_json_both_readers(self):
         from common import decode

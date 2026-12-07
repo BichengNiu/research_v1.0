@@ -499,8 +499,10 @@ def compile_draft(draft, evidence, task, review):
     important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
     require(important <= evidence.keys(), 'unknown important evidence')
     omissions = draft['omissions']
-    require(isinstance(omissions,dict) and set(omissions)==set(evidence)-set(used) and
-            all(nonempty(v) for v in omissions.values()), 'omissions must explain every unused evidence ID')
+    require(isinstance(omissions,dict) and omissions.keys() <= evidence.keys(),
+            'invalid or unknown omission evidence ID')
+    missing = sorted(set(evidence)-set(used)-{eid for eid, reason in omissions.items() if nonempty(reason)})
+    require(not missing, 'omissions must explain every unused evidence ID: ' + ', '.join(missing))
     dispositions = {eid: dict(status='merged' if used[eid]>1 else 'included',important=eid in important)
                     if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
                     for eid in evidence}
