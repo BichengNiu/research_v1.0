@@ -1,11 +1,17 @@
 """Shared project scope and the existing Synthesize/Analyze publication gates."""
 from pathlib import Path
+from io import BytesIO
+from zipfile import ZipFile
+from contextlib import closing
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_ingest, library_projects as projects, storage, workflow
-from test_synthesize import retrieval, candidate, TASK
+from test_synthesize import retrieval, candidate, model_draft, TASK
+from test_atom_workflow import AtomWorkflow, word_document
+from test_analyze import valid_candidate, CONTRACT, TASK_A
+from test_business_profile import SimulatedModel, timed, peer
 
 
 class SharedProjects(unittest.TestCase):
@@ -130,6 +136,90 @@ class SharedProjects(unittest.TestCase):
         path.write_text("{}",encoding="utf-8")
         with self.assertRaises(ValueError):
             projects.read_selection(self.root,self.project,r1)
+
+
+class EndToEndLibrary(unittest.TestCase):
+    def test_intake_increment_selection_synthesis_analysis_and_restore(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture = AtomWorkflow()
+            raw = word_document()
+            def extract(prompt, data):
+                return fixture.extraction(prompt, data)
+            transport = SimulatedModel(extract, delay=0)
+            def initialize(uploads):
+                with patch.object(workflow.host, "model", return_value={"fields": {}}):
+                    return library_ingest.initialize_batch(root, uploads, provider="deepseek",
+                        api_key="test", credential_secret="test")
+            folder, duplicates = initialize([("first.docx", raw)])
+            self.assertEqual(duplicates, [])
+            state = workflow.read_project(folder)
+            state.update(retrieve_run="catalog", feedback=[], correct=[])
+            timed("shared_intake_extract", lambda: workflow.retrieve_job(folder, state, transport), transport)
+            self.assertEqual(state["phase"], "evidence_review")
+            workflow.save(folder/"state.json", state)
+            def no_model(*_):
+                self.fail("unexpected model request")
+            self.assertEqual(library_ingest.publish_batch(root, folder, transport), 1)
+            library_ingest.finish_batch(root, folder)
+            self.assertEqual(initialize([("exact.docx", raw)]), (None, ["exact.docx"]))
+            # Different container bytes, identical document body.
+            altered = BytesIO(raw)
+            with ZipFile(altered, "a") as archive:
+                archive.comment = b"Repackaged copy"
+            copy, _ = initialize([("copy.docx", altered.getvalue())])
+            state = workflow.read_project(copy)
+            state.update(retrieve_run="catalog", feedback=[], correct=[])
+            workflow.retrieve_job(copy, state, transport)
+            workflow.save(copy/"state.json", state)
+            self.assertEqual(library_ingest.publish_batch(root, copy, no_model), 1)
+            library_ingest.finish_batch(root, copy)
+            with closing(storage.open_library(root/"research.db")) as db:
+                self.assertEqual(len(storage.current_atoms(db)), 8)
+                self.assertEqual(db.execute("SELECT count(*) FROM increments WHERE json_extract(payload,'$.relation')='duplicate'").fetchone(), (4,))
+                project = projects.create(root, "Oil output", "Oil output")
+                def select_model(_, payload):
+                    ids = [row["id"] for row in payload["atoms"]]
+                    if "first" in payload:
+                        return {"reviewed_ids": ids, "changes": {}}
+                    return {"decisions": {eid: dict(role="direct", reason="Fixture scope") for eid in ids}}
+                run, verified = projects.select(root, project, {"query":"tourism"}, "Tourism views", select_model)
+                self.assertEqual(len(verified[2]), 2)
+                evidence = verified[2]
+                c, md = candidate(evidence)
+                def model(prompt, payload):
+                    if prompt.startswith("COLLABORATION"):
+                        return peer(prompt, payload)
+                    if "Synthesize all evidence" in prompt:
+                        return model_draft(c, md)
+                    if "Only return an object with directions" in prompt:
+                        direction = dict(question="为何增长？", value="解释", hypothesis="候选机制", method="ACH",
+                                         gap="缺实际数据", limitation="合成资料", evidence_ids=[next(iter(evidence))])
+                        return dict(directions=[direction], recommendation="建议研究机制",
+                                    proposal=CONTRACT, next_question=None, gaps=["缺统计"])
+                    return valid_candidate(evidence)
+                generator = SimulatedModel(model, delay=0)
+                state = projects.read_state(db, project)
+                task = dict(TASK, objective=verified[0]["objective"])
+                state = projects.run_job(root, project, state["revision"], "synthesis_queued",
+                    generate=generator, synth_run="S", task=task, retrieve_run=run)
+                self.assertEqual(state["phase"], "draft_review", state.get("error"))
+                state = projects.run_job(root, project, state["revision"], "publish_queued")
+                self.assertEqual(state["phase"], "published", state.get("error"))
+                state = projects.run_job(root, project, state["revision"], "analysis_explore_queued",
+                    generate=generator, analysis_run="A", analysis_revision=0,
+                    analysis_request=dict(retrieve_run=run, synthesis_run="S", task=TASK_A))
+                self.assertEqual(state["phase"], "analysis_review", state.get("error"))
+                state = projects.run_job(root, project, state["revision"], "analysis_execute_queued", generate=generator)
+                self.assertEqual(state["phase"], "analysis_published", state.get("error"))
+                work = projects.folder_for(root, project)
+                self.assertEqual(workflow.analyze.verify(work, "A")["status"], "provisional")
+                files = dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,)))
+                import shutil
+                shutil.rmtree(work)
+                self.assertEqual(projects.restore_project(root, project), state)
+                self.assertEqual(workflow.analyze.verify(work, "A")["status"], "provisional")
+                self.assertEqual(dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,))), files)
 
 
 if __name__ == "__main__":
