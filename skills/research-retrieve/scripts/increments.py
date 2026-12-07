@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from collections import Counter
 import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
 from information import evidence_version, verification_context, source_id
 from selection import catalog
@@ -143,6 +144,18 @@ def same_numeric_series(first, second):
             and all(first.get(k) == second.get(k) for k in optional))
 
 
+def different_printed_values(first, second):
+    """Reject clear numeric differences, allowing consistent rounding."""
+    try:
+        a, b = (Decimal(str(row["value"])) for row in (first, second))
+        if not a.is_finite() or not b.is_finite():
+            return False
+        precision = Decimal(1).scaleb(max(a.as_tuple().exponent, b.as_tuple().exponent))
+        return a.quantize(precision, rounding=ROUND_HALF_UP) != b.quantize(precision, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return False
+
+
 def release_date(atom):
     value = atom.get("publication_date")
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
@@ -182,6 +195,11 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
     if target is not None and candidates is not None:
+        if relation == "duplicate":
+            for k in ids:
+                prior = candidates[k][1]
+                if same_numeric_series(target, prior) and different_printed_values(target, prior):
+                    raise ValueError("duplicate contains a different comparable numeric value: " + k)
         if relation == "correction":
             if len(ids) != 1:
                 raise ValueError("correction requires exactly one latest preceding estimate ID")
@@ -197,8 +215,23 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                 if dated[ids[0]] != latest:
                     valid = [k for k, date in preceding.items() if date == latest]
                     raise ValueError("correction must use the latest preceding estimate: " + ", ".join(valid))
-        if relation == "update" and any(same_numeric_series(target, candidates[k][1]) for k in ids):
-            raise ValueError("same observation period cannot be a numeric series update; use correction, conflict or duplicate as supported")
+        if relation == "update":
+            target_date = release_date(target)
+            for k in ids:
+                prior = candidates[k][1]
+                if same_numeric_series(target, prior):
+                    raise ValueError("same observation period cannot be a numeric series update; use correction, conflict or duplicate as supported")
+                prior_date = release_date(prior)
+                if target_date is None or prior_date is None:
+                    continue
+                dated = {alias: release_date(atom) for alias, (_, atom) in candidates.items()
+                         if same_numeric_series(prior, atom)}
+                newer = {alias: day for alias, day in dated.items()
+                         if day is not None and prior_date < day < target_date}
+                if newer:
+                    latest = max(newer.values())
+                    raise ValueError("update must use the latest estimate for the referenced observation period: "
+                                     + ", ".join(alias for alias, day in newer.items() if day == latest))
         bases = [str(atom.get("basis") or "") for atom in
                  [target, *(candidates[k][1] for k in ids)]]
         annualized = r"annualized|annualised|年化|折年率"
