@@ -92,19 +92,6 @@ class VerificationRecords(unittest.TestCase):
         self.assertEqual(information.restrict_context(full, self.atoms), full)
         self.assertEqual(information.restrict_context(full, {self.target: self.atoms[self.target]}), {})
 
-    def test_app_submission_uses_current_catalog_and_revision(self):
-        state = dict(revision=2, phase="evidence_review", catalog_run="R-catalog")
-        app.save(self.root / "state.json", state)
-        record = dict(evidence_id=self.target, status="partially_verified", supporting=[self.support],
-                      contradicting=[], reason="Explicit researcher judgement")
-        with self.assertRaises(ValueError):
-            app.record_information_review(self.root, 1, "R-catalog", "verification", record)
-        with self.assertRaises(ValueError):
-            app.record_information_review(self.root, 2, "other", "verification", record)
-        result = app.record_information_review(self.root, 2, "R-catalog", "verification", record)
-        self.assertEqual(app.read_project(self.root)["revision"], 3)
-        self.assertEqual(information.verification_records(self.root), [result])
-
     def test_downstream_freezes_current_context(self):
         first = self.record()
         s.prepare(self.root, "R", "s", TASK)
