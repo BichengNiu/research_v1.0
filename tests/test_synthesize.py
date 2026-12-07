@@ -317,7 +317,8 @@ class Tests(unittest.TestCase):
             s.check_claim_group(['a','b'], {'a':up,'b':other}, 'test')
         for other in (atom('GDP下降0.2%'), atom('GDP decreased by 0.2%'),
                       atom('GDP增速为0.2%'), atom('GDP增速下降0.2%'),
-                      atom('GDP变化0.2%'), atom('GDP增长0.2%', value_start=0)):
+                      atom('GDP变化0.2%'), atom('GDP did not increase by 0.2%'),
+                      atom('GDP reported a decline of 0.2%'), atom('GDP增长0.2%', value_start=0)):
             with self.subTest(other=other), self.assertRaisesRegex(ValueError,'numeric direction/type'):
                 s.check_claim_group(['a','b'], {'a':up,'b':other}, 'test')
             s.check_claim_group(['b'], {'b':other}, 'test')
