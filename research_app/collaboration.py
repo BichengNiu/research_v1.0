@@ -19,6 +19,8 @@ ROLES = {
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
 }
 MATERIAL = {"critical", "major"}
+SYNTHESIS = (Path(__file__).resolve().parents[1] / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
+SYNTHESIS_BLOCK_RULE = SYNTHESIS.split("\n### 正文块契约\n", 1)[1].split("\n### 其他字段\n", 1)[0].strip()
 SYNTHESIS_PATCH_RULE = (
     'Return a flat JSON object containing only changed locations. Each body block is one revision unit. '
     'Copy a block:N address from patch_targets.block_arrays and return an array of complete replacement blocks, '
@@ -29,12 +31,9 @@ SYNTHESIS_PATCH_RULE = (
     'Use abstract for the complete updated abstract array, preserving unaffected claims. '
     'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
-    'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
-    'A table block is {"kind":"table","headers":["Estimate","Rate"],"rows":'
-    '[{"cells":["Initial","-0.3%"],"evidence_ids":["existing ID"],"relation":"source estimate"}]}. '
-    'Every row has cells matching headers, with evidence_ids separate; never add an evidence column. '
     'Abstract claims have only text and evidence_ids. Each claim is one sentence or clause; split compound claims. '
-    'No citation markers, Markdown or internal semicolons.'
+    'No citation markers, Markdown or internal semicolons.\n'
+    + SYNTHESIS_BLOCK_RULE + "\n"
 )
 
 
@@ -370,10 +369,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                         'If an issue mixes a real defect and a false allegation, fully correct the real defect. '
                         'Never reject a program-detected issue. '
                         + SYNTHESIS_PATCH_RULE + " "
-                        "Keep each claim a single sentence or clause, without internal semicolons. "
                         "Joint citations may support comparisons; preserve each source value and context. "
                         "Put evidence gaps only in limitations; never cite metadata as proof of absence. "
-                        "A paragraph has only kind and claims; note is permitted only in a body claim. "
                         if stage == "synthesis" else
                         'Return {"result":<complete corrected original output object>,"decisions":'
                         '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '

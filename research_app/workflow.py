@@ -43,7 +43,7 @@ import analyze
 WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
 TAXONOMY = validate.TAXONOMY_PROMPT
 # The semantic contract is a standalone model-readable source.
-SYNTHESIS = (ROOT / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
+SYNTHESIS = collaboration.SYNTHESIS
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
@@ -3071,7 +3071,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
     instructions = (
         "Revise exactly one mapped paragraph of the frozen previous candidate in response to the latest feedback. "
         "Return {block:body_block,abstract:[{text,evidence_ids}],omissions:{evidence_id:reason}}. "
-        "Use one structured paragraph, table or list block, with each claim containing text, evidence_ids, relation and optional note. "
+        "Use exactly one paragraph, table or list body block, not a heading. Follow the shared body-block contract:\n"
+        + collaboration.SYNTHESIS_BLOCK_RULE + "\n"
         "Omissions must explain every formerly included claim no longer cited anywhere in the whole document. "
         "Preserve every other paragraph, heading, note and source condition. Abstract must be supported by the "
         "entire revised body, with exact evidence citations. No new facts or unsupported claims. "

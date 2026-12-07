@@ -330,7 +330,8 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(valid, blocks=[invalid, *valid["blocks"][1:]])
                 calls.append("repair")
                 self.assertIn("block:0: invalid table row", data["validation_feedback"])
-                self.assertIn('"cells":["Initial","-0.3%"]', prompt)
+                self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
+                self.assertIn('"cells":["机构A","6.5%"]', prompt)
                 return {"block:0": [table]}
 
             app.synthesis_job(folder, state, model)
@@ -1000,7 +1001,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     pid = payload["target_paragraph"]
                     draft = synthesis_fixture.model_draft(old, previous["markdown"])
                     index = next(i for i,p in enumerate(old["paragraphs"]) if p["id"] == pid)
-                    return {"block": draft["blocks"][index], "abstract": draft["abstract"], "omissions": {}}
+                    self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
+                    rows = [dict(cells=["来源记录", claim["text"]], evidence_ids=claim["evidence_ids"],
+                                 relation=claim["relation"]) for claim in draft["blocks"][index]["claims"]]
+                    table = dict(kind="table", headers=["来源", "内容"], rows=rows)
+                    return {"block": table, "abstract": draft["abstract"], "omissions": {}}
                 if "previous_candidate" in payload:
                     calls["truncated"] += 1
                     raise app.host.OutputTruncated("fixture output limit")
@@ -1016,8 +1021,11 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             new_work = folder / "output/.synthesize-rev"
             new_md = (new_work / "candidate.md").read_text(encoding="utf-8")
-            self.assertEqual(app.synthesize.parse_document(old_md, zh=True)["blocks"],
-                             app.synthesize.parse_document(new_md, zh=True)["blocks"])
+            before = app.synthesize.parse_document(old_md, zh=True)["blocks"]
+            after = app.synthesize.parse_document(new_md, zh=True)["blocks"]
+            self.assertEqual(after[pid]["kind"], "table")
+            self.assertEqual({k:v for k,v in before.items() if k != pid},
+                             {k:v for k,v in after.items() if k != pid})
             self.assertEqual(calls, {"truncated": 1, "patch": 1})
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"truncated": 1, "patch": 1})
