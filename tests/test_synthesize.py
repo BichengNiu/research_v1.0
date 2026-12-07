@@ -260,7 +260,7 @@ class Tests(unittest.TestCase):
         bad = copy.deepcopy(draft)
         bad['blocks'][0]['note'] = '不得静默丢弃非空附注'
         bad['blocks'][2]['unknown'] = None
-        with self.assertRaisesRegex(ValueError,r"block:0:.*note.*block:2:.*unknown"):
+        with self.assertRaisesRegex(ValueError,r"block:0:.*note must be placed inside its supported claim.*block:2:.*unknown"):
             s.compile_draft(bad,evidence,TASK,self.c['review'])
 
     def test_literal_absolute_value_survives_compilation_and_publication(self):

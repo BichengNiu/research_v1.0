@@ -424,6 +424,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         # Remove only an empty note placeholder, never nonempty misplaced content.
         if block.get('note') is None:
             block.pop('note', None)
+        require('note' not in block, 'paragraph note must be placed inside its supported claim, not beside claims')
         fields(block, ('kind','claims'), label='paragraph')
         return render(block['claims'])
     if kind in {'ul','ol'}:

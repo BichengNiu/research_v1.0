@@ -24,7 +24,9 @@ SYNTHESIS_BLOCK_RULE = SYNTHESIS.split("\n### 正文块契约\n", 1)[1].split("\
 SYNTHESIS_PATCH_RULE = (
     'Return a flat JSON object containing only changed locations. Each body block is one revision unit. '
     'Copy a block:N address from patch_targets.block_arrays and return an array of complete replacement blocks, '
-    'for example {"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}]}. '
+    'For example {"block:2":[{"kind":"paragraph","claims":[{"text":"Revised claim","evidence_ids":["E111111111111111111111111"],"relation":"source fact","note":"Source context"}]}],"limitations":["Actual limitation"]}. '
+    'Replace example values and addresses with actual ones. Every block:N key is at the top level; close its array before the next key. '
+    'A paragraph object has exactly kind and claims; note is optional only inside a claim, never beside claims. '
     'An empty array deletes that block; the last listed address appends blocks. '
     'When changing a paragraph, preserve all unaffected claims in that paragraph. '
     'Replace only the addressed block; unchanged neighboring blocks are retained automatically. Never copy them into a replacement array. '
