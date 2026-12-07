@@ -2512,14 +2512,17 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 raise error
             refs = {eid for target in targets.values() for eid in target["original"]["evidence_ids"]}
             repair_prompt = (
-                "Repair only incompatible numeric claims. Return {repairs:{target_id:[{text,relation}]}}. "
+                 "Repair only incompatible numeric claims. Return a nonempty repairs object with EVERY target ID in claims. "
+                "Example: {\"repairs\":{\"0\":[{\"text\":\"初值下降0.3%\",\"relation\":\"初值\"}, "
+                "{\"text\":\"修正值下降0.2%\",\"relation\":\"修正\"}]}}. "
                 "Each target has fixed evidence groups. Write exactly ONE single-claim sentence for each group, "
                 "in the supplied group order, supported only by that group's evidence. The host assigns evidence_ids; "
                 "do not output them or combine groups. For abstract=true return only {text} for each group. "
                 "Preserve source qualifications and the original note exactly once (optional note field). "
                 "No invented facts or values from another group.")
             repair_payload = dict(language=task["language"], claims=targets,
-                                  evidence={eid: evidence[eid] for eid in sorted(refs)})
+                                  evidence={eid: evidence[eid] for eid in sorted(refs)},
+                                  validation_feedback=feedback)
         elif abstract_only:
             repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
             _, markdown = synthesize.compile_draft(previous, evidence, task, review)
@@ -2562,7 +2565,17 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     for attempt in range(3):
         review_audit = {}
         try:
-            initial = repair(latest, failure, "draft") if latest is not None and failure is not None else None
+            # An invalid repair must not replace the original draft error or restart generation.
+            initial = None
+            if latest is not None and failure is not None:
+                try:
+                    initial = repair(latest, failure, "draft")
+                except (host.ModelTransportError, host.OutputTruncated):
+                    raise
+                except (ValueError, KeyError, TypeError) as exc:
+                    if attempt == 2:
+                        raise ValueError("定向修复失败：" + collaboration.feedback(exc)) from exc
+                    continue
             error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",

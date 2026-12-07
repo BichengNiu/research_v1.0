@@ -291,7 +291,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls[2:], ["review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_numeric_conflict_repairs_only_affected_body_claim(self):
+    def test_numeric_conflict_repairs_body_and_abstract_together(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -319,6 +319,8 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(data["claims"]["1"]["groups"], [[eid] for eid in refs])
                     self.assertTrue(data["claims"]["1"]["abstract"])
                     self.assertNotIn("previous_draft", data)
+                    if calls.count("repair") == 1:
+                        return {"repairs": {}}
                     return {"repairs": {"0": [{k:v for k,v in claim.items() if k != "evidence_ids"}
                                              for claim in first],
                                         "1": [{"text": claim["text"]} for claim in correct["abstract"]]}}
@@ -327,7 +329,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "repair", "review", "review"])
+            self.assertEqual(calls, ["draft", "repair", "repair", "review", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
     def test_generated_markers_and_citations_are_program_owned(self):
