@@ -74,7 +74,7 @@ class CollaborationTests(unittest.TestCase):
                 else:
                     with self.assertRaises(c.ReviewBlocked):
                         c.run(model, "produce", source, stage="synthesis")
-                    self.assertEqual(len(seen), 2 if status == "reject" else 0)
+                    self.assertEqual(len(seen), 6 if status == "reject" else 0)
 
     def test_synthesis_clean_or_major_only_uses_one_reviewer(self):
         for severity, expected in ((None, 2), ("major", 4), ("critical", 5)):
@@ -201,12 +201,41 @@ class CollaborationTests(unittest.TestCase):
             return {"year": 2027}
         with TemporaryDirectory() as temp:
             options = dict(stage="synthesis", checkpoint=Path(temp))
-            with self.assertRaises(c.ReviewFormatError) as error:
-                c.run(model, "produce", {}, **options)
-            self.assertEqual(error.exception.step, "review-A")
-            self.assertEqual(c.run(model, "produce", {}, retry_feedback=error.exception, **options),
-                             {"year": 2027})
+            self.assertEqual(c.run(model, "produce", {}, **options), {"year": 2027})
             self.assertCountEqual(calls, ["draft", "A", "A"])
+
+    def test_synthesis_retains_resolved_issues_and_only_revises_pending(self):
+        calls = []
+        issues = [dict(ISSUE, severity="major", target="year"),
+                  dict(ISSUE, severity="major", target="month", problem="Wrong month")]
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                calls.append("review")
+                return {"issues": issues}
+            if prompt.startswith("COLLABORATION main"):
+                calls.append(("repair", sorted(data["issues"])))
+                if "A1" in data["issues"]:
+                    return {"changes": {"year": 2027}, "rejections": {}}
+                self.assertEqual(data["draft"], {"year": 2027, "month": 1})
+                self.assertIn("verification", data["issues"]["A2"])
+                return {"changes": {"month": 2}, "rejections": {}}
+            if prompt.startswith("COLLABORATION targeted"):
+                calls.append(("verify", sorted(data["issues"])))
+                rows = {key: {"status": "resolved" if key == "A1" or data["verdict"]["result"]["month"] == 2
+                              else "unresolved", "reason": "Source comparison"} for key in data["issues"]}
+                return {"checks": rows, "regressions": []}
+            calls.append("draft")
+            return {"year": 2026, "month": 1}
+        audit = {}
+        with TemporaryDirectory() as temp:
+            options = dict(stage="synthesis", checkpoint=Path(temp), audit=audit)
+            expected = {"year": 2027, "month": 2}
+            self.assertEqual(c.run(model, "produce", {}, **options), expected)
+            self.assertEqual(calls, ["draft", "review", ("repair", ["A1", "A2"]),
+                ("verify", ["A1", "A2"]), ("repair", ["A2"]), ("verify", ["A2"])])
+            self.assertEqual(audit["material"], 2)
+            self.assertEqual(set(audit["decisions"]), {"A1", "A2"})
+            self.assertEqual(c.run(lambda *_: self.fail("accepted stage re-executed"), "produce", {}, **options), expected)
 
     def test_disagreement_reaches_main_with_both_opinions(self):
         seen = []

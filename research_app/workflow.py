@@ -2564,35 +2564,27 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             common.save_record(repair_path, repaired)
         return revision
 
-    resume = None
     for attempt in range(3):
         review_audit = {}
         try:
-            if resume is not None:
-                initial, error, review_attempt = resume
-            else:
-                # An invalid repair must not replace the original draft error or restart generation.
-                initial = None
-                if latest is not None and failure is not None:
-                    try:
-                        initial = repair(latest, failure)
-                        repair_feedback = ""
-                    except (host.ModelTransportError, host.OutputTruncated):
-                        raise
-                    except (ValueError, KeyError, TypeError) as exc:
-                        repair_feedback = collaboration.feedback(exc)
-                        if attempt == 2:
-                            raise ValueError("定向修复失败：" + repair_feedback) from exc
-                        continue
-                error = collaboration.feedback(failure) if initial is None and failure is not None else ""
-                review_attempt = attempt
-            resume = (initial, error, review_attempt)
+            initial = None
+            if latest is not None and failure is not None:
+                try:
+                    initial = repair(latest, failure)
+                    repair_feedback = ""
+                except (host.ModelTransportError, host.OutputTruncated):
+                    raise
+                except (ValueError, KeyError, TypeError) as exc:
+                    repair_feedback = collaboration.feedback(exc)
+                    if attempt == 2:
+                        raise ValueError("定向修复失败：" + repair_feedback) from exc
+                    continue
+            error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
                 stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
                     "important_evidence": "list", "omissions": "dict", "limitations": "list"},
-                checkpoint=checkpoint / "collaboration", attempt=review_attempt,
+                checkpoint=checkpoint / "collaboration", attempt=attempt,
                 audit=review_audit, initial=initial, validate_result=check,
-                retry_feedback=failure if isinstance(failure, collaboration.ReviewFormatError) else None,
                 invalid_output=host.InvalidModelOutput,
                 review_scope=("Check material coverage, source fidelity, attribution, numbers, comparability, "
                               "counterevidence, uncertainty, logical support and abstract consistency. "
@@ -2609,11 +2601,12 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             candidate["review"]["origin"] = "后台证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
         except (host.ModelTransportError, host.OutputTruncated):
             raise
-        except collaboration.ReviewFormatError as exc:
+        except collaboration.ReviewBlocked as exc:
+            if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
+                raise ValueError("候选稿未通过校验：" + collaboration.feedback(exc)) from exc
             failure = exc
             continue
         except (ValueError, KeyError, TypeError) as exc:
-            resume = None
             failure = exc
             continue
         return candidate, markdown
@@ -2899,7 +2892,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             try:
                 result = collaboration.run(generate, global_prompt, global_payload, stage="synthesis",
                     checkpoint=global_checkpoint, expected={"abstract": "list", "issues": "list"},
-                    audit=audit, validate_result=check_global)
+                    audit=audit, validate_result=check_global, invalid_output=host.InvalidModelOutput)
             except GlobalSectionIssues as exc:
                 issues = exc.issues
             except collaboration.ReviewBlocked as exc:
@@ -3039,12 +3032,16 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             collaboration.run(generate, instructions, dict(payload, target_paragraph=pid, validation_feedback=error),
                 stage="synthesis", checkpoint=checkpoint / "paragraph-review", attempt=attempt,
                 expected={"block": "dict", "abstract": "list", "omissions": "dict"},
-                audit=audit, validate_result=check)
+                audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise
+        except collaboration.ReviewBlocked as exc:
+            if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
+                raise ValueError("局部段落修订未通过验收：" + collaboration.feedback(exc)) from exc
+            error = collaboration.feedback(exc)
         except (ValueError, KeyError, TypeError) as exc:
             error = collaboration.feedback(exc)
     raise ValueError("局部段落修订未通过验收：" + error)

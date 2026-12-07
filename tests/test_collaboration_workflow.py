@@ -543,6 +543,44 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=2))
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_synthesis_format_retries_do_not_consume_semantic_budget(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            calls = Counter()
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    if calls["review"] == 1:
+                        raise app.host.InvalidModelOutput("bad review JSON")
+                    return {"issues": [dict(severity="major", target="limitations", problem="Missing scope",
+                                             evidence="Fixture", suggestion="Specify scope")]}
+                if prompt.startswith("COLLABORATION main"):
+                    calls["verdict"] += 1
+                    if calls["verdict"] == 1:
+                        raise app.host.InvalidModelOutput("bad verdict JSON")
+                    return {"changes": {"limitations": ["模拟证据范围" + str(calls["verdict"])]},
+                            "rejections": {}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    calls["verify"] += 1
+                    if calls["verify"] == 1:
+                        raise app.host.InvalidModelOutput("bad verification JSON")
+                    return {"checks": {"A1": {"status": "unresolved" if calls["verify"] == 2 else "resolved",
+                                               "reason": "Source checked"}}, "regressions": []}
+                calls["draft"] += 1
+                if calls["draft"] == 1:
+                    raise app.host.InvalidModelOutput("bad draft JSON")
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books)
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, Counter(draft=2, review=2, verdict=3, verify=3))
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_synthesis_malformed_verification_resumes_only_failed_reviewer(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
