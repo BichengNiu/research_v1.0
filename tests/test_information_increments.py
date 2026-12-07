@@ -63,6 +63,26 @@ class InformationIncrements(TestCase):
         with self.assertRaises(ValueError):
             increments.decision(dict(relation="correction", related_ids=["unknown"], increment="New", reason="Reason"), {"b:old"}, True)
 
+    def test_correction_requires_one_latest_prior_and_same_period_is_not_update(self):
+        target = dict(next(iter(self.current.values())), original_institution="BEA",
+                      indicator="GDP", reference_period="2025Q1", unit="%", basis="annualized",
+                      geography="US", qualifier=None, value="0.5", publication_date="2025-06-26")
+        first = dict(target, value="0.3", publication_date="2025-04-30")
+        second = dict(target, value="0.2", publication_date="2025-05-29")
+        candidates = {"C1": ("old", first), "C2": ("old", second)}
+        args = dict(target=target, candidates=candidates, entries={}, origins={})
+        row = dict(relation="correction", related_ids=["C2"], increment="0.2 to 0.5", reason="Revised")
+        self.assertEqual(increments.decision(row, candidates, True, **args), row)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            increments.decision(dict(row, related_ids=["C1", "C2"]), candidates, True, **args)
+        with self.assertRaisesRegex(ValueError, "latest preceding estimate: C2"):
+            increments.decision(dict(row, related_ids=["C1"]), candidates, True, **args)
+        with self.assertRaisesRegex(ValueError, "same observation period"):
+            increments.decision(dict(row, relation="update"), candidates, True, **args)
+        later = dict(target, reference_period="2025Q2")
+        self.assertEqual(increments.decision(dict(row, relation="update"), candidates, True,
+                                             **dict(args, target=later))["relation"], "update")
+
     def test_annualized_rate_is_not_year_on_year(self):
         atom = dict(next(iter(self.current.values())), basis="quarterly annualized rate")
         previous = dict(atom, basis="quarterly annualized rate")

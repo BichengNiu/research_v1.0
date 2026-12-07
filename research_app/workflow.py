@@ -2201,7 +2201,8 @@ def new_selection(folder, catalog_run, objective, *, policy=None):
 
 SELECTION_PROMPT = (
     "Select evidence for this research question from already accepted source claims. "
-    "Return {decisions:{id:{role,reason}}} for every provided ID. Roles are direct, "
+    'Return a JSON object such as {"decisions":{"0":{"role":"direct","reason":"Direct evidence"}}}. '
+    "Return exactly one decision for each requested string ID. Roles are direct, "
     "indirect, necessary_context, or exclude. Include counterevidence, conflicting sources "
     "and context needed to interpret claims. Respect time, entities and scope. "
     "Do not edit or invent claims. Use the supplied short IDs as JSON keys. Give one concise, specific reason per decision.")
@@ -2209,7 +2210,8 @@ SELECTION_REVIEW = (
     "Select evidence: directly review the first decisions against every supplied atom and the question. "
     "Check overlooked relevant claims, counterevidence, scope, attribution and necessary context; "
     "correct both false inclusions and exclusions. Return "
-    "{reviewed_ids:[every supplied ID exactly once],changes:{id:{role,reason}}}. "
+    'JSON example: {"reviewed_ids":["0","1"],"changes":{"1":{"role":"exclude","reason":"Outside scope"}}}. '
+    "List every requested string ID exactly once in reviewed_ids, even when no changes are needed. "
     "Only return changed decisions; unchanged first decisions remain valid. "
     "Use direct, indirect, necessary_context, or exclude. Give a reason for each change. "
     "Do not invent or alter evidence. Use the supplied short IDs.")
@@ -2389,9 +2391,17 @@ def review_selection(folder, request, generate, atoms, prior, policy):
         def decide(prompt, data, *, initial=None, expected=None):
             expected = ids if expected is None else expected
             error = ""
+            accepted = {}
             for _ in range(3):
+                pending = {eid: row for eid, row in expected.items() if eid not in accepted}
+                request_data = dict(data, atoms=list(pending.values()), validation_feedback=error)
+                if initial is not None:
+                    request_data["first"] = {eid: initial[eid] for eid in pending}
+                contract = prompt + "\nReturn valid JSON only. Requested string IDs: " + json.dumps(list(pending))
+                if error:
+                    contract += "\nCorrect the rejected response: " + error
                 try:
-                    response = generate(prompt, dict(data, validation_feedback=error))
+                    response = generate(contract, request_data)
                 except host.OutputTruncated:
                     raise
                 except host.InvalidModelOutput as exc:
@@ -2401,18 +2411,23 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                     if initial is None:
                         common.fields(response, ("decisions",), label="research selection response")
                         result = response["decisions"]
+                        if not isinstance(result, dict) or not result.keys() <= pending.keys():
+                            raise ValueError("selection returned an unknown or already accepted ID")
                     else:
                         common.fields(response, ("reviewed_ids", "changes"), label="research selection review")
                         reviewed, changes = response["reviewed_ids"], response["changes"]
-                        if (not isinstance(reviewed, list) or len(reviewed) != len(ids)
-                                or set(reviewed) != set(ids)):
-                            raise ValueError("selection review must cover every supplied atom exactly")
-                        if not isinstance(changes, dict) or not changes.keys() <= ids.keys():
-                            raise ValueError("selection review returned an unknown atom")
-                        selection.validate_decisions(changes, {eid: ids[eid] for eid in changes})
-                        result = initial | changes
-                    selection.validate_decisions(result, expected)
-                    return result
+                        if (not isinstance(reviewed, list) or not all(isinstance(eid, str) for eid in reviewed)
+                                or len(reviewed) != len(set(reviewed)) or not set(reviewed) <= pending.keys()):
+                            raise ValueError("selection review returned duplicate or unknown IDs")
+                        if not isinstance(changes, dict) or not changes.keys() <= set(reviewed):
+                            raise ValueError("selection changes must refer to reviewed IDs")
+                        result = {eid: changes.get(eid, initial[eid]) for eid in reviewed}
+                    selection.validate_decisions(result, {eid: pending[eid] for eid in result})
+                    accepted.update(result)
+                    if accepted.keys() == expected.keys():
+                        selection.validate_decisions(accepted, expected)
+                        return accepted
+                    error = "Missing requested IDs: " + ", ".join(eid for eid in expected if eid not in accepted)
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
             raise ValueError("选证校验失败：" + error)
@@ -2513,10 +2528,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                                   abstract=previous["abstract"], validation_feedback=feedback)
         else:
             patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
-            repair_prompt = instructions + "\nRepair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
+            repair_prompt = "Repair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
             if patchable:
-                repair_prompt += (" For this repair, replace the original output contract with {changes:{changed_field:replacement}}. "
-                                  + collaboration.SYNTHESIS_PATCH_RULE)
+                repair_prompt += ' Return {"changes":{changed_field:replacement}}. ' + collaboration.SYNTHESIS_PATCH_RULE
+            else:
+                repair_prompt += "\n" + instructions
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
         repair_key = common.key(["validated-repair", attempt, collaboration.execution_key(generate),
                                  repair_prompt, repair_payload])

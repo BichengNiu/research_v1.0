@@ -32,10 +32,12 @@ in reason. The quoted words must explicitly document independent collection, sam
 survey or measurement (e.g. independently collected data, own survey, 独立调查).
 Independent reporting, an identical statistic or a quotation of the result is NOT independent data.
 3. correction: same issuer, indicator, definition and period, explicitly revised
-or re-estimated release; compare to the latest preceding estimate. A second or
-third estimate supersedes the earlier estimate, even if not called an error.
+or re-estimated release; related_ids MUST contain exactly one ID, the latest
+preceding estimate of that same series and period. Never include superseded estimates.
+A second or third estimate supersedes the earlier estimate, even if not called an error.
 4. update: later observation period of the same series or substantive subsequent
-event development, not merely a later publication date. State the new observation;
+event development, not merely a later publication date. A revised value for the
+same observation period is correction, NEVER update. State the new observation;
 if comparing with the prior period use its latest valid estimate, not a superseded one.
 5. conflict: incompatible comparable assertions or differing estimates without
 explicit supersession; retain sources and qualifications.
@@ -131,6 +133,26 @@ def same_statement(first, second):
             and all(first.get(k) == second.get(k) for k in fields))
 
 
+def same_numeric_series(first, second):
+    """Only identify a series when its explicit structured dimensions agree."""
+    required = ("original_institution", "indicator", "reference_period", "unit", "basis")
+    optional = ("geography", "qualifier")
+    return (first.get("value") is not None and second.get("value") is not None
+            and all(nonempty(first.get(k)) and first[k] != "unknown" and first[k] == second.get(k)
+                    for k in required)
+            and all(first.get(k) == second.get(k) for k in optional))
+
+
+def release_date(atom):
+    value = atom.get("publication_date")
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
 def decision(row, allowed, complete, *, target=None, candidates=None, entries=None, origins=None):
     fields(row, ("relation", "related_ids", "increment", "reason"), label="increment decision")
     relation, ids = row["relation"], row["related_ids"]
@@ -160,6 +182,23 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     if relation == "duplicate" and row["increment"].strip():
         raise ValueError("duplicate cannot claim a substantive increment")
     if target is not None and candidates is not None:
+        if relation == "correction":
+            if len(ids) != 1:
+                raise ValueError("correction requires exactly one latest preceding estimate ID")
+            target_date = release_date(target)
+            dated = {k: release_date(atom) for k, (_, atom) in candidates.items()
+                     if same_numeric_series(target, atom)}
+            preceding = {k: date for k, date in dated.items()
+                         if date is not None and target_date is not None and date < target_date}
+            if ids[0] in dated and dated[ids[0]] is not None and target_date is not None:
+                if dated[ids[0]] >= target_date:
+                    raise ValueError("correction must refer to a preceding estimate")
+                latest = max(preceding.values())
+                if dated[ids[0]] != latest:
+                    valid = [k for k, date in preceding.items() if date == latest]
+                    raise ValueError("correction must use the latest preceding estimate: " + ", ".join(valid))
+        if relation == "update" and any(same_numeric_series(target, candidates[k][1]) for k in ids):
+            raise ValueError("same observation period cannot be a numeric series update; use correction, conflict or duplicate as supported")
         bases = [str(atom.get("basis") or "") for atom in
                  [target, *(candidates[k][1] for k in ids)]]
         annualized = r"annualized|annualised|年化|折年率"

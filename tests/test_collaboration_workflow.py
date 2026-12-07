@@ -468,6 +468,41 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_synthesis_array_patch_rejected_and_only_verdict_retried(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            calls = Counter()
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    return {"issues": [dict(severity="major", target="blocks", problem="Scope",
+                                             evidence="Fixture", suggestion="Preserve text")]}
+                if prompt.startswith("COLLABORATION main"):
+                    calls["verdict"] += 1
+                    self.assertIn("never an array", prompt)
+                    self.assertNotIn("模型输出契约", data["task"])
+                    if calls["verdict"] == 1:
+                        changes = {"blocks": draft["blocks"]}
+                    else:
+                        self.assertIn("JSON object, not an array", data["validation_feedback"])
+                        changes = {"blocks": {"0": [draft["blocks"][0]]}}
+                    return {"changes": changes, "decisions": {"A1": {"status": "accept", "reason": "Checked"}}}
+                if prompt.startswith("COLLABORATION targeted"):
+                    calls["verify"] += 1
+                    self.assertEqual(data["verdict"]["result"], draft)
+                    return {"checks": {"A1": {"status": "resolved", "reason": "Checked"}}, "regressions": []}
+                calls["draft"] += 1
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK, feedback=[],
+                         frozen_books={row["source"]: {"fields": {}} for row in evidence.values()})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=1))
+            self.assertEqual(state["phase"], "draft_review")
+
     def test_synthesis_invalid_critical_decision_resumes_verdict_only(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
@@ -947,6 +982,32 @@ class CollaborationWorkflow(unittest.TestCase):
             request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
             app.prepare_selection(Path(temp), request, model)
             self.assertEqual(calls, [(False, 4), (True, 4), (True, 2), (True, 2)])
+            self.assertEqual(set(publish.call_args.args[4]), set(atoms))
+
+    def test_selection_invalid_json_and_partial_coverage_retry_only_pending_ids(self):
+        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
+        calls = []
+        def model(prompt, payload):
+            ids = [row["id"] for row in payload["atoms"]]
+            reviewing = "first" in payload
+            calls.append((reviewing, ids))
+            self.assertIn(app.json.dumps(ids), prompt)
+            if len(calls) == 1:
+                raise app.host.InvalidModelOutput("malformed JSON")
+            if len(calls) == 2:
+                self.assertIn("malformed JSON", prompt)
+                ids = ids[:2]
+            if reviewing:
+                self.assertEqual(set(payload["first"]), set(ids))
+                return {"reviewed_ids": ids[:2], "changes": {}}
+            return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
+        with (TemporaryDirectory() as temp,
+              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
+              patch.object(app.selection, "publish") as publish):
+            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+            app.prepare_selection(Path(temp), request, model)
+            self.assertEqual(calls, [(False, ["0", "1", "2", "3"]), (False, ["0", "1", "2", "3"]),
+                                     (False, ["2", "3"]), (True, ["0", "1", "2", "3"]), (True, ["2", "3"])])
             self.assertEqual(set(publish.call_args.args[4]), set(atoms))
 
     def test_identical_selection_and_synthesis_reuse(self):

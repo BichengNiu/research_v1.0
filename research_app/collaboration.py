@@ -19,10 +19,12 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    "Return only changed fields, using their original schema. For blocks, use an object mapping each "
-    "original zero-based block index to a list of replacement blocks; [] deletes that block, "
-    "and the original block count appends blocks. Omit all unchanged fields and blocks. "
-    "Update the abstract, title and evidence dispositions only where the change affects them."
+    "The response is a patch, NOT a full draft. The changes object contains only changed fields. "
+    "For changes.blocks the ONLY valid type is a JSON object, never an array. "
+    'Example changes value: {"blocks":{"2":[{"kind":"heading","level":2,"title":"Revised heading"}],"4":[]}}. '
+    "Keys are quoted original zero-based block positions. Values are arrays of replacement blocks; "
+    "an empty array deletes that block and the original block count appends blocks. "
+    "Omit unchanged fields and blocks. Update the abstract, title and evidence dispositions only where affected."
 )
 
 
@@ -139,7 +141,7 @@ def apply_synthesis_changes(draft, changes):
             continue
         blocks = draft[field]
         if not isinstance(blocks, list) or not isinstance(value, dict):
-            raise ValueError("分段修订必须按原稿位置提供")
+            raise ValueError('分段修订必须按原稿位置提供: changes.blocks must be a JSON object, not an array; use {"0":[replacement_block]}')
         replacements = {}
         for index, rows in value.items():
             if (not isinstance(index, str) or not index.isascii() or not index.isdecimal()
@@ -331,7 +333,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     "is permitted only within an individual body claim. Preserve unaffected claims. "
                     if stage == "synthesis" else "Critical issues must be fully corrected. ") +
                    "Never reject program-detected critical errors. Do not invent evidence or hide disagreement." + review_rules,
-                   dict(context, issues=decision_issues, debate=debate), decision)
+                   dict(review_context if stage == "synthesis" else context,
+                        issues=decision_issues, debate=debate), decision)
     def verify(role):
         def validate(response):
             try:
