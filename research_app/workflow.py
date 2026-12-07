@@ -2475,7 +2475,8 @@ SOURCE_CONTEXT_RULE = (
     "A citation to an atom includes the frozen source_context for that same document. "
     "An anchored document title, publisher or date can establish the cited claim's attribution, release identity "
     "and time without a separate metadata atom. A missing atom field does not invalidate anchored document metadata. "
-    "Do not infer metadata from filenames, or count document metadata as independent corroboration."
+    "Do not infer metadata from filenames, or count document metadata as independent corroboration. "
+    "Do not raise a defect merely because a same-document anchored date, title or publisher lacks a separate atom ID."
 )
 
 
@@ -2513,6 +2514,10 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 or any(node["level"] > 3 for node in document["tree"])):
             raise ValueError("分节必须使用指定标题，最多两级节内标题")
         synthesize.validate_candidate(candidate, document, evidence, task)
+        # The compiler derives coverage from actual body citations. Do not expose
+        # stale reasons for included evidence to the reviewer or the next repair.
+        revision["omissions"] = {eid: row["reason"] for eid, row in candidate["dispositions"].items()
+                                 if row["status"] == "omitted"}
         return candidate, markdown
 
     def check(revision):

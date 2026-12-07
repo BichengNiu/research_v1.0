@@ -208,8 +208,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION cross"):
                     self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
-                    return {"changes": {f"block:{i}": [block] for i, block in enumerate(correct["blocks"])},
-                            "rejections": {}}
+                    return {f"block:{i}": [block] for i, block in enumerate(correct["blocks"])}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
                                                 reason="Source comparison") for key in data["issues"]}, "regressions": []}
@@ -426,7 +425,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                        for key in data["issues"]}, "regressions": []}
                 if prompt.startswith("COLLABORATION main adjudication"):
                     calls.append("verdict")
-                    return {"changes": {"abstract": correct["abstract"]}, "rejections": {}}
+                    return {"abstract": correct["abstract"]}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(data["draft"], bad)
@@ -438,6 +437,30 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "review", "verdict", "verify"])
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
+
+    def test_synthesis_review_receives_only_actual_omissions(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            stale = next(eid for eid, row in candidate["dispositions"].items() if row["status"] != "omitted")
+            draft["omissions"][stale] = "stale reason for an included atom"
+            calls = []
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertNotIn(stale, data["draft"]["omissions"])
+                    return {"issues": []}
+                calls.append("draft")
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "review"])
+            self.assertEqual(state["phase"], "draft_review")
 
     def test_synthesis_invalid_json_resumes_verdict_only(self):
         with TemporaryDirectory() as temp:
@@ -458,8 +481,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     if calls["verdict"] == 1:
                         raise app.host.InvalidModelOutput("malformed JSON")
                     self.assertIn("malformed JSON", data["validation_feedback"])
-                    return {"changes": {"limitations": ["模拟证据范围"]},
-                            "rejections": {}}
+                    return {"limitations": ["模拟证据范围"]}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -494,7 +516,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     else:
                         self.assertIn("block:N", data["validation_feedback"])
                         changes = {"block:0": [draft["blocks"][0]]}
-                    return {"changes": changes, "rejections": {}}
+                    return changes
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     self.assertEqual(data["verdict"]["result"], draft)
@@ -528,9 +550,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     if calls["verdict"] == 2:
-                        self.assertIn("rejections", data["validation_feedback"])
-                    return {"changes": {"limitations": ["模拟证据范围"]},
-                            "rejections": {"A1": {"status": "partial"}} if calls["verdict"] == 1 else {}}
+                        self.assertIn("reject:", data["validation_feedback"])
+                    return {"limitations": ["模拟证据范围"],
+                            **({"reject:A1": {"status": "partial"}} if calls["verdict"] == 1 else {})}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -563,8 +585,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["verdict"] += 1
                     if calls["verdict"] == 1:
                         raise app.host.InvalidModelOutput("bad verdict JSON")
-                    return {"changes": {"limitations": ["模拟证据范围" + str(calls["verdict"])]},
-                            "rejections": {}}
+                    return {"limitations": ["模拟证据范围" + str(calls["verdict"])]}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     if calls["verify"] == 1:
@@ -597,8 +618,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         evidence="Fixture", suggestion="Specify scope")]} if "source fidelity" in prompt else {"issues": []}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
-                    return {"changes": {"limitations": ["模拟证据范围"]},
-                            "rejections": {}}
+                    return {"limitations": ["模拟证据范围"]}
                 if prompt.startswith("COLLABORATION targeted"):
                     role = "B" if prompt.startswith("COLLABORATION targeted verification. " + app.collaboration.ROLES["B"]) else "A"
                     calls[role] += 1

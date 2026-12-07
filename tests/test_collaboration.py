@@ -61,8 +61,8 @@ class CollaborationTests(unittest.TestCase):
                         self.assertIn("never partially", prompt)
                         self.assertIn("fully correct the real defect", prompt)
                         if status == "partial":
-                            return {"changes": {}, "rejections": {"A1": {"status": "partial"}}}
-                        return {"changes": {}, "rejections": {"A1": "E1 states GDP fell 0.3 percent."}}
+                            return {"reject:A1": {"status": "partial"}}
+                        return {"reject:A1": "E1 states GDP fell 0.3 percent."}
                     if prompt.startswith("COLLABORATION targeted"):
                         seen.append(prompt)
                         return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
@@ -86,7 +86,7 @@ class CollaborationTests(unittest.TestCase):
                     self.assertIn("logical support", prompt)
                     return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
                 if prompt.startswith("COLLABORATION main"):
-                    return {"changes": {"year": 2027}, "rejections": {}}
+                    return {"year": 2027}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
                                        for key in data["issues"]}, "regressions": []}
@@ -101,7 +101,7 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
             if prompt.startswith("COLLABORATION main"):
-                return {"changes": {}, "rejections": {"P1": "Wrong year is fine"}}
+                return {"reject:P1": "Wrong year is fine"}
             return {"year": 2026}
         with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
@@ -131,6 +131,15 @@ class CollaborationTests(unittest.TestCase):
                       {"abstract:1": {"text": "C"}, "abstract": []}):
             with self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
+
+    def test_synthesis_omission_patch_preserves_other_reasons(self):
+        a, b = "E" + "a" * 24, "E" + "b" * 24
+        draft = {"omissions": {a: "old reason", b: "keep"}}
+        self.assertEqual(c.apply_synthesis_changes(draft, {"omission:" + a: "new reason"}),
+                         {"omissions": {a: "new reason", b: "keep"}})
+        self.assertEqual(draft["omissions"][a], "old reason")
+        with self.assertRaises(ValueError):
+            c.apply_synthesis_changes(draft, {"omissions": {}, "omission:" + a: "new"})
 
     def test_verification_ignores_only_exact_redundant_target(self):
         material = {"A1": ISSUE}
@@ -227,10 +236,10 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION main"):
                 calls.append(("repair", sorted(data["issues"])))
                 if "A1" in data["issues"]:
-                    return {"changes": {"year": 2027}, "rejections": {}}
+                    return {"year": 2027}
                 self.assertEqual(data["draft"], {"year": 2027, "month": 1})
                 self.assertIn("verification", data["issues"]["A2"])
-                return {"changes": {"month": 2}, "rejections": {}}
+                return {"month": 2}
             if prompt.startswith("COLLABORATION targeted"):
                 calls.append(("verify", sorted(data["issues"])))
                 rows = {key: {"status": "resolved" if key == "A1" or data["verdict"]["result"]["month"] == 2

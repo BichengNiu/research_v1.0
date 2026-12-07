@@ -20,14 +20,15 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    'Return only changed locations in one flat changes object. Example: '
+    'Return only changed locations in one flat JSON object. Example: '
     '{"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}],"block:4":[]}. '
     'Use block:N with the original zero-based block position and a list of replacement blocks. '
     'An empty list deletes a block; the original block count appends. Never return the entire blocks field. '
     'For a single paragraph claim use claim:N:M with one replacement claim object. '
     'For an abstract claim use abstract:N with one replacement abstract claim. '
     'Do not combine an individual claim change with replacement of its whole block or abstract. '
-    'Other existing top-level fields may be replaced only if affected. '
+    'For one omission use omission:EID with its reason string, preserving all other reasons. '
+    'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
     'Body claim example: {"text":"Source statement","evidence_ids":["existing ID"],"relation":"fact"}. '
     'Abstract claims have only text and evidence_ids. No citation markers, Markdown or internal semicolons.'
 )
@@ -167,6 +168,12 @@ def apply_synthesis_changes(draft, changes):
                     or index >= len(result["abstract"]) or not isinstance(value, dict)):
                 raise ValueError("无效摘要主张位置或重叠修改：" + field)
             result["abstract"][index] = deepcopy(value)
+        elif field.startswith("omission:"):
+            eid = field.removeprefix("omission:")
+            if ("omissions" in changes or not isinstance(result.get("omissions"), dict)
+                    or not re.fullmatch(r"E[0-9a-f]{24}", eid) or not nonempty(value)):
+                raise ValueError("无效遗漏位置、理由或重叠修改：" + field)
+            result["omissions"][eid] = value
         elif field == "blocks" or field not in draft:
             raise ValueError("修订位置不属于原稿；分段使用 block:N，禁止整个 blocks 字段：" + field)
         else:
@@ -323,25 +330,26 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
 
     def decision(response):
         if stage == "synthesis":
-            if (not isinstance(response, dict) or set(response) != {"changes", "rejections"}
-                    or not isinstance(response["changes"], dict)
-                    or not isinstance(response["rejections"], dict)
-                    or not response["rejections"].keys() <= decision_issues.keys()
-                    or not all(map(nonempty, response["rejections"].values()))):
-                raise decision_error("综合裁决必须包含 changes 和 rejections；仅异议需要理由")
-            for issue_id in response["rejections"]:
+            if not isinstance(response, dict):
+                raise decision_error("综合裁决必须为一个扁平 JSON 对象")
+            rejections = {name.removeprefix("reject:"): value for name, value in response.items()
+                          if name.startswith("reject:")}
+            changes = {name: value for name, value in response.items() if not name.startswith("reject:")}
+            if not rejections.keys() <= decision_issues.keys() or not all(map(nonempty, rejections.values())):
+                raise decision_error("reject:问题ID 必须对应已登记问题，并提供原文理由")
+            for issue_id in rejections:
                 if issues[issue_id]["reviewer"] == "program":
                     raise decision_error("关键错误不得拒绝：" + issue_id, issues={issue_id: issues[issue_id]})
             try:
-                result = apply_synthesis_changes(draft, response["changes"])
+                result = apply_synthesis_changes(draft, changes)
                 obj(result)
             except (ValueError, KeyError, TypeError) as exc:
                 raise decision_error("定向修订未通过校验：" + str(exc)) from exc
-            decisions = {issue_id: {"status": "reject", "reason": response["rejections"][issue_id]}
-                         if issue_id in response["rejections"] else
+            decisions = {issue_id: {"status": "reject", "reason": rejections[issue_id]}
+                         if issue_id in rejections else
                          {"status": "accept", "reason": "修订已提交，须独立复核"}
                          for issue_id in decision_issues}
-            return {"result": result, "decisions": decisions, "changes": response["changes"]}
+            return {"result": result, "decisions": decisions, "changes": changes}
         if (not isinstance(response, dict) or set(response) != {"result", "decisions"}
                 or not isinstance(response["result"], dict) or not isinstance(response["decisions"], dict)
                 or set(response["decisions"]) != set(decision_issues)):
@@ -360,8 +368,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         suffix = "" if round_index == 0 else f"-{round_index + 1}"
         verdict = step("verdict" + suffix, "COLLABORATION main adjudication. Follow the original task. "
                        "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
-                       ('Return exactly {"changes":{},"rejections":{}} with the necessary changes. '
-                        'Only put wholly disproved issue IDs in rejections, mapping each to a concise source-based reason. '
+                       ('Return a single flat object, no changes or rejections wrapper. '
+                        'Use reject:A1 with a concise source-based reason only for a wholly disproved issue A1. '
+                        'Example: {"limitations":["actual limitation"],"reject:A1":"source-based reason"}. '
                         'Every other issue must be fully corrected, never partially. All issues will be independently verified. '
                         'If an issue mixes a real defect and a false allegation, fully correct the real defect. '
                         'Never reject a program-detected issue. '
