@@ -195,10 +195,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(stats['disposition_coverage'],1.0)
         self.assertIn('## 一、关键事实',md)
         self.assertIn('；',compiled['abstract'])
-        self.assertEqual(s.block_claim_groups(doc['blocks']['P001'],'P001'),[[first],[second]])
+        self.assertEqual([ids for _,ids in s.block_claim_groups(doc['blocks']['P001'],'P001')],[[first],[second]])
         self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
         self.assertEqual(compiled['units'][2]['statement'],'第二项 '+claim(second)['text'])
-        self.assertEqual(s.block_claim_groups(doc['blocks']['P002'],'P002'),[[second]])
+        self.assertEqual([ids for _,ids in s.block_claim_groups(doc['blocks']['P002'],'P002')],[[second]])
         self.assertEqual(len(doc['blocks']['P002']['rows'][2]),2)
         bad = copy.deepcopy(draft)
         bad['abstract'][0]['evidence_ids'] = ['E'+'f'*24]
@@ -228,7 +228,7 @@ class Tests(unittest.TestCase):
                      limitations=[])
         candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
         self.assertEqual(candidate['units'][0]['evidence_ids'],[eid])
-        self.assertEqual(s.block_claim_groups(s.parse_document(md,zh=True)['blocks']['P001'],'P001'),[[eid]])
+        self.assertEqual([ids for _,ids in s.block_claim_groups(s.parse_document(md,zh=True)['blocks']['P001'],'P001')],[[eid]])
         invalid_rows = [
             ([['来源记录', evidence[eid]['quote'], [eid]]], 'invalid table row'),
             ([dict(row,cells=[*row['cells'],eid])], 'table cells must match headers'),
@@ -242,6 +242,16 @@ class Tests(unittest.TestCase):
                 bad = dict(draft,blocks=[dict(table,rows=invalid)])
                 with self.assertRaisesRegex(ValueError,message):
                     s.compile_draft(bad,evidence,TASK,self.c['review'])
+
+    def test_body_and_unit_text_must_agree(self):
+        c=copy.deepcopy(self.c)
+        c['units'][0]['statement']+='篡改'
+        with self.assertRaisesRegex(ValueError,'body text/claim mismatch'):
+            validate(c,self.md,self.es,TASK)
+        md=self.replace_first_block(self.md,lambda b:'篡改'+b)
+        with self.assertRaisesRegex(ValueError,'body text/claim mismatch'):
+            validate(self.c,md,self.es,TASK)
+        validate(self.c,self.md,self.es,TASK)
 
     def test_empty_notes_are_removed_and_other_block_errors_are_aggregated(self):
         evidence = self.es
@@ -816,8 +826,10 @@ class Tests(unittest.TestCase):
     def test_valid_table_and_ordered_list(self):
         md=self.replace_first_block(self.md,lambda b:'| 指标 | 数值 |\n| --- | --- |\n| 增长 | '+b+' |')
         md=md.replace('<!-- P002 -->\n','<!-- P002 -->\n1. ')
-        stats=validate(self.c,md,self.es,TASK)
-        m,h,p=render(self.c,md,self.es,TASK,self.snap)
+        c=copy.deepcopy(self.c)
+        c['units'][0]['statement']='增长 '+c['units'][0]['statement']
+        stats=validate(c,md,self.es,TASK)
+        m,h,p=render(c,md,self.es,TASK,self.snap)
         self.assertEqual(stats['paragraph_count'],2)
         self.assertIn('<table>',h);self.assertIn('<ol>',h)
         self.assertEqual(len(p['citation_groups']),len(list(s.GROUP.finditer(md))))
@@ -861,7 +873,11 @@ class Tests(unittest.TestCase):
                 self.invalid(lambda c,md:(c,self.replace_first_block(md,lambda b:b+text)))
         self.invalid(lambda c,md:(c,md.replace('# 测试材料','# 测试材料[999]')))
         md=self.replace_first_block(self.md,lambda b:b.replace('增长6.5%','增长6.5%（2026年）',1))
-        validate(self.c,md,self.es,TASK)
+        c=copy.deepcopy(self.c)
+        for unit in c['units']:
+            if '增长6.5%' in unit['statement']:
+                unit['statement']=unit['statement'].replace('增长6.5%','增长6.5%（2026年）',1)
+        validate(c,md,self.es,TASK)
 
     def test_reserved_metadata_markers_rejected(self):
         for field,value in (('short_author','测试[!N002]'), ('title','测试**标题**'), ('author','测试['+next(iter(self.es))+']')):

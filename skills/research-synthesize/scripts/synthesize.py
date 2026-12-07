@@ -275,6 +275,7 @@ CLAIM_EDGE = re.compile(r'^[\s。！？；;!?.，,：:]*')
 def claim_groups(text, label):
     """Lexical segmentation only; semantic atomicity and support remain host duties."""
     groups=list(GROUP.finditer(text))
+    claims=[]
     previous=0
     for group in groups:
         prefix=NOTE.sub('',text[previous:group.start()]).replace('**','')
@@ -284,11 +285,17 @@ def claim_groups(text, label):
         require(substantive(claim), 'citation cluster lacks a preceding claim: '+label)
         require(not CLAIM_BREAK.search(claim.rstrip()), 'uncited sentence or compound claim: '+label)
         require(not re.search(EID,CITE.sub('',claim)), 'bare evidence ID: '+label)
+        cited=CITE.findall(group.group())
+        require(len(set(cited))==len(cited), 'duplicate evidence in citation cluster: '+label)
+        claims.append((claim,cited))
         previous=group.end()
     require(groups and not CLAIM_EDGE.sub('',NOTE.sub('',text[previous:]).replace('**','')), 'uncited trailing content: '+label)
-    cited=[CITE.findall(g.group()) for g in groups]
-    require(all(len(set(ids))==len(ids) for ids in cited), 'duplicate evidence in citation cluster: '+label)
-    return cited
+    return claims
+
+
+def comparable_claim(text):
+    """Ignore only presentation markup and terminal punctuation, not substantive wording."""
+    return CLAIM_EDGE.sub('',text.replace('**','').replace(r'\|','|')).rstrip('。！？；;!?.，,：: \t')
 
 
 def block_claim_groups(block,label):
@@ -514,7 +521,7 @@ def validate_candidate(candidate, document, evidence, task):
         require(nonempty(u['statement']) and nonempty(u['relation']), 'missing unit statement/relation')
         refs = ids(u['evidence_ids'], EID, uid)
         require(refs <= evidence.keys(), 'unknown evidence in ' + uid)
-        units[uid] = refs
+        units[uid] = (refs, comparable_claim(u['statement']))
         for eid in refs:
             reverse[eid].add(uid)
     dispositions = candidate['dispositions']
@@ -528,7 +535,7 @@ def validate_candidate(candidate, document, evidence, task):
         else:
             require(d['status'] in {'included','merged'} and refs and 'reason' not in d, 'invalid inclusion disposition: ' + eid)
             if d['status'] == 'merged':
-                require(any(len(units[uid]) > 1 for uid in refs), 'merged evidence needs a multi-evidence unit: ' + eid)
+                require(any(len(units[uid][0]) > 1 for uid in refs), 'merged evidence needs a multi-evidence unit: ' + eid)
     blocks = document['blocks']
     used_units = set()
     seen = set()
@@ -543,8 +550,10 @@ def validate_candidate(candidate, document, evidence, task):
         groups=block_claim_groups(blocks[pid],pid)
         require(len(groups)==len(p['unit_ids']), 'one citation cluster required per claim unit: '+pid
                 + f" ({len(groups)} clusters, {len(p['unit_ids'])} units)")
-        for uid,cited in zip(p['unit_ids'],groups):
-            require(set(cited)==units[uid], 'citation cluster/claim mismatch: '+pid)
+        for uid,(claim,cited) in zip(p['unit_ids'],groups):
+            expected_refs, statement = units[uid]
+            require(set(cited)==expected_refs, 'citation cluster/claim mismatch: '+pid)
+            require(comparable_claim(claim)==statement, 'body text/claim mismatch: '+pid+' '+uid)
         # Catch malformed bracket-style references as well as valid-looking unknown IDs.
         require(not re.search(r'\[\^?E[0-9A-Fa-f][^\]\n]*\]', CITE.sub('', text)), 'malformed evidence citation: ' + pid)
         seen.add(pid)
