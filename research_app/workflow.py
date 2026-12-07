@@ -2541,13 +2541,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
             repair_prompt = "Repair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
             if patchable:
-                repair_prompt += (' Return exactly one JSON object with key "changes"; for example '
-                                  '{"changes":{"title":"Corrected title"}}. '
-                                  + collaboration.SYNTHESIS_PATCH_RULE + " " + ABSTRACT_CLAIMS_RULE
+                repair_prompt += (" " + collaboration.SYNTHESIS_PATCH_RULE + " " + ABSTRACT_CLAIMS_RULE
                                   + " " + SOURCE_CONTEXT_RULE)
             else:
                 repair_prompt += "\n" + instructions
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
+            if patchable:
+                repair_payload["patch_targets"] = collaboration.synthesis_patch_targets(previous)
         if repair_feedback:
             repair_payload["rejected_repair"] = repair_feedback
             repair_prompt += ("\nThe previous repair was rejected. Correct the specific error in rejected_repair "
@@ -2562,8 +2562,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             common.fields(repaired, ("abstract",), label="abstract repair")
             revision = dict(previous, abstract=repaired["abstract"])
         elif patchable:
-            common.fields(repaired, ("changes",), label="synthesis repair")
-            revision = collaboration.apply_synthesis_changes(previous, repaired["changes"])
+            revision = collaboration.apply_synthesis_changes(previous, repaired)
         else:
             revision = repaired
         validate_revision(revision)

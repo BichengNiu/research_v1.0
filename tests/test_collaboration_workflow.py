@@ -213,7 +213,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
                                                 reason="Source comparison") for key in data["issues"]}, "regressions": []}
                 if "previous_draft" in data:
-                    return {"changes": {}}
+                    return {}
                 draft = synthesis_fixture.model_draft(candidate, markdown)
                 for block in draft["blocks"]:
                     for claim in block["claims"]:
@@ -296,7 +296,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return draft
                 calls.append("repair")
                 self.assertTrue(data["validation_feedback"])
-                return {"changes": {"block:0": synthesis_fixture.model_draft(candidate, markdown)["blocks"]}}
+                return {"block:0": synthesis_fixture.model_draft(candidate, markdown)["blocks"]}
             with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(calls[:2], ["bad", "repair"])
@@ -327,13 +327,15 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(valid, blocks=[{"kind": "invalid"}])
                 calls["repair"] += 1
                 self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
+                self.assertEqual(data["patch_targets"]["block:0"], "invalid: ")
+                self.assertIn("block:0: invalid draft block kind", data["validation_feedback"])
                 if calls["repair"] == 2:
                     self.assertTrue(data["rejected_repair"])
                     self.assertIn("complete valid JSON", prompt)
                 else:
                     self.assertNotIn("rejected_repair", data)
                 blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
-                return {"changes": {"block:0": blocks}}
+                return {"block:0": blocks}
 
             with self.assertRaisesRegex(ValueError, "定向修复失败"):
                 app.synthesis_job(folder, state, model)
@@ -510,6 +512,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     self.assertIn("Never return the entire blocks field", prompt)
+                    self.assertIn("block:0", data["patch_targets"])
                     self.assertNotIn("模型输出契约", data["task"])
                     if calls["verdict"] == 1:
                         changes = {"blocks": draft["blocks"]}

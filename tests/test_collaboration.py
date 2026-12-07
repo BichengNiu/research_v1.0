@@ -132,6 +132,18 @@ class CollaborationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.apply_synthesis_changes(draft, patch)
 
+    def test_synthesis_patch_targets_are_exact_and_refreshed_after_insert(self):
+        draft = {"blocks": [{"kind": "heading", "level": 2, "title": "Heading"},
+                            {"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
+                 "abstract": [{"text": "A"}]}
+        self.assertEqual(c.synthesis_patch_targets(draft),
+                         {"block:0": "heading: Heading", "block:1": "paragraph: ",
+                          "claim:1:0": "A", "claim:1:1": "B", "block:2": "append new blocks",
+                          "abstract:0": "A"})
+        edited = c.apply_synthesis_changes(draft, {"block:0": []})
+        self.assertEqual(c.synthesis_patch_targets(edited)["claim:0:1"], "B")
+        self.assertNotIn("claim:1:1", c.synthesis_patch_targets(edited))
+
     def test_synthesis_omission_patch_preserves_other_reasons(self):
         a, b = "E" + "a" * 24, "E" + "b" * 24
         draft = {"omissions": {a: "old reason", b: "keep"}}

@@ -439,27 +439,30 @@ def compile_draft(draft, evidence, task, review):
     title = draft_text(draft['title'],'title')
     lines, units, paragraphs, notes = ['# ' + title], [], [], []
     counts = [0,0,0]
-    for block in sequence(draft['blocks'],'blocks'):
-        if isinstance(block,dict) and block.get('kind') == 'heading':
-            fields(block, ('kind','level','title'), label='heading')
-            level = block['level']
-            require(type(level) is int and 2<=level<=4, 'invalid heading level')
-            text = draft_text(block['title'],'heading')
-            if zh:
-                index = level-2
-                counts[index] += 1
-                counts[index+1:] = [0]*(2-index)
-                prefix = (chinese_number(counts[index])+'、', '（'+chinese_number(counts[index])+'）',
-                          str(counts[index])+'. ')[index]
-                text = prefix + text
-            lines.append('#'*level+' '+text)
-            continue
-        start = len(units)
-        body = compile_block(block,evidence,zh,units,notes)
-        require(len(units)>start, 'empty mapped body block')
-        pid = f'P{len(paragraphs)+1:03}'
-        paragraphs.append(dict(id=pid,unit_ids=[u['id'] for u in units[start:]]))
-        lines.append('<!-- '+pid+' -->\n'+body)
+    for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
+        try:
+            if isinstance(block,dict) and block.get('kind') == 'heading':
+                fields(block, ('kind','level','title'), label='heading')
+                level = block['level']
+                require(type(level) is int and 2<=level<=4, 'invalid heading level')
+                text = draft_text(block['title'],'heading')
+                if zh:
+                    index = level-2
+                    counts[index] += 1
+                    counts[index+1:] = [0]*(2-index)
+                    prefix = (chinese_number(counts[index])+'、', '（'+chinese_number(counts[index])+'）',
+                              str(counts[index])+'. ')[index]
+                    text = prefix + text
+                lines.append('#'*level+' '+text)
+                continue
+            start = len(units)
+            body = compile_block(block,evidence,zh,units,notes)
+            require(len(units)>start, 'empty mapped body block')
+            pid = f'P{len(paragraphs)+1:03}'
+            paragraphs.append(dict(id=pid,unit_ids=[u['id'] for u in units[start:]]))
+            lines.append('<!-- '+pid+' -->\n'+body)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f'block:{block_index}: {exc}') from exc
     used = {}
     for unit in units:
         for eid in unit['evidence_ids']:

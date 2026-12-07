@@ -20,12 +20,10 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 SYNTHESIS_PATCH_RULE = (
-    'Return only changed locations in one flat JSON object. Example: '
-    '{"block:2":[{"kind":"heading","level":2,"title":"Revised heading"}],"block:4":[]}. '
-    'Use block:N with the original zero-based block position and a list of replacement blocks. '
-    'An empty list deletes a block; the original block count appends. Never return the entire blocks field. '
-    'For a single paragraph claim use claim:N:M with one replacement claim object. '
-    'For an abstract claim use abstract:N with one replacement abstract claim. '
+    'Return only changed locations in one flat JSON object. Copy exact keys from patch_targets; '
+    'never calculate or guess a position. For block:N return a list of replacement blocks; '
+    'an empty list deletes the block, and the indicated append position adds blocks. '
+    'Never return the entire blocks field. For claim:N:M or abstract:N return ONE object, not a list. '
     'Do not combine an individual claim change with replacement of its whole block or abstract. '
     'For one omission use omission:EID with its reason string, preserving all other reasons. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
@@ -134,6 +132,27 @@ def _verification(response, material):
     if any(issue["severity"] not in MATERIAL for issue in regressions):
         raise ReviewBlocked("新问题复核只登记重大缺陷")
     return {"checks": checks, "regressions": regressions}
+
+
+def synthesis_patch_targets(draft):
+    """Expose request-local addresses; previews identify content without copying the draft."""
+    targets = {}
+    blocks = draft.get("blocks")
+    if isinstance(blocks, list):
+        for i, block in enumerate(blocks):
+            kind = block.get("kind") if isinstance(block, dict) else None
+            claims = block.get("claims") if kind == "paragraph" else None
+            preview = block.get("title", "") if kind == "heading" else ""
+            targets[f"block:{i}"] = f"{kind}: {str(preview)[:80]}"
+            if isinstance(claims, list):
+                for j, claim in enumerate(claims):
+                    targets[f"claim:{i}:{j}"] = str(claim.get("text", "") if isinstance(claim, dict) else claim)[:80]
+        targets[f"block:{len(blocks)}"] = "append new blocks"
+    abstract = draft.get("abstract")
+    if isinstance(abstract, list):
+        for i, claim in enumerate(abstract):
+            targets[f"abstract:{i}"] = str(claim.get("text", "") if isinstance(claim, dict) else claim)[:80]
+    return targets
 
 
 def apply_synthesis_changes(draft, changes):
@@ -265,6 +284,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         step_hashes["input-draft"] = key(draft)
     context = {"stage": stage, "task": instructions, "input": payload, "draft": draft}
     review_context = dict(context, task=review_scope) if review_scope is not None else context
+    if stage == "synthesis":
+        review_context = dict(review_context, patch_targets=synthesis_patch_targets(draft))
     review_rules = f"\nBinding {stage} review rules: " + review_scope if review_scope else ""
 
     def parallel(fn, roles=tuple(ROLES)):
@@ -440,7 +461,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             # Keep unresolved issue IDs and give each new regression a unique ID.
             draft = verdict["result"]
             context = dict(context, draft=draft)
-            review_context = dict(review_context, draft=draft)
+            review_context = dict(review_context, draft=draft, patch_targets=synthesis_patch_targets(draft))
             issues = failed | regressions
             material = issues
             decision_issues = material
