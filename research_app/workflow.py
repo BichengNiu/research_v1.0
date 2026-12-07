@@ -2506,20 +2506,19 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 for claims in groups:
                     inspect(claims)
             inspect(revised["abstract"], abstract=True)
-            targets = {f"{i}.{j}": {"original": claim["text"], "evidence_ids": group}
-                       for i, (_, _, claim, partitions, _) in enumerate(affected)
+            targets = {f"{i}.{j}": [{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}
+                                    for eid in group]
+                       for i, (_, _, _, partitions, _) in enumerate(affected)
                        for j, group in enumerate(partitions)}
             if not targets:
                 raise error
-            refs = {eid for target in targets.values() for eid in target["evidence_ids"]}
             repair_prompt = (
                 "Repair only incompatible numeric claims. Return a JSON object mapping EVERY supplied target ID "
-                "directly to one nonempty sentence, e.g. {\"0.0\":\"初值下降0.3%\",\"0.1\":\"修正值下降0.2%\"}. "
-                "Use only that target's evidence. Preserve attribution, time, units, qualifications and source meaning. "
-                "Do not combine targets, add other keys, or output references, notes or nested objects.")
-            repair_payload = dict(language=task["language"], claims=targets,
-                                  evidence={eid: evidence[eid] for eid in sorted(refs)},
-                                  validation_feedback=feedback)
+                "directly to one nonempty sentence in the requested language. Each target contains its own source "
+                "summary and exact quote. Express only that source assertion; do not compare with other targets, "
+                "calculate differences, add attribution absent from this target, or infer missing information. "
+                "Preserve time, direction, units and qualifications. Return no other keys or nested objects.")
+            repair_payload = dict(language=task["language"], claims=targets)
         elif abstract_only:
             repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
             _, markdown = synthesize.compile_draft(previous, evidence, task, review)
@@ -2580,8 +2579,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "comparability, omissions, counterevidence, uncertainty, pyramid logic, readability "
                               "and abstract support. Check each cited ID against its own exact quote, not a neighboring "
                               "record. Compare distinct quantitative values in adjacent separately cited claims; "
-                              "do not demand a combined citation or derived calculation. Scope limitations describe "
-                              "only the supplied evidence, not the full source documents. The program derives numbering, "
+                              "do not demand a combined citation or derived calculation. Scope gaps belong in the "
+                              "limitations field, not cited claims or abstract. Check that gaps describe only supplied "
+                              "evidence, not full source documents. The program derives numbering, "
                               "citations and mappings; assess substantive claims, not publication formatting."))
             if latest is not revision or validated is None:
                 check(revision)

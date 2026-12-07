@@ -317,11 +317,12 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"issues": []}
                 if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
-                    self.assertEqual(set(data["evidence"]), set(refs))
+                    self.assertEqual(set(data), {"language", "claims"})
                     self.assertEqual(len(data["claims"]), 4)
                     for i in range(2):
-                        self.assertEqual([data["claims"][f"{i}.{j}"]["evidence_ids"] for j in range(2)],
-                                         [[eid] for eid in refs])
+                        self.assertEqual([data["claims"][f"{i}.{j}"] for j in range(2)],
+                                         [[{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}]
+                                          for eid in refs])
                     self.assertNotIn("previous_draft", data)
                     if calls.count("repair") == 1:
                         return {}
@@ -399,9 +400,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Repair only incompatible numeric claims"):
                     calls.append("repair")
                     self.assertEqual(len(data["claims"]), 2)
-                    self.assertEqual([data["claims"][f"0.{j}"]["evidence_ids"] for j in range(2)],
-                                     [[first], [second]])
-                    self.assertEqual(data["claims"]["0.0"]["original"], synthesis_fixture.abstract_claims(bad_abstract)[0]["text"])
+                    self.assertEqual([data["claims"][f"0.{j}"] for j in range(2)],
+                                     [[{"summary": evidence[eid]["summary"], "quote": evidence[eid]["quote"]}]
+                                      for eid in (first, second)])
                     return {f"0.{j}": claim["text"] for j, claim in enumerate(synthesis_fixture.abstract_claims(fixed_abstract))}
                 calls.append("draft")
                 return synthesis_fixture.model_draft(dict(candidate, abstract=bad_abstract), markdown)

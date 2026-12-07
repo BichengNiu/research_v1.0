@@ -231,6 +231,10 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                    '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. ' +
                    ("Critical issues must be fully corrected. A synthesis reviewer allegation may be rejected only "
                     "with exact source evidence disproving it; both reviewers must verify the rejection. "
+                    "For synthesis, every distinct quantitative value must remain separately cited, even for "
+                    "comparison or scope statements. Put evidence gaps only in limitations; never cite metadata "
+                    "as proof of absence. Use exact original schema: a paragraph has only kind and claims; note "
+                    "is permitted only within an individual body claim. Preserve unaffected claims. "
                     if stage == "synthesis" else "Critical issues must be fully corrected. ") +
                    "Never reject program-detected critical errors. Do not invent evidence or hide disagreement.",
                    dict(context, issues=issues, debate=debate), decision)
