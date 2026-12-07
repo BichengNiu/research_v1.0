@@ -2428,9 +2428,9 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                         return accepted
                     error = "; ".join(errors + ["missing or invalid requested IDs: " + ", ".join(
                         eid for eid in expected if eid not in accepted)])
-                except host.OutputTruncated:
+                except (host.OutputTruncated, host.ModelTransportError):
                     raise
-                except (ValueError, KeyError, TypeError, host.InvalidModelOutput) as exc:
+                except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
                 stalled = 0 if len(accepted) > before else stalled + 1
             raise ValueError("选证校验失败：" + error)

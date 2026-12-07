@@ -1104,6 +1104,21 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(set(decisions), set(atoms))
             self.assertEqual(decisions[f"E{1:024x}"]["role"], "exclude")
 
+    def test_selection_transport_error_is_not_retried(self):
+        atoms = {"E" + "0" * 24: {"id": "E" + "0" * 24, "summary": "Claim"}}
+        calls = []
+        def model(prompt, payload):
+            calls.append(prompt)
+            raise app.host.ModelTransportError("offline")
+        with (TemporaryDirectory() as temp,
+              patch.object(app.selection, "catalog", return_value=({}, {}, atoms, "frozen")),
+              patch.object(app.selection, "publish") as publish):
+            request = dict(run="sel", catalog_run="catalog", catalog_audit_hash="frozen", objective="Research")
+            with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
+                app.prepare_selection(Path(temp), request, model)
+            self.assertEqual(len(calls), 1)
+            publish.assert_not_called()
+
     def test_identical_selection_and_synthesis_reuse(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
