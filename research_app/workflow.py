@@ -2391,8 +2391,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         # Preserve the initial importance judgment across subsequent corrections.
         if "important_evidence" in revision:
             declared = synthesize.strings(revision["important_evidence"], "important evidence", allow_empty=True)
-            # Repair payloads carry context IDs outside this unit; importance is advisory, so drop those.
-            importance = list(dict.fromkeys([*(importance or []), *(eid for eid in declared if eid in evidence)]))
+            if not set(declared) <= evidence.keys():
+                raise ValueError("unknown important evidence")
+            importance = list(dict.fromkeys([*(importance or []), *declared]))
         if importance is None:
             raise ValueError("initial draft must identify important_evidence")
         revision["important_evidence"] = list(importance)
@@ -2764,6 +2765,17 @@ def assemble_sections(outline, sections):
     return draft, dispositions, mapping, summaries
 
 
+def unit_scoped(value, evidence):
+    """Remove other units' evidence IDs from a section request so the model cannot cite them."""
+    def foreign(item):
+        return isinstance(item, str) and re.fullmatch(synthesize.EID, item) and item not in evidence
+    if isinstance(value, dict):
+        return {key: unit_scoped(item, evidence) for key, item in value.items() if not foreign(key)}
+    if isinstance(value, list):
+        return [unit_scoped(item, evidence) for item in value if not foreign(item)]
+    return value
+
+
 def large_synthesis(task, evidence, books, instructions, payload, generate, root, *, previous_large=None):
     """Large inputs use a reviewed global outline, independent bounded sections and a global audit."""
     ids = list(evidence)
@@ -2833,7 +2845,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             result = previous_section(index)
         else:
             candidate, markdown, draft = reviewed_synthesis(task, subset, books, section_instructions,
-                section_payload, generate, root / f"review-{index}{suffix}", section_title=section["title"])
+                unit_scoped(section_payload, subset), generate, root / f"review-{index}{suffix}",
+                section_title=section["title"])
             result = dict(candidate=candidate, draft=draft)
         if cached or (not repair_round and affected is not None and affected != index):
             candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,

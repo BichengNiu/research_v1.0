@@ -136,13 +136,17 @@ class StreamlitWorkflow(unittest.TestCase):
         for content, expected in (
                 ('{"reasons":{"1":"a"}}\n{"evidence":[]}', {"reasons": {"1": "a"}, "evidence": []}),
                 ('{"decisions":{"1":{"role":"direct","reason":"称"非石油"增长"}}}',
-                 {"decisions": {"1": {"role": "direct", "reason": '称"非石油"增长'}}})):
+                 {"decisions": {"1": {"role": "direct", "reason": '称"非石油"增长'}}}),
+                ('{"reasons":{"1":"a"}}}', {"reasons": {"1": "a"}}),
+                ('{"decisions":{"1":{"role":"direct"}}', {"decisions": {"1": {"role": "direct"}}}),
+                ('{"draft":{"a":1}},"issues":{}}', {"draft": {"a": 1}, "issues": {}}),
+                ('{"blocks":[{"t":1}}],"limitations":[]}', {"blocks": [{"t": 1}], "limitations": []})):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
             with patch.object(app.host._session(), "post", return_value=response) as post:
                 self.assertEqual(app.host.model("test", {}, api_key="test-key"), expected)
                 self.assertEqual(post.call_count, 1)
-        for content in ('{"a":1}{"a":2}', '{"a":"x'):
+        for content in ('{"a":1}{"a":2}', '{"a":"x', '{"class":"":"t26"}'):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
             with patch.object(app.host._session(), "post", return_value=response), \

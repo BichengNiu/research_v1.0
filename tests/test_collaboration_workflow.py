@@ -648,33 +648,19 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, Counter(draft=1, review=1, repair=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_repair_naming_evidence_outside_unit_does_not_block_publication(self):
-        with TemporaryDirectory() as temp:
-            folder = synthesis_fixture.project(Path(temp) / "project")
-            synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
-            candidate, markdown = synthesis_fixture.candidate(evidence)
-            draft = synthesis_fixture.model_draft(candidate, markdown)
-            calls = Counter()
-            def model(prompt, data):
-                if prompt.startswith("COLLABORATION independent"):
-                    calls["review"] += 1
-                    return {"issues": [dict(severity="major", target="blocks", problem="Scope",
-                                             evidence="Fixture", suggestion="Preserve text")]}
-                if prompt.startswith("COLLABORATION main"):
-                    calls["repair"] += 1
-                    return dict(draft, important_evidence=draft["important_evidence"] + ["E-OUTSIDE-UNIT"])
-                if prompt.startswith("COLLABORATION targeted"):
-                    calls["verify"] += 1
-                    return {"checks": {"A1": {"status": "resolved", "reason": "Checked"}}, "regressions": []}
-                calls["draft"] += 1
-                return draft
-            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK, feedback=[],
-                         frozen_books={row["source"]: {"fields": {}} for row in evidence.values()})
-            app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, Counter(draft=1, review=1, repair=1, verify=1))
-            self.assertEqual(state["phase"], "draft_review")
-            self.assertNotIn("E-OUTSIDE-UNIT", json.dumps(state, ensure_ascii=False))
+    def test_section_request_carries_no_other_unit_evidence_ids(self):
+        # Live repairs cited peer/increment IDs from other sections; the model must never see them.
+        own, other = "E" + "a" * 24, "E" + "b" * 24
+        payload = {"evidence": {own: {"summary": "s"}},
+                   "increments": {"decisions": {own: {"relation": "supplement", "related_ids": [other, own]}}},
+                   "peer_sections": [{"blocks": [{"kind": "paragraph", "claims": [
+                       {"text": "peer", "evidence_ids": [other]}]}]}],
+                   "verification": {"judgments": {other: {"note": "x"}}}}
+        scoped = app.unit_scoped(payload, payload["evidence"])
+        self.assertNotIn(other, json.dumps(scoped))
+        self.assertEqual(scoped["increments"]["decisions"][own]["related_ids"], [own])
+        self.assertEqual(scoped["peer_sections"][0]["blocks"][0]["claims"][0],
+                         {"text": "peer", "evidence_ids": []})
 
     def test_synthesis_critical_review_only_triggers_program_scheduled_repair(self):
         with TemporaryDirectory() as temp:
