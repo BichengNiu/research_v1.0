@@ -563,7 +563,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(list(data["evidence"]), [str(i+1) for i in range(len(omitted))])
                     self.assertEqual({row["id"] for row in data["evidence"].values()}, omitted)
                     self.assertEqual(data["body"], draft["blocks"])
-                    return {"reasons": {key: "测试范围内的未采用证据" for key in data["evidence"]}}
+                    return {key: "测试范围内的未采用证据" for key in data["evidence"]}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(set(data["draft"]["omissions"]), omitted)

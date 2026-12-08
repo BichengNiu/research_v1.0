@@ -2387,7 +2387,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             rows = [evidence[eid] for eid in ordered]
             prompt = (
                 'Assess only the supplied unused evidence against the actual body and research scope. '
-                'Return a JSON object such as {"reasons":{"1":"specific reason","2":"specific reason"}}. '
+                'Return only a JSON object mapping short keys directly to reasons, e.g. {"1":"specific reason","2":"specific reason"}. '
                 'Copy the short request keys from evidence, not the original evidence IDs. '
                 'Supply exactly one concise substantive reason for each key. '
                 'If an item should be included, say so explicitly for semantic review. '
@@ -2403,12 +2403,10 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 path = checkpoint / "omissions" / (common.key([collaboration.execution_key(generate), prompt, data]) + ".json")
 
                 def checked(response):
-                    common.fields(response, ("reasons",), label="omission assessment")
-                    answers = response["reasons"]
-                    if (not isinstance(answers, dict) or answers.keys() != keys.keys()
-                            or not all(common.nonempty(reason) for reason in answers.values())):
-                        raise ValueError("omission assessment must explain exactly the supplied short keys")
-                    return {keys[key]: reason for key, reason in answers.items()}
+                    if (not isinstance(response, dict) or response.keys() != keys.keys()
+                            or not all(common.nonempty(reason) for reason in response.values())):
+                        raise ValueError("omission assessment must map exactly the supplied short keys to reasons")
+                    return {keys[key]: reason for key, reason in response.items()}
 
                 if path.is_file():
                     assessed = checked(common.load_record(path))
