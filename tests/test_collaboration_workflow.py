@@ -1016,7 +1016,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"assignments": {str(row["index"]): f'T{row["index"] // 24 + 1}' for row in data["atoms"]}}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
-                return {"abstract": synthesis_fixture.abstract_claims(next(line for line in data["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
+                return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
             self.assertLessEqual(len(data["evidence"]), 24)
             with lock:
                 active += 1
@@ -1059,7 +1059,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
-                    return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -1149,11 +1149,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
-                    self.assertTrue(all(row["markdown"] for row in payload["sections"]))
+                    self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
                     if calls["global"] == 1:
                         return {"abstract": [], "issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
-                    return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -1164,7 +1164,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         self.assertEqual(payload["feedback"][0]["sections"], [0])
                         candidate["limitations"].append("全局修订标记")
                     else:
-                        self.assertIn("全局修订标记", payload["previous_candidate"]["candidate"]["limitations"])
+                        self.assertIn("全局修订标记", payload["previous_candidate"]["limitations"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
 
             app.synthesis_job(folder, state, model)
@@ -1206,10 +1206,10 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["global"] += 1
-                    self.assertTrue(all(set(row) == {"title", "markdown", "section_index"} for row in payload["sections"]))
+                    self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     if calls["global"] <= 3:
                         return {"abstract": [], "issues": [{"sections": [0], "problem": "修正第一组"}]}
-                    return {"abstract": synthesis_fixture.abstract_claims(next(line for line in payload["sections"][0]["markdown"].splitlines() if "[E" in line)), "issues": []}
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])

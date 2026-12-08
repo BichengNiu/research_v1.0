@@ -2522,7 +2522,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         except (ValueError, KeyError, TypeError) as exc:
             failure = exc
             continue
-        return candidate, markdown
+        return candidate, markdown, revision
     raise ValueError("候选稿未通过校验：" + collaboration.feedback(failure))
 
 
@@ -2680,59 +2680,30 @@ def synthesis_outline(evidence, payload, generate, path):
     return outline
 
 
-def assemble_sections(outline, sections, task):
-    """Remap only local IDs and heading numbering; never alter evidence IDs or content."""
-    zh = task["language"].lower().startswith("zh")
-    merged = dict(abstract="", units=[], dispositions={}, paragraphs=[], references=[], notes=[],
-                  limitations=[], review=dict(method="same_context", origin="分节证据及逻辑审查",
-                    coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
-                    fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[]))
-    lines = ["# " + outline["title"]]
-    mapping, summaries = {}, []
-    count = 0
-    for index, (candidate, markdown) in enumerate(sections):
-        document = synthesize.parse_document(markdown, zh=zh)
-        if set(merged["dispositions"]).intersection(candidate["dispositions"]):
+def assemble_sections(outline, sections):
+    """Merge reviewed source blocks; derive final numbering only at compilation."""
+    draft = dict(title=outline["title"], blocks=[], abstract=[], important_evidence=[],
+                 omissions={}, limitations=[])
+    dispositions, mapping, summaries = {}, {}, []
+    for index, section in enumerate(sections):
+        candidate, part = section["candidate"], section["draft"]
+        if dispositions.keys() & candidate["dispositions"].keys():
             raise ValueError("分节证据重复")
-        merged["dispositions"].update(candidate["dispositions"])
-        merged["limitations"].extend(candidate["limitations"])
-        units = {row["id"]: f"S{len(merged['units'])+i:03}" for i, row in enumerate(candidate["units"], 1)}
-        paragraphs = {row["id"]: f"P{len(merged['paragraphs'])+i:03}" for i, row in enumerate(candidate["paragraphs"], 1)}
-        notes = {row["id"]: f"N{len(merged['notes'])+i:03}" for i, row in enumerate(candidate["notes"], 1)}
-        merged["units"].extend(dict(row, id=units[row["id"]]) for row in candidate["units"])
-        merged["paragraphs"].extend(dict(id=paragraphs[row["id"]], unit_ids=[units[x] for x in row["unit_ids"]])
-                                    for row in candidate["paragraphs"])
-        merged["notes"].extend(dict(row, id=notes[row["id"]]) for row in candidate["notes"])
-        mapping.update({new: dict(section=index, paragraph=local) for local, new in paragraphs.items()})
-        summaries.append(dict(title=outline["sections"][index]["title"], markdown=markdown))
-        if not document["blocks"]:
+        dispositions.update(candidate["dispositions"])
+        draft["important_evidence"].extend(part["important_evidence"])
+        draft["omissions"].update(part["omissions"])
+        draft["limitations"].extend(part["limitations"])
+        summaries.append(dict(title=part["title"], blocks=part["blocks"], section_index=index))
+        if not candidate["paragraphs"]:
             continue
-        count += 1
-        sub = subsub = 0
-        for kind, value in document["order"]:
-            if kind == "heading":
-                level, heading = value["level"], value["title"]
-                if level == 1:
-                    if zh:
-                        heading = synthesize.chinese_number(count) + "、" + heading
-                elif level == 2:
-                    sub += 1
-                    subsub = 0
-                    if zh:
-                        heading = "（" + synthesize.chinese_number(sub) + "）" + heading.split("、", 1)[1]
-                elif level == 3:
-                    subsub += 1
-                    if zh:
-                        heading = str(subsub) + ". " + heading.split("）", 1)[1]
-                else:
-                    raise ValueError("分节标题层次超限")
-                lines.append("#" * (level+1) + " " + heading)
-            else:
-                body = "\n".join(synthesize.block_lines(document["blocks"][value]))
-                body = synthesize.NOTE.sub(lambda m: "[!" + notes[m[1]] + "]", body)
-                lines.append("<!-- " + paragraphs[value] + " -->\n" + body)
-    merged["limitations"] = list(dict.fromkeys(merged["limitations"]))
-    return merged, "\n\n".join(lines) + "\n", mapping, summaries
+        draft["blocks"].append(dict(kind="heading", level=2, title=part["title"]))
+        for block in part["blocks"]:
+            draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)
+        offset = len(mapping)
+        mapping.update({f"P{offset+i:03}": dict(section=index, paragraph=row["id"])
+                        for i, row in enumerate(candidate["paragraphs"], 1)})
+    draft["limitations"] = list(dict.fromkeys(draft["limitations"]))
+    return draft, dispositions, mapping, summaries
 
 
 def large_synthesis(task, evidence, books, instructions, payload, generate, root, *, previous_large=None):
@@ -2779,15 +2750,15 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             "\nWrite only the assigned section. Use its exact title as the # title and at most two "
             "levels of subordinate headings. Account for all and only the supplied section evidence.")
         if repair_round:
-            section_payload.update(previous_candidate=previous, feedback=findings, peer_sections=peers)
+            section_payload.update(previous_candidate=previous["draft"], feedback=findings, peer_sections=peers)
             section_instructions += (
                 "\nRepair the stated cross-section defects using the peer text as context. "
                 "Preserve valid content and the exact evidence partition. Do not copy peer claims without source support.")
         elif affected == index:
-            section_payload["previous_candidate"] = previous_section(index)
+            section_payload["previous_candidate"] = previous_section(index)["draft"]
             section_payload["feedback"] = [dict(payload["feedback"][-1],
                 paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
-        identity = common.key([collaboration.execution_key(generate), section_instructions,
+        identity = common.key(["structured-section-1", collaboration.execution_key(generate), section_instructions,
                                section_payload, books])
         cached = section_path.is_file()
         if cached:
@@ -2798,14 +2769,19 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         elif not repair_round and affected is not None and affected != index:
             result = previous_section(index)
         else:
-            candidate, markdown = reviewed_synthesis(task, subset, books, section_instructions,
+            candidate, markdown, draft = reviewed_synthesis(task, subset, books, section_instructions,
                 section_payload, generate, root / f"review-{index}{suffix}", section_title=section["title"])
-            result = dict(candidate=candidate, markdown=markdown)
-        synthesize.validate_candidate(result["candidate"], synthesize.parse_document(result["markdown"],
-            zh=task["language"].lower().startswith("zh")), subset, task)
+            result = dict(candidate=candidate, draft=draft)
+        if cached or (not repair_round and affected is not None and affected != index):
+            candidate, markdown = synthesize.compile_draft(result["draft"], subset, task, result["candidate"]["review"])
+            candidate["references"] = reference_rows(candidate, subset, books)
+            if candidate != result["candidate"]:
+                raise ValueError("分节结构化内容与已验收证据映射不一致")
+            synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
+                zh=task["language"].lower().startswith("zh")), subset, task)
         if not cached:
             common.save_record(section_path, dict(identity=identity, result=result))
-        return result["candidate"], result["markdown"]
+        return result
 
     # Independent section checkpoints; the main thread alone assembles/publishes.
     section_paths = [f"section-{index}.json" for index in range(len(outline["sections"]))]
@@ -2844,16 +2820,14 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         "No invented facts, no new claims. Empty issues only if coherent. If nothing was included, use []."
         + ABSTRACT_CLAIMS_RULE)
     for round_index in range(3):
-        candidate, markdown, mapping, summaries = assemble_sections(outline, sections, task)
-        for index, summary in enumerate(summaries):
-            summary["section_index"] = index
-        included = {eid for eid, decision in candidate["dispositions"].items() if decision["status"] != "omitted"}
+        draft, dispositions, mapping, summaries = assemble_sections(outline, sections)
+        included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
         global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
             evidence={eid: {k: row[k] for k in ("summary", "quote", "source", "value", "unit",
                       "reference_period", "qualifier", "information_type", "attribution", "relation_anchors") if k in row}
                       for eid, row in evidence.items()},
             omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
-                     for eid, decision in candidate["dispositions"].items() if decision["status"] == "omitted"])
+                     for eid, decision in dispositions.items() if decision["status"] == "omitted"])
 
         if payload.get("verification"):
             global_payload["verification"] = payload["verification"]
@@ -2914,20 +2888,23 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         def repair_section(index, call):
             peer_indices = {i for issue in repairs[index] for i in issue["sections"]} - {index}
             return build_section((index, outline["sections"][index]), call, repair_round=repair_round,
-                previous=dict(candidate=sections[index][0], markdown=sections[index][1]),
+                previous=sections[index],
                 findings=repairs[index], peers=[summaries[i] for i in sorted(peer_indices)])
 
         repaired = ordered_model_tasks(indices, repair_section, generate)
         for index, section in zip(indices, repaired):
             sections[index] = section
             section_paths[index] = f"section-{index}-repair-{repair_round}.json"
-    candidate["abstract"] = synthesize.render_claims(result["abstract"], evidence, task["language"].lower().startswith("zh"))
-    candidate["review"]["origin"] += "；全局审查凭据 " + audit["receipt_hash"]
+    draft["abstract"] = result["abstract"]
+    review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + audit["receipt_hash"],
+                  coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
+                  fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])
+    candidate, markdown = synthesize.compile_draft(draft, evidence, task, review)
     candidate["references"] = reference_rows(candidate, evidence, books)
     synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
         zh=task["language"].lower().startswith("zh")), evidence, task)
     receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
-                   section_paths=section_paths, section_hashes=[common.key(dict(candidate=c, markdown=md)) for c, md in sections])
+                   section_paths=section_paths, section_hashes=[common.key(section) for section in sections])
     receipt_path = root / "mapping.json"
     if receipt_path.exists():
         if common.load_record(receipt_path) != receipt:
@@ -3107,7 +3084,7 @@ def synthesis_job(folder, state, generate):
         large = False
     elif not large:
         try:
-            candidate, markdown = reviewed_synthesis(task, evidence, state["frozen_books"],
+            candidate, markdown, _ = reviewed_synthesis(task, evidence, state["frozen_books"],
                 instructions, payload, generate, checkpoint)
         except host.OutputTruncated:
             if direct_revision:
