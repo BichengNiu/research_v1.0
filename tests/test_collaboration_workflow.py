@@ -1069,6 +1069,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["audit"] += 1
                     return {"issues": []}
                 if prompt.startswith("Synthesize global abstract"):
+                    self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
@@ -1161,8 +1162,10 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
+                    self.assertTrue(all("quote" not in row for row in payload["evidence"].values()))
                     return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}] if calls["global"] == 1 else []}
                 if prompt.startswith("Synthesize global abstract"):
+                    self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
@@ -1220,6 +1223,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Synthesize global abstract"):
+                    self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]

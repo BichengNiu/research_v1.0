@@ -2603,8 +2603,8 @@ def synthesis_outline(evidence, payload, generate, path):
     costs = [synthesis_atom_cost(evidence[eid]) for eid in ids]
     max_items = max(1, len(ids) - 1)  # force an actual split after explicit output truncation
     compact = [dict(index=i, **{k: row[k] for k in
-                ("summary", "source", "subjects", "indicator", "reference_period", "value",
-                 "unit", "qualifier", "information_type") if k in row})
+                ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
+                 "unit", "qualifier", "information_type") if k in row and row[k] is not None})
                for i, row in enumerate(evidence.values())]
     def title(value):
         return (common.nonempty(value) and "\n" not in value and "\r" not in value
@@ -2683,7 +2683,8 @@ def synthesis_outline(evidence, payload, generate, path):
 
     plan = checked(path.with_name("outline-topics.json"),
         "Plan one coherent pyramid-structured synthesis. Return {title:string,topics:[string]}. "
-        "Identify a small set of distinct substantive conclusion titles that together cover all supplied evidence. "
+        "Identify a small set of broad substantive conclusion titles that together cover all supplied evidence. "
+        "Combine related indicators and institutions into broader themes; subordinate headings are written within sections. "
         "Group related, duplicate and conflicting assertions under the same topic. "
         "Do not return evidence indices, draft text or capacity calculations.",
         dict(task=payload["task"], scope=payload["scope"], atoms=compact), validate_topics)
@@ -2717,7 +2718,7 @@ def synthesis_outline(evidence, payload, generate, path):
                 data, validate_assignments, call)
             return [(i, result["assignments"][str(i)]) for i in range(start, stop)]
 
-        for batch in ordered_model_tasks(selection_batches(compact, max_bytes=24000), classify, generate):
+        for batch in ordered_model_tasks(selection_batches(compact, max_bytes=90000), classify, generate):
             for i, topic in batch:
                 groups[topic].append(i)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
@@ -2860,6 +2861,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     global_prompt = (
         "Audit reviewed sections for material cross-section contradictions, duplicate assertions, omissions, "
         "logical coherence and scope. Each section has already been checked against its sources. "
+        "Use the actual reviewed claims and structured evidence summaries for cross-section comparison; "
+        "do not repeat the local quote-level fidelity review. "
         'Return only {"issues":[{"sections":[0],"problem":"specific defect and required repair"}]}. '
         "Use the supplied zero-based section indices for every affected section. "
         "Report only material defects with specific source evidence; do not rewrite valid sections or review style. "
@@ -2869,9 +2872,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         draft, dispositions, mapping, summaries = assemble_sections(outline, sections)
         included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
         global_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries,
-            evidence={eid: {k: row[k] for k in ("summary", "quote", "source", "value", "unit",
-                      "reference_period", "qualifier", "information_type", "attribution", "relation_anchors") if k in row}
-                      for eid, row in evidence.items()},
+            evidence={eid: {k: row[k] for k in ("summary", "source", "original_institution", "value", "unit",
+                      "reference_period", "qualifier", "information_type", "attribution", "relation_anchors",
+                      "indicator", "subjects", "geography", "basis", "publication_date")
+                      if k in row and row[k] is not None} for eid, row in evidence.items()},
             omitted=[dict(id=eid, summary=evidence[eid]["summary"], decision=decision)
                      for eid, decision in dispositions.items() if decision["status"] == "omitted"])
 
@@ -2927,8 +2931,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             sections[index] = section
             section_paths[index] = f"section-{index}-repair-{repair_round}.json"
     # Summarize only after the entire body passes cross-section review.
-    abstract_payload = dict(global_payload, evidence={eid: global_payload["evidence"][eid] for eid in sorted(included)})
-    abstract_payload.pop("omitted")
+    # The accepted body already contains the exact evidence mapping. The
+    # abstract must summarize that body, not independently synthesize raw atoms.
+    abstract_payload = {key: global_payload[key] for key in ("task", "scope", "title", "sections")}
     def check_abstract(result):
         common.fields(result, ("abstract",), label="global abstract")
         synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
@@ -3404,6 +3409,11 @@ def compact_synthesis_call(instructions, payload, *, generate):
         if isinstance(value, dict):
             if compact and {"quote", "summary", "id"} <= value.keys():
                 value = synthesis_evidence_view(value)
+            elif compact and field == "increments" and isinstance(value.get("decisions"), dict):
+                # A first/new record has no cross-source relation to adjudicate.
+                # The complete frozen assessment remains in the request/publication.
+                value = {"decisions": {eid: row for eid, row in value["decisions"].items()
+                         if row.get("relation") != "new" or row.get("related_ids")}}
             return {replace(key): walk(item, replace, key, compact=compact) for key, item in value.items()}
         if isinstance(value, list):
             return [walk(item, replace, field, compact=compact) for item in value]
@@ -3459,7 +3469,7 @@ def job_generator(state, api_key, *, compact=True):
     generate = partial(transport, **options, **settings)
     if state.get("phase") == "synthesis_queued":
         return collaboration.bounded(partial(compact_synthesis_call, generate=generate),
-                                     identity=[provider, settings, "synthesis-wire-2"])
+                                     identity=[provider, settings, "synthesis-wire-3"])
     return collaboration.bounded(generate, identity=[provider, settings])
 
 
