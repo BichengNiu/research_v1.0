@@ -632,7 +632,8 @@ class CollaborationWorkflow(unittest.TestCase):
                     if calls["repair"] == 1:
                         return {"blocks": draft["blocks"]}
                     self.assertIn("title", data["validation_feedback"])
-                    return {key: value for key, value in draft.items() if key not in {"important_evidence", "limitations"}}
+                    return dict({key: value for key, value in draft.items()
+                                 if key not in {"important_evidence", "limitations"}}, type="revision")
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     self.assertEqual(data["verdict"]["result"], draft)

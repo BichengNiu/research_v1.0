@@ -2383,7 +2383,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             # abstract is generated after all reviewed sections are merged.
             revision["title"] = section_title
             revision["abstract"] = []
-        common.fields(revision, ("title", "blocks", "abstract"),
+        synthesize.draft_fields(revision, ("title", "blocks", "abstract"),
                       ("important_evidence", "omissions", "limitations"), label="synthesis draft")
         if "limitations" in revision:
             limitations = synthesize.strings(revision["limitations"], "limitations", allow_empty=True)
@@ -2941,7 +2941,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     # abstract must summarize that body, not independently synthesize raw atoms.
     abstract_payload = {key: global_payload[key] for key in ("task", "scope", "title", "sections")}
     def check_abstract(result):
-        common.fields(result, ("abstract",), label="global abstract")
+        synthesize.draft_fields(result, ("abstract",), label="global abstract")
         synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
             task["language"].lower().startswith("zh")), included, evidence)
 
@@ -3006,7 +3006,7 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
     validated = None
     def check(patch):
         nonlocal validated
-        common.fields(patch, ("block", "abstract", "omissions"), label="paragraph revision")
+        synthesize.draft_fields(patch, ("block", "abstract", "omissions"), label="paragraph revision")
         candidate = deepcopy(old)
         candidate["units"] = [u for u in candidate["units"] if u["id"] in other_units]
         candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]

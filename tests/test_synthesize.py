@@ -267,9 +267,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(empty, draft)
         bad = copy.deepcopy(draft)
         bad['blocks'][0]['note'] = '[E' + 'f'*24 + ']'
-        bad['blocks'][2]['unknown'] = None
-        with self.assertRaisesRegex(ValueError,r"block:0:.*invalid plain text: note.*block:2:.*unknown"):
+        bad['blocks'][2]['claims'] = []
+        with self.assertRaisesRegex(ValueError,r"block:0:.*invalid plain text: note.*block:2:.*body block needs a claim"):
             s.compile_draft(bad,evidence,TASK,self.c['review'])
+
+    def test_model_fields_cannot_add_unmapped_content_or_evidence(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claim = dict(text=evidence[first]['quote'], evidence_ids=[first],
+                     unexpected={'text':'未映射断言','evidence_ids':[second]})
+        block = dict(kind='paragraph', claims=[claim], id='model-generated')
+        draft = dict(title='研究材料', blocks=[block], abstract=[dict(text=claim['text'],evidence_ids=[first])],
+                     important_evidence=[first], omissions={eid:'范围外' for eid in evidence if eid!=first},
+                     limitations=[], type='section')
+        s.draft_fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'))
+        candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual(set(claim),{'text','evidence_ids'})
+        self.assertEqual(set(block),{'kind','claims'})
+        self.assertNotIn('type',draft)
+        self.assertNotIn('未映射断言',md)
+        self.assertEqual(candidate['dispositions'][second]['status'],'omitted')
+        self.assertEqual(candidate['units'][0]['evidence_ids'],[first])
+        invalid = {'kind':'heading','level':2,'title':'错误字段'}
+        with self.assertRaisesRegex(ValueError,"missing fields.*text"):
+            s.draft_fields(invalid, ('kind','level','text'), label='heading')
+        self.assertIn('title',invalid)
 
     def test_paragraph_note_keeps_its_scope_and_all_claim_citations(self):
         evidence = self.es

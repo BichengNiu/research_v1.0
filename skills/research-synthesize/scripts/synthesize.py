@@ -374,6 +374,21 @@ class InvalidAbstract(ValueError):
 
 
 # The model supplies each substantive claim once; numbering and citations are derived.
+def draft_fields(value, required, optional=(), label='draft'):
+    """Project untrusted model output onto the semantic contract before compilation.
+
+    Required fields are never inferred. Unknown fields cannot contribute content or
+    evidence coverage. The canonical candidate/publication is still strictly checked.
+    """
+    if not isinstance(value, dict):
+        fields(value, required, optional, label)
+    allowed = set(required) | set(optional)
+    projected = {key: item for key, item in value.items() if key in allowed}
+    fields(projected, required, optional, label)
+    value.clear()
+    value.update(projected)
+
+
 def draft_text(value, label):
     require(nonempty(value) and '\n' not in value and '\r' not in value and
             not re.search(r'<!--|-->|[\[\]<>]|^#', value), 'invalid plain text: ' + label)
@@ -394,7 +409,7 @@ def claim_citations(claim, evidence):
 def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
-        fields(claim, ('text','evidence_ids'),
+        draft_fields(claim, ('text','evidence_ids'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
@@ -434,21 +449,21 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
 
     if kind == 'paragraph':
         # A paragraph-wide note belongs to the whole paragraph, not its last claim.
-        fields(block, ('kind','claims'), ('note',), label='paragraph')
+        draft_fields(block, ('kind','claims'), ('note',), label='paragraph')
         return render(block['claims']) + add_note(block)
     if kind in {'ul','ol'}:
-        fields(block, ('kind','items'), ('note',), label='list')
+        draft_fields(block, ('kind','items'), ('note',), label='list')
         return with_block_note('\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
                          for i,item in enumerate(sequence(block['items'],'items'),1)))
     if kind == 'table':
-        fields(block, ('kind','headers','rows'), ('note',), label='table')
+        draft_fields(block, ('kind','headers','rows'), ('note',), label='table')
         headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
         data_rows = sequence(block['rows'],'rows')
         require(bool(data_rows), 'table needs data rows')
         for row in data_rows:
-            fields(row, ('cells','evidence_ids'), ('note',), label='table row')
+            draft_fields(row, ('cells','evidence_ids'), ('note',), label='table row')
             cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
             require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
@@ -476,7 +491,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
-                fields(block, ('kind','level','text'), label='heading')
+                draft_fields(block, ('kind','level','text'), label='heading')
                 requested = block['level']
                 require(type(requested) is int and 2<=requested<=4, 'invalid heading level')
                 # Preserve relative nesting; assign consecutive levels before review.
