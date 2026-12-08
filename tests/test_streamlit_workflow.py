@@ -270,7 +270,7 @@ class StreamlitWorkflow(unittest.TestCase):
             claim = {"text": "Sales recovered", "evidence_ids": [eid]}
             return {"title": "Sales outlook",
                     "blocks": [{"kind": "heading", "level": 2, "title": "Sales recovered"},
-                               {"kind": "paragraph", "claims": [dict(claim, relation="Scope result")]}],
+                               {"kind": "paragraph", "claims": [dict(claim)]}],
                     "abstract": [claim], "important_evidence": [eid],
                     "omissions": {}, "limitations": []}
 

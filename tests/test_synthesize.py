@@ -103,9 +103,9 @@ def candidate(es):
         unit_ids=[]
         for quote,eids in by_quote.items():
             uid=f'S{len(units)+1:03}'
-            units.append({'id':uid,'statement':quote,'evidence_ids':eids,'relation':'原句单项主张'})
+            units.append({'id':uid,'statement':quote,'evidence_ids':eids})
             unit_ids.append(uid)
-            for k,eid in enumerate(eids): dispositions[eid]={'status':'included' if k==0 else 'merged','important':True}
+            for eid in eids: dispositions[eid]={'status':'included','important':True}
         body='；'.join(q.rstrip('。')+''.join(f'[{eid}]' for eid in eids) for q,eids in by_quote.items())+'。'
         ps.append({'id':pid,'unit_ids':unit_ids})
         blocks.append(f'<!-- {pid} -->\n{body}')
@@ -132,7 +132,7 @@ def model_draft(candidate, markdown):
             blocks.append(dict(kind='heading',level=row['level'],title=title))
         else:
             blocks.append(dict(kind='paragraph',claims=[
-                dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'],relation=units[uid]['relation'])
+                dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'])
                 for uid in paragraphs[row]]))
     return dict(title=document['tree'][0]['title'],blocks=blocks,abstract=abstract_claims(candidate['abstract']),
                 important_evidence=[eid for eid,d in candidate['dispositions'].items() if d['important']],
@@ -175,14 +175,13 @@ class Tests(unittest.TestCase):
     def test_structured_draft_compiles_one_source_of_truth(self):
         evidence = self.es
         first, second = list(evidence)[:2]
-        claim = lambda eid: dict(text=evidence[eid]['quote'], evidence_ids=[eid], relation='来源主张')
+        claim = lambda eid: dict(text=evidence[eid]['quote'], evidence_ids=[eid])
         draft = dict(title='研究材料', blocks=[
             dict(kind='heading',level=2,title='关键事实'),
             dict(kind='paragraph',claims=[claim(first),claim(second)]),
             dict(kind='table',headers=['说明','内容'],rows=[
-                dict(cells=['第二项',claim(second)['text']],evidence_ids=[second],relation='来源主张')])],
-            abstract=[{k:v for k,v in claim(first).items() if k!='relation'},
-                      {k:v for k,v in claim(second).items() if k!='relation'}],
+                dict(cells=['第二项',claim(second)['text']],evidence_ids=[second])])],
+            abstract=[claim(first), claim(second)],
             important_evidence=[first,second], omissions={eid:'不在测试范围' for eid in evidence if eid not in (first,second)},
             limitations=[])
         compiled, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
@@ -220,7 +219,7 @@ class Tests(unittest.TestCase):
     def test_table_rows_separate_cells_from_evidence(self):
         evidence = self.es
         eid = next(iter(evidence))
-        row = dict(cells=['来源记录', evidence[eid]['quote']], evidence_ids=[eid], relation='原文主张')
+        row = dict(cells=['来源记录', evidence[eid]['quote']], evidence_ids=[eid])
         table = dict(kind='table', headers=['来源','内容'], rows=[row])
         draft = dict(title='研究材料', blocks=[table],
                      abstract=[dict(text=evidence[eid]['quote'],evidence_ids=[eid])],
@@ -255,7 +254,7 @@ class Tests(unittest.TestCase):
     def test_empty_notes_are_removed_and_other_block_errors_are_aggregated(self):
         evidence = self.es
         eid = next(iter(evidence))
-        claim = dict(text=evidence[eid]['quote'], evidence_ids=[eid], relation='来源主张')
+        claim = dict(text=evidence[eid]['quote'], evidence_ids=[eid])
         draft = dict(title='研究材料', blocks=[dict(kind='paragraph',claims=[dict(claim)]) for _ in range(3)],
                      abstract=[dict(text=claim['text'],evidence_ids=[eid])], important_evidence=[eid],
                      omissions={e:'范围外' for e in evidence if e != eid}, limitations=[])
@@ -276,10 +275,10 @@ class Tests(unittest.TestCase):
         evidence = self.es
         first, second = list(evidence)[:2]
         formula = '按所列数值计算，差值为|7.2−6.5|=0.7个百分点'
-        claim = dict(text=formula,evidence_ids=[first,second],relation='差值计算')
+        claim = dict(text=formula,evidence_ids=[first,second])
         draft = dict(title='比较',blocks=[dict(kind='paragraph',claims=[claim]),
             dict(kind='table',headers=['|差值|','内容'],rows=[
-                dict(cells=['|数值|',formula],evidence_ids=[first,second],relation='差值计算')])],
+                dict(cells=['|数值|',formula],evidence_ids=[first,second])])],
             abstract=[dict(text=formula,evidence_ids=[first,second])],
             important_evidence=[first,second],omissions={eid:'范围外' for eid in evidence if eid not in (first,second)},
             limitations=[])
@@ -530,7 +529,7 @@ class Tests(unittest.TestCase):
 
     def test_unused_unit(self):
         def m(c,md):
-            c['units'].append({'id':'S999','statement':'测试','relation':'测试','evidence_ids':[next(iter(self.es))]})
+            c['units'].append({'id':'S999','statement':'测试','evidence_ids':[next(iter(self.es))]})
             return c,md
         self.invalid(m)
 
@@ -673,12 +672,12 @@ class Tests(unittest.TestCase):
         p=c['paragraphs'][0]; selected=[u for u in c['units'] if u['id'] in p['unit_ids']]
         eids=[eid for u in selected for eid in u['evidence_ids']]
         p['unit_ids']=[selected[0]['id']]; selected[0]['evidence_ids']=eids
-        c['units'].remove(selected[1]); c['dispositions'][eids[1]]['status']='merged'
+        c['units'].remove(selected[1])
         selected[0]['statement']='两机构分别预测增长6.5%和7.2%'
-        selected[0]['relation']='比较'
         md=self.replace_first_block(md,lambda b:selected[0]['statement']+''.join('['+e+']' for e in eids)+'。')
         validate(c,md,self.es,TASK);_,h,publication=render(c,md,self.es,TASK,self.snap)
         self.assertIn('等）<sup>[',h);self.assertEqual(len(publication['citation_groups'][0]['reference_numbers']),2)
+        self.assertTrue(all(c['dispositions'][eid]['status']=='included' for eid in eids))
 
     def test_chinese_first_line_indent(self):
         md=self.md.replace('<!-- P001 -->\n','<!-- P001 -->\n\u3000\u3000')

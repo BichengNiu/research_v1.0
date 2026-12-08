@@ -316,8 +316,7 @@ class CollaborationWorkflow(unittest.TestCase):
                          feedback=[], frozen_books=books)
             candidate, markdown = synthesis_fixture.candidate(evidence)
             valid = synthesis_fixture.model_draft(candidate, markdown)
-            rows = [dict(cells=["来源记录", claim["text"]], evidence_ids=claim["evidence_ids"],
-                         relation=claim["relation"]) for claim in valid["blocks"][0]["claims"]]
+            rows = [dict(cells=["来源记录", claim["text"]], evidence_ids=claim["evidence_ids"]) for claim in valid["blocks"][0]["claims"]]
             table = dict(kind="table", headers=["来源", "内容"], rows=rows)
             invalid = dict(table, rows=[[*row["cells"], row["evidence_ids"]] for row in rows])
             calls = []
@@ -431,7 +430,7 @@ class CollaborationWorkflow(unittest.TestCase):
             draft = synthesis_fixture.model_draft(candidate, markdown)
             refs = [eid for claim in draft["blocks"][0]["claims"] for eid in claim["evidence_ids"]]
             text = "两机构分别预计增长6.5%和7.2%"
-            draft["blocks"][0]["claims"] = [dict(text=text, evidence_ids=refs, relation="比较")]
+            draft["blocks"][0]["claims"] = [dict(text=text, evidence_ids=refs)]
             draft["abstract"] = [dict(text=text, evidence_ids=refs)]
             calls = []
             def model(prompt, data):
@@ -1102,8 +1101,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     draft = synthesis_fixture.model_draft(old, previous["markdown"])
                     index = next(i for i,p in enumerate(old["paragraphs"]) if p["id"] == pid)
                     self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
-                    rows = [dict(cells=["来源记录", claim["text"]], evidence_ids=claim["evidence_ids"],
-                                 relation=claim["relation"]) for claim in draft["blocks"][index]["claims"]]
+                    rows = [dict(cells=["来源记录", claim["text"]], evidence_ids=claim["evidence_ids"]) for claim in draft["blocks"][index]["claims"]]
                     table = dict(kind="table", headers=["来源", "内容"], rows=rows)
                     return {"block": table, "abstract": draft["abstract"], "omissions": {}}
                 if "previous_candidate" in payload:

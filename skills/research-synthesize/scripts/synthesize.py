@@ -18,8 +18,8 @@ import information
 import increments
 from retrieve import read_publication
 
-VERSION = '0.5.1'
-SCHEMA = 'synthesis-9'
+VERSION = '0.5.2'
+SCHEMA = 'synthesis-10'
 METHODS = {'thematic', 'chronological', 'comparative', 'viewpoint', 'mechanism', 'theoretical'}
 EID = r'E[0-9a-f]{24}'
 CITE = re.compile(r'\[(' + EID + r')\]')
@@ -393,7 +393,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         # A null optional note carries no assertion or rendering content.
         if add_unit is not None and isinstance(claim, dict) and claim.get('note') is None:
             claim.pop('note', None)
-        fields(claim, ('text','evidence_ids') if add_unit is None else ('text','evidence_ids','relation'),
+        fields(claim, ('text','evidence_ids'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
@@ -411,8 +411,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
     kind = block.get('kind') if isinstance(block, dict) else None
     def add_unit(claim, text):
         uid = f'S{unit_offset + len(units)+1:03}'
-        units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids'],
-                          relation=draft_text(claim['relation'], 'relation')))
+        units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids']))
         if 'note' not in claim:
             return ''
         nid = f'N{note_offset + len(notes)+1:03}'
@@ -443,7 +442,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         data_rows = sequence(block['rows'],'rows')
         require(bool(data_rows), 'table needs data rows')
         for row in data_rows:
-            fields(row, ('cells','evidence_ids','relation'), ('note',), label='table row')
+            fields(row, ('cells','evidence_ids'), ('note',), label='table row')
             cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
             require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
@@ -495,10 +494,7 @@ def compile_body(draft, evidence, task):
             errors.append(f'block:{block_index}: {exc}')
     if errors:
         raise ValueError('; '.join(errors))
-    used = {}
-    for unit in units:
-        for eid in unit['evidence_ids']:
-            used[eid] = max(used.get(eid,0),len(unit['evidence_ids']))
+    used = {eid for unit in units for eid in unit['evidence_ids']}
     return dict(units=units, paragraphs=paragraphs, notes=notes), '\n\n'.join(lines)+'\n', used
 
 
@@ -511,7 +507,7 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
             'invalid or unknown omission evidence ID')
     missing = sorted(set(evidence)-set(used)-{eid for eid, reason in omissions.items() if nonempty(reason)})
     require(not missing, 'omissions must explain every unused evidence ID: ' + ', '.join(missing))
-    dispositions = {eid: dict(status='merged' if used[eid]>1 else 'included',important=eid in important)
+    dispositions = {eid: dict(status='included',important=eid in important)
                     if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
                     for eid in evidence}
     abstract = render_claims(draft['abstract'], evidence, task['language'].lower().startswith('zh'))
@@ -530,10 +526,10 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
     statements = {}
     reverse = {eid: set() for eid in evidence}
     for u in sequence(candidate['units'], 'units'):
-        fields(u, ('id','statement','evidence_ids','relation'), label='unit')
+        fields(u, ('id','statement','evidence_ids'), label='unit')
         uid = u['id']
         require(isinstance(uid, str) and re.fullmatch(r'S[0-9]{3,}', uid) and uid not in units, 'invalid/duplicate unit ID')
-        require(nonempty(u['statement']) and nonempty(u['relation']), 'missing unit statement/relation')
+        require(nonempty(u['statement']), 'missing unit statement')
         refs = ids(u['evidence_ids'], EID, uid)
         require(refs <= evidence.keys(), 'unknown evidence in ' + uid)
         units[uid] = refs
@@ -549,9 +545,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
         if d['status'] == 'omitted':
             require(not refs and nonempty(d.get('reason')), 'omitted evidence needs reason and no unit: ' + eid)
         else:
-            require(d['status'] in {'included','merged'} and refs and 'reason' not in d, 'invalid inclusion disposition: ' + eid)
-            if d['status'] == 'merged':
-                require(any(len(units[uid]) > 1 for uid in refs), 'merged evidence needs a multi-evidence unit: ' + eid)
+            require(d['status'] == 'included' and refs and 'reason' not in d, 'invalid inclusion disposition: ' + eid)
     blocks = document['blocks']
     used_units = set()
     seen = set()

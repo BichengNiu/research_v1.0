@@ -1,4 +1,4 @@
-# 综合规范与数据契约 v0.5.1
+# 综合规范与数据契约 v0.5.2
 
 ## 1. 上游接口与存储
 
@@ -36,7 +36,7 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 
 ## 4. 确定性候选数据
 
-程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；未用证据须有遗漏理由，重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖由程序验收；数值表达、可比性与语义支持由实际审查判断，格式验收不能代替语义复查。
+程序从 draft 的主张生成 candidate.json（abstract、units、dispositions、paragraphs、review、limitations、references、notes）及 candidate.md。每个主张唯一生成单元和引用簇，段落标记对应有序单元；所有实际引用证据均为 included，未用证据为 omitted 并须有遗漏理由。联合引用不自动判为同义归并；重要性源于宿主判断。引用、编号、标题层级、附注、书目、覆盖由程序验收；数值表达、可比性与语义支持由实际审查判断，格式验收不能代替语义复查。
 
 review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（未解决问题列表，非空阻止交付）。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。
 
@@ -54,7 +54,7 @@ review 包含 method（same_context 或 independent_context）、origin（实际
 
 ## 6. 交付与复用
 
-`synthesis.md` = 总标题、无可见引用的摘要、可跳转逻辑提纲、渲染后正文、附注及参考文献，隐藏段落注释保留；`synthesis.html` 为独立阅读版，逻辑架构图位于摘要之后、正文之前，为静态可点击树形图，无外部依赖。摘要、逻辑图、正文之间以分隔线分开。节点由正文标题唯一生成，保留全部层级、编号、原文及顺序；没有分级标题时只显示总标题。图中连线表示层级，不表示因果。Markdown 提纲与图共享相同节点及锚点，取决于阅读器是否允许 HTML 锚点。`synthesis.json` = 冻结 request（schema_version、skill_version、run、input、task）+ candidate 的 abstract、units、dispositions、paragraphs、review、limitations 六字段 + publication（唯一规范化 references、notes、citation_groups、logic_tree）+ audit（脚本计算）。正式 JSON 顶层另有 `checksum`；候选数据仍为第4节八字段，版本由冻结 request 的 synthesis-9 标识；正式 JSON 不重复存储候选 references/notes，不存手填反向索引。只接受本版准备的 Run。audit 包含 status（总体）、synthesis_status（本阶段）、structural_status、semantic_review、source_truth、Markdown 与 HTML 哈希、正文篇幅、摘要独立篇幅、逻辑节点数、处置覆盖及重要证据纳入统计。publication.logic_tree 为顺序节点表 `{id, level, title, parent}`，总标题 parent 为 null；各 heading-N 锚点对应正文真实标题。`publication.citation_groups` 只记录正文引用；摘要证据标记直接保留在 `abstract` 字段，不再重复生成摘要引用簇，不参与正文覆盖率。语义审查标记 host_reported，不冒充程序验证。上游状态保存在 input.retrieval_status；本阶段 synthesis_status 在结构通过且实际隔离复查由宿主申报时为 passed，同上下文复查为 provisional；总体 status 取 blocked、provisional、passed 中较保守者。未完成语义审查阻止发布；总附注明确同上下文复查及来源未独立核查的限制。passed 不证明实际独立性或语义正确。important_inclusion_rate 的分母是宿主判定的重要证据，不是独立人工金标准。空分母返回 null。无实际语义审查不得 finish。
+`synthesis.md` = 总标题、无可见引用的摘要、可跳转逻辑提纲、渲染后正文、附注及参考文献，隐藏段落注释保留；`synthesis.html` 为独立阅读版，逻辑架构图位于摘要之后、正文之前，为静态可点击树形图，无外部依赖。摘要、逻辑图、正文之间以分隔线分开。节点由正文标题唯一生成，保留全部层级、编号、原文及顺序；没有分级标题时只显示总标题。图中连线表示层级，不表示因果。Markdown 提纲与图共享相同节点及锚点，取决于阅读器是否允许 HTML 锚点。`synthesis.json` = 冻结 request（schema_version、skill_version、run、input、task）+ candidate 的 abstract、units、dispositions、paragraphs、review、limitations 六字段 + publication（唯一规范化 references、notes、citation_groups、logic_tree）+ audit（脚本计算）。正式 JSON 顶层另有 `checksum`；候选数据仍为第4节八字段，版本由冻结 request 的 synthesis-10 标识；正式 JSON 不重复存储候选 references/notes，不存手填反向索引。只接受本版准备的 Run。audit 包含 status（总体）、synthesis_status（本阶段）、structural_status、semantic_review、source_truth、Markdown 与 HTML 哈希、正文篇幅、摘要独立篇幅、逻辑节点数、处置覆盖及重要证据纳入统计。publication.logic_tree 为顺序节点表 `{id, level, title, parent}`，总标题 parent 为 null；各 heading-N 锚点对应正文真实标题。`publication.citation_groups` 只记录正文引用；摘要证据标记直接保留在 `abstract` 字段，不再重复生成摘要引用簇，不参与正文覆盖率。语义审查标记 host_reported，不冒充程序验证。上游状态保存在 input.retrieval_status；本阶段 synthesis_status 在结构通过且实际隔离复查由宿主申报时为 passed，同上下文复查为 provisional；总体 status 取 blocked、provisional、passed 中较保守者。未完成语义审查阻止发布；总附注明确同上下文复查及来源未独立核查的限制。passed 不证明实际独立性或语义正确。important_inclusion_rate 的分母是宿主判定的重要证据，不是独立人工金标准。空分母返回 null。无实际语义审查不得 finish。
 
 下游读取 `input.retrieve_run` 对应的原始导出并比较 plan_hash、audit_hash、evidence_hash，核对 synthesis.md 的 markdown_hash；只有当前任务适用且哈希一致才使用。ID 链为段落 → 单元 → 真实证据 → 原件位置。下游不得仅凭综合文字进行事实核查。来源未验证，局限必须传递；阅读版通过附注提示。
 

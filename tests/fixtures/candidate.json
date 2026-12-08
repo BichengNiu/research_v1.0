@@ -5,1184 +5,1036 @@
       "statement": "ENBD称2026年地区冲突使阿联酋和沙特石油生产与出口受阻。",
       "evidence_ids": [
         "E3df66b72d5e5d0b2abfa41ac"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S002",
       "statement": "UAE｜2026-03｜石油日产量：190万桶/日（产量）",
       "evidence_ids": [
         "E147e81d18ab9646ac71a92c3"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S003",
       "statement": "UAE｜2026-05｜石油日产量：210万桶/日（产量）",
       "evidence_ids": [
         "Ee9298f89b73b7ad9e0a4435d"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S004",
       "statement": "UAE｜2026-06｜石油日产量：380万桶/日（产量）",
       "evidence_ids": [
         "Ee834e18c69567efcb7c750d5"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S005",
       "statement": "UAE｜2026-06｜石油日产量：380万桶/日（产量）",
       "evidence_ids": [
         "E19f1badeb3ba9168d59d90d8"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S006",
       "statement": "UAE 2026Q2 石油GDP增速：-13.6%",
       "evidence_ids": [
         "E5b814625ad360e56e0966693"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S007",
       "statement": "Saudi Arabia 2026Q2 石油GDP增速：近-25%",
       "evidence_ids": [
         "Ef14f56af819e55ac4ede13e9"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S008",
       "statement": "阿联酋石油生产恢复速度快于沙特。",
       "evidence_ids": [
         "E0da21896cbf81a15ab72422b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S009",
       "statement": "阿联酋石油生产恢复快于其他海湾国家。",
       "evidence_ids": [
         "E025dc48b489ba7a145f77c0e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S010",
       "statement": "Saudi Arabia｜2026｜石油产量增速：约-15%（全年）",
       "evidence_ids": [
         "E9bae816b27ee9931e3f2db60"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S011",
       "statement": "UAE 2026 原油产量增速：小幅增长",
       "evidence_ids": [
         "Ebf6f76899eb539e83932499e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S012",
       "statement": "Saudi Arabia 2026 原油产量增速：约-15%",
       "evidence_ids": [
         "E009035e39fd9e7a2fa935d62"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S013",
       "statement": "UAE｜2026-12｜石油日产量：430万桶/日（期末产量）",
       "evidence_ids": [
         "E12020435f349c80e1ba4ff47"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S014",
       "statement": "UAE 2026-12 年底石油日产量：430万桶",
       "evidence_ids": [
         "E2c141fd86df8487d57bdda8f"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S015",
       "statement": "Saudi Arabia 2026-12 年底石油日产量：870万桶",
       "evidence_ids": [
         "E2ffb0f85e7be1a2f8f6f7993"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S016",
       "statement": "UAE｜2026｜石油GDP增速：0.8%（全年）",
       "evidence_ids": [
         "E36fd63e1e3543cf17d10ca46"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S017",
       "statement": "UAE 2026 石油GDP增速：0.8%",
       "evidence_ids": [
         "Ed3a8673df067f1886c50cdbd"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S018",
       "statement": "Saudi Arabia 2026 石油GDP增速：两位数负增长",
       "evidence_ids": [
         "E00b7c149d32931cfdb600260"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S019",
       "statement": "UAE｜2026｜油气GDP增速：约7%（全年）",
       "evidence_ids": [
         "E825326d34600d0fcb3989b8d"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S020",
       "statement": "惠誉认为高油价、替代出口渠道与增产支撑油气经济。",
       "evidence_ids": [
         "Ec688a05cfd1d3411a548bddf"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S021",
       "statement": "UAE｜2026｜油气产出增速：-23%（原文油气产出）",
       "evidence_ids": [
         "Ec384492d622e73e361e7bcae"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S022",
       "statement": "UAE｜2027｜石油日产能：500万桶/日（产能）",
       "evidence_ids": [
         "Edf779ee5d9d68e961acee5c5"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S023",
       "statement": "UAE｜2027｜石油日产能：500万桶/日（产能）",
       "evidence_ids": [
         "Ebf4d9bfb2a6e2784ef126ef4"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S024",
       "statement": "UAE｜2027｜石油日产能：500万桶/日（产能）",
       "evidence_ids": [
         "Eede263aeea917f4e4ce9c8c3"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S025",
       "statement": "世界银行材料称退出OPEC+扩大产量政策空间。",
       "evidence_ids": [
         "E3f7b1601155cdba03d707350"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S026",
       "statement": "UAE｜2027｜原油产量增速：39%（配额解除假设）",
       "evidence_ids": [
         "E9bcdea05c979075f83ddff19"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S027",
       "statement": "解除生产配额限制是2027年增产预测的条件。",
       "evidence_ids": [
         "Ed4c4799f921315826e9e5922"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S028",
       "statement": "UAE｜2027｜石油日产量：485万桶/日（产量）",
       "evidence_ids": [
         "E470b145877b6cc06d3828524"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S029",
       "statement": "UAE｜2027-07｜石油日产量：500万桶/日（7月产量）",
       "evidence_ids": [
         "E9cd27f7ef2bbedf537ff5263"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S030",
       "statement": "UAE｜2027｜油气GDP增速：25.1%（全年）",
       "evidence_ids": [
         "Ede8f6aa9684bc30d47dbde92"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S031",
       "statement": "UAE｜2027｜油气GDP增速：约26%（全年）",
       "evidence_ids": [
         "E3d8c4394bdcacdc0567a52a0"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S032",
       "statement": "Saudi Arabia｜2027｜石油产量增速：25%以上（全年）",
       "evidence_ids": [
         "Eec0348fbd264cdae21ed04e1"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S033",
       "statement": "UAE｜2027｜石油产量增速：近40%（全年）",
       "evidence_ids": [
         "E81362bf56819479631fbaa4c"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S034",
       "statement": "UAE 2027 原油产量增速：39%",
       "evidence_ids": [
         "E4df1c53eeb70c6f0b9d3b974"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S035",
       "statement": "Saudi Arabia 2027 原油产量增速：超过25%",
       "evidence_ids": [
         "E6214f4138bf8d0451246ae9c"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S036",
       "statement": "UAE 2027 石油日产量目标水平（预测）：500万桶",
       "evidence_ids": [
         "E056deca3490d23c5936065b3"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S037",
       "statement": "Saudi Arabia 2027 石油日产量目标水平（预测）：1070万桶",
       "evidence_ids": [
         "Eaecff6de3d6a2b7dc1cf5521"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S038",
       "statement": "Saudi Arabia｜2027｜石油GDP增速：约28%（全年）",
       "evidence_ids": [
         "E111750acc2ea9d2b0e734630"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S039",
       "statement": "UAE 2027 石油GDP增速：25.1%",
       "evidence_ids": [
         "Ee24e7dc656f941945183e6c6"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S040",
       "statement": "Saudi Arabia 2027 石油GDP增速：约28%",
       "evidence_ids": [
         "E95342b399cd9af63cab747b1"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S041",
       "statement": "牛津认为富查伊拉替代出口通道及退出OPEC+使石油出口好于预期。",
       "evidence_ids": [
         "Eff190a0198a001c518e2bf73"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S042",
       "statement": "材料称“推出OPEC”可使国家出口更多原油，原文疑似笔误，未核实。",
       "evidence_ids": [
         "E29f1498342e764de74b640cd"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S043",
       "statement": "替代能源出口通道及石油增产能力与其他因素共同减轻经济收缩。",
       "evidence_ids": [
         "E45e2b2b71c6d5dbadd4ba600"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S044",
       "statement": "替代能源出口通道及石油增产能力减轻战争冲击。",
       "evidence_ids": [
         "Ec3eeff626bb09d903a0287c0"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S045",
       "statement": "穆迪认为替代性能源出口通道是阿联酋抵御战争冲击的主要保障之一。",
       "evidence_ids": [
         "E507d97859c9d1047aa1399ab"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S046",
       "statement": "世界银行预计油气项目及哈卜尚—富查伊拉管道扩建提高出口与抗风险能力。",
       "evidence_ids": [
         "Ecd97ff66a18b9f748e2fae62"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S047",
       "statement": "CaixaBank称新原油管线可使原油出口能力加倍。",
       "evidence_ids": [
         "E2e0a3eed26ab521d83313eb9"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S048",
       "statement": "ISPI材料称通往富查伊拉新输油管道计划2027年建成。",
       "evidence_ids": [
         "E9f11472fb5a727958439adea"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S049",
       "statement": "惠誉预计2027Q1起逐步恢复通航。",
       "evidence_ids": [
         "E5cd36a738ec471264e91ce4d"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S050",
       "statement": "IMF WEO预测假设2027年3月开始恢复通航。",
       "evidence_ids": [
         "E1f6b9abc1b0a1dca1b432746"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S051",
       "statement": "IMF WEO假设2027年10月前后基本恢复战前状态。",
       "evidence_ids": [
         "Eb86d70a4ff5fcf71f8e209fd"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S052",
       "statement": "牛津预计霍尔木兹间歇性中断可能持续数年。",
       "evidence_ids": [
         "Edd598fa3674e3b2741c720d9"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S053",
       "statement": "ENBD称油价上涨抵消部分产量损失，使两国石油收入保持增长，未提供金额。",
       "evidence_ids": [
         "E9c01381b2c371242a955b07e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S054",
       "statement": "穆迪认为高油价有望抵消减产及出口量下降造成的收入损失。",
       "evidence_ids": [
         "Ee8b4394c62dc08b7083458e0"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S055",
       "statement": "Global｜2026-12｜布伦特原油价格：约100美元/桶（期末）",
       "evidence_ids": [
         "Ee5f1c2793fedbcd9888f7144"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S056",
       "statement": "Global｜2026｜布伦特原油均价：约91美元/桶（全年均价）",
       "evidence_ids": [
         "Ecf06e7b31c7793a3be2efdf6"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S057",
       "statement": "Global｜2027-12｜布伦特原油价格：73美元/桶（期末假设）",
       "evidence_ids": [
         "Ea7a3cc4590c51f0644b3473b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S058",
       "statement": "Global｜2026｜布伦特原油均价同比增幅：约1/3比例（相较2025年均价）",
       "evidence_ids": [
         "Ebbd7c758d684102e1daf7d15"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S059",
       "statement": "Global｜2026｜布伦特原油均价：91美元/桶（全年均价）",
       "evidence_ids": [
         "E9f15a575c3ee9efb3c861f5e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S060",
       "statement": "Global｜2026-12｜布伦特原油价格：约100美元/桶（期末）",
       "evidence_ids": [
         "Eb756efc1454e1fc6f73f6c88"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S061",
       "statement": "Global｜2027-12｜布伦特原油价格：73美元/桶（期末假设）",
       "evidence_ids": [
         "E7f29f3b9f2a432e7ae6e7f7a"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S062",
       "statement": "Global｜2027年初之前｜布伦特原油价格：以上100美元/桶（价格下限）",
       "evidence_ids": [
         "E3315858c082661f6caff8d5c"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S063",
       "statement": "Global｜2026｜平均油价：90—110美元/桶（基准未注明）",
       "evidence_ids": [
         "E6221b020c68faa4155259402"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S064",
       "statement": "运输恢复后，提高原油产量和出口量有望恢复石油收入。",
       "evidence_ids": [
         "Ecd6b6a4ce161345d028a74f3"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S065",
       "statement": "其他产油国同步增产可能压低油价。",
       "evidence_ids": [
         "Ee7a8c2dab3fd6b833356b57e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S066",
       "statement": "CaixaBank认为石油市场变化进一步加剧阿联酋面临的地缘政治风险。",
       "evidence_ids": [
         "Eaef4d59869e1f5f04d6ec937"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S067",
       "statement": "连锁危机场景下石油收入存在增长机会，不是实际结果。",
       "evidence_ids": [
         "E9a18c2cd3d8dba0e0a0a76c0"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S068",
       "statement": "未署名报告认为地区局势缓和推动国际油价回落。",
       "evidence_ids": [
         "E221be565db77f1a0ed4ef81a"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S069",
       "statement": "未署名报告称天然气价格仍显著高于战前水平。",
       "evidence_ids": [
         "E6f3e89d6b0b5c07e3e21c0f4"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S070",
       "statement": "未署名报告称航空燃油价格仍显著高于战前水平。",
       "evidence_ids": [
         "E2f97e1cd892cdfe057ba62dc"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S071",
       "statement": "UAE｜2027｜石油经济对整体GDP增长贡献：约5百分点（增长贡献）",
       "evidence_ids": [
         "E096955c708318e609696ce44"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S072",
       "statement": "Saudi Arabia｜2027｜石油经济对整体GDP增长贡献：超过6百分点（增长贡献）",
       "evidence_ids": [
         "Eaf4e9d7a16921954c49ac6ae"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S073",
       "statement": "UAE 2027 石油经济对整体GDP增速的贡献：约5个百分点",
       "evidence_ids": [
         "E78c012591ec9222f3bd03903"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S074",
       "statement": "Saudi Arabia 2027 石油经济对整体GDP增速的贡献：超过6个百分点",
       "evidence_ids": [
         "Ec773db5f5c08b910c8443e36"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S075",
       "statement": "ENBD认为石油产量决定石油经济实际增速。",
       "evidence_ids": [
         "E918ed7dd46443e8e124f2ecf"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S076",
       "statement": "ENBD认为石油收入影响财政与国际收支。",
       "evidence_ids": [
         "E0b0af908c063b78c72ccfd24"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S077",
       "statement": "石油增产驱动整体增长，但不能据此推断非油同步复苏。",
       "evidence_ids": [
         "Ec8a1457c6af3b26f16f5683e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S078",
       "statement": "GCC｜2027｜油气GDP增速：25.9%（全年）",
       "evidence_ids": [
         "E08f5a7f25d3786c4ca0681c6"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S079",
       "statement": "ICAEW预计2027年阿联酋GDP增长6.6%，能源出口恢复是驱动因素之一。",
       "evidence_ids": [
         "E198ff559643aa0007f53b831"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S080",
       "statement": "牛津经济研究院预计能源出口恢复推动2027年海合会GDP增长6.8%。",
       "evidence_ids": [
         "Eb7d74165fb85e62b6232684f"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S081",
       "statement": "石油增产是经济复苏的重要驱动力。",
       "evidence_ids": [
         "Eab2a2cf2da2172b2da1368fb"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S082",
       "statement": "世界银行预计石油增产和非油经济复苏支撑阿联酋2027年经济增速回升至9.5%。",
       "evidence_ids": [
         "Ed4407b8bf09cc0eca5184269"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S083",
       "statement": "世界银行2026年10月展望预计2027年阿联酋实际GDP增长9.5%，石油生产及出口恢复是支撑条件。",
       "evidence_ids": [
         "E0113fd282fef772110ab9c41"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S084",
       "statement": "石油收入增长预计改善两国财政与金融状况。",
       "evidence_ids": [
         "E1a930fc63dbb05254113f776"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S085",
       "statement": "UAE｜2026｜财政盈余/GDP：5.6%（全年）",
       "evidence_ids": [
         "Ef91a7c284fb337acaa9912bc"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S086",
       "statement": "UAE｜2027｜财政盈余/GDP：近7%（全年）",
       "evidence_ids": [
         "Ec077416b2467e6d2cbafacff"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S087",
       "statement": "ENBD预计阿联酋经常账户盈余随石油收入增长而增加。",
       "evidence_ids": [
         "E3ddd6a8886f1f5386a0cac6f"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S088",
       "statement": "ENBD预计阿联酋对外资产规模随石油收入增长而增加。",
       "evidence_ids": [
         "E255320df346bae4de8e7334b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S089",
       "statement": "UAE 2026 财政盈余占GDP比重：5.6%",
       "evidence_ids": [
         "E3f12c7c22cc6ece9c79d8110"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S090",
       "statement": "UAE 2027 财政盈余占GDP比重：近7%",
       "evidence_ids": [
         "E06bb81e1853840782fa4ff0c"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S091",
       "statement": "UAE｜2026Q1｜财政余额/GDP：-0.7%（季度赤字）",
       "evidence_ids": [
         "E70460f84f2958e901d23d241"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S092",
       "statement": "UAE｜2026｜财政盈余/GDP：4.2%（全年）",
       "evidence_ids": [
         "E5e9f6131d37eef49885bf436"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S093",
       "statement": "UAE｜2027｜经常账户盈余/GDP：7.8%（全年）",
       "evidence_ids": [
         "Ed569e53ee7f434883009bd7d"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S094",
       "statement": "IMF预计战争的能源及供应链冲击下，2026年阿联酋经常账户盈余占GDP比重降至4.8%。",
       "evidence_ids": [
         "Ecc5b4b02376b5f58bfd6494e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S095",
       "statement": "IMF资料中的经常账户盈余/GDP比较基准为13.3%（本句未注明期间）。",
       "evidence_ids": [
         "E8e2c6ea5a978328951650d93"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S096",
       "statement": "阿联酋石油收入向非石油经济直接传导弱于沙特。",
       "evidence_ids": [
         "E64f892faa9e0f7dfad09d2fb"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S097",
       "statement": "阿布扎比的直接传导作用强于迪拜。",
       "evidence_ids": [
         "Eedebd983beedb6a8088a68ca"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S098",
       "statement": "Saudi Arabia｜2026H1｜政府石油收入增速：9%（政府石油收入）",
       "evidence_ids": [
         "Ec7322e253f733879e456c6ef"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S099",
       "statement": "Saudi Arabia｜2026H1｜财政支出增速：15%（政府支出）",
       "evidence_ids": [
         "E1135aa397ff787663a418a8b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S100",
       "statement": "ENBD分析沙特石油收入增长通过扩大财政支出增加银行体系流动性。",
       "evidence_ids": [
         "E3cab6e88b9f68e05b621d13b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S101",
       "statement": "ENBD分析沙特石油收入增长通过扩大财政支出带动私人部门信贷需求。",
       "evidence_ids": [
         "E3929ea4ab65187c6e7b29865"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S102",
       "statement": "ENBD分析沙特石油收入增长通过扩大财政支出支持基础设施建设。",
       "evidence_ids": [
         "Ef600565dba27beb5d70a637a"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S103",
       "statement": "石油业率先恢复",
       "evidence_ids": [
         "Ec77ef8bddb6388c9cad35246"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S104",
       "statement": "IMF认为2027年经济复苏不只依赖石油增产，非石油经济也将较快增长。",
       "evidence_ids": [
         "E35b1a5e68df6d827d0bcaa59"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S105",
       "statement": "石油生产恢复与贸易运输恢复共同支持经济复苏。",
       "evidence_ids": [
         "Ebefae2b081d36e1eae0c3a00"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S106",
       "statement": "穆迪认为战争经油出口受阻、贸易中断及信心下降冲击多个非油行业。",
       "evidence_ids": [
         "Ed0ea120e5b05696ed61ed05b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S107",
       "statement": "ISPI称阿布扎比受益于石油增产及制造和国防工业。",
       "evidence_ids": [
         "E96a1cb68750b90b7f135fcef"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S108",
       "statement": "Dubai｜2026-10｜整体通胀率：5.5%（同比）",
       "evidence_ids": [
         "E5d6f999161739fe2183bdded"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S109",
       "statement": "燃油价格通过交通价格推动迪拜10月整体通胀。",
       "evidence_ids": [
         "E54da4a02117e723d8e0c8433"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S110",
       "statement": "Dubai｜2026-09｜交通价格同比：14.7%（同比）",
       "evidence_ids": [
         "Ebeedc79e0db12943137db920"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S111",
       "statement": "Dubai｜2026-10｜交通价格同比：19.3%（同比）",
       "evidence_ids": [
         "Ee663bea19e26f944106d7623"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S112",
       "statement": "Dubai｜2026-10｜交通价格环比：6.3%（环比）",
       "evidence_ids": [
         "Eebdb3a443889211f862da629"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S113",
       "statement": "2026年10月迪拜交通燃料及润滑油价格同比上涨53.2%。",
       "evidence_ids": [
         "E12ca52386652a0bf55450f3f"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S114",
       "statement": "UAE｜2026-10｜Super 98汽油价格：4.40迪拉姆/升（迪拜通胀材料）",
       "evidence_ids": [
         "E432ec4560b4291714c2052b0"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S115",
       "statement": "UAE｜2026-10｜Super 98汽油价格同比：58.8%（同比）",
       "evidence_ids": [
         "E32d43adceacce233ee6adbab"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S116",
       "statement": "UAE｜2026-11｜Super 98汽油价格：4.15迪拉姆/升（迪拜通胀材料）",
       "evidence_ids": [
         "E01ff8c1e77d3512f52ff6200"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S117",
       "statement": "UAE｜2026-11｜Super 98汽油价格同比：58.2%（同比）",
       "evidence_ids": [
         "E9d8e3e5ffc5ec1d0f8a2b11b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S118",
       "statement": "预计2027年油价回落后通胀下降。",
       "evidence_ids": [
         "E81a1f9da3cf70af91e455a09"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S119",
       "statement": "尽管环比压力缓解，ENBD预计下一期交通类别同比通胀仍处高位。",
       "evidence_ids": [
         "Eee01f6cd54c3b341d4fdbd90"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S120",
       "statement": "UAE｜2026｜通胀率：4.5%（全国）",
       "evidence_ids": [
         "E203742984a14f296d392cac6"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S121",
       "statement": "UAE｜2027｜通胀率：2.5%（全国）",
       "evidence_ids": [
         "Ec54083ed048877156be0da2b"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S122",
       "statement": "UAE｜1990｜石油GDP占比：50%（价格口径未注明）",
       "evidence_ids": [
         "E431ac7683a6ebd90faee630d"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S123",
       "statement": "UAE｜近年（未注明）｜石油GDP占比：15%（价格口径未注明）",
       "evidence_ids": [
         "Eb105020326b24115294bfb80"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S124",
       "statement": "惠誉认为信用稳定主要依赖石油出口收入与主权财富，而非非油增长。",
       "evidence_ids": [
         "Eaa7bf5db99016ab7b769f890"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S125",
       "statement": "地缘政治风险及油气收入依赖共同导致评级模型结果下调一个子级。",
       "evidence_ids": [
         "E8c4dfd55a8d49ed0218e7c14"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S126",
       "statement": "油气出口受阻及油价持续下跌是评级下调风险，与其他风险并列。",
       "evidence_ids": [
         "Ef4a6371ecf0b51444738d7e1"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S127",
       "statement": "穆迪认为能源基础设施安全是未来评级变化的决定因素之一。",
       "evidence_ids": [
         "E0779c62c3f0b0059b0f57244"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S128",
       "statement": "全球能源转型增加油气收入的结构性不确定性。",
       "evidence_ids": [
         "E0652b2f2b5ab5a53e34b7102"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S129",
       "statement": "穆迪将低碳转型列为阿联酋中长期风险之一。",
       "evidence_ids": [
         "E08de76f4b957b86c12e352e1"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S130",
       "statement": "穆迪认为退出OPEC后增产可能放缓经济多元化。",
       "evidence_ids": [
         "E37b619c42d61cad62e255f42"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S131",
       "statement": "穆迪将油气依赖列为阿联酋中长期风险之一。",
       "evidence_ids": [
         "E5abfcee211dc4b2ae2343df3"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S132",
       "statement": "能源出口基础设施预计得到更多资源。",
       "evidence_ids": [
         "E0857976f16dc11bc9cf99492"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S133",
       "statement": "政府将加强输油管道安全并推动能源出口通道多元化。",
       "evidence_ids": [
         "Ed9dbe9e0cd0cdae1cbec0472"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S134",
       "statement": "国家石油公司和主权财富基金未来在经济增长与安全方面作用上升。",
       "evidence_ids": [
         "E4e0368bf108e4bf68d2297c9"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S135",
       "statement": "ISPI认为未来国家投资将更加重视天然气。",
       "evidence_ids": [
         "E2c219c2d1a120446be402d20"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S136",
       "statement": "牛津认为应利用收入恢复带来的财政空间降低对油气和单一出口通道的依赖。",
       "evidence_ids": [
         "E8927c1c39c158567a84db898"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S137",
       "statement": "UAE 2026Q2 石油GDP增速：-13.6%",
       "evidence_ids": [
         "E5b814625ad360e56e0966693"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S138",
       "statement": "Saudi Arabia 2026Q2 石油GDP增速：近-25%",
       "evidence_ids": [
         "Ef14f56af819e55ac4ede13e9"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S139",
       "statement": "Saudi Arabia｜2026｜石油产量增速：约-15%（全年）",
       "evidence_ids": [
         "E9bae816b27ee9931e3f2db60"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S140",
       "statement": "UAE 2026 原油产量增速：小幅增长",
       "evidence_ids": [
         "Ebf6f76899eb539e83932499e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S141",
       "statement": "Saudi Arabia 2026 原油产量增速：约-15%",
       "evidence_ids": [
         "E009035e39fd9e7a2fa935d62"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S142",
       "statement": "UAE｜2026｜石油GDP增速：0.8%（全年）",
       "evidence_ids": [
         "E36fd63e1e3543cf17d10ca46"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S143",
       "statement": "UAE｜2027｜原油产量增速：39%（配额解除假设）",
       "evidence_ids": [
         "E9bcdea05c979075f83ddff19"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S144",
       "statement": "UAE｜2027-07｜石油日产量：500万桶/日（7月产量）",
       "evidence_ids": [
         "E9cd27f7ef2bbedf537ff5263"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S145",
       "statement": "UAE｜2027｜油气GDP增速：25.1%（全年）",
       "evidence_ids": [
         "Ede8f6aa9684bc30d47dbde92"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S146",
       "statement": "ENBD称2026年地区冲突使阿联酋和沙特石油生产与出口受阻。",
       "evidence_ids": [
         "E3df66b72d5e5d0b2abfa41ac"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S147",
       "statement": "石油增产驱动整体增长，但不能据此推断非油同步复苏。",
       "evidence_ids": [
         "Ec8a1457c6af3b26f16f5683e"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     },
     {
       "id": "S148",
       "statement": "ISPI称阿布扎比受益于石油增产及制造和国防工业。",
       "evidence_ids": [
         "E96a1cb68750b90b7f135fcef"
-      ],
-      "relation": "测试夹具中的单项证据主张"
+      ]
     }
   ],
   "dispositions": {

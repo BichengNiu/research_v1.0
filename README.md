@@ -2,7 +2,7 @@
 
 Windows x64 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。项目已内置 Python、应用依赖和 Codex CLI，可以离线启动。AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
 
-Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析开发候选，Write、Verify 尚未实现。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
+Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.2。Analyze 0.1.0 为情报分析开发候选，Write、Verify 尚未实现。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
 
 ## 使用
 
@@ -16,7 +16,7 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.1。Analyze 0.1.0 为情报分析
 
 ## 数据契约
 
-Retrieve 使用 retrieve-8、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-9）和 Analyze（analysis-2）从同包 Retrieve 的 selection-2 选证 Run 读取证据。选证质量为 provisional。
+Retrieve 使用 retrieve-8、taxonomy-1 和 atom-1。计划冻结已验收缓存及网页抓取凭据，提交时验收，发布时核对冻结身份，并支持断点续跑。Synthesize（synthesis-10）和 Analyze（analysis-2）从同包 Retrieve 的 selection-2 选证 Run 读取证据。选证质量为 provisional。
 
 ## 目录
 

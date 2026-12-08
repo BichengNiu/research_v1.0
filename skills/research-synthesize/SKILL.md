@@ -3,7 +3,7 @@ name: research-synthesize
 description: >-
   将 research-retrieve 的原子证据归并、比较并组织为金字塔式分析材料，生成无可见引用的摘要、逻辑架构图、正文、附注及参考文献。不代替检索、原创研究或独立事实核查。
 metadata:
-  version: "0.5.1"
+  version: "0.5.2"
 ---
 
 # 信息综合与材料生成

@@ -2969,18 +2969,14 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             if paragraph["id"] == pid:
                 paragraph["unit_ids"] = [u["id"] for u in units]
         revised = "".join(lines[:start+1]) + body + "\n\n" + "".join(lines[end:])
-        used = defaultdict(list)
-        for unit in candidate["units"]:
-            for eid in unit["evidence_ids"]:
-                used[eid].append(len(unit["evidence_ids"]))
+        used = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
         newly_omitted = {eid for eid, decision in old["dispositions"].items()
                          if eid not in used and decision["status"] != "omitted"}
         if set(patch["omissions"]) != newly_omitted:
             raise ValueError("新遗漏证据必须逐项说明理由")
         for eid, decision in candidate["dispositions"].items():
             if eid in used:
-                status = "merged" if decision["status"] == "merged" and max(used[eid]) > 1 else "included"
-                candidate["dispositions"][eid] = dict(status=status, important=decision["important"])
+                candidate["dispositions"][eid] = dict(status="included", important=decision["important"])
             elif eid in newly_omitted:
                 candidate["dispositions"][eid] = dict(status="omitted", important=decision["important"],
                                                        reason=patch["omissions"][eid])
