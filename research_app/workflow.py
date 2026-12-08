@@ -3387,11 +3387,18 @@ def compact_synthesis_call(instructions, payload, *, generate):
     source_text = {"quote", "summary", "value_literal", "text", "statement"}
     ids = set()
 
-    def walk(value, replace, field=None):
+    def walk(value, replace, field=None, *, compact=False):
         if isinstance(value, dict):
-            return {replace(key): walk(item, replace, key) for key, item in value.items()}
+            if compact and {"quote", "summary", "id"} <= value.keys():
+                # Only omit extraction bookkeeping; preserve the original quote,
+                # numeric offsets, qualifiers, source labels and semantic fields.
+                value = {key: item for key, item in value.items()
+                         if key not in {"source_hash", "source_id", "claim_id", "chunk_id",
+                                        "taxonomy_version", "classification_reason", "status"}
+                         and (item is not None or key == "value")}
+            return {replace(key): walk(item, replace, key, compact=compact) for key, item in value.items()}
         if isinstance(value, list):
-            return [walk(item, replace, field) for item in value]
+            return [walk(item, replace, field, compact=compact) for item in value]
         if isinstance(value, str) and field not in source_text:
             return replace(value)
         return value
@@ -3422,7 +3429,7 @@ def compact_synthesis_call(instructions, payload, *, generate):
         "\nFor this request, evidence IDs are short strings such as @E1, @E2. "
         "Copy exactly the supplied short IDs in every evidence field or issue reference. "
         "Long E IDs in examples are placeholders; never output them. "
-        "Do not insert ID markers into claim text.", walk(payload, encode))
+        "Do not insert ID markers into claim text.", walk(payload, encode, compact=True))
     return walk(response, decode)
 
 
@@ -3444,7 +3451,7 @@ def job_generator(state, api_key, *, compact=True):
     generate = partial(transport, **options, **settings)
     if state.get("phase") == "synthesis_queued":
         return collaboration.bounded(partial(compact_synthesis_call, generate=generate),
-                                     identity=[provider, settings, "synthesis-wire-1"])
+                                     identity=[provider, settings, "synthesis-wire-2"])
     return collaboration.bounded(generate, identity=[provider, settings])
 
 

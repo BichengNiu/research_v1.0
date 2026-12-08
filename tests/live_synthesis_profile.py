@@ -86,9 +86,15 @@ def main():
                 failed += 1
                 result["error"] = str(exc).replace(key, "[REDACTED]")[:3000]
             finally:
+                stages = {}
+                for row in calls:
+                    stage = row["prompt"].split(". ", 1)[0]
+                    aggregate = stages.setdefault(stage, {"calls": 0, "tokens": 0})
+                    aggregate["calls"] += 1
+                    aggregate["tokens"] += row.get("usage", {}).get("total_tokens", 0)
                 result.update(seconds=monotonic()-begin, calls=len(calls),
                               tokens=sum(row.get("usage", {}).get("total_tokens", 0) for row in calls),
-                              api=list(calls))
+                              stages=stages, api=list(calls))
                 (args.output / f"trial-{trial}.json").write_text(
                     json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
                 print("FROZEN_SYNTHESIS " + json.dumps({k:v for k,v in result.items() if k != "api"},

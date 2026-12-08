@@ -331,7 +331,8 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_synthesis_transport_short_ids_roundtrip_without_changing_source_text(self):
         first, second = "E" + "1"*24, "E" + "2"*24
         payload = {"evidence": {first: {"id": first, "quote": first},
-                                second: {"id": second, "quote": "原文数值"}},
+                                second: {"id": second, "quote": "原文数值", "summary": "数值", "source_hash": "hash",
+                                         "location": "body/1", "value": "4", "unit": "%", "qualifier": "约"}},
                    "draft": {"important_evidence": [second],
                              "omissions": {first: "待核对"}},
                    "validation_feedback": "检查 " + second}
@@ -341,6 +342,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(set(data["evidence"]), {"@E1", "@E2"})
             self.assertEqual(data["evidence"]["@E1"], {"id": "@E1", "quote": first})
             self.assertEqual(data["draft"]["important_evidence"], ["@E2"])
+            self.assertNotIn("source_hash", data["evidence"]["@E2"])
+            self.assertEqual(data["evidence"]["@E2"]["qualifier"], "约")
+            self.assertEqual(data["evidence"]["@E2"]["location"], "body/1")
             self.assertEqual(data["validation_feedback"], "检查 @E2")
             return {"blocks": [{"kind": "paragraph", "claims": [
                     {"text": "原文数值", "evidence_ids": ["@E2"]}]}],
