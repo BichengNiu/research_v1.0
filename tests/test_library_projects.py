@@ -8,7 +8,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
-from test_synthesize import retrieval, candidate, TASK
+from test_synthesize import retrieval, candidate, model_draft, TASK
 from test_atom_workflow import AtomWorkflow, word_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
@@ -86,7 +86,8 @@ class SharedProjects(unittest.TestCase):
         folder = projects.folder_for(self.root,self.project)
         synth_run = "shared-synthesis"
         task = dict(TASK,objective=verified[0]["objective"])
-        with patch.object(workflow,"reviewed_synthesis",return_value=candidate(verified[2])):
+        compiled, markdown = candidate(verified[2])
+        with patch.object(workflow,"reviewed_synthesis",return_value=(compiled, markdown, model_draft(compiled, markdown))):
             state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
                 generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
         self.assertEqual(state["phase"],"draft_review",state.get("error"))

@@ -181,7 +181,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
-            from test_synthesize import candidate
+            from test_synthesize import candidate, model_draft
             _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
             next(b for b in ui.button if b.label == "情报分析").click().run()
             self.assertFalse(ui.exception)
@@ -190,7 +190,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             next(b for b in ui.button if b.label == "信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
-            with patch.object(app, "reviewed_synthesis", return_value=candidate(evidence)), patch.object(
+            compiled, markdown = candidate(evidence)
+            with patch.object(app, "reviewed_synthesis", return_value=(compiled, markdown, model_draft(compiled, markdown))), patch.object(
                     app, "job_generator", return_value=model):
                 next(w for w in ui.button if w.label == "开始综合").click().run()
             self.assertFalse(ui.exception)
