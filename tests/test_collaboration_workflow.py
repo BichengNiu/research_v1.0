@@ -1015,9 +1015,12 @@ class CollaborationWorkflow(unittest.TestCase):
                 return dict(title="研究材料", topics=["主题 1", "主题 2", "主题 3"])
             if prompt.startswith("Assign each supplied atom"):
                 return {"assignments": {str(row["index"]): f'T{row["index"] // 24 + 1}' for row in data["atoms"]}}
+            if prompt.startswith("Audit reviewed sections"):
+                calls["audit"] += 1
+                return {"issues": []}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
-                return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
+                return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
             self.assertLessEqual(len(data["evidence"]), 24)
             with lock:
                 active += 1
@@ -1040,7 +1043,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 app.collaboration.bounded(model), Path(temp))
             self.assertEqual(set(candidate["dispositions"]), set(evidence))
             self.assertEqual(len(candidate["units"]), 70)
-            self.assertEqual(calls, {"outline": 1, "section": 3, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
             self.assertEqual(peak, 3)
             self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
 
@@ -1061,9 +1064,12 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                if prompt.startswith("Audit reviewed sections"):
+                    calls["audit"] += 1
+                    return {"issues": []}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
-                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -1074,11 +1080,11 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(set(first["dispositions"]), set(evidence))
             self.assertEqual(len(first["units"]), len({row["id"] for row in first["units"]}))
             self.assertIn("## 二、第二组判断", (work / "candidate.md").read_text(encoding="utf-8"))
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "audit": 1, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                 note="修订第一组", source_run="s")])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "abstract": 2})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "audit": 2, "abstract": 2})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
@@ -1150,13 +1156,14 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
-                if prompt.startswith("Synthesize global abstract"):
+                if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
-                    if calls["global"] == 1:
-                        return {"abstract": [], "issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
-                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
+                    return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}] if calls["global"] == 1 else []}
+                if prompt.startswith("Synthesize global abstract"):
+                    calls["abstract"] += 1
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -1174,13 +1181,13 @@ class CollaborationWorkflow(unittest.TestCase):
             work = folder / "output/.synthesize-s"
             first = app.read(work / "candidate.json")
             self.assertIn("全局修订标记", first["limitations"])
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 1})
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                          note="再次修订第一组", source_run="s")])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 3, "第二组判断": 1, "global": 3})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 3, "第二组判断": 1, "global": 3, "abstract": 2})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
@@ -1207,12 +1214,13 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}
                 if prompt.startswith("Assign each supplied atom"):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
-                if prompt.startswith("Synthesize global abstract"):
+                if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
-                    if calls["global"] <= 3:
-                        return {"abstract": [], "issues": [{"sections": [0], "problem": "修正第一组"}]}
-                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}], "issues": []}
+                    return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
+                if prompt.startswith("Synthesize global abstract"):
+                    calls["abstract"] += 1
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
@@ -1221,7 +1229,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 3})
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 4})
+            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 4, "abstract": 1})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
