@@ -55,9 +55,9 @@ class CollaborationTests(unittest.TestCase):
             seen = []
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
-                    return {"issues": [false_issue], "result": result}
+                    return {"issues": [false_issue]}
                 if prompt.startswith("COLLABORATION main"):
-                    return {"result": result}
+                    return result
                 if prompt.startswith("COLLABORATION targeted"):
                     seen.append(prompt)
                     return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
@@ -72,7 +72,7 @@ class CollaborationTests(unittest.TestCase):
                 self.assertEqual(len(seen), 4)
 
     def test_synthesis_clean_or_major_only_uses_one_reviewer(self):
-        for severity, expected in ((None, 2), ("major", 3), ("critical", 4)):
+        for severity, expected in ((None, 2), ("major", 4), ("critical", 5)):
             calls = []
             audit = {}
             def model(prompt, data):
@@ -80,7 +80,9 @@ class CollaborationTests(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     self.assertIn("logical support", prompt)
                     return ({"issues": []} if severity is None else
-                            {"issues": [dict(ISSUE, severity=severity)], "result": {"year": 2027}})
+                            {"issues": [dict(ISSUE, severity=severity)]})
+                if prompt.startswith("COLLABORATION main"):
+                    return {"year": 2027}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
                                        for key in data["issues"]}, "regressions": []}
@@ -95,7 +97,7 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
             return {"year": 2026}
-        with self.assertRaisesRegex(c.ReviewBlocked, "重大缺陷"):
+        with self.assertRaises(c.ReviewBlocked):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
 
     def test_verification_ignores_only_exact_redundant_target(self):
@@ -189,12 +191,14 @@ class CollaborationTests(unittest.TestCase):
         def model(prompt, data):
             if prompt.startswith("COLLABORATION independent"):
                 calls.append("review")
-                return {"issues": issues, "result": {"year": 2027, "month": 1}}
+                return {"issues": issues}
             if prompt.startswith("COLLABORATION main"):
                 calls.append(("repair", sorted(data["issues"])))
+                if set(data["issues"]) == {"A1", "A2"}:
+                    return {"year": 2027, "month": 1}
                 self.assertEqual(data["draft"], {"year": 2027, "month": 1})
                 self.assertIn("verification", data["issues"]["A2"])
-                return {"result": {"year": 2027, "month": 2}}
+                return {"year": 2027, "month": 2}
             if prompt.startswith("COLLABORATION targeted"):
                 calls.append(("verify", sorted(data["issues"])))
                 rows = {key: {"status": "resolved" if key == "A1" or data["verdict"]["result"]["month"] == 2
@@ -207,7 +211,7 @@ class CollaborationTests(unittest.TestCase):
             options = dict(stage="synthesis", checkpoint=Path(temp), audit=audit)
             expected = {"year": 2027, "month": 2}
             self.assertEqual(c.run(model, "produce", {}, **options), expected)
-            self.assertEqual(calls, ["draft", "review",
+            self.assertEqual(calls, ["draft", "review", ("repair", ["A1", "A2"]),
                 ("verify", ["A1", "A2"]), ("repair", ["A2"]), ("verify", ["A2"])])
             self.assertEqual(audit["material"], 2)
             self.assertEqual(set(audit["decisions"]), {"A1", "A2"})
