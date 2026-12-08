@@ -1530,6 +1530,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 for index, decision in dispositions.items():
                     token = tokens_by_chunk[cid][index]
                     if (token["start"], token["end"]) in unmapped:
+                        if validate.unit_bearing(token["token"]):
+                            raise ValueError(f"「{token['token']}」带计量单位，是实质数值，不能标为 {decision['decision']}；"
+                                             "请在本块该处原文提取为证据，其他段落的相同数值不算覆盖。")
                         numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
                 row = dict(chunk_id=cid,
                            first_pass=dict(decision="include" if current else "exclude",
