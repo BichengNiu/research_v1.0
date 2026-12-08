@@ -30,6 +30,8 @@ class ModelCassette(unittest.TestCase):
                     host.model("ask", {"n": 2}, api_key="replay")
                 with self.assertRaisesRegex(AssertionError, "no recorded response"):
                     host.model("changed prompt", {"n": 1}, api_key="replay")
+                with self.assertRaisesRegex(AssertionError, r"first difference at /messages/1/content/n: now '3'"):
+                    host.model("ask", {"n": 3}, api_key="replay")
 
 
 if __name__ == "__main__":

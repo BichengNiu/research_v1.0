@@ -1,4 +1,5 @@
 """Real orchestration and existing stage validators with scripted model responses."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -646,6 +647,20 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, Counter(draft=1, review=1, repair=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
+
+    def test_section_request_carries_no_other_unit_evidence_ids(self):
+        # Live repairs cited peer/increment IDs from other sections; the model must never see them.
+        own, other = "E" + "a" * 24, "E" + "b" * 24
+        payload = {"evidence": {own: {"summary": "s"}},
+                   "increments": {"decisions": {own: {"relation": "supplement", "related_ids": [other, own]}}},
+                   "peer_sections": [{"blocks": [{"kind": "paragraph", "claims": [
+                       {"text": "peer", "evidence_ids": [other]}]}]}],
+                   "verification": {"judgments": {other: {"note": "x"}}}}
+        scoped = app.unit_scoped(payload, payload["evidence"])
+        self.assertNotIn(other, json.dumps(scoped))
+        self.assertEqual(scoped["increments"]["decisions"][own]["related_ids"], [own])
+        self.assertEqual(scoped["peer_sections"][0]["blocks"][0]["claims"][0],
+                         {"text": "peer", "evidence_ids": []})
 
     def test_synthesis_critical_review_only_triggers_program_scheduled_repair(self):
         with TemporaryDirectory() as temp:

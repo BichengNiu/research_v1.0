@@ -70,7 +70,7 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
         result = _post(request, api_key, timeout)
     except (ModelTransportError, InvalidModelOutput) as exc:
         if mode == "record":
-            _cassette_record(path, request, error=[type(exc).__name__, str(exc)])
+            _cassette_record(path, request, error=[type(exc).__name__, str(exc)], raw=getattr(exc, "raw", None))
         raise
     if mode == "record":
         _cassette_record(path, request, result=result)
@@ -82,12 +82,48 @@ _cassette_lock = Lock()
 _cassettes = {}
 
 
+def _canonical(request):
+    # Parse the serialized payload so concurrent runs that build equal dicts in another order still match.
+    return dict(request, messages=[dict(row, content=json.loads(row["content"])) if row["role"] == "user" else row
+                                   for row in request["messages"]])
+
+
 def _cassette_key(request):
-    return hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(_canonical(request), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _nearest_change(rows, request):
+    """Name the first differing field against a recorded request with the same instructions."""
+    current = _canonical(request)
+    def first(a, b, path):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for key in sorted(set(a) | set(b)):
+                if key not in a or key not in b:
+                    return f"{path}/{key}", a.get(key, "<missing>"), b.get(key, "<missing>")
+                if found := first(a[key], b[key], f"{path}/{key}"):
+                    return found
+            return None
+        if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for index, (left, right) in enumerate(zip(a, b)):
+                if found := first(left, right, f"{path}/{index}"):
+                    return found
+            return None
+        return None if a == b else (path, a, b)
+    payload = current["messages"][1]["content"]
+    same = [queue[0]["request"] for queue in rows.values()
+            if queue[0].get("request") and queue[0]["request"]["messages"][0] == current["messages"][0]]
+    if not same:
+        return "; no recorded request uses these instructions"
+    # Compare with the recording that shares the most payload fields.
+    nearest = max(same, key=lambda row: sum(row["messages"][1]["content"].get(key) == value
+                                            for key, value in payload.items()))
+    if found := first(current, nearest, ""):
+        return f"; first difference at {found[0]}: now {str(found[1])[:200]!r}, recorded {str(found[2])[:200]!r}"
+    return ""
 
 
 def _cassette_record(path, request, **outcome):
-    line = json.dumps(dict(key=_cassette_key(request), **outcome), ensure_ascii=False)
+    line = json.dumps(dict(key=_cassette_key(request), request=_canonical(request), **outcome), ensure_ascii=False)
     with _cassette_lock, open(path, "a", encoding="utf-8") as file:
         file.write(line + "\n")
 
@@ -103,14 +139,65 @@ def _cassette_replay(path, request):
             _cassettes[path] = rows
         queue = _cassettes[path].get(_cassette_key(request))
         if not queue:
-            raise AssertionError("Cassette has no recorded response for this model request; "
-                                 "the prompt or payload changed since recording")
+            raise AssertionError("Cassette has no recorded response for this model request; the prompt or "
+                                 "payload changed since recording" + _nearest_change(_cassettes[path], request))
         row = queue.pop(0) if len(queue) > 1 else queue[0]
     if "error" in row:
         name, message = row["error"]
         errors = (ModelTransportError, ModelTimeoutError, InvalidModelOutput, OutputTruncated)
         raise {error.__name__: error for error in errors}[name](message)
     return deepcopy(row["result"])
+
+
+def _closers(text):
+    stack, quoted, escaped = [], False, False
+    for char in text:
+        if quoted:
+            escaped, quoted = (False, True) if escaped else (char == "\\", char != '"')
+        elif char == '"':
+            quoted = True
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]" and stack:
+            stack.pop()
+    return "" if quoted else "".join(reversed(stack))
+
+
+def _loads(text):
+    """Parse model JSON, repairing deterministic DeepSeek defects; schemas still validate the result."""
+    decoder = json.JSONDecoder(strict=False)
+    text = text.strip()
+    for _ in range(64):
+        try:
+            result, end = decoder.raw_decode(text)
+        except json.JSONDecodeError as exc:
+            quote = text.rfind('"', 0, exc.pos)
+            if exc.msg == "Expecting ',' delimiter" and exc.pos >= len(text) and _closers(text):
+                text += _closers(text)  # complete content missing its final closing brackets
+            elif (exc.msg == "Expecting ',' delimiter" and exc.pos < len(text) and text[exc.pos] in "}]"
+                    and _closers(text[:exc.pos])[:1] not in ("", text[exc.pos])):
+                text = text[:exc.pos] + text[exc.pos + 1:]  # stray closer that does not match the open bracket
+            elif (exc.msg in ("Expecting ',' delimiter", "Expecting ':' delimiter") and quote > 0
+                    and exc.pos < len(text) and text[exc.pos] not in '",:}] \n\t' and text[quote - 1] != "\\"):
+                text = text[:quote] + '\\"' + text[quote + 1:]  # unescaped quote ended a string early
+            else:
+                raise
+            continue
+        rest = text[end:].lstrip()
+        if rest[:1] and rest[0] in ",]}":
+            text = text[:end - 1] + text[end:]  # a stray closer ended the object before its remaining keys
+            continue
+        break
+    else:
+        raise json.JSONDecodeError("Unrepairable JSON", text, 0)
+    while rest:
+        # One answer split into several top-level objects with distinct keys.
+        extra, end = decoder.raw_decode(rest)
+        if not (isinstance(result, dict) and isinstance(extra, dict)) or result.keys() & extra.keys():
+            raise json.JSONDecodeError("Extra data", rest, 0)
+        result.update(extra)
+        rest = rest[end:].lstrip()
+    return result
 
 
 def _post(request, api_key, timeout):
@@ -141,10 +228,14 @@ def _post(request, api_key, timeout):
                 raise ModelTransportError("DeepSeek 输出未完整结束，请重试或缩小研究范围")
             content = choice["message"]["content"]
             if isinstance(content, str) and content.strip():
-                result = json.loads(content)
+                result = _loads(content)
                 break
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            raise InvalidModelOutput("DeepSeek 返回格式错误，请重试") from None
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            error = InvalidModelOutput("DeepSeek 返回格式错误，请重试")
+            # Kept for cassette diagnosis only; the message shown to researchers is unchanged.
+            at, doc = getattr(exc, "pos", 0), getattr(exc, "doc", "")
+            error.raw = dict(cause=repr(exc), excerpt=doc[max(0, at - 400):at + 400])
+            raise error from None
     else:
         raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
     if not isinstance(result, dict):
