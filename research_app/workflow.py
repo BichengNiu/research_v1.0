@@ -1475,6 +1475,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             try:
                 if cid in response_errors:
                     raise ValueError(response_errors[cid])
+                if cid not in response:
+                    raise ValueError("no review was returned for this block; return exactly one review per target block")
                 review = response[cid]
                 reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
                 if (not common.nonempty(reason) or not isinstance(reject, dict)

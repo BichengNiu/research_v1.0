@@ -147,6 +147,26 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["extract"])
             self.assertEqual(audit["status"], "provisional")
 
+    def test_review_missing_a_block_gets_actionable_feedback(self):
+        fixture = atoms_fixture.AtomWorkflow()
+        feedback = []
+        def model(prompt, payload):
+            result = fixture.extraction(prompt, payload)
+            if "extraction pass" not in prompt:
+                if payload["validation_feedback"]:
+                    feedback.extend(payload["validation_feedback"].values())
+                elif not feedback:
+                    result["reviews"].pop(payload["chunks"][0]["chunk_id"])
+                    feedback.append(None)
+            return result
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
+            folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
+            state = app.read_project(folder)
+            state.update(retrieve_run="missing", feedback=[], correct=[])
+            app.retrieve_job(folder, state, model)
+            self.assertEqual(len(app.retrieve.read_publication(folder, "missing")[2]), 4)
+        self.assertEqual(feedback[1:], ["no review was returned for this block; return exactly one review per target block"])
+
     def test_failed_review_retries_only_unaccepted_blocks(self):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
