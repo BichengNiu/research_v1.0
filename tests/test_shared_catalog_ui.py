@@ -1,6 +1,7 @@
 """Local shared catalog entrypoints, without changing historical project data."""
 from contextlib import closing
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,6 +9,9 @@ from unittest.mock import patch
 
 from research_app import library_projects, storage, workflow as app
 from streamlit.testing.v1 import AppTest
+
+# The UI protects project keys with DPAPI on Windows and RESEARCH_LOCAL_KEY elsewhere; store them the same way.
+UI_SECRET = None if sys.platform == "win32" else "fixture-secret"
 
 
 class SharedCatalogUI(unittest.TestCase):
@@ -101,7 +105,7 @@ class SharedCatalogUI(unittest.TestCase):
             with patch.object(app.host, "model", return_value={"fields": {}}):
                 folder, _ = library_ingest.initialize_batch(root, [
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
-                    provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+                    provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
@@ -141,7 +145,7 @@ class SharedCatalogUI(unittest.TestCase):
             with patch.object(app.host, "model", return_value={"fields": {}}):
                 batch, _ = library_ingest.initialize_batch(root, [
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
-                    provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+                    provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             retrieval(batch, "fixture")
             state = app.read_project(batch)
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
@@ -162,7 +166,7 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(root/"research.db")) as db:
                 pid = library_projects.list_projects(db)[0]["id"]
             folder = library_projects.folder_for(root, pid)
-            app.save_project_key(folder, "fixture-key", "fixture-secret")
+            app.save_project_key(folder, "fixture-key", UI_SECRET)
             def model(prompt, payload):
                 ids = [row["id"] for row in payload["atoms"]]
                 return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
