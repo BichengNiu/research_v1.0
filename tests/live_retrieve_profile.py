@@ -14,6 +14,13 @@ from tempfile import TemporaryDirectory
 from functools import wraps
 from research_app import workflow as app, library_ingest as intake, library_projects as projects, storage
 
+import itertools, uuid
+# Deterministic folder and project IDs: source paths, and evidence IDs derived from them,
+# must be identical in a recorded run and its offline replay.
+_ids = itertools.count(1)
+for module in (app, intake, projects):
+    module.uuid4 = lambda: uuid.UUID(int=next(_ids))
+
 key = os.environ["DEEPSEEK_API_KEY"]
 if not key:
     raise SystemExit("Missing API secret")

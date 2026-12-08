@@ -28,7 +28,7 @@ jobs:
           PYTHONUTF8: '1'
           RESEARCH_RETRIEVAL_WORKERS: '4'
           RESEARCH_MODEL_CASSETTE: record:live-profile/model-cassette.jsonl
-          LIVE_TOKEN_BUDGET: '2000000'
+          LIVE_TOKEN_BUDGET: '4000000'
         shell: bash
         run: |
           python -u tests/live_retrieve_profile.py
