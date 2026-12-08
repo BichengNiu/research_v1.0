@@ -2394,10 +2394,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         if importance is None:
             raise ValueError("initial draft must identify important_evidence")
         revision["important_evidence"] = list(importance)
-        body, markdown, used = synthesize.compile_body(revision, evidence, task)
+        body, markdown, used = synthesize.compile_body(revision, evidence, task,
+                                                      max_heading_level=3 if section_title is not None else 4)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-        if section_title is not None and any(node["level"] > 3 for node in document["tree"]):
-            raise ValueError("分节标题最多两级；使用 level 2 或 3")
         if section_title is None:
             try:
                 synthesize.validate_abstract(synthesize.render_claims(revision["abstract"], evidence,
@@ -2828,7 +2827,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 section_payload, generate, root / f"review-{index}{suffix}", section_title=section["title"])
             result = dict(candidate=candidate, draft=draft)
         if cached or (not repair_round and affected is not None and affected != index):
-            candidate, markdown = synthesize.compile_draft(result["draft"], subset, task, result["candidate"]["review"])
+            candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,
+                                                            result["candidate"]["review"], max_heading_level=3)
             candidate["references"] = reference_rows(candidate, subset, books)
             if candidate != result["candidate"]:
                 raise ValueError("分节结构化内容与已验收证据映射不一致")

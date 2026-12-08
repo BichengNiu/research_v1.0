@@ -292,6 +292,22 @@ class Tests(unittest.TestCase):
                                       if set(row['evidence_ids']) & {first,second}]
         s.validate_candidate(candidate,s.parse_document(md,zh=True),evidence,TASK)
 
+    def test_compiler_owns_contiguous_heading_levels(self):
+        evidence = self.es
+        eid = next(iter(evidence))
+        claim = dict(text=evidence[eid]['quote'], evidence_ids=[eid])
+        draft = dict(title='研究材料', blocks=[
+            dict(kind='heading', level=3, title='第一主题'),
+            dict(kind='paragraph', claims=[dict(claim)]),
+            dict(kind='heading', level=4, title='子主题'),
+            dict(kind='paragraph', claims=[dict(claim)])],
+            abstract=[dict(claim)], important_evidence=[eid],
+            omissions={e:'范围外' for e in evidence if e!=eid}, limitations=[])
+        candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual([row['level'] for row in s.parse_document(md,zh=True)['tree']], [1,2,3])
+        self.assertEqual([b['level'] for b in draft['blocks'] if b['kind']=='heading'], [2,3])
+        self.assertEqual(s.compile_draft(draft,evidence,TASK,self.c['review']), (candidate,md))
+
     def test_literal_absolute_value_survives_compilation_and_publication(self):
         evidence = self.es
         first, second = list(evidence)[:2]

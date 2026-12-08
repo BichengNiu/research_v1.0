@@ -457,19 +457,26 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
     raise ValueError('invalid draft block kind')
 
 
-def compile_body(draft, evidence, task):
+def compile_body(draft, evidence, task, *, max_heading_level=4):
     """Compile body blocks once and derive the actual used evidence."""
     zh = task['language'].lower().startswith('zh')
     title = draft_text(draft['title'],'title')
     lines, units, paragraphs, notes = ['# ' + title], [], [], []
     counts = [0,0,0]
+    heading_stack = []
     errors = []
     for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
                 fields(block, ('kind','level','title'), label='heading')
-                level = block['level']
-                require(type(level) is int and 2<=level<=4, 'invalid heading level')
+                requested = block['level']
+                require(type(requested) is int and 2<=requested<=4, 'invalid heading level')
+                # Preserve relative nesting; assign consecutive levels before review.
+                while heading_stack and heading_stack[-1] >= requested:
+                    heading_stack.pop()
+                heading_stack.append(requested)
+                level = min(len(heading_stack) + 1, max_heading_level)
+                block['level'] = level
                 text = draft_text(block['title'],'heading')
                 if zh:
                     index = level-2
@@ -512,8 +519,9 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
     return candidate, markdown
 
 
-def compile_draft(draft, evidence, task, review):
-    return complete_draft(draft, evidence, task, review, *compile_body(draft, evidence, task))
+def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
+    return complete_draft(draft, evidence, task, review,
+                          *compile_body(draft, evidence, task, max_heading_level=max_heading_level))
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False):
