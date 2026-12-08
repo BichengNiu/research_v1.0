@@ -2391,9 +2391,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         # Preserve the initial importance judgment across subsequent corrections.
         if "important_evidence" in revision:
             declared = synthesize.strings(revision["important_evidence"], "important evidence", allow_empty=True)
-            if not set(declared) <= evidence.keys():
-                raise ValueError("unknown important evidence")
-            importance = list(dict.fromkeys([*(importance or []), *declared]))
+            # Repair payloads carry context IDs outside this unit; importance is advisory, so drop those.
+            importance = list(dict.fromkeys([*(importance or []), *(eid for eid in declared if eid in evidence)]))
         if importance is None:
             raise ValueError("initial draft must identify important_evidence")
         revision["important_evidence"] = list(importance)

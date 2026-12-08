@@ -83,7 +83,11 @@ _cassettes = {}
 
 
 def _cassette_key(request):
-    return hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    # Parse the serialized payload so concurrent runs that build equal dicts in another order still match.
+    messages = [dict(row, content=json.loads(row["content"])) if row["role"] == "user" else row
+                for row in request["messages"]]
+    canonical = dict(request, messages=messages)
+    return hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def _cassette_record(path, request, **outcome):

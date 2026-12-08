@@ -1,4 +1,5 @@
 """Real orchestration and existing stage validators with scripted model responses."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -646,6 +647,34 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, Counter(draft=1, review=1, repair=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
+
+    def test_repair_naming_evidence_outside_unit_does_not_block_publication(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            calls = Counter()
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    return {"issues": [dict(severity="major", target="blocks", problem="Scope",
+                                             evidence="Fixture", suggestion="Preserve text")]}
+                if prompt.startswith("COLLABORATION main"):
+                    calls["repair"] += 1
+                    return dict(draft, important_evidence=draft["important_evidence"] + ["E-OUTSIDE-UNIT"])
+                if prompt.startswith("COLLABORATION targeted"):
+                    calls["verify"] += 1
+                    return {"checks": {"A1": {"status": "resolved", "reason": "Checked"}}, "regressions": []}
+                calls["draft"] += 1
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK, feedback=[],
+                         frozen_books={row["source"]: {"fields": {}} for row in evidence.values()})
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, Counter(draft=1, review=1, repair=1, verify=1))
+            self.assertEqual(state["phase"], "draft_review")
+            self.assertNotIn("E-OUTSIDE-UNIT", json.dumps(state, ensure_ascii=False))
 
     def test_synthesis_critical_review_only_triggers_program_scheduled_repair(self):
         with TemporaryDirectory() as temp:
