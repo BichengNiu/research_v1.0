@@ -18,6 +18,7 @@ from research_app import workflow as app
 import test_atom_workflow as atom_fixture
 import test_synthesize as synthesis_fixture
 import test_analyze as analysis_fixture
+from word_fixture import word_fixture
 
 DELAY = .035
 GOLD = {
@@ -473,8 +474,7 @@ class BusinessProfile(unittest.TestCase):
         original = app.common.read_json(qa / "word-annotations.json")
         gold = {row["id"]: row for row in original["evidence"]}
         reviews = {row["chunk_id"]: row for row in original["reviews"]}
-        source, = app.common.read_json(adapters)
-        raw = (app.ROOT / "project" / source).read_bytes()
+        source, raw = word_fixture()
         omitted = next(row["id"] for row in gold.values() if row["value"] is None)
 
         def trial(limits):

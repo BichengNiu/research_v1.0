@@ -13,6 +13,7 @@ from openpyxl import Workbook
 
 from research_app import workflow as app
 from test_atom_workflow import extract_bundle, stage_fixture, staged_project
+from word_fixture import word_fixture
 
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
 
@@ -1050,10 +1051,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_word_visuals_preserve_original_rows_and_same_column_units(self):
         root = Path(__file__).resolve().parents[1]
-        source = next((root / "project" / "sources").glob("*.docx"))
-        key = f"sources/{source.name}"
+        key, raw = word_fixture()
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
-        raw = source.read_bytes()
         compact = app.ingest.parse_document(raw, key, adapter)
         self.assertEqual(compact["source_hash"], app.common.digest(raw))
         self.assertEqual(compact["parse_version"], "docx-5")
