@@ -32,7 +32,7 @@ python scripts/synthesize.py prepare --project PROJECT --retrieve-run RETRIEVE_R
 
 按模型契约生成结构化 draft，每个实质主张携带真实证据 ID；独立且无共同逻辑的主张分开，允许多证据支持比较。双向核对证据覆盖、忠实性及递归逻辑支撑，重点检查差异、反证、限定、归属、口径与推理强度，兼顾可读性和可利用性。
 
-正文审查后提炼结构化摘要，逐主张核对正文支持。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
+正文审查后提炼结构化摘要，逐主张核对正文支持。程序根据实际正文引用识别未使用证据，AI 单独判断其遗漏理由，宿主将 omissions 补入结构化稿。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
 
 ```bash
 python scripts/synthesize.py compile --project PROJECT --run RUN --draft REVIEWED_DRAFT.json

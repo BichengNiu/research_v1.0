@@ -543,6 +543,41 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_missing_omission_reasons_are_assessed_against_actual_body(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            draft["blocks"].pop()
+            draft.pop("omissions")
+            _, _, used = app.synthesize.compile_body(draft, evidence, synthesis_fixture.TASK)
+            omitted = set(evidence) - set(used)
+            self.assertTrue(omitted)
+            calls = []
+            def model(prompt, data):
+                if prompt.startswith("Assess only the supplied unused evidence"):
+                    calls.append("omissions")
+                    self.assertEqual(set(data["evidence"]), omitted)
+                    self.assertEqual(data["body"], draft["blocks"])
+                    return {"omissions": {eid: "测试范围内的未采用证据" for eid in omitted}}
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    self.assertEqual(set(data["draft"]["omissions"]), omitted)
+                    return {"issues": []}
+                self.assertNotIn("previous_draft", data)
+                calls.append("draft")
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls, ["draft", "omissions", "review"])
+            result = app.read(folder / "output/.synthesize-s/candidate.json")
+            self.assertEqual({eid for eid, row in result["dispositions"].items()
+                              if row["status"] == "omitted"}, omitted)
+
     def test_synthesis_invalid_json_resumes_verdict_only(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")

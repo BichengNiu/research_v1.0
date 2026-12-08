@@ -455,8 +455,8 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
     raise ValueError('invalid draft block kind')
 
 
-def compile_draft(draft, evidence, task, review):
-    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
+def compile_body(draft, evidence, task):
+    """Compile body blocks once and derive the actual used evidence."""
     zh = task['language'].lower().startswith('zh')
     title = draft_text(draft['title'],'title')
     lines, units, paragraphs, notes = ['# ' + title], [], [], []
@@ -492,6 +492,11 @@ def compile_draft(draft, evidence, task, review):
     for unit in units:
         for eid in unit['evidence_ids']:
             used[eid] = max(used.get(eid,0),len(unit['evidence_ids']))
+    return dict(units=units, paragraphs=paragraphs, notes=notes), '\n\n'.join(lines)+'\n', used
+
+
+def complete_draft(draft, evidence, task, review, body, markdown, used):
+    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
     important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
     require(important <= evidence.keys(), 'unknown important evidence')
     omissions = draft['omissions']
@@ -502,10 +507,14 @@ def compile_draft(draft, evidence, task, review):
     dispositions = {eid: dict(status='merged' if used[eid]>1 else 'included',important=eid in important)
                     if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
                     for eid in evidence}
-    abstract = render_claims(draft['abstract'], evidence, zh)
-    candidate = dict(abstract=abstract,units=units,paragraphs=paragraphs,notes=notes,
-                     dispositions=dispositions,limitations=draft['limitations'],review=review,references=[])
-    return candidate, '\n\n'.join(lines)+'\n'
+    abstract = render_claims(draft['abstract'], evidence, task['language'].lower().startswith('zh'))
+    candidate = dict(abstract=abstract, **body, dispositions=dispositions,
+                     limitations=draft['limitations'], review=review, references=[])
+    return candidate, markdown
+
+
+def compile_draft(draft, evidence, task, review):
+    return complete_draft(draft, evidence, task, review, *compile_body(draft, evidence, task))
 
 
 def validate_candidate(candidate, document, evidence, task):
