@@ -560,9 +560,11 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Assess only the supplied unused evidence"):
                     calls.append("omissions")
                     self.assertEqual(list(data["evidence"]), [str(i+1) for i in range(len(omitted))])
-                    self.assertEqual({row["id"] for row in data["evidence"].values()}, omitted)
-                    self.assertEqual(data["body"], draft["blocks"])
-                    return {key: "测试范围内的未采用证据" for key in data["evidence"]}
+                    self.assertEqual({row["summary"] for row in data["evidence"].values()},
+                                     {evidence[eid]["summary"] for eid in omitted})
+                    self.assertTrue(all("id" not in row for row in data["evidence"].values()))
+                    self.assertTrue(all(isinstance(statement, str) for statement in data["body"]))
+                    return {key: "测试范围内的未采用证据" for key in data["evidence"]} | {"unknown": "不属于输入"}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(set(data["draft"]["omissions"]), omitted)

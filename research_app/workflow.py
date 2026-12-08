@@ -2403,37 +2403,46 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 'Do not invent reasons, suppress important evidence, or edit the body.')
             for start, stop in selection_batches(rows, max_bytes=24000):
                 keys = {str(i + 1): eid for i, eid in enumerate(ordered[start:stop])}
-                data = dict(task=task, scope=payload["scope"], body=revision["blocks"],
-                            evidence={key: evidence[eid] for key, eid in keys.items()},
-                            important_evidence=revision["important_evidence"])
-                for name in ("verification", "increments", "source_context"):
-                    if name in payload:
-                        data[name] = payload[name]
+                # Only the host maps local keys to immutable evidence IDs.
+                data = dict(task=task, scope=payload["scope"],
+                            body=[unit["statement"] for unit in body["units"]],
+                            evidence={key: {**{k: row for k, row in evidence[eid].items()
+                                if k in ("quote", "summary", "source", "original_institution",
+                                         "value", "unit", "reference_period", "qualifier")},
+                                "important": eid in revision["important_evidence"]}
+                                for key, eid in keys.items()})
                 path = checkpoint / "omissions" / (common.key([collaboration.execution_key(generate), prompt, data]) + ".json")
 
                 def checked(response):
                     if (not isinstance(response, dict) or response.keys() != keys.keys()
                             or not all(common.nonempty(reason) for reason in response.values())):
-                        raise ValueError("omission assessment must map exactly the supplied short keys to reasons")
+                        raise ValueError("incomplete omission assessment")
                     return {keys[key]: reason for key, reason in response.items()}
 
                 if path.is_file():
                     assessed = checked(common.load_record(path))
                 else:
-                    request = data
-                    for attempt_index in range(2):
+                    accepted = {}
+                    error = ""
+                    for attempt_index in range(3):
+                        remaining = {key: row for key, row in data["evidence"].items() if key not in accepted}
                         try:
-                            response = generate(prompt, request)
-                            assessed = checked(response)
+                            response = generate(prompt, dict(data, evidence=remaining, validation_feedback=error))
+                            if not isinstance(response, dict):
+                                raise ValueError("omission assessment must be an object")
+                            accepted.update({key: reason for key, reason in response.items()
+                                             if key in remaining and common.nonempty(reason)})
                         except (host.ModelTransportError, host.OutputTruncated):
                             raise
                         except (ValueError, KeyError, TypeError) as exc:
-                            if attempt_index:
-                                raise RuntimeError("未使用证据的独立语义处置失败：" + str(exc)) from exc
-                            request = dict(data, validation_feedback=str(exc))
+                            error = str(exc)
                         else:
-                            break
-                    common.save_record(path, response)
+                            if accepted.keys() == keys.keys():
+                                break
+                            error = "Return reasons for remaining supplied keys only: " + ", ".join(
+                                key for key in keys if key not in accepted)
+                    assessed = checked(accepted)
+                    common.save_record(path, accepted)
                 reasons.update(assessed)
         revision["omissions"] = reasons
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
