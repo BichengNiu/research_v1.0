@@ -1,3 +1,4 @@
+from copy import deepcopy
 import io
 import json
 import os
@@ -326,6 +327,33 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(publication["publication"]["references"][0]["title"], "Annual report")
                 self.assertNotIn("test-key", state_path.read_text(encoding="utf-8"))
 
+
+    def test_synthesis_transport_short_ids_roundtrip_without_changing_source_text(self):
+        first, second = "E" + "1"*24, "E" + "2"*24
+        payload = {"evidence": {first: {"id": first, "quote": first},
+                                second: {"id": second, "quote": "原文数值"}},
+                   "draft": {"important_evidence": [second],
+                             "omissions": {first: "待核对"}},
+                   "validation_feedback": "检查 " + second}
+        original = deepcopy(payload)
+        def model(prompt, data):
+            self.assertIn("@E1", prompt)
+            self.assertEqual(set(data["evidence"]), {"@E1", "@E2"})
+            self.assertEqual(data["evidence"]["@E1"], {"id": "@E1", "quote": first})
+            self.assertEqual(data["draft"]["important_evidence"], ["@E2"])
+            self.assertEqual(data["validation_feedback"], "检查 @E2")
+            return {"blocks": [{"kind": "paragraph", "claims": [
+                    {"text": "原文数值", "evidence_ids": ["@E2"]}]}],
+                    "omissions": {"@E1": "不在范围"}, "issue": "检查 @E2"}
+        result = app.compact_synthesis_call("Test", payload, generate=model)
+        self.assertEqual(payload, original)
+        self.assertEqual(result["blocks"][0]["claims"][0]["evidence_ids"], [second])
+        self.assertEqual(result["omissions"], {first: "不在范围"})
+        self.assertEqual(result["issue"], "检查 " + second)
+        for invalid in ("@E3", first):
+            with self.assertRaises(app.host.InvalidModelOutput):
+                app.compact_synthesis_call("Test", payload,
+                    generate=lambda *_: {"evidence_ids": [invalid]})
 
     def test_numeric_qualifier_comes_from_anchored_original_text(self):
         text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"

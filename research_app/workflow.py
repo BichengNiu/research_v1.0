@@ -3357,6 +3357,52 @@ JOBS = {"bibliography_queued": bibliography,
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
+def compact_synthesis_call(instructions, payload, *, generate):
+    """Transport-only aliases; the workflow, checkpoints and publications use full IDs."""
+    full = re.compile(r"(?<![A-Za-z0-9_])" + synthesize.EID + r"(?![A-Za-z0-9_])")
+    short = re.compile(r"(?<![A-Za-z0-9_])@E[1-9]\d*(?![A-Za-z0-9_])")
+    source_text = {"quote", "summary", "value_literal", "text", "statement"}
+    ids = set()
+
+    def walk(value, replace, field=None):
+        if isinstance(value, dict):
+            return {replace(key): walk(item, replace, key) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item, replace, field) for item in value]
+        if isinstance(value, str) and field not in source_text:
+            return replace(value)
+        return value
+
+    def collect(value):
+        ids.update(full.findall(value))
+        return value
+
+    walk(payload, collect)
+    if not ids:
+        return generate(instructions, payload)
+    aliases = {eid: f"@E{i}" for i, eid in enumerate(sorted(ids), 1)}
+    reverse = {alias: eid for eid, alias in aliases.items()}
+
+    def encode(value):
+        return full.sub(lambda match: aliases[match[0]], value)
+
+    def decode(value):
+        if full.search(value):
+            raise host.InvalidModelOutput("综合模型须使用请求中的短证据编号")
+        def resolve(match):
+            if match[0] not in reverse:
+                raise host.InvalidModelOutput("综合模型使用了未知短证据编号：" + match[0])
+            return reverse[match[0]]
+        return short.sub(resolve, value)
+
+    response = generate(instructions +
+        "\nFor this request, evidence IDs are short strings such as @E1, @E2. "
+        "Copy exactly the supplied short IDs in every evidence field or issue reference. "
+        "Long E IDs in examples are placeholders; never output them. "
+        "Do not insert ID markers into claim text.", walk(payload, encode))
+    return walk(response, decode)
+
+
 def job_generator(state, api_key, *, compact=True):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
@@ -3372,7 +3418,11 @@ def job_generator(state, api_key, *, compact=True):
         return collaboration.bounded(partial(compact_atom_call, **options, **settings),
                                      identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                COMPACT_ATOM_PROTOCOL])
-    return collaboration.bounded(partial(transport, **options, **settings), identity=[provider, settings])
+    generate = partial(transport, **options, **settings)
+    if state.get("phase") == "synthesis_queued":
+        return collaboration.bounded(partial(compact_synthesis_call, generate=generate),
+                                     identity=[provider, settings, "synthesis-wire-1"])
+    return collaboration.bounded(generate, identity=[provider, settings])
 
 
 def block_job(state, phase, exc, api_key):
