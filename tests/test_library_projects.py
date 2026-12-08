@@ -266,7 +266,7 @@ class EndToEndLibrary(unittest.TestCase):
                         return peer(prompt, payload)
                     if "Synthesize all evidence" in prompt:
                         return dict(title="旅游需求展望", blocks=[dict(kind="paragraph",
-                            claims=[dict(claim, relation="同源观点归并")])], abstract=[claim],
+                            claims=[claim])], abstract=[claim],
                             important_evidence=list(evidence), omissions={}, limitations=["模拟测试"])
                     if "Only return an object with directions" in prompt:
                         direction = dict(question="旅游需求前景如何？", value="解释", hypothesis="需求改善", method="ACH",
