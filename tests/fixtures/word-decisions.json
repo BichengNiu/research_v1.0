@@ -542,5 +542,693 @@
   "E06bb81e1853840782fa4ff0c": {
     "role": "indirect",
     "reason": "同一ENBD报告正文明确石油收入与财政改善，图表提供2027预测"
+  },
+  "E78b4a6fecaaf373a80f9a105": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1b6ed93cff3ba20107a4fce6": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E757d550332d3302c81562f63": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ecc4771c0301f57a2f93fce02": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed6091809a80313afdebf4873": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E8c0f723e20f8861c5685b7ea": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb5b7e46431acce1757c0bfe7": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea75533b137ce06f755482111": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E5f18113b1b371fb070c962a4": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Efcbd7966a4d7ed60d2510647": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E6d4f9a3a36848222431e12ab": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E2349c4bb8e921e4b0a7579bb": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eeaf479f17593870ad512dc89": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E33828950b046bd091aabe242": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E505fb3f4323abadd33e6d447": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee62878dfe261c0a1ecdbbf67": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eda976b79d919e365d4e9bd57": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ecc63789d1b49a42ffeb4c24f": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E095d6c5a5ad6ca8ee865328a": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E848a5c00cd00c9d124e98799": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E3fe23b51b1ee5e749f162d9c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4df74cd4de83bf91b5ec9c3f": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4cf7dca993b6b4d7677f9c7d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee9a28090827f84e38784223d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E891a8ca721bc33bfb40addc5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed6f80cd4f3fb8c07d66980c1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E44e611c6559f2c2ff1e75945": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E3733af706a466bd93514adfc": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E586db551889d4cbc5a2012e4": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E8301e2a132b7c639eebffa4e": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E38e77994e513c3e15c56ab48": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E276c83f89967d0ef6479d3f4": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E54931064118563f6acfa7b18": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea6a884eb9c0683263bda6907": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eaba46898648b0316ba8cb513": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea955df2dfb3032745e7c3bc1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1212cfd5ed30024886a0e9a5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee0dffebada4bc49a59afe111": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee745e02b229df9573ba8e649": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E51b898cc0ec7f9c5eeec61f8": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ebdd14ca575fa8d6f8424120d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E2d949c49374d26240214cce1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E8646f8c291b411d860dd4989": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ef018a5b0308aa26f4dd379d2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eeb59e4393127147586ca3990": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E727ea7a1f37a2b2b6e767b47": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9fd617e67ff4034ba86f3180": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ef7a06eb58ca607a342435708": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4cc0fa4937c021e9fc7b7f42": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb1b118e6946dd3423ff0b655": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Efd035e97082f8c8bd4baf563": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea8341bff1f76d1127d13af98": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9a9c5d8f70258ad5501453e3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E572be53e67c574732b4734c9": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee54b722f2db76e5a4c7cd04a": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E18f319ecf512568d5772fdf3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1b90d22c39f115e944a19ee8": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E2b6b651c294df45891a04abb": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ebc51b3c649584964f6cc30ce": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E5a59d7f18a8012599feb107b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Edf62a43d2982388b6b0e2834": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb039c7df71d82c1acd90bed5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1cee5bcfef036dd01011d068": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E75b29a0df370167e814feeb9": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ecf60a26bb975bc0c21469b54": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ebf65f5b780451fe4d7473616": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E15a1d5389ed0376e81bbc275": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E6da6bf11a288676c74fdf3d4": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec72e9c164efeb2f37c2b7be9": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E5216e19e79e809120bb5bf51": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E16c3a128f170127bcccebdb2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4d0be5cd30bd1ccd60d16b1b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Edb97460858143a2980b4da9e": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1ea0319f128225d9baadb41b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee916fa900eb9cfc4c038c561": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E29af76eeae5578f1d061f4d3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E996ff2e47aa864618386a0f1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E5dfb99bc6d2f040b3b83d47d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E03791e79cae608f39c9ba90c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E3b06049261b85c689b489d64": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E22870007a430b77943351c05": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E07f6345a5cb3b30bf56f5a32": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eca259639b6327f739d33f765": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec3f81c5f48d953e4d861c9a5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E37e811069cc1ce4fc5a0efaf": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Edf36499e831256400580c4fa": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E38389c3597979eb53d1c6a41": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9f58c893349092db6f3b4687": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb6b305133474e06a6ab6d644": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E68c359e7543fdc92bbd4120b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9cf3e54ad3b29f3ea634a76a": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E94d2d7b0100f4d30dd0706d7": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1188a8c34a829fc427c84ece": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E58ac84285dc5bf2e377c4de3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed0d70d9d55eb0822a72bed9c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E7c1395d51563c412b35b71a5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E06ebcd261609c5b90c1c260c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E2c4dcfae23eec0099eb03869": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed6f60043b13bf136d1e3ebf1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ef4767f624a1473c548b15f99": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1648dd8f1fa6747e9b194d3a": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E0d87cc1fcd95f57e588a2fae": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E815cd6532556d34cf5119ede": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea37596fa28c871a4f9a88250": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E358edee6cb5cacefc2522891": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E604d6e4e532fe28a54c5ca01": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec49ebc65fb24e36b698b8dd2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E7764f9d33b197245c37a6917": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee206166a7567aa3c89a9b67d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E20e5eecdecc25079e78c109c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E91cc81ce661c95290cf163aa": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Edeaa663b62b7ca10a4cfa955": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb30e65b3a1fbf30fdd08a0b3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E253c1ddb645cb0d30517c734": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eddc277d582c4eadafc38eb46": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E679cc3d72f9e446e745006d0": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed7328be00e21e8b03ba9dab3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E7005859beab2b7946f09397b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ef4c1b10a1188cca776144c9d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E18e082d6ec530758aef45698": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E91add96f5612ab8f9ad9e241": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ecda1b3c3c609b280825f6cc1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4f1e5b1156042368c12287dc": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec29c0afd55562626a4189707": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9bbc3b1deb974db42b7b43e1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E8db87a4a62cac4620695a5fb": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E89d9afae9c6326e98307dbb3": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4420eae9c2506867eab35beb": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E386352889d7b1a9c825605b2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec2d297cb810125e3080c38a1": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E8ff642a8d1d31bfd5d0f4a06": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb367a8d16b879108cc223651": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E7c4e374ed16ebef879fc8b8b": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea4a42d4b0444aca8bf7d5e34": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec87a9a3ba1fdf3bfd5786f29": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed270d52efa5fd085ca235a07": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E1aecabbd21bdb33830069d65": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E427fc31b1fdf4d3b56ac40a5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea5a7c030cfa207d22cab18cc": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb9aafb3499162fd3ab504c36": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed5eb2733b3c09d39a36e9ad4": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E6238dc4790d54d45221381ab": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E2362430371289a59d01dbab0": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ec3315cb6cb51958edd1b0cc0": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E569d00e4a59947f1cf6c8b5c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E609ec4d2f5faea57d71d3b98": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E073283b074bc71f73d51dcc2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Effa34cf47ed1e324920b187f": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E5921514e3f51adf99222d8d5": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E96c420778ce2a628fccc573c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ecc1370e17cef236d22a2ea20": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eb5e61e90f786a7e15b864533": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea970dae58957b52646c24b80": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E6a041d3cdaf5205e884c0c98": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee2974e9aefc99ace7a2bd284": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E9d4dbab233dda174399cb432": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E243bf9f0a32c771d6efc4c49": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Edbc1686e52c9fb7531583629": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea36b381762cfe34007cd66f0": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E224d2ab8fe75927773f1c66d": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E46150ca0dc7eeff2f2c8a6ef": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ea17cd92bd2fdcf73ac784523": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E62462bedbea107b4ce99ec14": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E0f2b0e96d6ff984c3282fa4c": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E4704c8e7c4414a02da29f355": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Efca3533098995a7a36b569da": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E96952e995699f50ceee68fcd": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Eab32f5ef625656b585e19ff9": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E38ad36953727233e5cd2a602": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ee0a3bc1b183c139c4aaec2e2": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "Ed4238ce846a23da9a6900199": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
+  },
+  "E29e2b8b8b79078cdc49b1d83": {
+    "role": "exclude",
+    "reason": "工程回归选证外的模拟数值信息点，仅用于目录覆盖测试。"
   }
 }

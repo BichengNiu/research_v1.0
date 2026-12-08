@@ -1084,14 +1084,29 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     issues.setdefault(cid, "unassigned first-pass atom; recheck original for omissions")
             return dict(reasons=reasons, evidence=evidence, extraction_errors=issues)
         reviews, issues = {}, {}
+        # The host owns ID-to-block mapping: an edit placed under a sibling
+        # block is routed to the block that owns its candidate, number or source.
+        owners = {item: key for key, (candidates, numbers) in review_keys.items() for item in [*candidates, *numbers]}
+        routed = defaultdict(list)
+        for key, row in response["reviews"].items():
+            if key in review_keys and isinstance(row, dict) and isinstance(row.get("edits"), list):
+                for edit in row["edits"]:
+                    owner = key
+                    if isinstance(edit, dict):
+                        if edit.get("op") == "add" and isinstance(edit.get("atom"), dict):
+                            block = atom_block(edit["atom"])
+                            owner = block if block in review_keys else key
+                        elif edit.get("op") in ("reject", "exclude_number") and isinstance(edit.get("id"), str):
+                            owner = owners.get(edit.get("id"), key)
+                    routed[owner].append(edit)
         for key, row in response["reviews"].items():
             if key not in review_keys:
                 continue
             try:
                 if not isinstance(row, dict) or set(row) != {"reason", "edits"}:
                     raise ValueError("review must contain reason and edits")
-                reason, edits = (row[k] for k in ("reason", "edits"))
-                if not common.nonempty(reason) or not isinstance(edits, list):
+                reason, edits = row["reason"], routed[key]
+                if not common.nonempty(reason) or not isinstance(row["edits"], list):
                     raise ValueError("invalid review reason or edits")
                 reject, indexed, additions, unresolved = {}, {}, [], []
                 shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
@@ -1467,10 +1482,11 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         or not isinstance(additions, list) or not isinstance(dispositions, dict)):
                     raise ValueError("invalid review decisions")
                 draft = numeric_repairs.get(cid)
+                earlier_unresolved = []
                 if draft:
-                    if reject or review.get("unresolved") or not set(dispositions) <= set(number_ids[cid]):
+                    if reject or not set(dispositions) <= set(number_ids[cid]):
                         raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
-                    kept, previous_reason, reject, earlier_dispositions, _ = draft
+                    kept, previous_reason, reject, earlier_dispositions, _, earlier_unresolved = draft
                     retained = dict(kept)
                     reason = previous_reason + "\n" + reason
                     dispositions = earlier_dispositions | dispositions
@@ -1540,7 +1556,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                            second_pass=dict(decision="include" if final else "exclude",
                                             candidates=list(final), reason=reason),
                            final_ids=list(final), numeric_dispositions=numeric,
-                           unresolved=review.get("unresolved", []))
+                           unresolved=[*earlier_unresolved, *review.get("unresolved", [])])
                 if current.keys() != final.keys() or reject:
                     row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
                 rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
@@ -1559,7 +1575,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                     if (compact and missing and audit["issues"] == [
                         f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
                     ]):
-                        numeric_repairs[cid] = (final, reason, reject, dispositions, missing)
+                        numeric_repairs[cid] = (final, reason, reject, dispositions, missing, row["unresolved"])
                         omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
                     detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
                     if numeric_errors:
