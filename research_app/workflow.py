@@ -2373,7 +2373,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
     failure, latest, validated = None, None, None
     expected = {"blocks": "list", "important_evidence": "list", "limitations": "list"}
     if section_title is None:
-        expected.update(title="str", abstract="list")
+        expected = {"title": "str", **expected, "abstract": "list"}
 
     def validate_revision(revision):
         if section_title is not None:
