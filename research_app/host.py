@@ -70,7 +70,7 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
         result = _post(request, api_key, timeout)
     except (ModelTransportError, InvalidModelOutput) as exc:
         if mode == "record":
-            _cassette_record(path, request, error=[type(exc).__name__, str(exc)])
+            _cassette_record(path, request, error=[type(exc).__name__, str(exc)], raw=getattr(exc, "raw", None))
         raise
     if mode == "record":
         _cassette_record(path, request, result=result)
@@ -147,8 +147,11 @@ def _post(request, api_key, timeout):
             if isinstance(content, str) and content.strip():
                 result = json.loads(content)
                 break
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            raise InvalidModelOutput("DeepSeek 返回格式错误，请重试") from None
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            error = InvalidModelOutput("DeepSeek 返回格式错误，请重试")
+            # Kept for cassette diagnosis only; the message shown to researchers is unchanged.
+            error.raw = dict(cause=repr(exc), body=response.text[:3000] + "…" + response.text[-3000:])
+            raise error from None
     else:
         raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
     if not isinstance(result, dict):
