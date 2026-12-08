@@ -1,4 +1,5 @@
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -259,6 +260,36 @@ class AtomWorkflow(unittest.TestCase):
             self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
             self.assertEqual([(atom["value"], atom["unit"]) for atom in atoms.values() if atom["value"]],
                              [("4", "%")])
+            self.assertEqual(audit["status"], "provisional")
+
+    def test_unit_bearing_number_cannot_be_excluded_as_context(self):
+        # Live run: a reviewer excluded a repeated forecast (100美元) as context_only "covered elsewhere".
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
+            feedback = []
+
+            def generation(instructions, payload):
+                result = self.extraction(instructions, payload)
+                if "extraction pass" in instructions:
+                    result["evidence"] = [row for row in result["evidence"] if row["value"] is None]
+                    return result
+                number_index = next(iter(payload["numeric_tokens"]))
+                cid = payload["numeric_tokens"][number_index]["chunk_id"]
+                if not payload["validation_feedback"]:
+                    result["reviews"][cid]["numbers"][number_index] = dict(decision="context_only",
+                                                                           reason="Covered by another paragraph.")
+                    return result
+                feedback.append(json.dumps(payload["validation_feedback"], ensure_ascii=False))
+                original = self.extraction("extraction pass", {"target": payload["chunks"], "adjacent": payload["adjacent"]})
+                item = original["evidence"][0]
+                item.pop("chunk_id")
+                item.update(value="4%", unit="百分比")
+                result["reviews"][cid]["add"] = [item]
+                return result
+
+            _, audit, atoms, _ = self.run_catalog(folder, app.read_project(folder), "catalog", generation)
+            self.assertTrue(feedback and "带计量单位" in feedback[0])
+            self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
             self.assertEqual(audit["status"], "provisional")
 
     def test_two_questions_share_ids_incremental_ingest_and_selection_resumes(self):

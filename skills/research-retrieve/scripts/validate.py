@@ -40,6 +40,11 @@ _UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reve
 PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\s+(?i:percent)\b)')
 
 
+def unit_bearing(token):
+    """A number with a measurement unit is a substantive value; only bare labels such as years may be disposed."""
+    return isinstance(token, str) and bool(PAT.fullmatch(token.strip()))
+
+
 def printed_value(literal):
     """Return the source magnitude or range and its printed suffix."""
     percent = PERCENT_RANGE.fullmatch(literal)
