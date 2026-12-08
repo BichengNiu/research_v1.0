@@ -2,8 +2,6 @@ name: Increment live profile
 # Real-model runs are nondeterministic and costly: never a push gate. Reproduce a failure offline with
 # RESEARCH_MODEL_CASSETTE=replay:<artifact>/trial-N.cassette.jsonl instead of re-running.
 on:
-  schedule:
-    - cron: '30 18 * * *'
   workflow_dispatch:
     inputs:
       include_analysis:
