@@ -131,6 +131,24 @@ class StreamlitWorkflow(unittest.TestCase):
                 app.host.model("test", {}, api_key="test-key")
         self.assertIs(app.chatgpt.InvalidModelOutput, app.host.InvalidModelOutput)
 
+    def test_deepseek_split_objects_and_unescaped_quotes_parse_without_model_retry(self):
+        # Shapes recorded from live DeepSeek runs that previously blocked selection and synthesis.
+        for content, expected in (
+                ('{"reasons":{"1":"a"}}\n{"evidence":[]}', {"reasons": {"1": "a"}, "evidence": []}),
+                ('{"decisions":{"1":{"role":"direct","reason":"称"非石油"增长"}}}',
+                 {"decisions": {"1": {"role": "direct", "reason": '称"非石油"增长'}}})):
+            response = Mock(status_code=200)
+            response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+            with patch.object(app.host._session(), "post", return_value=response) as post:
+                self.assertEqual(app.host.model("test", {}, api_key="test-key"), expected)
+                self.assertEqual(post.call_count, 1)
+        for content in ('{"a":1}{"a":2}', '{"a":"x'):
+            response = Mock(status_code=200)
+            response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+            with patch.object(app.host._session(), "post", return_value=response), \
+                    self.assertRaises(app.host.InvalidModelOutput):
+                app.host.model("test", {}, api_key="test-key")
+
     def test_deepseek_transport_uses_supplied_key_and_retries_empty_json(self):
         blank = Mock(status_code=200)
         blank.json.return_value = {"choices": [{"finish_reason": "stop",

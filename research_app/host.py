@@ -117,6 +117,34 @@ def _cassette_replay(path, request):
     return deepcopy(row["result"])
 
 
+def _loads(text):
+    """Parse model JSON, repairing two deterministic DeepSeek defects; schemas still validate the result."""
+    decoder = json.JSONDecoder(strict=False)
+    text = text.strip()
+    for _ in range(64):
+        try:
+            result, end = decoder.raw_decode(text)
+            break
+        except json.JSONDecodeError as exc:
+            # An unescaped quote inside a string value ends it early: text follows instead of a delimiter.
+            quote = text.rfind('"', 0, exc.pos)
+            if (exc.msg not in ("Expecting ',' delimiter", "Expecting ':' delimiter") or quote <= 0
+                    or exc.pos >= len(text) or text[exc.pos] in '",:}] \n\t' or text[quote - 1] == "\\"):
+                raise
+            text = text[:quote] + '\\"' + text[quote + 1:]
+    else:
+        raise json.JSONDecodeError("Unrepairable quotes", text, 0)
+    rest = text[end:].lstrip()
+    while rest:
+        # One answer split into several top-level objects with distinct keys.
+        extra, end = decoder.raw_decode(rest)
+        if not (isinstance(result, dict) and isinstance(extra, dict)) or result.keys() & extra.keys():
+            raise json.JSONDecodeError("Extra data", rest, 0)
+        result.update(extra)
+        rest = rest[end:].lstrip()
+    return result
+
+
 def _post(request, api_key, timeout):
     for _ in range(2):
         try:
@@ -145,12 +173,13 @@ def _post(request, api_key, timeout):
                 raise ModelTransportError("DeepSeek 输出未完整结束，请重试或缩小研究范围")
             content = choice["message"]["content"]
             if isinstance(content, str) and content.strip():
-                result = json.loads(content)
+                result = _loads(content)
                 break
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             error = InvalidModelOutput("DeepSeek 返回格式错误，请重试")
             # Kept for cassette diagnosis only; the message shown to researchers is unchanged.
-            error.raw = dict(cause=repr(exc), body=response.text[:3000] + "…" + response.text[-3000:])
+            at, doc = getattr(exc, "pos", 0), getattr(exc, "doc", "")
+            error.raw = dict(cause=repr(exc), excerpt=doc[max(0, at - 400):at + 400])
             raise error from None
     else:
         raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
