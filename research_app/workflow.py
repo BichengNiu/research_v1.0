@@ -2419,22 +2419,11 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         revision["omissions"] = reasons
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
         candidate["references"] = reference_rows(candidate, evidence, books)
-        try:
-            document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-            if section_title is not None and (document["tree"][0]["title"] != section_title
-                    or any(node["level"] > 3 for node in document["tree"])):
-                raise ValueError("分节必须使用指定标题，最多两级节内标题")
-            synthesize.validate_candidate(candidate, document, evidence, task)
-        except synthesize.InvalidAbstract:
-            raise
-        except ValueError as exc:
-            # Published paragraph IDs exclude headings; repair addresses use original draft indexes.
-            indexes = (i for i, block in enumerate(revision["blocks"]) if block["kind"] != "heading")
-            addresses = {row["id"]: f"block:{i}" for row, i in zip(candidate["paragraphs"], indexes, strict=True)}
-            detail = re.sub(r"\bP[0-9]{3,}\b", lambda m: addresses.get(m.group(), m.group()), str(exc))
-            if detail != str(exc):
-                raise ValueError(detail) from exc
-            raise
+        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
+        if section_title is not None and (document["tree"][0]["title"] != section_title
+                or any(node["level"] > 3 for node in document["tree"])):
+            raise ValueError("分节必须使用指定标题，最多两级节内标题")
+        synthesize.validate_candidate(candidate, document, evidence, task)
         return candidate, markdown
 
     def check(revision):
@@ -2449,20 +2438,13 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         abstract_only = isinstance(error, synthesize.InvalidAbstract)
         if abstract_only:
             repair_prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
-            _, markdown = synthesize.compile_draft(previous, evidence, task, review)
-            repair_payload = dict(language=task["language"], markdown=markdown,
+            repair_payload = dict(language=task["language"], body=previous["blocks"],
                                   abstract=previous["abstract"], validation_feedback=feedback)
         else:
-            patchable = set(previous) == {"title", "blocks", "abstract", "important_evidence", "omissions", "limitations"}
-            repair_prompt = "Repair only the reported defects in previous_draft. Preserve all valid claims and evidence IDs."
-            if patchable:
-                repair_prompt += (" " + collaboration.SYNTHESIS_PATCH_RULE + " " + ABSTRACT_CLAIMS_RULE
-                                  + " " + SOURCE_CONTEXT_RULE)
-            else:
-                repair_prompt += "\n" + instructions
+            repair_prompt = ("Repair the reported defects in the assigned business unit. "
+                             "Return its complete corrected draft, preserving all unaffected claims and evidence.\n"
+                             + instructions)
             repair_payload = dict(payload, previous_draft=previous, validation_feedback=feedback)
-            if patchable:
-                repair_payload["patch_targets"] = collaboration.synthesis_patch_targets(previous)
         if repair_feedback:
             repair_payload["rejected_repair"] = repair_feedback
             repair_prompt += ("\nThe previous repair was rejected. Correct the specific error in rejected_repair "
@@ -2476,8 +2458,6 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         if abstract_only:
             common.fields(repaired, ("abstract",), label="abstract repair")
             revision = dict(previous, abstract=repaired["abstract"])
-        elif patchable:
-            revision = collaboration.apply_synthesis_changes(previous, repaired)
         else:
             revision = repaired
         validate_revision(revision)

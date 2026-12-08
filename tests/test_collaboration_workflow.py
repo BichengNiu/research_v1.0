@@ -211,7 +211,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION cross"):
                     self.fail("综合不应执行交叉质询")
                 if prompt.startswith("COLLABORATION main"):
-                    return {f"block:{i}": [block] for i, block in enumerate(correct["blocks"])}
+                    return {"result": correct, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: dict(status="unresolved" if unresolved else "resolved",
                                                 reason="Source comparison") for key in data["issues"]}, "regressions": []}
@@ -299,7 +299,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return draft
                 calls.append("repair")
                 self.assertTrue(data["validation_feedback"])
-                return {"block:0": synthesis_fixture.model_draft(candidate, markdown)["blocks"]}
+                return synthesis_fixture.model_draft(candidate, markdown)
             with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(calls[:2], ["bad", "repair"])
@@ -335,7 +335,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertIn("block:0: invalid table row", data["validation_feedback"])
                 self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
                 self.assertIn('"cells":["机构A","6.5%"]', prompt)
-                return {"block:0": [table]}
+                return dict(valid, blocks=[table, *valid["blocks"][1:]])
 
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, ["draft", "repair", "review"])
@@ -397,7 +397,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(valid, blocks=[{"kind": "invalid"}])
                 calls["repair"] += 1
                 self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
-                self.assertIn("block:0", data["patch_targets"]["block_arrays"])
+                self.assertNotIn("patch_targets", data)
                 self.assertIn("block:0: invalid draft block kind", data["validation_feedback"])
                 if calls["repair"] == 2:
                     self.assertTrue(data["rejected_repair"])
@@ -405,7 +405,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 else:
                     self.assertNotIn("rejected_repair", data)
                 blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
-                return {"block:0": blocks}
+                return dict(valid, blocks=blocks)
 
             with self.assertRaisesRegex(ValueError, "定向修复失败"):
                 app.synthesis_job(folder, state, model)
@@ -491,13 +491,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION targeted verification"):
                     calls.append("verify")
                     self.assertEqual(data["verdict"]["result"], correct)
-                    self.assertEqual(data["changed_fields"], ["abstract"])
+                    self.assertNotIn("changed_fields", data)
                     self.assertNotIn("changes", data)
                     return {"checks": {key: {"status": "resolved", "reason": "数值已改正"}
                                        for key in data["issues"]}, "regressions": []}
                 if prompt.startswith("COLLABORATION main adjudication"):
                     calls.append("verdict")
-                    return {"abstract": correct["abstract"]}
+                    return {"result": correct, "rejections": {}}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(data["draft"], bad)
@@ -597,7 +597,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     if calls["verdict"] == 1:
                         raise app.host.InvalidModelOutput("malformed JSON")
                     self.assertIn("malformed JSON", data["validation_feedback"])
-                    return {"limitations": ["模拟证据范围"]}
+                    return {"result": dict(data["draft"], limitations=["模拟证据范围"]), "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -610,7 +610,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, Counter(draft=1, review=1, verdict=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_synthesis_array_patch_rejected_and_only_verdict_retried(self):
+    def test_incomplete_synthesis_unit_rejected_and_only_verdict_retried(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -625,15 +625,15 @@ class CollaborationWorkflow(unittest.TestCase):
                                              evidence="Fixture", suggestion="Preserve text")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
-                    self.assertIn("Never return the entire blocks field", prompt)
-                    self.assertIn("block:0", data["patch_targets"]["block_arrays"])
+                    self.assertIn("complete corrected output", prompt)
+                    self.assertNotIn("patch_targets", data)
                     self.assertNotIn("模型输出契约", data["task"])
                     if calls["verdict"] == 1:
-                        changes = {"blocks": draft["blocks"]}
+                        result = {"blocks": draft["blocks"]}
                     else:
-                        self.assertIn("block:N", data["validation_feedback"])
-                        changes = {"block:0": [draft["blocks"][0]]}
-                    return changes
+                        self.assertIn("title", data["validation_feedback"])
+                        result = draft
+                    return {"result": result, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     self.assertEqual(data["verdict"]["result"], draft)
@@ -667,9 +667,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     if calls["verdict"] == 2:
-                        self.assertIn("reject:", data["validation_feedback"])
-                    return {"limitations": ["模拟证据范围"],
-                            **({"reject:A1": {"status": "partial"}} if calls["verdict"] == 1 else {})}
+                        self.assertIn("rejections", data["validation_feedback"])
+                    return {"result": dict(data["draft"], limitations=["模拟证据范围"]),
+                            "rejections": {"A1": {"status": "partial"}} if calls["verdict"] == 1 else {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -702,7 +702,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["verdict"] += 1
                     if calls["verdict"] == 1:
                         raise app.host.InvalidModelOutput("bad verdict JSON")
-                    return {"limitations": ["模拟证据范围" + str(calls["verdict"])]}
+                    return {"result": dict(data["draft"], limitations=["模拟证据范围" + str(calls["verdict"])]), "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     if calls["verify"] == 1:
@@ -735,7 +735,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         evidence="Fixture", suggestion="Specify scope")]} if "source fidelity" in prompt else {"issues": []}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
-                    return {"limitations": ["模拟证据范围"]}
+                    return {"result": dict(data["draft"], limitations=["模拟证据范围"]), "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     role = "B" if prompt.startswith("COLLABORATION targeted verification. " + app.collaboration.ROLES["B"]) else "A"
                     calls[role] += 1

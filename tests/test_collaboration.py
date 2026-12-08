@@ -61,8 +61,8 @@ class CollaborationTests(unittest.TestCase):
                         self.assertIn("never partially", prompt)
                         self.assertIn("fully correct the real defect", prompt)
                         if status == "partial":
-                            return {"reject:A1": {"status": "partial"}}
-                        return {"reject:A1": "E1 states GDP fell 0.3 percent."}
+                            return {"result": result, "rejections": {"A1": {"status": "partial"}}}
+                        return {"result": result, "rejections": {"A1": "E1 states GDP fell 0.3 percent."}}
                     if prompt.startswith("COLLABORATION targeted"):
                         seen.append(prompt)
                         return {"checks": {"A1": {"status": "unresolved" if unresolved else "resolved",
@@ -86,7 +86,7 @@ class CollaborationTests(unittest.TestCase):
                     self.assertIn("logical support", prompt)
                     return {"issues": [] if severity is None else [dict(ISSUE, severity=severity)]}
                 if prompt.startswith("COLLABORATION main"):
-                    return {"year": 2027}
+                    return {"result": {"year": 2027}, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {key: {"status": "resolved", "reason": "Source confirms"}
                                        for key in data["issues"]}, "regressions": []}
@@ -101,76 +101,10 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
             if prompt.startswith("COLLABORATION main"):
-                return {"reject:P1": "Wrong year is fine"}
+                return {"result": {"year": 2026}, "rejections": {"P1": "Wrong year is fine"}}
             return {"year": 2026}
         with self.assertRaisesRegex(c.ReviewBlocked, "关键错误"):
             c.run(model, "produce", {}, stage="synthesis", required_issues=[ISSUE])
-
-    def test_synthesis_patch_replaces_only_original_block_positions(self):
-        draft = {"title": "T", "blocks": [{"text": "a"}, {"text": "b"}, {"text": "c"}],
-                 "abstract": ["old"], "limitations": []}
-        changed = c.apply_synthesis_changes(draft, {"block:0": [{"text": "A"}], "block:2": [],
-                                                    "block:3": [{"text": "d"}], "abstract": ["new"]})
-        self.assertEqual(changed, {"title": "T", "blocks": [{"text": "A"}, {"text": "b"}, {"text": "d"}],
-                                   "abstract": ["new"], "limitations": []})
-        self.assertEqual(draft["blocks"], [{"text": "a"}, {"text": "b"}, {"text": "c"}])
-        for patch in ({"unknown": 1}, {"blocks": []}, {"block:4": []},
-                      {"block:01": []}, {"block:0": {"text": "A"}}):
-            with self.subTest(patch=patch), self.assertRaises(ValueError):
-                c.apply_synthesis_changes(draft, patch)
-
-    def test_synthesis_patch_does_not_duplicate_unchanged_neighbor(self):
-        a = {"kind": "paragraph", "claims": [{"text": "A", "evidence_ids": ["E1"]}]}
-        b = {"kind": "paragraph", "claims": [{"text": "B", "evidence_ids": ["E2"]}]}
-        revised = {"kind": "paragraph", "claims": [{"text": "Revised A", "evidence_ids": ["E1"]}]}
-        draft = {"blocks": [a, b]}
-        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, b]})["blocks"],
-                         [revised, b])
-        self.assertEqual(c.apply_synthesis_changes(draft, {"block:1": [a, revised]})["blocks"],
-                         [a, revised])
-        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, revised]})["blocks"],
-                         [revised, b])
-        different = {"kind": "paragraph", "claims": [{"text": "B", "evidence_ids": ["E3"]}]}
-        self.assertEqual(c.apply_synthesis_changes(draft, {"block:0": [revised, different]})["blocks"],
-                         [revised, different, b])
-        self.assertEqual(c.apply_synthesis_changes({"blocks": [a, a, b]},
-                         {"block:2": [revised]})["blocks"], [a, a, revised])
-        self.assertEqual(draft["blocks"], [a, b])
-
-    def test_synthesis_block_revision_has_no_overlapping_child_addresses(self):
-        draft = {"blocks": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]},
-                            {"kind": "paragraph", "claims": [{"text": "D"}]}],
-                 "abstract": [{"text": "A"}, {"text": "B"}]}
-        changed = c.apply_synthesis_changes(draft, {
-            "block:0": [{"kind": "paragraph", "claims": [{"text": "A"}, {"text": "C"}]}],
-            "abstract": [{"text": "A"}, {"text": "C"}],
-        })
-        self.assertEqual(changed["blocks"][0]["claims"], [{"text": "A"}, {"text": "C"}])
-        self.assertEqual(changed["blocks"][1], draft["blocks"][1])
-        self.assertEqual(changed["abstract"], [{"text": "A"}, {"text": "C"}])
-        self.assertEqual(draft["blocks"][0]["claims"][1], {"text": "B"})
-        for patch in ({"claim:0:1": {"text": "C"}}, {"claim:0:1": {"text": "C"}, "block:0": []},
-                      {"abstract:1": {"text": "C"}}, {"abstract:1": {"text": "C"}, "abstract": []}):
-            with self.subTest(patch=patch), self.assertRaises(ValueError):
-                c.apply_synthesis_changes(draft, patch)
-
-    def test_synthesis_patch_targets_are_exact_and_refreshed_after_insert(self):
-        draft = {"blocks": [{"kind": "heading", "level": 2, "title": "Heading"},
-                            {"kind": "paragraph", "claims": [{"text": "A"}, {"text": "B"}]}],
-                 "abstract": [{"text": "A"}]}
-        self.assertEqual(c.synthesis_patch_targets(draft),
-                         {"block_arrays": ["block:0", "block:1", "block:2"]})
-        edited = c.apply_synthesis_changes(draft, {"block:0": []})
-        self.assertEqual(c.synthesis_patch_targets(edited)["block_arrays"], ["block:0", "block:1"])
-
-    def test_synthesis_omission_patch_preserves_other_reasons(self):
-        a, b = "E" + "a" * 24, "E" + "b" * 24
-        draft = {"omissions": {a: "old reason", b: "keep"}}
-        self.assertEqual(c.apply_synthesis_changes(draft, {"omission:" + a: "new reason"}),
-                         {"omissions": {a: "new reason", b: "keep"}})
-        self.assertEqual(draft["omissions"][a], "old reason")
-        with self.assertRaises(ValueError):
-            c.apply_synthesis_changes(draft, {"omissions": {}, "omission:" + a: "new"})
 
     def test_verification_ignores_only_exact_redundant_target(self):
         material = {"A1": ISSUE}
@@ -267,10 +201,10 @@ class CollaborationTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION main"):
                 calls.append(("repair", sorted(data["issues"])))
                 if "A1" in data["issues"]:
-                    return {"year": 2027}
+                    return {"result": {"year": 2027, "month": 1}, "rejections": {}}
                 self.assertEqual(data["draft"], {"year": 2027, "month": 1})
                 self.assertIn("verification", data["issues"]["A2"])
-                return {"month": 2}
+                return {"result": {"year": 2027, "month": 2}, "rejections": {}}
             if prompt.startswith("COLLABORATION targeted"):
                 calls.append(("verify", sorted(data["issues"])))
                 rows = {key: {"status": "resolved" if key == "A1" or data["verdict"]["result"]["month"] == 2
