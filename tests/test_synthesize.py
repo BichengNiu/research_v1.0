@@ -734,12 +734,11 @@ class Tests(unittest.TestCase):
                 self.assertEqual(s.CITE.sub('', rendered), statement)
                 s.validate_abstract(rendered, {first, second}, self.es)
                 self.assertEqual([refs for _, refs in s.claim_groups(rendered, 'abstract')],
-                                 [[first, second]] * 3)
+                                 [[first, second]])
                 with self.assertRaisesRegex(ValueError, 'abstract citations must refer to included'):
                     s.validate_abstract(rendered, {first}, self.es)
-                uncited = statement.rstrip('。.') + '[' + first + ']' + ('。' if zh else '.')
-                with self.assertRaisesRegex(ValueError, 'uncited sentence or compound claim'):
-                    s.validate_abstract(uncited, {first, second}, self.es)
+                with self.assertRaisesRegex(ValueError, 'uncited trailing content'):
+                    s.validate_abstract(rendered + 'Unmapped assertion', {first, second}, self.es)
 
     def test_abstract_required(self):
         self.invalid(lambda c,md:(dict(c,abstract=''),md))

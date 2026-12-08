@@ -8,6 +8,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/retrieve-live-profile.yml'
+      - 'research_app/collaboration.py'
+      - 'research_app/workflow.py'
+      - 'skills/research-synthesize/**'
 permissions:
   contents: read
 jobs:

@@ -34,8 +34,8 @@ SYNTHESIS_PATCH_RULE = (
     'Use abstract for the complete updated abstract array, preserving unaffected claims. '
     'For one omission use omission:EID with its reason string; never replace the whole omissions map. '
     'limitations is a flat list of strings. Other existing top-level fields may be replaced only if affected. '
-    'Abstract claims have only text and evidence_ids. Each claim is one sentence or clause; split compound claims. '
-    'No citation markers, Markdown or internal semicolons.\n'
+    'Abstract claims have only text and evidence_ids. Keep unrelated assertions separate; related sentences may share one explicit evidence mapping. '
+    'No citation markers or Markdown.\n'
     + SYNTHESIS_BLOCK_RULE + "\n"
 )
 

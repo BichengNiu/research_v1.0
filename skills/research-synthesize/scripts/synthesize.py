@@ -273,7 +273,7 @@ CLAIM_EDGE = re.compile(r'^[\s。！？；;!?.，,：:]*')
 
 
 def claim_groups(text, label):
-    """Lexical segmentation only; semantic atomicity and support remain host duties."""
+    """Read explicit citation clusters; punctuation inside a claim has no semantic meaning here."""
     groups=list(GROUP.finditer(text))
     previous=0
     claims=[]
@@ -285,7 +285,6 @@ def claim_groups(text, label):
             prefix=prefix[separator.end():].lstrip()
         claim=CLAIM_EDGE.sub('',prefix)
         require(substantive(claim), 'citation cluster lacks a preceding claim: '+label)
-        require(not CLAIM_BREAK.search(claim.rstrip()), 'uncited sentence or compound claim: '+label)
         require(not re.search(EID,CITE.sub('',claim)), 'bare evidence ID: '+label)
         cited=CITE.findall(group.group())
         require(len(set(cited))==len(cited), 'duplicate evidence in citation cluster: '+label)
@@ -397,12 +396,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(refs <= evidence.keys(), 'unknown claim evidence')
         marker = add_unit(claim, statement) if add_unit is not None else ''
         citations = ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
-        rendered = markdown_text(text)
-        if add_unit is None:
-            # Preserve the model's explicit evidence mapping across all sentences
-            # in an abstract claim; the semantic reviewer checks their support.
-            rendered = CLAIM_BREAK.sub(lambda match: citations + match.group(), rendered)
-        parts.append(rendered + citations + marker)
+        parts.append(markdown_text(text) + citations + marker)
     if not parts:
         return ''
     return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')

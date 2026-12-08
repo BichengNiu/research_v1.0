@@ -341,7 +341,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "repair", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_mapped_paragraph_error_uses_original_block_address(self):
+    def test_related_sentences_reach_semantic_review_without_format_repair(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -355,8 +355,9 @@ class CollaborationWorkflow(unittest.TestCase):
             valid["blocks"] = [dict(kind="heading", level=2, title="预测"), first,
                                dict(kind="heading", level=2, title="增长动力"), second]
             original = second["claims"][0]["text"].rstrip("。")
-            invalid = dict(second, claims=[dict(second["claims"][0], text=original+"；"+original),
-                                          *second["claims"][1:]])
+            linked = dict(second, claims=[dict(second["claims"][0], text=original+"；"+original),
+                                         *second["claims"][1:]])
+            valid["blocks"][3] = linked
             calls = []
 
             def model(prompt, data):
@@ -364,16 +365,12 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls.append("review")
                     self.assertEqual(data["draft"]["blocks"], valid["blocks"])
                     return {"issues": []}
-                if "previous_draft" not in data:
-                    calls.append("draft")
-                    return dict(valid, blocks=[*valid["blocks"][:3], invalid])
-                calls.append("repair")
-                self.assertIn("uncited sentence or compound claim: block:3", data["validation_feedback"])
-                self.assertNotIn("P002", data["validation_feedback"])
-                return {"block:3": [second]}
+                self.assertNotIn("previous_draft", data)
+                calls.append("draft")
+                return valid
 
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "repair", "review"])
+            self.assertEqual(calls, ["draft", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
     def test_invalid_synthesis_repair_is_not_cached(self):
