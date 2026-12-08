@@ -2568,8 +2568,17 @@ SYNTHESIS_OUTPUT_TOKENS = 14000
 SYNTHESIS_INPUT_BYTES = 160000
 
 
+def synthesis_evidence_view(row):
+    # Model input, not a storage schema. Keep original anchors and semantic fields.
+    return {key: item for key, item in row.items()
+            if key not in {"source_hash", "source_id", "claim_id", "chunk_id",
+                           "taxonomy_version", "classification_reason", "status"}
+            and (item is not None or key == "value")}
+
+
 def synthesis_atom_cost(row):
-    return len(common.canonical(row)), 140 + 2 * len(row["summary"])
+    # Short request IDs and the minimal claim contract substantially reduce output overhead.
+    return len(common.canonical(synthesis_evidence_view(row))), 80 + len(row["summary"])
 
 
 def synthesis_fits(costs, *, overhead=0):
@@ -2582,7 +2591,9 @@ def synthesis_fits(costs, *, overhead=0):
 
 def synthesis_request_fits(instructions, payload):
     """Count the actual serialized input, plus the existing estimated output reserve."""
-    size = len(instructions.encode("utf-8")) + len(common.canonical(payload))
+    compact = dict(payload, evidence={eid: synthesis_evidence_view(row)
+                                      for eid, row in payload["evidence"].items()})
+    size = len(instructions.encode("utf-8")) + len(common.canonical(compact))
     return synthesis_fits(((0, synthesis_atom_cost(row)[1]) for row in payload["evidence"].values()),
                           overhead=size)
 
@@ -2604,10 +2615,11 @@ def synthesis_outline(evidence, payload, generate, path):
         if not title(outline["title"]) or not isinstance(outline["sections"], list) or not outline["sections"]:
             raise ValueError("无效综合逻辑结构")
         seen, headings = set(), set()
+        previous_title = None
         for section in outline["sections"]:
             common.fields(section, ("title", "items"), label="synthesis section")
             items = section["items"]
-            if (not title(section["title"]) or section["title"] in headings
+            if (not title(section["title"]) or (section["title"] in headings and section["title"] != previous_title)
                     or not isinstance(items, list) or not items
                     or any(type(i) is not int or not 0 <= i < len(ids) for i in items)):
                 raise ValueError("无效分节标题或证据索引：" + str(section["title"])[:120])
@@ -2615,6 +2627,7 @@ def synthesis_outline(evidence, payload, generate, path):
             if duplicate:
                 raise ValueError("重复证据索引：" + str(duplicate))
             headings.add(section["title"])
+            previous_title = section["title"]
             seen.update(items)
         if missing := set(range(len(ids))) - seen:
             raise ValueError("缺少证据索引：" + str(sorted(missing)))
@@ -2623,11 +2636,12 @@ def synthesis_outline(evidence, payload, generate, path):
     def fit_sections(outline):
         # The model groups evidence semantically; only the program calculates capacity.
         sections = []
-        used_titles = {section["title"] for section in outline["sections"]}
+        overhead = len(SYNTHESIS.encode("utf-8")) + len(common.canonical(
+            {key: payload[key] for key in ("task", "scope")}))
         for section in outline["sections"]:
             parts, part = [], []
             for i in section["items"]:
-                if part and (len(part) >= max_items or not synthesis_fits(costs[j] for j in (*part, i))):
+                if part and (len(part) >= max_items or not synthesis_fits((costs[j] for j in (*part, i)), overhead=overhead)):
                     parts.append(part)
                     part = []
                 part.append(i)
@@ -2635,12 +2649,8 @@ def synthesis_outline(evidence, payload, generate, path):
             if len(parts) == 1:
                 sections.append(section)
                 continue
-            for n, items in enumerate(parts, 1):
-                heading = f'{section["title"]}（分节{n}/{len(parts)}）'
-                while heading in used_titles:
-                    heading += "·"
-                used_titles.add(heading)
-                sections.append(dict(title=heading, items=items))
+            for items in parts:
+                sections.append(dict(title=section["title"], items=items))
         return dict(title=outline["title"], sections=sections)
 
     if path.is_file():
@@ -2722,6 +2732,7 @@ def assemble_sections(outline, sections):
     draft = dict(title=outline["title"], blocks=[], abstract=[], important_evidence=[],
                  omissions={}, limitations=[])
     dispositions, mapping, summaries = {}, {}, []
+    previous_title = None
     for index, section in enumerate(sections):
         candidate, part = section["candidate"], section["draft"]
         if dispositions.keys() & candidate["dispositions"].keys():
@@ -2733,7 +2744,9 @@ def assemble_sections(outline, sections):
         summaries.append(dict(title=part["title"], blocks=part["blocks"], section_index=index))
         if not candidate["paragraphs"]:
             continue
-        draft["blocks"].append(dict(kind="heading", level=2, title=part["title"]))
+        if part["title"] != previous_title:
+            draft["blocks"].append(dict(kind="heading", level=2, title=part["title"]))
+            previous_title = part["title"]
         for block in part["blocks"]:
             draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)
         offset = len(mapping)
@@ -2778,7 +2791,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         section_path = root / f"section-{index}{suffix}.json"
         section_payload = {key: payload[key] for key in ("task", "scope")}
         section_payload.update(evidence=subset, feedback=[], section=section["title"],
-                               outline=[row["title"] for row in outline["sections"]])
+                               outline=list(dict.fromkeys(row["title"] for row in outline["sections"])))
         if verification := information.restrict_context(payload.get("verification", {}), subset):
             section_payload["verification"] = verification
         if delta := increments.restrict_context(payload.get("increments", {}), subset):
@@ -3390,12 +3403,7 @@ def compact_synthesis_call(instructions, payload, *, generate):
     def walk(value, replace, field=None, *, compact=False):
         if isinstance(value, dict):
             if compact and {"quote", "summary", "id"} <= value.keys():
-                # Only omit extraction bookkeeping; preserve the original quote,
-                # numeric offsets, qualifiers, source labels and semantic fields.
-                value = {key: item for key, item in value.items()
-                         if key not in {"source_hash", "source_id", "claim_id", "chunk_id",
-                                        "taxonomy_version", "classification_reason", "status"}
-                         and (item is not None or key == "value")}
+                value = synthesis_evidence_view(value)
             return {replace(key): walk(item, replace, key, compact=compact) for key, item in value.items()}
         if isinstance(value, list):
             return [walk(item, replace, field, compact=compact) for item in value]

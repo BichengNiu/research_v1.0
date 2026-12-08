@@ -949,6 +949,7 @@ class CollaborationWorkflow(unittest.TestCase):
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
             outline = app.synthesis_outline(evidence, payload, model, path)
             self.assertGreater(len(outline["sections"]), 1)
+            self.assertEqual({section["title"] for section in outline["sections"]}, {"主题"})
             self.assertEqual([i for section in outline["sections"] for i in section["items"]], list(range(474)))
             costs = [app.synthesis_atom_cost(row) for row in evidence.values()]
             self.assertTrue(all(app.synthesis_fits(costs[i] for i in section["items"])
@@ -1048,7 +1049,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
 
     def test_partitioned_synthesis_and_targeted_revision(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
@@ -1139,7 +1140,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(state["phase"], "published")
 
     def test_global_synthesis_repairs_only_implicated_sections_and_resumes(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
@@ -1198,7 +1199,7 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
 
     def test_terminal_global_audit_retry_keeps_completed_repairs(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 450):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
