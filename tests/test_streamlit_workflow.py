@@ -899,6 +899,28 @@ class StreamlitWorkflow(unittest.TestCase):
                          {"1": dict(decision="metadata", reason="Local label")})
         self.assertIn("unlisted", result["review_errors"]["b"])
 
+    def test_compact_review_context_only_addition_preserves_target_edits(self):
+        target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
+        context = dict(chunk_id="adjacent", location="body/1", kind="paragraph", text="乙增长6%。")
+        payload = dict(chunks=[target], adjacent=[context], human_feedback=[], validation_feedback={},
+                       first=[], numeric_tokens={"1": dict(chunk_id="body", start=3, token="4%")})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"], why="增速",
+                    details=[], relation_anchors=[], **{"class": code})
+        foreign = dict(atom, source_id="c1.1", claim="乙增长6%。", subjects=["乙"])
+        def review(extra):
+            return {"reviews": {"1": dict(reason="Checked", edits=[
+                dict(op="add", atom=atom), dict(op="add", atom=extra)])}}
+        with patch.object(app.host, "model", return_value=review(foreign)):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual(result["review_errors"], {})
+        self.assertEqual([row["chunk_id"] for row in result["reviews"]["body"]["add"]], ["body"])
+        with patch.object(app.host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertIn("atom must belong", result["review_errors"]["body"])
+
     def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):
         passages = [
             ("非石油PMI已回升至55.3", "55.3", "55.3", None, "unknown", None),

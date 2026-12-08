@@ -68,7 +68,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-24"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-25"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -1102,7 +1102,12 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                         raise ValueError("invalid review edit")
                     op = edit["op"]
                     if op == "add":
-                        additions.append(edit["atom"])
+                        atom = edit["atom"]
+                        # Context is outside this review's evidence scope, as in extraction.
+                        # Never move its claim to a target or invalidate valid target edits.
+                        if isinstance(atom, dict) and atom_block(atom) in compact["context"]:
+                            continue
+                        additions.append(atom)
                     elif op == "unresolved":
                         if not common.nonempty(edit["reason"]):
                             raise ValueError("unresolved issue needs a specific reason")
