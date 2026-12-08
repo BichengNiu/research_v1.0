@@ -13,6 +13,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from functools import wraps
 from research_app import workflow as app, library_ingest as intake, library_projects as projects, storage
+from word_fixture import word_fixture
 
 import itertools, uuid
 # Deterministic folder and project IDs: source paths, and evidence IDs derived from them,
@@ -128,8 +129,7 @@ def run():
     global folder, phase, status
     fixtures = app.ROOT / "tests" / "fixtures"
     adapters = app.common.read_json(fixtures / "word-visuals.json")
-    source, = adapters
-    raw = (app.ROOT / "project" / source).read_bytes()
+    source, raw = word_fixture()  # by content hash: the Word file name never matters
     with TemporaryDirectory() as scratch:
         os.environ["RESEARCH_DATA_DIR"] = scratch
         root = Path(scratch) / "unified"
