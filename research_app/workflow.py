@@ -2816,7 +2816,11 @@ def assemble_sections(outline, sections):
         if part["title"] != previous_title:
             draft["blocks"].append(dict(kind="heading", level=2, text=part["title"]))
             previous_title = part["title"]
-        for block in part["blocks"]:
+        blocks = part["blocks"]
+        # Live models may repeat the host-supplied section title as their first heading.
+        if blocks and blocks[0]["kind"] == "heading" and blocks[0]["text"].strip() == part["title"].strip():
+            blocks = blocks[1:]
+        for block in blocks:
             draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)
         offset = len(mapping)
         mapping.update({f"P{offset+i:03}": dict(section=index, paragraph=row["id"])

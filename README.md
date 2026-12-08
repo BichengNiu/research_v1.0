@@ -55,4 +55,4 @@ python tests/run_related.py research_app/collaboration.py
 
 现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和选证。测试从原件和模拟标注现场构建，不使用历史发布结果。
 
-原始 Word 冷启动生成 83 个解析块、测试夹具 136 条证据，综合按逐主张映射组织。两阶段均 provisional、来源 unverified。该工程回归不等于新研究成果；真实宿主调度、独立上下文、新视觉复查和外部事实核查不属于本轮程序测试覆盖。不存在可以证明任意输入绝对无缺陷的有限测试。
+原始 Word 冷启动生成 83 个解析块（73 个正文块，另含 `tests/fixtures/word-visuals.json` 中 4 张图片转录拆出的 10 块；跳过图片时为 73 块）、测试夹具 136 条证据，综合按逐主张映射组织。两阶段均 provisional、来源 unverified。该工程回归不等于新研究成果；真实宿主调度、独立上下文、新视觉复查和外部事实核查不属于本轮程序测试覆盖。不存在可以证明任意输入绝对无缺陷的有限测试。

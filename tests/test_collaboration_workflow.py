@@ -717,6 +717,23 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(scoped["peer_sections"][0]["blocks"][0]["claims"][0],
                          {"text": "peer", "evidence_ids": []})
 
+    def test_section_heading_repeating_host_title_is_dropped(self):
+        # Live DeepSeek repeated the section title as its first heading, rendering h2 and an identical h3.
+        title = "石油生产与出口能力"
+        paragraph = {"kind": "paragraph", "claims": [{"text": "x", "evidence_ids": ["E" + "a" * 24]}]}
+        def section(blocks):
+            return dict(candidate=dict(dispositions={}, paragraphs=[{"id": "P1"}]),
+                        draft=dict(title=title, blocks=blocks, important_evidence=[], omissions={}, limitations=[]))
+        repeated = [{"kind": "heading", "level": 2, "text": title}, paragraph,
+                    {"kind": "heading", "level": 2, "text": "产能"}, paragraph]
+        draft, *_ = app.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(repeated)])
+        self.assertEqual([(b["level"], b["text"]) for b in draft["blocks"] if b["kind"] == "heading"],
+                         [(2, title), (3, "产能")])
+        distinct = [{"kind": "heading", "level": 2, "text": "产量"}, paragraph]
+        draft, *_ = app.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(distinct)])
+        self.assertEqual([(b["level"], b["text"]) for b in draft["blocks"] if b["kind"] == "heading"],
+                         [(2, title), (3, "产量")])
+
     def test_synthesis_critical_review_only_triggers_program_scheduled_repair(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
