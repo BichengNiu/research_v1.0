@@ -933,11 +933,29 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         excerpt = anchor_sources.get(source_id)
         if excerpt is not None:
             atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
+        details = []
         for detail in atom.pop("details", []):
+            # A sibling key naming another allowed field is a second detail of the same atom.
+            if (isinstance(detail, dict) and {"field", "value"} <= detail.keys()
+                    and set(detail) - {"field", "value"} <= set(COMPACT_ATOM_DETAILS)):
+                details += [{"field": detail["field"], "value": detail["value"]},
+                            *({"field": k, "value": v} for k, v in detail.items() if k not in ("field", "value"))]
+            else:
+                details.append(detail)
+        for detail in details:
             if not isinstance(detail, dict) or set(detail) != {"field", "value"}:
                 raise ValueError('details entries must be {"field":"allowed name","value":"source-supported value"}')
             field = detail["field"]
-            if field not in COMPACT_ATOM_DETAILS or field in atom:
+            if field not in COMPACT_ATOM_DETAILS:
+                raise ValueError("invalid or duplicate atom detail")
+            if field in atom:
+                if atom[field] == detail["value"]:
+                    continue
+                # Several places or attributions of one claim are listed together, not chosen between.
+                if field in ("geography", "attribution", "original_institution") and all(
+                        isinstance(x, str) and x.strip() for x in (atom[field], detail["value"])):
+                    atom[field] = atom[field] + "、" + detail["value"]
+                    continue
                 raise ValueError("invalid or duplicate atom detail")
             atom[field] = detail["value"]
         atom.update(chunk_id=cid, information_type=ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
@@ -1000,7 +1018,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 atom["value"] = value
                 if unit.casefold() == "percent":
                     unit = "%"
-                if unit in validate.UNITS and atom.get("unit") in (None, "", "unknown"):
+                # The printed unit of a listed number is source data; a model unit may only extend it (e.g. 美元/桶).
+                if unit in validate.UNITS and not str(atom.get("unit") or "").startswith(unit):
                     atom["unit"] = unit
         if number is None and atom.get("value") is None:
             # Credit ratings, qualitative labels and other codes stay in the
@@ -1014,6 +1033,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         anchors = []
         for anchor in atom.get("relation_anchors", []):
             if isinstance(anchor, str):
+                # A candidate ID stands for that candidate's own source excerpt.
+                anchor = next((row["quote"] for row in compact.get("first", [])
+                               if row["id"] == anchor and isinstance(row["quote"], str)), anchor)
                 if anchor not in anchor_sources:
                     raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
                 excerpt = anchor_sources[anchor]
@@ -1103,6 +1125,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             if key not in review_keys:
                 continue
             try:
+                if isinstance(row, dict) and set(row) == {"reason"}:
+                    row = dict(row, edits=[])  # no listed edits means no changes
                 if not isinstance(row, dict) or set(row) != {"reason", "edits"}:
                     raise ValueError("review must contain reason and edits")
                 reason, edits = row["reason"], routed[key]
@@ -1237,9 +1261,13 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             if warning and not by_target[cid]:
                 errors[cid] = warning
                 continue
-            if not common.nonempty(reason):
+            if not common.nonempty(reason) and not by_target[cid]:
                 errors[cid] = "missing or empty extraction reason for this target block"
                 continue
+            if not common.nonempty(reason):
+                # Atoms are the block's judgment; only the note is missing, and the source review re-checks it.
+                warning = f"{warning + '; ' if warning else ''}首轮未给出理由，请对照原文核查遗漏"
+                reason = f"首轮提取 {len(by_target[cid])} 条信息点"
             try:
                 if compact and by_target[cid]:
                     candidates = {}
@@ -2415,11 +2443,14 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             if not set(declared) <= evidence.keys():
                 raise ValueError("unknown important evidence")
             importance = list(dict.fromkeys([*(importance or []), *declared]))
-        if importance is None:
-            raise ValueError("initial draft must identify important_evidence")
-        revision["important_evidence"] = list(importance)
         body, markdown, used = synthesize.compile_body(revision, evidence, task,
                                                       max_heading_level=3 if section_title is not None else 4)
+        if importance is None:
+            # An initial draft that names no important evidence is recorded by its actual citations, disclosed.
+            importance = sorted(used)
+            limitations = list(dict.fromkeys([*limitations, "初稿未标注重要证据，程序按正文实际引用的证据记录。"]))
+            revision["limitations"] = list(limitations)
+        revision["important_evidence"] = list(importance)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
         if section_title is None:
             try:
@@ -3485,6 +3516,9 @@ def compact_synthesis_call(instructions, payload, *, generate):
         return full.sub(lambda match: aliases[match[0]], value)
 
     def decode(value):
+        # A whole-field ID that lost its E (e.g. "@33") is the same request-local alias.
+        if re.fullmatch(r"@[1-9]\d*", value) and "@E" + value[1:] in reverse:
+            return reverse["@E" + value[1:]]
         if full.search(value):
             raise host.InvalidModelOutput("综合模型须使用请求中的短证据编号")
         def resolve(match):

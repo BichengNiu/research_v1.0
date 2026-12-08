@@ -669,6 +669,38 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, Counter(draft=1, review=1, repair=2, verify=1))
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_short_evidence_id_without_e_resolves_to_its_alias(self):
+        # Live synthesis returned "@33" for "@E33" in an evidence_ids list.
+        eid = "E" + "a" * 24
+        result = app.compact_synthesis_call("Write", {"evidence": {eid: {"summary": "s"}}},
+                                            generate=lambda _prompt, _data: {"evidence_ids": ["@1"], "text": "@1 kept"})
+        self.assertEqual(result, {"evidence_ids": [eid], "text": "@1 kept"})
+
+    def test_initial_draft_without_important_evidence_uses_cited_evidence(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            draft.pop("important_evidence")
+            calls = Counter()
+            def model(prompt, data):
+                if prompt.startswith("COLLABORATION independent"):
+                    calls["review"] += 1
+                    return {"issues": []}
+                calls["draft"] += 1
+                return draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(calls["draft"], 1)
+            self.assertEqual(state["phase"], "draft_review")
+            published = json.dumps(app.common.read_json(next((folder / "output").rglob("candidate.json"))),
+                                   ensure_ascii=False)
+            self.assertIn("初稿未标注重要证据", published)
+
     def test_section_request_carries_no_other_unit_evidence_ids(self):
         # Live repairs cited peer/increment IDs from other sections; the model must never see them.
         own, other = "E" + "a" * 24, "E" + "b" * 24
