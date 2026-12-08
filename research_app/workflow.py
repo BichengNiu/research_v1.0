@@ -2371,7 +2371,16 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
+    expected = {"blocks": "list", "important_evidence": "list", "limitations": "list"}
+    if section_title is None:
+        expected.update(title="str", abstract="list")
+
     def validate_revision(revision):
+        if section_title is not None:
+            # Section title is frozen by the program's topic plan; the only
+            # abstract is generated after all reviewed sections are merged.
+            revision["title"] = section_title
+            revision["abstract"] = []
         common.fields(revision, ("title", "blocks", "abstract", "important_evidence", "limitations"),
                       ("omissions",), label="synthesis draft")
         body, markdown, used = synthesize.compile_body(revision, evidence, task)
@@ -2430,10 +2439,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
         candidate["references"] = reference_rows(candidate, evidence, books)
         document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-        if section_title is not None and (document["tree"][0]["title"] != section_title
-                or any(node["level"] > 3 for node in document["tree"])):
-            raise ValueError("分节必须使用指定标题，最多两级节内标题")
-        synthesize.validate_candidate(candidate, document, evidence, task)
+        if section_title is not None and any(node["level"] > 3 for node in document["tree"]):
+            raise ValueError("分节标题最多两级；使用 level 2 或 3")
+        synthesize.validate_candidate(candidate, document, evidence, task, body_only=section_title is not None)
         return candidate, markdown
 
     def check(revision):
@@ -2492,19 +2500,22 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                     continue
             error = collaboration.feedback(failure) if initial is None and failure is not None else ""
             revision = collaboration.run(generate, instructions, dict(payload, validation_feedback=error),
-                stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list",
-                    "important_evidence": "list", "limitations": "list"},
+                stage="synthesis", expected=expected,
                 checkpoint=checkpoint / "collaboration", attempt=attempt,
                 audit=review_audit, initial=initial, validate_result=check,
                 invalid_output=host.InvalidModelOutput,
                 review_scope=("Check material coverage, source fidelity, attribution, numbers, comparability, "
-                              "counterevidence, uncertainty, logical support and abstract consistency. "
+                              "counterevidence, uncertainty and logical support. "
+                              + ("Review abstract consistency. " if section_title is None else
+                                 "Review the assigned section body only; no section abstract is required. ") +
                               "Allow comparisons jointly supported by multiple evidence IDs; preserve each value, "
                               "unit, date, attribution and qualification. Distinguish supported calculations from "
                               "source statements and inferences. Do not hide unsupported claims in notes, headings or abstracts. "
                               "Treat increments and verification judgments as context, not independent evidence. "
-                              "Disclose gaps in limitations without inferring facts about unseen source content; "
-                              "a supported partial answer with explicit limits is valid. "
+                              "Disclose gaps in limitations without inferring facts about unseen source content. "
+                              "A statement explicitly limiting the report to the supplied evidence is a scope declaration, "
+                              "not a claim that other sources or later releases do not exist. "
+                              "A supported partial answer with explicit limits is valid. "
                               "Do not review publication formatting or rewrite valid wording. " + SOURCE_CONTEXT_RULE))
             if latest is not revision or validated is None:
                 check(revision)
@@ -2745,8 +2756,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if delta := increments.restrict_context(payload.get("increments", {}), subset):
             section_payload["increments"] = delta
         section_instructions = instructions + (
-            "\nWrite only the assigned section. Use its exact title as the # title and at most two "
-            "levels of subordinate headings. Account for all and only the supplied section evidence.")
+            "\nWrite only the assigned section body. Its title is supplied by the host; omit title and abstract. "
+            "Use at most two levels of subordinate headings (level 2 or 3). "
+            "Account for all and only the supplied section evidence.")
         if repair_round:
             section_payload.update(previous_candidate=previous["draft"], feedback=findings, peer_sections=peers)
             section_instructions += (
@@ -2776,7 +2788,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             if candidate != result["candidate"]:
                 raise ValueError("分节结构化内容与已验收证据映射不一致")
             synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
-                zh=task["language"].lower().startswith("zh")), subset, task)
+                zh=task["language"].lower().startswith("zh")), subset, task, body_only=True)
         if not cached:
             common.save_record(section_path, dict(identity=identity, result=result))
         return result

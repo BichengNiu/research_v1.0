@@ -524,7 +524,7 @@ def compile_draft(draft, evidence, task, review):
     return complete_draft(draft, evidence, task, review, *compile_body(draft, evidence, task))
 
 
-def validate_candidate(candidate, document, evidence, task):
+def validate_candidate(candidate, document, evidence, task, *, body_only=False):
     fields(candidate, ('units','dispositions','paragraphs','review','limitations','references','notes','abstract'), label='candidate')
     units = {}
     statements = {}
@@ -581,10 +581,13 @@ def validate_candidate(candidate, document, evidence, task):
     validate_review(review)
     strings(candidate['limitations'], 'limitations', allow_empty=True)
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}
-    try:
-        validate_abstract(candidate['abstract'], included, evidence)
-    except ValueError as exc:
-        raise InvalidAbstract(str(exc)) from exc
+    if body_only:
+        require(candidate['abstract'] == '', 'section body must not contain an abstract')
+    else:
+        try:
+            validate_abstract(candidate['abstract'], included, evidence)
+        except ValueError as exc:
+            raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}
     require(not important or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     tree = document['tree']

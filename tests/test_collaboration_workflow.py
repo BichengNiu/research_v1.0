@@ -1025,7 +1025,10 @@ class CollaborationWorkflow(unittest.TestCase):
             try:
                 sleep(.04)
                 candidate, markdown = synthesis_fixture.candidate(data["evidence"])
-                return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + data["section"]))
+                draft = synthesis_fixture.model_draft(candidate, markdown)
+                del draft["title"], draft["abstract"]
+                self.assertIn("omit title and abstract", prompt)
+                return draft
             finally:
                 with lock:
                     active -= 1

@@ -215,7 +215,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     def focus(role):
         if stage == "synthesis" and role == "A":
             return ("Check source fidelity, numeric accuracy, attribution, material omissions, coverage, "
-                    "logical support, scope, uncertainty and consistency across title, body and abstract.")
+                    "logical support, scope, uncertainty and consistency of the supplied content.")
         return ROLES[role]
 
     def review(role):
