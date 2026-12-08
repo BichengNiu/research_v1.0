@@ -381,6 +381,12 @@ def markdown_text(text):
     return text.replace('|', r'\|')
 
 
+def claim_citations(claim, evidence):
+    refs = ids(claim['evidence_ids'], EID, 'claim')
+    require(refs <= evidence.keys(), 'unknown claim evidence')
+    return ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
+
+
 def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
@@ -392,10 +398,8 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         statement = draft_text(claim['text'], 'claim')
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
         require(substantive(text), 'empty claim')
-        refs = ids(claim['evidence_ids'], EID, 'claim')
-        require(refs <= evidence.keys(), 'unknown claim evidence')
+        citations = claim_citations(claim, evidence)
         marker = add_unit(claim, statement) if add_unit is not None else ''
-        citations = ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
         return ''
@@ -445,12 +449,15 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
             if row.get('note') is None:
                 row.pop('note', None)
-            claim = {k:v for k,v in row.items() if k!='cells'}
-            claim['text'] = cells[-1]
-            # One row is one supported claim; the program attaches its citation to the last cell.
-            cited = render_claims([claim], evidence, zh,
-                                  add_unit=lambda c, _: add_unit(c, ' '.join(cells)))
-            rows.append([markdown_text(cell) for cell in cells[:-1]] + [cited])
+            # A complete row is the claim, not its last cell. A dash in a
+            # nonapplicable column must not invalidate other supported cells.
+            statement = ' '.join(cells)
+            require(substantive(statement), 'empty claim')
+            citations = claim_citations(row, evidence)
+            marker = add_unit(row, statement)
+            rendered = [markdown_text(cell) for cell in cells]
+            rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')
+            rows.append(rendered)
         return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
     raise ValueError('invalid draft block kind')
 

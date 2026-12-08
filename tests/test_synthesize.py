@@ -229,7 +229,16 @@ class Tests(unittest.TestCase):
         candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
         self.assertEqual(candidate['units'][0]['evidence_ids'],[eid])
         self.assertEqual([refs for _,refs in s.block_claim_groups(s.parse_document(md,zh=True)['blocks']['P001'],'P001')],[[eid]])
+        # The final cell may mark a nonapplicable field; support belongs to the entire row.
+        with_gap = dict(draft, blocks=[dict(table, headers=['来源','内容','补充'],
+                         rows=[dict(row,cells=[*row['cells'],'—'])])])
+        gap_candidate, gap_md = s.compile_draft(with_gap,evidence,TASK,self.c['review'])
+        gap_candidate['references'] = self.c['references']
+        self.assertEqual(gap_candidate['units'][0]['statement'], ' '.join([*row['cells'],'—']))
+        self.assertEqual(s.block_claim_groups(s.parse_document(gap_md,zh=True)['blocks']['P001'],'P001'),
+                         [(gap_candidate['units'][0]['statement'],[eid])])
         invalid_rows = [
+            ([dict(row,cells=['—','—'])], 'empty claim'),
             ([['来源记录', evidence[eid]['quote'], [eid]]], 'invalid table row'),
             ([dict(row,cells=[*row['cells'],eid])], 'table cells must match headers'),
             ([dict(row,cells=[row['cells'][0],eid])], 'table cells must not contain evidence IDs'),
