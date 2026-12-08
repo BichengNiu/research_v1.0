@@ -2554,6 +2554,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 check(revision)
             candidate, markdown = validated
             candidate["review"]["origin"] = "后台证据和逻辑审查；凭据 " + review_audit["receipt_hash"]
+            if notes := collaboration.open_notes(review_audit):
+                revision["limitations"] = list(dict.fromkeys([*revision["limitations"], *notes]))
+                candidate["limitations"] = list(revision["limitations"])
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except collaboration.ReviewBlocked as exc:
@@ -2920,9 +2923,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if not repairs:
             break
         if round_index == 2:
-            # Keep accepted sections; retry only the final unsuccessful audit.
-            issue_path.unlink(missing_ok=True)
-            raise ValueError("全局综合仍有未解决的实质问题：" + str(issues)[:3000])
+            # Sections already passed program validation; disclose the model audit for the researcher.
+            draft["limitations"] = list(dict.fromkeys([*draft["limitations"],
+                *(collaboration.open_note(issue) for issue in issues)]))
+            break
         repair_round = round_index + 1
         indices = sorted(repairs)
 
@@ -2957,6 +2961,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                      "numerical accuracy, qualifications and exact included-evidence support. "
                      "Do not revise or reopen the accepted body.")
     draft["abstract"] = result["abstract"]
+    draft["limitations"] = list(dict.fromkeys([*draft["limitations"], *collaboration.open_notes(audit)]))
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + common.key(record)
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
@@ -3060,6 +3065,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
                 audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
+            candidate["limitations"] = list(dict.fromkeys([*candidate["limitations"],
+                                                           *collaboration.open_notes(audit)]))
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise

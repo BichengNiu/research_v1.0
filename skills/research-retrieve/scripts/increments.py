@@ -198,6 +198,43 @@ def release_date(atom):
         return None
 
 
+DECLINE = re.compile(r"decreas|declin|\bfell\b|\bfall|contract|\bdrop|negative|下降|下滑|下跌|减少|萎缩|收缩|回落|降幅|跌幅|负增长", re.I)
+RISE = re.compile(r"increas|\bgr[eo]w|\bros[ei]|\brise|expan|上升|上涨|增长|增加|提高|扩张|增幅", re.I)
+
+
+def signed_value(atom):
+    """Signed number from printed sign or adjacent source verb; None when not unambiguous.
+
+    Atoms keep a verbal decrease as a positive value plus decline wording in the quote."""
+    literal, quote = str(atom.get("value_literal") or ""), str(atom.get("quote") or "")
+    try:
+        number = Decimal(str(atom.get("value")))
+    except InvalidOperation:
+        return None
+    if not number.is_finite() or not literal or quote.count(literal) != 1:
+        return None
+    if number < 0 or literal.lstrip().startswith(("-", "−")):
+        return -abs(number)
+    # Only wording after the preceding number can describe this value.
+    before = re.split(r"\d", quote[:quote.index(literal)][-40:])[-1]
+    down = bool(DECLINE.search(before))
+    up = bool(RISE.search(before.replace("负增长", "")))
+    if down and up:
+        return None
+    return -number if down else number
+
+
+def revision_note(prior, atom):
+    """Direction and size of a numeric revision, computed by the host, never by the model."""
+    a, b = signed_value(prior), signed_value(atom)
+    if a is None or b is None or prior.get("unit") != atom.get("unit"):
+        return "程序未能确定修订方向，以前后原文为准"
+    delta = b - a
+    if not delta:
+        return f"程序计算：{a} 修订为 {b}，数值未变"
+    return f"程序计算：由 {a} 修订为 {b}（{'上修' if delta > 0 else '下修'} {abs(delta)}）"
+
+
 def latest_preceding(target, prior_id, candidates):
     """Resolve a known observation to its latest unambiguous preceding estimate."""
     prior = candidates[prior_id][1]
@@ -418,7 +455,10 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                             and atom.get("value") is not None):
                         prior = local[raw["related_ids"][0]][1]
                         if prior.get("value") is not None:
-                            raw["increment"] = "此前：" + prior["summary"] + "；本次：" + atom["summary"]
+                            raw["increment"] = ("此前：" + prior["summary"] + "；本次：" + atom["summary"]
+                                                + "；" + revision_note(prior, atom))
+                            # A model-written reason must not carry its own numeric direction downstream.
+                            raw["reason"] = "同一观测的后续修订；方向与幅度由程序按原文数值计算"
                 row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:

@@ -67,9 +67,12 @@ class CollaborationTests(unittest.TestCase):
                 self.assertEqual(c.run(model, "produce", source, stage="synthesis"), result)
                 self.assertEqual(len(seen), 2)
             else:
-                with self.assertRaises(c.ReviewBlocked):
-                    c.run(model, "produce", source, stage="synthesis")
+                # Model findings are advisory after bounded correction; the result is disclosed, not blocked.
+                audit = {}
+                self.assertEqual(c.run(model, "produce", source, stage="synthesis", audit=audit), result)
                 self.assertEqual(len(seen), 4)
+                self.assertEqual(audit["open"], ["A1"])
+                self.assertEqual(c.open_notes(audit), [c.OPEN_PREFIX + "E1：E1 contains only a date"])
 
     def test_synthesis_clean_or_major_only_uses_one_reviewer(self):
         for severity, expected in ((None, 2), ("major", 4), ("critical", 5)):

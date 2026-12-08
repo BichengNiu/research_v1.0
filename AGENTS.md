@@ -14,6 +14,8 @@ Run commands from the repository root. The Python CLIs run directly from source.
 - `python tests/run_related.py PATH [PATH ...]` runs only tests for changed files and affected interfaces. Use explicit test module/method names when narrowing further.
 - `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
+- Real-model profiles run only nightly or by manual dispatch, never as a push gate. To diagnose a live failure, download its artifact and replay it offline with `RESEARCH_MODEL_CASSETTE=replay:<cassette.jsonl>` (no API calls) before changing prompts or contracts; fix deterministic defects in program code, not prompts.
+- Synthesis model review is advisory: only program validators block. Findings still open after the bounded correction are disclosed in `limitations` for the researcher at draft review.
 
 ## Coding Style and Contracts
 

@@ -195,7 +195,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(observed), 1)
             self.assertIn("Check attribution", observed[0])
 
-    def test_writer_correction_and_unresolved_issue_blocks_publication(self):
+    def test_writer_correction_and_unresolved_issue_goes_to_researcher(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -229,11 +229,12 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertIn("2026", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
             self.assertNotIn("2027", (folder / "output/s/synthesis.md").read_text(encoding="utf-8"))
-            blocked = dict(state, synth_run="blocked", phase="synthesis_queued", history=[])
-            with self.assertRaisesRegex(ValueError, "重大问题尚未解决"):
-                app.synthesis_job(folder, blocked, lambda p, d: model(p, d, unresolved=True))
-            self.assertFalse((folder / "output/blocked").exists())
-            self.assertFalse((folder / "output/.synthesize-blocked/candidate.md").exists())
+            disputed = dict(state, synth_run="disputed", phase="synthesis_queued", history=[])
+            app.synthesis_job(folder, disputed, lambda p, d: model(p, d, unresolved=True))
+            self.assertEqual(disputed["phase"], "draft_review")
+            self.assertFalse((folder / "output/disputed").exists())
+            candidate = app.read(folder / "output/.synthesize-disputed/candidate.json")
+            self.assertIn(app.collaboration.OPEN_PREFIX + "draft：Unsupported 2027", candidate["limitations"])
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
@@ -1196,7 +1197,7 @@ class CollaborationWorkflow(unittest.TestCase):
                          [(i, i + 1) for i in range(6)])
         self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
 
-    def test_terminal_global_audit_retry_keeps_completed_repairs(self):
+    def test_persistent_global_audit_finding_is_disclosed_not_blocking(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1225,13 +1226,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
-            with self.assertRaisesRegex(ValueError, "未解决"):
-                app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 3})
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 4, "abstract": 1})
+            self.assertEqual(state["phase"], "draft_review")
+            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 3, "abstract": 1})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
+            report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
+            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", report["limitations"])
 
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}

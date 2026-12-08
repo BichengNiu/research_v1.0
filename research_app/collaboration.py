@@ -19,6 +19,8 @@ ROLES = {
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
 }
 MATERIAL = {"critical", "major"}
+# Model review is advisory for synthesis: program validators block, the researcher decides the rest.
+OPEN_PREFIX = "AI 复核未决，待研究者复核："
 SYNTHESIS = (Path(__file__).resolve().parents[1] / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
 SYNTHESIS_BLOCK_RULE = SYNTHESIS.split("\n### 正文块契约\n", 1)[1].split("\n### 其他字段\n", 1)[0].strip()
 
@@ -46,6 +48,16 @@ def feedback(exc):
     if isinstance(exc, ReviewBlocked) and exc.issues:
         detail += "\n" + json.dumps(exc.issues, ensure_ascii=False)
     return detail[:12000]
+
+
+def open_note(issue):
+    target = issue.get("target")
+    return (OPEN_PREFIX + (f"{target}：" if target else "") + issue["problem"])[:500]
+
+
+def open_notes(audit):
+    """Disclosed model findings that remained unresolved after bounded correction."""
+    return [open_note(issue) for issue in audit.get("open_issues", {}).values()]
 
 
 def bounded(generate, *, identity=None, before_call=None):
@@ -170,11 +182,13 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         step_hashes[name] = key(response)
         return checked
 
-    def complete(result, issues, decisions):
+    def complete(result, issues, decisions, open_issues=None):
         receipt = {"identity": identity, "stage": stage, "steps": step_hashes,
                    "result_hash": key(result), "issues": len(issues),
                    "material": sum(row["severity"] in MATERIAL for row in issues.values()),
                    "decisions": {name: row["status"] for name, row in decisions.items()}}
+        if open_issues:
+            receipt["open"] = sorted(open_issues)
         if root is not None:
             path = root / "receipt.json"
             if path.exists():
@@ -184,6 +198,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 save_record(path, receipt)
         if audit is not None:
             audit.update(receipt_hash=key(receipt), **receipt)
+            if open_issues:
+                audit["open_issues"] = open_issues
         return result
 
     def obj(response):
@@ -359,6 +375,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 messages.append("重大问题尚未解决：" + ", ".join(unresolved))
             if regressions:
                 messages.append("修订引入新的重大问题")
+            if stage == "synthesis" and round_index == 1 and all(
+                    row["reviewer"] != "program" for row in failed.values()):
+                # The revision already passed the program validator; disclose, do not block.
+                all_issues.update(regressions)
+                return complete(verdict["result"], all_issues, all_decisions, failed | regressions)
             if stage != "synthesis" or round_index == 1:
                 raise ReviewBlocked("；".join(messages), issues=failed | regressions)
             # Start from the last structurally valid revision, not a new draft.

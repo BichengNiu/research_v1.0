@@ -1,11 +1,14 @@
 """Model transport and bibliographic lookups for the Streamlit worker."""
+import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
+from copy import deepcopy
 from datetime import datetime, timezone
-from threading import local
+from threading import Lock, local
 from urllib.parse import quote, urljoin, urlsplit
 
 import requests
@@ -60,6 +63,57 @@ def model(instructions, payload, *, api_key, model_name=MODEL,
         request.update(thinking={"type": "disabled"}, max_tokens=16384)
     else:
         request.update(thinking={"type": "enabled"}, reasoning_effort=reasoning_effort)
+    mode, _, path = os.environ.get("RESEARCH_MODEL_CASSETTE", "").partition(":")
+    if mode == "replay":
+        return _cassette_replay(path, request)
+    try:
+        result = _post(request, api_key, timeout)
+    except (ModelTransportError, InvalidModelOutput) as exc:
+        if mode == "record":
+            _cassette_record(path, request, error=[type(exc).__name__, str(exc)])
+        raise
+    if mode == "record":
+        _cassette_record(path, request, result=result)
+    return result
+
+
+# Test-only cassette: record live model I/O, then reproduce that run offline with zero API calls.
+_cassette_lock = Lock()
+_cassettes = {}
+
+
+def _cassette_key(request):
+    return hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _cassette_record(path, request, **outcome):
+    line = json.dumps(dict(key=_cassette_key(request), **outcome), ensure_ascii=False)
+    with _cassette_lock, open(path, "a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def _cassette_replay(path, request):
+    with _cassette_lock:
+        if path not in _cassettes:
+            rows = {}
+            with open(path, encoding="utf-8") as file:
+                for line in file:
+                    row = json.loads(line)
+                    rows.setdefault(row.pop("key"), []).append(row)
+            _cassettes[path] = rows
+        queue = _cassettes[path].get(_cassette_key(request))
+        if not queue:
+            raise AssertionError("Cassette has no recorded response for this model request; "
+                                 "the prompt or payload changed since recording")
+        row = queue.pop(0) if len(queue) > 1 else queue[0]
+    if "error" in row:
+        name, message = row["error"]
+        errors = (ModelTransportError, ModelTimeoutError, InvalidModelOutput, OutputTruncated)
+        raise {error.__name__: error for error in errors}[name](message)
+    return deepcopy(row["result"])
+
+
+def _post(request, api_key, timeout):
     for _ in range(2):
         try:
             session = _session()

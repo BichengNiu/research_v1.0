@@ -80,6 +80,7 @@ class SharedIncrements(unittest.TestCase):
 
     def test_revision_uses_anchored_publication_context_and_numeric_peers(self):
         first, meta = self.atom("advance", "GDP decreased 0.3%", period="2025Q1", value="0.3")
+        first["value_literal"] = "0.3%"
         title = "GDP advance estimate"
         meta["bibliography"] = {"title": dict(value=title, quote="Title: " + title, status="原件提取")}
         metadata, metadata_fields = self.atom("header", title, value=None)
@@ -87,6 +88,7 @@ class SharedIncrements(unittest.TestCase):
             old = self.add(first, meta)
             self.add(metadata, metadata_fields)
         second, second_meta = self.atom("second", "GDP decreased 0.2%", period="2025Q1", value="0.2")
+        second["value_literal"] = "0.2%"
         second_title = "GDP second estimate"
         second_meta["bibliography"] = {
             "title": dict(value=second_title, quote="Title: " + second_title, status="原件提取"),
@@ -102,15 +104,33 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(prior["source_context"]["title"]["value"], title)
             self.assertEqual(prior["value"], "0.3")
             self.assertEqual(len(target["candidates"]), 2)
+            # A wrong model-stated direction must not reach downstream context.
             return {"T1": dict(relation="revises_same_observation", related_ids=[peer],
-                                             increment="0.3% to 0.2%", reason="Same observation revised")}
+                                             increment="0.3% to 0.2%", reason="第二次预估下修至下降0.2%")}
 
         results, metrics = self.assess(second, second_meta, generate)
         result, = results.values()
         self.assertEqual(result["relation"], "correction")
         self.assertEqual(result["related_ids"][0]["version_hash"], old)
-        self.assertEqual(result["increment"], "此前：" + first["summary"] + "；本次：" + second["summary"])
+        self.assertEqual(result["increment"], "此前：" + first["summary"] + "；本次：" + second["summary"]
+                         + "；程序计算：由 -0.3 修订为 -0.2（上修 0.1）")
+        self.assertNotIn("下修", result["reason"])
         self.assertEqual(metrics["model_calls"], 1)
+
+    def test_revision_direction_is_computed_only_when_the_sign_is_unambiguous(self):
+        note = library_increments.increments.revision_note
+        def row(quote, literal, value="0.2"):
+            return dict(quote=quote, value_literal=literal, value=value, unit="%")
+        self.assertEqual(note(row("GDP增长0.3%", "0.3%", "0.3"), row("GDP增长0.5%", "0.5%", "0.5")),
+                         "程序计算：由 0.3 修订为 0.5（上修 0.2）")
+        self.assertEqual(note(row("降幅为0.3%", "0.3%", "0.3"), row("下降0.5%", "0.5%", "0.5")),
+                         "程序计算：由 -0.3 修订为 -0.5（下修 0.2）")
+        self.assertEqual(note(row("rose 3% and fell 0.2%", "0.2%"), row("fell 0.2%", "0.2%")),
+                         "程序计算：-0.2 修订为 -0.2，数值未变")
+        unclear = "程序未能确定修订方向，以前后原文为准"
+        self.assertEqual(note(row("0.2% then 0.2%", "0.2%"), row("fell 0.1%", "0.1%", "0.1")), unclear)
+        self.assertEqual(note(row("增长转为下降0.2%", "0.2%"), row("下降0.1%", "0.1%", "0.1")), unclear)
+        self.assertEqual(note(row("fell 1-2%", "1-2%", "1-2"), row("fell 0.1%", "0.1%", "0.1")), unclear)
 
     def test_latest_prior_reference_is_resolved_without_another_model_call(self):
         first, meta = self.atom("first", "GDP decreased 0.3%", period="2025Q1", value="0.3")

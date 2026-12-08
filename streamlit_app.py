@@ -852,6 +852,9 @@ def draft_view(folder, state, published=False):
         st.subheader("复核综合稿")
         st.caption("候选稿 · 来源未独立核查")
         text = (work / "candidate.md").read_text(encoding="utf-8")
+        if open_notes := [x for x in view["limitations"] if x.startswith(app.collaboration.OPEN_PREFIX)]:
+            st.warning("AI 复核仍有未决意见，请核对后修订相关段落或接受发布：\n\n"
+                       + "\n".join("- " + x.removeprefix(app.collaboration.OPEN_PREFIX) for x in open_notes))
     with st.expander("本次研究选证"):
         st.text(plan["selection"]["objective"])
         counts = audit["selection"]
