@@ -723,6 +723,24 @@ class Tests(unittest.TestCase):
     def test_duplicate_json_keys(self):
         with self.assertRaisesRegex(ValueError,'duplicate JSON key'): s.decode('{"a":1,"a":2}')
 
+    def test_structured_abstract_preserves_multisentence_evidence_mapping(self):
+        first, second = list(self.es)[:2]
+        for zh, statement in (
+                (True, '第一项事实。第二项事实；第三项事实。'),
+                (False, 'First fact. Second fact; third fact.')):
+            with self.subTest(zh=zh):
+                claims = [dict(text=statement, evidence_ids=[first, second])]
+                rendered = s.render_claims(claims, self.es, zh)
+                self.assertEqual(s.CITE.sub('', rendered), statement)
+                s.validate_abstract(rendered, {first, second}, self.es)
+                self.assertEqual([refs for _, refs in s.claim_groups(rendered, 'abstract')],
+                                 [[first, second]] * 3)
+                with self.assertRaisesRegex(ValueError, 'abstract citations must refer to included'):
+                    s.validate_abstract(rendered, {first}, self.es)
+                uncited = statement.rstrip('。.') + '[' + first + ']' + ('。' if zh else '.')
+                with self.assertRaisesRegex(ValueError, 'uncited sentence or compound claim'):
+                    s.validate_abstract(uncited, {first, second}, self.es)
+
     def test_abstract_required(self):
         self.invalid(lambda c,md:(dict(c,abstract=''),md))
 

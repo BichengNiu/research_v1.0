@@ -396,7 +396,13 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         refs = ids(claim['evidence_ids'], EID, 'claim')
         require(refs <= evidence.keys(), 'unknown claim evidence')
         marker = add_unit(claim, statement) if add_unit is not None else ''
-        parts.append(markdown_text(text) + ''.join('[' + eid + ']' for eid in claim['evidence_ids']) + marker)
+        citations = ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
+        rendered = markdown_text(text)
+        if add_unit is None:
+            # Preserve the model's explicit evidence mapping across all sentences
+            # in an abstract claim; the semantic reviewer checks their support.
+            rendered = CLAIM_BREAK.sub(lambda match: citations + match.group(), rendered)
+        parts.append(rendered + citations + marker)
     if not parts:
         return ''
     return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')
