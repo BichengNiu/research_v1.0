@@ -2383,44 +2383,51 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         reasons = {eid: prior[eid] for eid in sorted(unused) if common.nonempty(prior.get(eid))}
         pending = unused - reasons.keys()
         if pending:
-            data = dict(task=task, scope=payload["scope"], body=revision["blocks"],
-                        evidence={eid: evidence[eid] for eid in sorted(pending)},
-                        important_evidence=revision["important_evidence"])
-            for name in ("verification", "increments", "source_context"):
-                if name in payload:
-                    data[name] = payload[name]
-            prompt = ("Assess only the supplied unused evidence against the actual body and research scope. "
-                      "Return {omissions:{evidence_id: specific substantive reason}} for exactly these records. "
-                      "Explain why each is absent; do not invent reasons, suppress important evidence, "
-                      "or edit the body. If an item should be included, say so explicitly for semantic review.")
-            path = checkpoint / "omissions" / (common.key([collaboration.execution_key(generate), prompt, data]) + ".json")
+            rows = [evidence[eid] for eid in sorted(pending)]
+            prompt = (
+                'Assess only the supplied unused evidence against the actual body and research scope. '
+                'Return a JSON object such as {"reasons":{"1":"specific reason","2":"specific reason"}}. '
+                'Copy the short request keys from evidence, not the original evidence IDs. '
+                'Supply exactly one concise substantive reason for each key. '
+                'If an item should be included, say so explicitly for semantic review. '
+                'Do not invent reasons, suppress important evidence, or edit the body.')
+            ordered = sorted(pending)
+            for start, stop in selection_batches(rows, max_bytes=24000):
+                keys = {str(i + 1): eid for i, eid in enumerate(ordered[start:stop])}
+                data = dict(task=task, scope=payload["scope"], body=revision["blocks"],
+                            evidence={key: evidence[eid] for key, eid in keys.items()},
+                            important_evidence=revision["important_evidence"])
+                for name in ("verification", "increments", "source_context"):
+                    if name in payload:
+                        data[name] = payload[name]
+                path = checkpoint / "omissions" / (common.key([collaboration.execution_key(generate), prompt, data]) + ".json")
 
-            def checked(response):
-                common.fields(response, ("omissions",), label="omission assessment")
-                rows = response["omissions"]
-                if (not isinstance(rows, dict) or rows.keys() != pending
-                        or not all(common.nonempty(reason) for reason in rows.values())):
-                    raise ValueError("omission assessment must explain exactly the supplied unused evidence")
-                return rows
+                def checked(response):
+                    common.fields(response, ("reasons",), label="omission assessment")
+                    answers = response["reasons"]
+                    if (not isinstance(answers, dict) or answers.keys() != keys.keys()
+                            or not all(common.nonempty(reason) for reason in answers.values())):
+                        raise ValueError("omission assessment must explain exactly the supplied short keys")
+                    return {keys[key]: reason for key, reason in answers.items()}
 
-            if path.is_file():
-                assessed = checked(common.load_record(path))
-            else:
-                request = data
-                for attempt_index in range(2):
-                    try:
-                        response = generate(prompt, request)
-                        assessed = checked(response)
-                    except (host.ModelTransportError, host.OutputTruncated):
-                        raise
-                    except (ValueError, KeyError, TypeError) as exc:
-                        if attempt_index:
-                            raise RuntimeError("未使用证据的独立语义处置失败：" + str(exc)) from exc
-                        request = dict(data, validation_feedback=str(exc))
-                    else:
-                        break
-                common.save_record(path, response)
-            reasons.update(assessed)
+                if path.is_file():
+                    assessed = checked(common.load_record(path))
+                else:
+                    request = data
+                    for attempt_index in range(2):
+                        try:
+                            response = generate(prompt, request)
+                            assessed = checked(response)
+                        except (host.ModelTransportError, host.OutputTruncated):
+                            raise
+                        except (ValueError, KeyError, TypeError) as exc:
+                            if attempt_index:
+                                raise RuntimeError("未使用证据的独立语义处置失败：" + str(exc)) from exc
+                            request = dict(data, validation_feedback=str(exc))
+                        else:
+                            break
+                    common.save_record(path, response)
+                reasons.update(assessed)
         revision["omissions"] = reasons
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
         candidate["references"] = reference_rows(candidate, evidence, books)
