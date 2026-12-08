@@ -634,7 +634,7 @@ class CollaborationWorkflow(unittest.TestCase):
                         result = {"blocks": draft["blocks"]}
                     else:
                         self.assertIn("title", data["validation_feedback"])
-                        result = draft
+                        result = {key: value for key, value in draft.items() if key != "important_evidence"}
                     return {"result": result, "rejections": {}}
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1

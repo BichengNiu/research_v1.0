@@ -2371,19 +2371,39 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
-    expected = {"blocks": "list", "important_evidence": "list", "limitations": "list"}
+    importance = None
+    expected = {"blocks": "list", "limitations": "list"}
     if section_title is None:
         expected = {"title": "str", **expected, "abstract": "list"}
 
     def validate_revision(revision):
+        nonlocal importance
         if section_title is not None:
             # Section title is frozen by the program's topic plan; the only
             # abstract is generated after all reviewed sections are merged.
             revision["title"] = section_title
             revision["abstract"] = []
-        common.fields(revision, ("title", "blocks", "abstract", "important_evidence", "limitations"),
-                      ("omissions",), label="synthesis draft")
+        common.fields(revision, ("title", "blocks", "abstract", "limitations"),
+                      ("important_evidence", "omissions"), label="synthesis draft")
+        # Preserve the initial importance judgment across subsequent corrections.
+        if "important_evidence" in revision:
+            declared = synthesize.strings(revision["important_evidence"], "important evidence", allow_empty=True)
+            if not set(declared) <= evidence.keys():
+                raise ValueError("unknown important evidence")
+            importance = list(dict.fromkeys([*(importance or []), *declared]))
+        if importance is None:
+            raise ValueError("initial draft must identify important_evidence")
+        revision["important_evidence"] = list(importance)
         body, markdown, used = synthesize.compile_body(revision, evidence, task)
+        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
+        if section_title is not None and any(node["level"] > 3 for node in document["tree"]):
+            raise ValueError("分节标题最多两级；使用 level 2 或 3")
+        if section_title is None:
+            try:
+                synthesize.validate_abstract(synthesize.render_claims(revision["abstract"], evidence,
+                    task["language"].lower().startswith("zh")), used, evidence)
+            except ValueError as exc:
+                raise synthesize.InvalidAbstract(str(exc)) from exc
         # Coverage is computed from the body, never from a model's claimed disposition.
         unused = set(evidence) - set(used)
         prior = revision.get("omissions", {})
@@ -2447,9 +2467,6 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         revision["omissions"] = reasons
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
         candidate["references"] = reference_rows(candidate, evidence, books)
-        document = synthesize.parse_document(markdown, zh=task["language"].lower().startswith("zh"))
-        if section_title is not None and any(node["level"] > 3 for node in document["tree"]):
-            raise ValueError("分节标题最多两级；使用 level 2 或 3")
         synthesize.validate_candidate(candidate, document, evidence, task, body_only=section_title is not None)
         return candidate, markdown
 
@@ -2525,6 +2542,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "A statement explicitly limiting the report to the supplied evidence is a scope declaration, "
                               "not a claim that other sources or later releases do not exist. "
                               "A supported partial answer with explicit limits is valid. "
+                              "The host preserves existing importance; corrected results may omit important_evidence "
+                              "or identify additional important IDs but cannot downgrade existing importance. "
                               "Do not review publication formatting or rewrite valid wording. " + SOURCE_CONTEXT_RULE))
             if latest is not revision or validated is None:
                 check(revision)
@@ -2764,7 +2783,11 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             section_payload["verification"] = verification
         if delta := increments.restrict_context(payload.get("increments", {}), subset):
             section_payload["increments"] = delta
-        section_instructions = instructions + (
+        # Do not give a section the incompatible whole-draft title/abstract example.
+        section_rules = (SYNTHESIS[:SYNTHESIS.index("## 4. 模型输出契约")] +
+            '## 4. 分节输出契约\nReturn only {"blocks":[body blocks],"important_evidence":[IDs],"limitations":[strings]}.\n'
+            + SYNTHESIS[SYNTHESIS.index("### 正文块契约"):])
+        section_instructions = instructions.replace(SYNTHESIS, section_rules) + (
             "\nWrite only the assigned section body. Its title is supplied by the host; omit title and abstract. "
             "Use at most two levels of subordinate headings (level 2 or 3). "
             "Account for all and only the supplied section evidence.")
