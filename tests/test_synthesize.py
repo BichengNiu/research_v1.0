@@ -266,10 +266,31 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.compile_draft(empty,evidence,TASK,self.c['review']), expected)
         self.assertEqual(empty, draft)
         bad = copy.deepcopy(draft)
-        bad['blocks'][0]['note'] = '不得静默丢弃非空附注'
+        bad['blocks'][0]['note'] = '[E' + 'f'*24 + ']'
         bad['blocks'][2]['unknown'] = None
-        with self.assertRaisesRegex(ValueError,r"block:0:.*note must be placed inside its supported claim.*block:2:.*unknown"):
+        with self.assertRaisesRegex(ValueError,r"block:0:.*invalid plain text: note.*block:2:.*unknown"):
             s.compile_draft(bad,evidence,TASK,self.c['review'])
+
+    def test_paragraph_note_keeps_its_scope_and_all_claim_citations(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claims = [dict(text=evidence[eid]['quote'], evidence_ids=[eid]) for eid in (first, second)]
+        claims[0]['note'] = '首项口径说明'
+        block = dict(kind='paragraph', claims=claims, note='整段共同口径说明')
+        draft = dict(title='研究材料', blocks=[block],
+                     abstract=[dict(text=claims[0]['text'], evidence_ids=[first])],
+                     important_evidence=[first, second], omissions={eid:'范围外' for eid in evidence
+                     if eid not in (first,second)}, limitations=[])
+        candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        self.assertEqual(candidate['notes'],[dict(id='N001',text='首项口径说明'),
+                         dict(id='N002',text='整段共同口径说明')])
+        self.assertTrue(md.rstrip().endswith('。[!N002]'))
+        self.assertEqual(s.block_claim_groups(s.parse_document(md,zh=True)['blocks']['P001'],'P001'),
+                         [(unit['statement'].rstrip('。'),unit['evidence_ids']) for unit in candidate['units']])
+        candidate['references'] = [{**row,'evidence_ids':[eid for eid in row['evidence_ids']
+                                      if eid in (first,second)]} for row in self.c['references']
+                                      if set(row['evidence_ids']) & {first,second}]
+        s.validate_candidate(candidate,s.parse_document(md,zh=True),evidence,TASK)
 
     def test_literal_absolute_value_survives_compilation_and_publication(self):
         evidence = self.es

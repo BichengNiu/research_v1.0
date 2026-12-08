@@ -390,9 +390,6 @@ def claim_citations(claim, evidence):
 def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
-        # A null optional note carries no assertion or rendering content.
-        if add_unit is not None and isinstance(claim, dict) and claim.get('note') is None:
-            claim.pop('note', None)
         fields(claim, ('text','evidence_ids'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
@@ -409,14 +406,18 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
 def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offset=0):
     """Create a single mapped block; each claim is used exactly once."""
     kind = block.get('kind') if isinstance(block, dict) else None
+    def add_note(owner):
+        if owner.get('note') is None:
+            owner.pop('note', None)
+            return ''
+        nid = f'N{note_offset + len(notes)+1:03}'
+        notes.append(dict(id=nid, text=draft_text(owner['note'], 'note')))
+        return '[!' + nid + ']'
+
     def add_unit(claim, text):
         uid = f'S{unit_offset + len(units)+1:03}'
         units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids']))
-        if 'note' not in claim:
-            return ''
-        nid = f'N{note_offset + len(notes)+1:03}'
-        notes.append(dict(id=nid, text=draft_text(claim['note'], 'note')))
-        return '[!' + nid + ']'
+        return add_note(claim)
 
     def render(claims):
         value = render_claims(claims, evidence, zh, add_unit=add_unit)
@@ -424,12 +425,9 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         return value
 
     if kind == 'paragraph':
-        # Remove only an empty note placeholder, never nonempty misplaced content.
-        if block.get('note') is None:
-            block.pop('note', None)
-        require('note' not in block, 'paragraph note must be placed inside its supported claim, not beside claims')
-        fields(block, ('kind','claims'), label='paragraph')
-        return render(block['claims'])
+        # A paragraph-wide note belongs to the whole paragraph, not its last claim.
+        fields(block, ('kind','claims'), ('note',), label='paragraph')
+        return render(block['claims']) + add_note(block)
     if kind in {'ul','ol'}:
         fields(block, ('kind','items'), label='list')
         return '\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
@@ -446,8 +444,6 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
             require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
-            if row.get('note') is None:
-                row.pop('note', None)
             # A complete row is the claim, not its last cell. A dash in a
             # nonapplicable column must not invalidate other supported cells.
             statement = ' '.join(cells)
