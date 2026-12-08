@@ -2,8 +2,6 @@ name: Retrieve live profile
 # Real-model runs are nondeterministic and costly: never a push gate. Reproduce a failure offline with
 # RESEARCH_MODEL_CASSETTE=replay:<model-cassette.jsonl from the artifact> instead of re-running.
 on:
-  schedule:
-    - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
       frozen_run_id:

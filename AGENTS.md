@@ -14,7 +14,7 @@ Run commands from the repository root. The Python CLIs run directly from source.
 - `python tests/run_related.py PATH [PATH ...]` runs only tests for changed files and affected interfaces. Use explicit test module/method names when narrowing further.
 - `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
-- Real-model profiles run only nightly or by manual dispatch, never as a push gate. To diagnose a live failure, download its artifact and replay it offline with `RESEARCH_MODEL_CASSETTE=replay:<cassette.jsonl>` (no API calls) before changing prompts or contracts; fix deterministic defects in program code, not prompts.
+- Real-model profiles run only by manual dispatch, never as a push gate. To diagnose a live failure, download its artifact and replay it offline with `RESEARCH_MODEL_CASSETTE=replay:<cassette.jsonl>` (no API calls) before changing prompts or contracts; fix deterministic defects in program code, not prompts.
 - Synthesis model review is advisory: only program validators block. Findings still open after the bounded correction are disclosed in `limitations` for the researcher at draft review.
 
 ## Coding Style and Contracts
@@ -27,4 +27,4 @@ Use standard-library `unittest` with `test_*.py` files and descriptive `test_*` 
 
 ## Branch and Commit Policy
 
-Keep `main` as the only permanent branch. Temporary branches and pull requests are allowed for GitHub Actions verification. Create them from the latest `main`, run only relevant feature tests, and merge into `main` only after the required Actions checks pass for the exact proposed changes. Recheck the `main` head before merging, and delete temporary branches after merge or abandonment. If deletion is unavailable, report the remaining branch. Do not create other branches unless explicitly authorized by the repository owner. Keep commits focused. Use a short, imperative commit subject. Record contract changes and actual verification results. Never force-push or overwrite unrelated changes.
+Keep `main` as the only permanent branch. Actions tests have no automatic triggers; temporary branches and pull requests are allowed. Create them from the latest `main`, run only relevant feature tests, and merge into `main` only after the related tests pass for the exact proposed changes, locally or by manual Actions dispatch. Recheck the `main` head before merging, and delete temporary branches after merge or abandonment. If deletion is unavailable, report the remaining branch. Do not create other branches unless explicitly authorized by the repository owner. Keep commits focused. Use a short, imperative commit subject. Record contract changes and actual verification results. Never force-push or overwrite unrelated changes.
