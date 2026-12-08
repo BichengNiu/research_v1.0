@@ -676,8 +676,10 @@ class CollaborationWorkflow(unittest.TestCase):
                    "increments": {"decisions": {own: {"relation": "supplement", "related_ids": [other, own]}}},
                    "peer_sections": [{"blocks": [{"kind": "paragraph", "claims": [
                        {"text": "peer", "evidence_ids": [other]}]}]}],
-                   "verification": {"judgments": {other: {"note": "x"}}}}
+                   "verification": {"judgments": {other: {"note": "x"}}},
+                   "feedback": [{"sections": [0, 1], "problem": f"Cite {own} and {other} together."}]}
         scoped = app.unit_scoped(payload, payload["evidence"])
+        self.assertEqual(scoped["feedback"][0]["problem"], f"Cite {own} and 其他章节证据 together.")
         self.assertNotIn(other, json.dumps(scoped))
         self.assertEqual(scoped["increments"]["decisions"][own]["related_ids"], [own])
         self.assertEqual(scoped["peer_sections"][0]["blocks"][0]["claims"][0],

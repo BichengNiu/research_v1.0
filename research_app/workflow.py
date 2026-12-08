@@ -2794,6 +2794,10 @@ def unit_scoped(value, evidence):
         return {key: unit_scoped(item, evidence) for key, item in value.items() if not foreign(key)}
     if isinstance(value, list):
         return [unit_scoped(item, evidence) for item in value if not foreign(item)]
+    if isinstance(value, str):
+        # Feedback text (e.g. global audit problems) may name other units' IDs; keep the meaning, not the ID.
+        return re.sub(rf"(?<![0-9A-Za-z]){synthesize.EID}(?![0-9a-f])",
+                      lambda match: match[0] if match[0] in evidence else "其他章节证据", value)
     return value
 
 
