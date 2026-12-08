@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from research_app import workflow as app
 from test_atom_workflow import staged_project
+from word_fixture import word_fixture
 
 
 class Initialization(unittest.TestCase):
@@ -34,7 +35,7 @@ class Initialization(unittest.TestCase):
         self.assertNotIn("private", log)
 
     def test_analysis_framework_real_word(self):
-        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        raw = word_fixture()[1]
         for provider in ("deepseek", "chatgpt"):
             with self.subTest(provider=provider), TemporaryDirectory() as scratch, patch.dict(
                 os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
@@ -316,7 +317,7 @@ class Initialization(unittest.TestCase):
         self.assertTrue(all(len(row["text"]) == 4000 for row in blocks))
 
     def test_image_failure_rolls_back(self):
-        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        raw = word_fixture()[1]
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
@@ -329,7 +330,7 @@ class Initialization(unittest.TestCase):
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_incomplete_image_pair_retries_each_original(self):
-        raw = (app.ROOT / "project" / "sources" / "分析框架.docx").read_bytes()
+        raw = word_fixture()[1]
         expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(app.ingest.images(raw), 1)}
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}

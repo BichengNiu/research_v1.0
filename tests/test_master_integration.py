@@ -14,6 +14,7 @@ import importlib.util
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/research-retrieve/scripts"))
 from retrieve import plan as rplan, commit as rcommit, finish as rfinish
 from common import seal, unseal
+from word_fixture import word_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,10 +47,10 @@ class MasterContracts(unittest.TestCase):
         visuals = QA / 'word-visuals.json'
         shutil.copytree(project, cls.fixture, ignore=shutil.ignore_patterns('output', 'evidence', 'parsed', 'sources'))
         (cls.fixture / 'output').mkdir()
-        for source in read(visuals):
-            target = cls.fixture / source
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(project / source, target)
+        source, raw = word_fixture()
+        target = cls.fixture / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
         # Never consume production output: initialize the test copy from explicit simulated annotations.
         p=rplan(cls.fixture,CATALOG,adapter_path=visuals);
         assert p['metrics']['parsed']==1 and p['metrics']['parse_reused']==0
