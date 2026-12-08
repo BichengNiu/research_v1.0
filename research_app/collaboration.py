@@ -134,7 +134,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
-                    initial, list(required_issues), review_scope])
+                    initial, list(required_issues), review_scope,
+                    *(["synthesis-review-only-1"] if stage == "synthesis" else [])])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}

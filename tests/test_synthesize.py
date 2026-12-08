@@ -129,7 +129,7 @@ def model_draft(candidate, markdown):
     for kind, row in document['order'][1:]:
         if kind == 'heading':
             title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|[0-9]+\. )','',row['title'])
-            blocks.append(dict(kind='heading',level=row['level'],title=title))
+            blocks.append(dict(kind='heading', level=row['level'], text=title))
         else:
             blocks.append(dict(kind='paragraph',claims=[
                 dict(text=units[uid]['statement'],evidence_ids=units[uid]['evidence_ids'])
@@ -177,7 +177,7 @@ class Tests(unittest.TestCase):
         first, second = list(evidence)[:2]
         claim = lambda eid: dict(text=evidence[eid]['quote'], evidence_ids=[eid])
         draft = dict(title='研究材料', blocks=[
-            dict(kind='heading',level=2,title='关键事实'),
+            dict(kind='heading', level=2, text='关键事实'),
             dict(kind='paragraph',claims=[claim(first),claim(second)]),
             dict(kind='table',headers=['说明','内容'],rows=[
                 dict(cells=['第二项',claim(second)['text']],evidence_ids=[second])])],
@@ -292,14 +292,41 @@ class Tests(unittest.TestCase):
                                       if set(row['evidence_ids']) & {first,second}]
         s.validate_candidate(candidate,s.parse_document(md,zh=True),evidence,TASK)
 
+    def test_table_and_list_notes_remain_separate_from_claim_notes(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claims = [dict(text=evidence[eid]['quote'], evidence_ids=[eid]) for eid in (first, second)]
+        rows = [dict(cells=['来源', claim['text']], evidence_ids=claim['evidence_ids']) for claim in claims]
+        rows[0]['note'] = '第一行口径'
+        blocks = [dict(kind='table', headers=['类别','内容'], rows=rows, note='整表口径'),
+                  dict(kind='ul', items=[[dict(claim)] for claim in claims], note='整组口径')]
+        draft = dict(title='研究材料', blocks=blocks, abstract=[dict(claims[0])],
+                     important_evidence=[first, second], omissions={eid:'范围外' for eid in evidence
+                     if eid not in (first, second)}, limitations=[])
+        candidate, md = s.compile_draft(draft,evidence,TASK,self.c['review'])
+        document = s.parse_document(md,zh=True)
+        self.assertEqual(document['blocks']['P001']['note'],'[!N002]')
+        self.assertEqual(document['blocks']['P002']['note'],'[!N003]')
+        self.assertEqual(len(candidate['units']),4)
+        self.assertEqual([n['text'] for n in candidate['notes']],['第一行口径','整表口径','整组口径'])
+        candidate['references'] = [{**row,'evidence_ids':[eid for eid in row['evidence_ids']
+                                      if eid in (first,second)]} for row in self.c['references']
+                                      if set(row['evidence_ids']) & {first,second}]
+        s.validate_candidate(candidate,document,evidence,TASK)
+        _, page, publication = render(candidate,md,evidence,TASK,self.snap)
+        self.assertEqual(page.count('class="block-note"'),2)
+        self.assertEqual(len(publication['citation_groups']),4)
+        self.assertIn('</tbody></table>\n<p class="block-note">',page)
+        self.assertIn('</ul>\n<p class="block-note">',page)
+
     def test_compiler_owns_contiguous_heading_levels(self):
         evidence = self.es
         eid = next(iter(evidence))
         claim = dict(text=evidence[eid]['quote'], evidence_ids=[eid])
         draft = dict(title='研究材料', blocks=[
-            dict(kind='heading', level=3, title='第一主题'),
+            dict(kind='heading', level=3, text='第一主题'),
             dict(kind='paragraph', claims=[dict(claim)]),
-            dict(kind='heading', level=4, title='子主题'),
+            dict(kind='heading', level=4, text='子主题'),
             dict(kind='paragraph', claims=[dict(claim)])],
             abstract=[dict(claim)], important_evidence=[eid],
             omissions={e:'范围外' for e in evidence if e!=eid}, limitations=[])

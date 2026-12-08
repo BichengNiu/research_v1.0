@@ -351,8 +351,8 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = synthesis_fixture.candidate(evidence)
             valid = synthesis_fixture.model_draft(candidate, markdown)
             first, second = valid["blocks"]
-            valid["blocks"] = [dict(kind="heading", level=2, title="预测"), first,
-                               dict(kind="heading", level=2, title="增长动力"), second]
+            valid["blocks"] = [dict(kind="heading", level=2, text="预测"), first,
+                               dict(kind="heading", level=2, text="增长动力"), second]
             original = second["claims"][0]["text"].rstrip("。")
             linked = dict(second, claims=[dict(second["claims"][0], text=original+"；"+original),
                                          *second["claims"][1:]])

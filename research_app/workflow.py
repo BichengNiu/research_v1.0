@@ -2751,7 +2751,7 @@ def assemble_sections(outline, sections):
         if not candidate["paragraphs"]:
             continue
         if part["title"] != previous_title:
-            draft["blocks"].append(dict(kind="heading", level=2, title=part["title"]))
+            draft["blocks"].append(dict(kind="heading", level=2, text=part["title"]))
             previous_title = part["title"]
         for block in part["blocks"]:
             draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)

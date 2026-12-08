@@ -152,6 +152,8 @@ def check_inline_syntax(text, *, bold=False):
 def parse_block(body, pid):
     """Limited candidate grammar; rejects unsupported block syntax."""
     lines = body.splitlines()
+    # Whole-block notes are a separate marker after a table or list, not a row/item claim.
+    note = lines.pop() if len(lines) > 1 and NOTE.fullmatch(lines[-1]) else None
     if any(TABLE_SEPARATOR.search(line) for line in lines):
         require(len(lines) >= 3 and all(line.startswith('|') and line.endswith('|') for line in lines),
                 'invalid table structure: ' + pid)
@@ -166,7 +168,7 @@ def parse_block(body, pid):
         for row in rows[2:]:
             text = ' '.join(row)
             require(substantive(text) and CITE.search(text), 'table row needs content and evidence citation: ' + pid)
-        return {'kind': 'table', 'rows': rows}
+        return {'kind': 'table', 'rows': rows, **({'note': note} if note else {})}
     matches = [LIST_ITEM.fullmatch(line) for line in lines]
     if any(re.match(r'^\s*(?:[-*+]|[0-9]+[.)])\s+', line) for line in lines):
         require(all(matches), 'invalid or nested list: ' + pid)
@@ -176,17 +178,19 @@ def parse_block(body, pid):
         if ordered:
             require([mark for mark, _ in items] == [str(i) + '.' for i in range(1, len(items)+1)], 'ordered list numbering: ' + pid)
         require(all(substantive(text) and CITE.search(text) for _, text in items), 'list item needs content and evidence citation: ' + pid)
-        return {'kind': 'ol' if ordered else 'ul', 'items': items}
+        return {'kind': 'ol' if ordered else 'ul', 'items': items, **({'note': note} if note else {})}
     require(substantive(body), 'citation-only block: ' + pid)
-    return {'kind': 'paragraph', 'lines': lines}
+    return {'kind': 'paragraph', 'lines': lines + ([note] if note else [])}
 
 
 def block_lines(block):
     if block['kind'] == 'table':
-        return ['| ' + ' | '.join(row) + ' |' for row in block['rows']]
-    if block['kind'] in {'ol', 'ul'}:
-        return [mark + ' ' + text for mark, text in block['items']]
-    return block['lines']
+        lines = ['| ' + ' | '.join(row) + ' |' for row in block['rows']]
+    elif block['kind'] in {'ol', 'ul'}:
+        lines = [mark + ' ' + text for mark, text in block['items']]
+    else:
+        return block['lines']
+    return lines + ([block['note']] if block.get('note') else [])
 
 
 def parse_document(text, *, zh=False):
@@ -424,16 +428,20 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         require(bool(value), 'body block needs a claim')
         return value
 
+    def with_block_note(value):
+        marker = add_note(block)
+        return value + ('\n' + marker if marker else '')
+
     if kind == 'paragraph':
         # A paragraph-wide note belongs to the whole paragraph, not its last claim.
         fields(block, ('kind','claims'), ('note',), label='paragraph')
         return render(block['claims']) + add_note(block)
     if kind in {'ul','ol'}:
-        fields(block, ('kind','items'), label='list')
-        return '\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
-                         for i,item in enumerate(sequence(block['items'],'items'),1))
+        fields(block, ('kind','items'), ('note',), label='list')
+        return with_block_note('\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
+                         for i,item in enumerate(sequence(block['items'],'items'),1)))
     if kind == 'table':
-        fields(block, ('kind','headers','rows'), label='table')
+        fields(block, ('kind','headers','rows'), ('note',), label='table')
         headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
@@ -453,7 +461,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             rendered = [markdown_text(cell) for cell in cells]
             rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')
             rows.append(rendered)
-        return '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows)
+        return with_block_note('\n'.join('| ' + ' | '.join(row) + ' |' for row in rows))
     raise ValueError('invalid draft block kind')
 
 
@@ -468,7 +476,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
-                fields(block, ('kind','level','title'), label='heading')
+                fields(block, ('kind','level','text'), label='heading')
                 requested = block['level']
                 require(type(requested) is int and 2<=requested<=4, 'invalid heading level')
                 # Preserve relative nesting; assign consecutive levels before review.
@@ -477,7 +485,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
                 heading_stack.append(requested)
                 level = min(len(heading_stack) + 1, max_heading_level)
                 block['level'] = level
-                text = draft_text(block['title'],'heading')
+                text = draft_text(block['text'],'heading')
                 if zh:
                     index = level-2
                     counts[index] += 1
@@ -787,6 +795,10 @@ def render_publication(candidate, document, evidence, task, snapshot):
             html_lines.append('<p class="body-paragraph">'+'<br>'.join(lines)+'</p>')
             if zh:
                 lines[0] = '\u3000\u3000' + lines[0]
+        if block.get('note'):
+            marker = inline(block['note'])
+            lines.extend(['', marker])
+            html_lines.append('<p class="block-note">'+marker+'</p>')
         md_lines.extend(lines + [''])
     note_heading='附注' if zh else 'Notes'
     ref_heading='参考文献' if zh else 'References'
