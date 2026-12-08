@@ -988,6 +988,24 @@ class StreamlitWorkflow(unittest.TestCase):
                                            **app.resolve_ai_settings("deepseek"))
         self.assertEqual((result["review_errors"], result["reviews"]["body"]["add"]), ({}, []))
 
+    def test_repeated_value_literal_names_its_number_ids(self):
+        # Live shape: an excerpt prints 3.0% twice and the model cites the excerpt, not a number ID.
+        text = "一季度GDP增长3.0%，制造业收缩3.0%。"
+        target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
+        payload = dict(chunks=[target], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                       numeric_tokens={"1": dict(chunk_id="body", start=text.index("3.0%"), token="3.0%"),
+                                       "2": dict(chunk_id="body", start=text.rindex("3.0%"), token="3.0%")})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(source_id="1.1", claim="一季度GDP增长3.0%", subjects=["GDP"], why="增速", relation_anchors=[],
+                    details=[{"field": "value", "value": "3.0"}, {"field": "unit", "value": "%"},
+                             {"field": "value_literal", "value": "3.0%"}], **{"class": code})
+        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+        with patch.object(app.host, "model", return_value=response):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertIn("occurs more than once in excerpt 1.1; use its exact number ID (n1 or n2)",
+                      result["review_errors"]["body"])
+
     def test_missing_first_pass_reason_is_rechecked_not_retried(self):
         doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))

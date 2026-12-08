@@ -996,6 +996,14 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 if common.nonempty(unit) and unit != "unknown" and quote[match.end():].startswith(unit):
                     literal += unit
                 atom.update(value_literal=literal, value_start=start + match.start())
+        if number is None and excerpt is not None and common.nonempty(atom.get("value_literal")) \
+                and "value_start" not in atom and excerpt["quote"].count(atom["value_literal"]) > 1:
+            # Which occurrence the claim means is semantic; name the candidates instead of guessing.
+            literal, start = atom["value_literal"], excerpt["start"]
+            ids = [key for key, token in numeric_tokens.items() if token["chunk_id"] == cid
+                   and token["token"] == literal and start <= token["start"] <= start + len(excerpt["quote"])]
+            raise ValueError(f"value_literal {literal!r} occurs more than once in excerpt {source_id}; "
+                             f"use its exact number ID{' (' + ' or '.join(ids) + ')' if ids else ''} as source_id")
         if number is not None:
             token = numeric_tokens.get(str(number))
             if token is None:
