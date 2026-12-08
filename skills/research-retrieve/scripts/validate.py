@@ -583,6 +583,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     second_done=set()
     differences=0
     disposed={}
+    open_questions=[]
     for r in reviews:
         cid=r.get('chunk_id')
         ch=chunks.get(cid)
@@ -622,10 +623,13 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
             except Exception as exc: add('invalid rejected candidate '+cid+': '+str(exc))
         if tracked!=rejected: add('untraceable rejected candidates '+cid)
         if not set(final)<=sets[0]|sets[1]: add('final evidence missing from both passes '+cid)
-        if r.get('unresolved'): add('unresolved semantic candidates '+cid)
+        # Model-reported open questions are disclosed for the researcher, not a program gate.
+        if not all(nonempty(x) for x in r.get('unresolved',[])): add('invalid unresolved note '+cid)
+        open_questions.extend(dict(chunk_id=cid,reason=x) for x in r.get('unresolved',[]))
         for n in r.get('numeric_dispositions',[]):
             ident=(cid,n.get('start'),n.get('end'),n.get('token'))
             if type(n.get('start')) is not int or type(n.get('end')) is not int or ident in disposed or n.get('decision') not in ('metadata','context_only') or not nonempty(n.get('reason')): add('invalid/unresolved numeric disposition '+str(ident))
+            elif unit_bearing(n.get('token')): add('unit-bearing number must be extracted as evidence, not '+n['decision']+' '+str(ident))
             disposed[ident]=n
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
@@ -633,5 +637,5 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
              number_candidates(list(chunks.values()),es))
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
     if set(disposed)!=need: add('unadjudicated or extra numeric dispositions: missing '+str(len(need-set(disposed)))+', extra '+str(len(set(disposed)-need)))
-    status='blocked' if errs else ('passed' if method=='independent_context' else 'provisional')
-    return dict(status=status,review_method=method,expected_chunks=len(chunks),first_pass_chunks=len(first_done),second_pass_chunks=len(second_done),evidence_count=len(es),located_evidence=located,pass_differences=differences,numeric_candidates=len(numbers),numeric_mapped=len(numbers)-len(need),numeric_disposed=len(need&set(disposed)),issues=errs,source_truth='unverified',**({'review_receipts': receipts} if 'protocol' in provenance else {}))
+    status='blocked' if errs else ('passed' if method=='independent_context' and not open_questions else 'provisional')
+    return dict(status=status,review_method=method,expected_chunks=len(chunks),first_pass_chunks=len(first_done),second_pass_chunks=len(second_done),evidence_count=len(es),located_evidence=located,pass_differences=differences,numeric_candidates=len(numbers),numeric_mapped=len(numbers)-len(need),numeric_disposed=len(need&set(disposed)),issues=errs,source_truth='unverified',**({'unresolved': open_questions} if open_questions else {}),**({'review_receipts': receipts} if 'protocol' in provenance else {}))

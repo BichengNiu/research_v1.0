@@ -476,10 +476,6 @@ class BusinessProfile(unittest.TestCase):
         reviews = {row["chunk_id"]: row for row in original["reviews"]}
         source, raw = word_fixture()
         omitted = next(row["id"] for row in gold.values() if row["value"] is None)
-        # The engineering fixture skips out-of-scope numbers as simulated context; only those are exempt.
-        simulated = {row["token"] for review in reviews.values() for row in review["numeric_dispositions"]
-                     if "simulated" in row["reason"] or "工程回放" in row["reason"]}
-        unit_bearing = app.validate.unit_bearing
 
         def trial(limits):
             with TemporaryDirectory() as scratch:
@@ -520,7 +516,7 @@ class BusinessProfile(unittest.TestCase):
                     return {"reviews": result}
 
                 model = SimulatedModel(respond, delay=.1)
-                with patch.multiple(app, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]),                         patch.object(app.validate, "unit_bearing", lambda token: token not in simulated and unit_bearing(token)):
+                with patch.multiple(app, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]):
                     batches = len(list(app.batch_context(document["chunks"])))
                     start = perf_counter()
                     bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",

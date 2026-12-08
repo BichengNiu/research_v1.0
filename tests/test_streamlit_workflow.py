@@ -634,7 +634,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
 
-    def test_compact_review_distinguishes_empty_source_from_omitted_claim(self):
+    def test_compact_review_unresolved_note_is_kept_without_retry(self):
         doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
@@ -651,9 +651,10 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "review-outcome"}, [], Path(scratch),
                                     app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
-        self.assertEqual(len(calls), 2)
-        self.assertIn("Policy announcement missing", calls[1]["fix"]["1"])
-        self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
+        # A model's open question is disclosed for the researcher; it does not force another call.
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(bundle["evidence"], [])
+        self.assertEqual(bundle["reviews"][0]["unresolved"], ["Policy announcement missing"])
 
     def test_compact_optional_event_time_and_empty_candidate(self):
         text = "2026年12月6日发布政策。"
@@ -953,6 +954,33 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(result["reviews"]["a"]["numbers"],
                          {"1": dict(decision="metadata", reason="Local label")})
         self.assertIn("unlisted", result["review_errors"]["b"])
+
+    def test_compact_review_routes_sibling_block_edits_to_their_owner(self):
+        chunks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)
+                  for key, text in (("a", "甲增长4%。"), ("b", "乙增长6%。"))]
+        payload = dict(chunks=chunks, adjacent=[], human_feedback=[], validation_feedback={},
+                       first=[dict(id="original-a", chunk_id="a", quote="甲增长4%。"),
+                              dict(id="original-b", chunk_id="b", quote="乙增长6%。")],
+                       numeric_tokens={"1": dict(chunk_id="a", start=3, token="4%"),
+                                       "2": dict(chunk_id="b", start=3, token="6%")})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(source_id="n2", claim="乙增长6%。", subjects=["乙"], why="增速",
+                    details=[], relation_anchors=[], **{"class": code})
+        response = {"reviews": {
+            "1": dict(reason="Checked", edits=[
+                dict(op="reject", id="e2", reason="Wrong claim"),
+                dict(op="exclude_number", id="n2", decision="metadata", reason="Label"),
+                dict(op="add", atom=atom)]),
+            "2": dict(reason="Checked", edits=[])}}
+        with patch.object(app.host, "model", return_value=response):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual(result["review_errors"], {})
+        self.assertEqual((result["reviews"]["a"]["reject"], result["reviews"]["a"]["numbers"],
+                          result["reviews"]["a"]["add"]), ({}, {}, []))
+        self.assertEqual(result["reviews"]["b"]["reject"], {"original-b": "Wrong claim"})
+        self.assertEqual(result["reviews"]["b"]["numbers"], {"2": dict(decision="metadata", reason="Label")})
+        self.assertEqual([row["chunk_id"] for row in result["reviews"]["b"]["add"]], ["b"])
 
     def test_compact_review_context_only_addition_preserves_target_edits(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")

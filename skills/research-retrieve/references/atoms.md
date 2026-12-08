@@ -12,7 +12,7 @@ Atom: chunk_id, exact quote, summary (one independent claim in source language),
 
 正式证据的字段和精确偏移见 [数据契约](schema.md)。应用宿主填充 `id, source, source_hash, location, taxonomy_version, status`、网页来源、稳定的上传文件名 `report_label`、必要的字符偏移和缺失字段；外部宿主按契约自行提供。`status` 为 `unverified`；正式提交时程序填充项目内稳定的 `source_id`、`claim_id` 和 `origin_id`（未知为 null），不由模型生成。主体去重，未知地理和指标写 `unknown`，未说明的可空字段写 null。关联依据为空时记录空数组，不把原文未陈述的因果关系补入。书目标题从冻结书目记录读取。
 
-提取对象无主题相关性字段。每个块记录首轮候选、对照原文直接复查后的结果及理由、保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`。应用生成的逐块审查记录包含 review_receipt 哈希，覆盖审计绑定该哈希；选证 plan 的 review_receipts 绑定批次 ID 与处置结果。CLI 宿主自行声明真实复核方法，不伪造应用凭据。其余复查和数值格式见 [数据契约](schema.md)。
+提取对象无主题相关性字段。每个块记录首轮候选、对照原文直接复查后的结果及理由、保留的 ID，并对被替换或排除的候选逐条说明。在 `numeric_dispositions` 对未定位至信息点的数值逐条记录 `start,end,token,decision,reason`。无主题模式只允许 `metadata` 和 `context_only`。仍有实质主张无法裁决时记入 `unresolved`，随覆盖审计披露，不阻止提交。应用生成的逐块审查记录包含 review_receipt 哈希，覆盖审计绑定该哈希；选证 plan 的 review_receipts 绑定批次 ID 与处置结果。CLI 宿主自行声明真实复核方法，不伪造应用凭据。其余复查和数值格式见 [数据契约](schema.md)。
 
 ## 目录与下游独立选证
 

@@ -81,7 +81,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；复杂�
 }
 ```
 
-`first_pass/second_pass` 分别记录真实候选与理由。未保留候选必须在同一块的 `rejected_candidates` 中逐项登记 `id,summary,quote,quote_start,decision,reason`，ID 对应两轮候选的并集减去最终集合；`decision` 为 exclude 或 replace，replace 另有非空 `replacement_ids` 指向本块最终证据。最终证据必须至少出现在一轮候选中。裁决仍写入 `resolution`；不是从最终记录反推两个相同账本。每块必有一条 reviews；即使排除或无证据也需实际判断。`decision=include` 必须有候选，`exclude` 候选为空。任一轮集合与最终集合不同或两轮不同必须有裁决。未完成块不得伪造；未裁决事项写入 unresolved，阻止提交。
+`first_pass/second_pass` 分别记录真实候选与理由。未保留候选必须在同一块的 `rejected_candidates` 中逐项登记 `id,summary,quote,quote_start,decision,reason`，ID 对应两轮候选的并集减去最终集合；`decision` 为 exclude 或 replace，replace 另有非空 `replacement_ids` 指向本块最终证据。最终证据必须至少出现在一轮候选中。裁决仍写入 `resolution`；不是从最终记录反推两个相同账本。每块必有一条 reviews；即使排除或无证据也需实际判断。`decision=include` 必须有候选，`exclude` 候选为空。任一轮集合与最终集合不同或两轮不同必须有裁决。未完成块不得伪造；未裁决事项写入 unresolved：这是模型复核意见，不阻止提交；程序逐条列入覆盖审计的 `unresolved` 供研究者核查，并使该文档至多为 provisional。
 
 `numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的每个候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。
 

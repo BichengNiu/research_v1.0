@@ -159,7 +159,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if "extraction pass" not in prompt:
                     cid = payload["chunks"][0]["chunk_id"]
                     failed.append(cid)
-                    result["reviews"][cid]["unresolved"] = ["Simulated persistent failure"]
+                    result["reviews"][cid]["reason"] = ""
                 return result
             with self.assertRaisesRegex(ValueError, "待解决原文块"):
                 app.retrieve_job(folder, state, bad)
@@ -174,27 +174,28 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, [[failed[0]]])
             self.assertEqual(len(app.retrieve.read_publication(folder, "retry")[2]), 4)
 
-    def test_atom_review_retries_with_structured_feedback(self):
+    def test_atom_review_unresolved_note_is_disclosed_without_retry(self):
         fixture = atoms_fixture.AtomWorkflow()
-        observed = []
+        flagged, feedback = [], []
         def model(prompt, data):
             result = fixture.extraction(prompt, data)
             if "extraction pass" not in prompt:
-                if not data["validation_feedback"]:
-                    cid = data["chunks"][0]["chunk_id"]
-                    result["reviews"][cid]["unresolved"] = ["Check attribution"]
-                else:
-                    observed.extend(data["validation_feedback"].values())
-                    self.assertEqual(len(data["chunks"]), 1)
+                feedback.extend(data["validation_feedback"].values())
+                if not flagged:
+                    flagged.append(data["chunks"][0]["chunk_id"])
+                    result["reviews"][flagged[0]]["unresolved"] = ["Check attribution"]
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = app.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
-            self.assertEqual(len(app.retrieve.read_publication(folder, "catalog")[2]), 4)
-            self.assertEqual(len(observed), 1)
-            self.assertIn("Check attribution", observed[0])
+            _, audit, evidence, _ = app.retrieve.read_publication(folder, "catalog")
+            self.assertEqual(len(evidence), 4)
+            self.assertEqual(feedback, [])
+            self.assertEqual(audit["status"], "provisional")
+            notes = [note for profile in audit["profiles"] for note in profile["coverage"].get("unresolved", [])]
+            self.assertEqual(notes, [dict(chunk_id=flagged[0], reason="Check attribution")])
 
     def test_writer_correction_and_unresolved_issue_goes_to_researcher(self):
         with TemporaryDirectory() as temp:
