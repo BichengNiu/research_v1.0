@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,13 +35,13 @@ class SharedLibrary(unittest.TestCase):
 
     def test_old_schema_is_rejected_without_migration(self):
         old = self.root / "old.db"
-        with sqlite3.connect(old) as db:
+        with closing(sqlite3.connect(old)) as db, db:
             db.execute("CREATE TABLE chunks(payload TEXT)")
             db.execute("INSERT INTO chunks VALUES ('historical content')")
             db.execute("PRAGMA user_version = 1")
         with self.assertRaisesRegex(ValueError, "unsupported library schema"):
             storage.open_library(old)
-        with sqlite3.connect(old) as db:
+        with closing(sqlite3.connect(old)) as db, db:
             self.assertEqual(db.execute("SELECT payload FROM chunks").fetchone(), ("historical content",))
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
         self.assertIsNone(self.db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
