@@ -64,6 +64,23 @@ class SharedIntake(unittest.TestCase):
             self.assertNotIn("chunks", {row["table"] for batch in library_changes.batches_after(db, 0)
                                        for row in batch["changes"]})
 
+    def test_batch_id_and_source_paths_follow_uploaded_bytes(self):
+        # Cassette replay needs identical evidence IDs across independent runs of the same uploads.
+        uploads = [("a.txt", "机构A预计2026年石油GDP增长6.5%。\n".encode()), ("b.txt", "机构B认为产出增长。\n".encode())]
+        first, _ = self.initialize(uploads)
+        with TemporaryDirectory() as other:
+            again, _ = library_ingest.initialize_batch(Path(other), uploads, provider="deepseek",
+                        api_key="fixture-key", credential_secret="fixture-secret")
+            self.assertEqual(again.name, first.name)
+            self.assertEqual(workflow.read_project(again)["sources"], workflow.read_project(first)["sources"])
+            changed, _ = library_ingest.initialize_batch(Path(other) / "changed", uploads[:1],
+                        provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
+            self.assertNotEqual(changed.name, first.name)
+        self.assertTrue(workflow.UUID.fullmatch(first.name))
+        with self.assertRaisesRegex(ValueError, "入库批次已存在"):
+            workflow.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
+                api_key="fixture-key", credential_secret="fixture-secret", scoped_sources=True)
+
     def test_web_intake_scoped_capture_and_duplicate(self):
         url = "https://example.org/research"
         raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers increase investment and improve the reliability of electricity supplies across the region.</p></article></body></html>"

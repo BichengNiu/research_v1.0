@@ -243,7 +243,9 @@ def initialization_stage(project_id, label):
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
                          ai_settings=None, scoped_sources=False):
     """Publish an intake workspace only after its bibliography job succeeds."""
-    project_id = uuid4().hex
+    # Shared-library batch IDs follow the uploaded bytes, so evidence IDs and model requests are reproducible.
+    project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
+                  if scoped_sources else uuid4().hex)
     stage = partial(initialization_stage, project_id)
     with stage(f"初始化项目 ({len(uploads)} 份资料)"):
         with stage("检查必填项并准备工作区"):
@@ -255,6 +257,8 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
             workspace = Path(workspace).resolve()
             workspace.mkdir(parents=True, exist_ok=True)
             destination = workspace / project_id
+            if destination.exists():
+                raise ValueError("相同资料的入库批次已存在，请先完成或清理该批次。")
         with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
             # The same owner and project basenames preserve the encryption context after rename.
             folder = Path(temporary) / workspace.name / destination.name
