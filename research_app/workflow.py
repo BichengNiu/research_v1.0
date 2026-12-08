@@ -2383,7 +2383,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         reasons = {eid: prior[eid] for eid in sorted(unused) if common.nonempty(prior.get(eid))}
         pending = unused - reasons.keys()
         if pending:
-            rows = [evidence[eid] for eid in sorted(pending)]
+            ordered = sorted(pending)
+            rows = [evidence[eid] for eid in ordered]
             prompt = (
                 'Assess only the supplied unused evidence against the actual body and research scope. '
                 'Return a JSON object such as {"reasons":{"1":"specific reason","2":"specific reason"}}. '
@@ -2391,7 +2392,6 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 'Supply exactly one concise substantive reason for each key. '
                 'If an item should be included, say so explicitly for semantic review. '
                 'Do not invent reasons, suppress important evidence, or edit the body.')
-            ordered = sorted(pending)
             for start, stop in selection_batches(rows, max_bytes=24000):
                 keys = {str(i + 1): eid for i, eid in enumerate(ordered[start:stop])}
                 data = dict(task=task, scope=payload["scope"], body=revision["blocks"],
@@ -2611,13 +2611,13 @@ def synthesis_outline(evidence, payload, generate, path):
         if fit_sections(outline) != outline:
             raise ValueError("已保存综合分节超出容量")
         return outline
-    def checked(checkpoint, prompt, data, validate):
+    def checked(checkpoint, prompt, data, validate, call=generate):
         if checkpoint.is_file():
             return validate(common.load_record(checkpoint))
         error = ""
         for _ in range(3):
             try:
-                result = validate(generate(prompt, dict(data, validation_feedback=error)))
+                result = validate(call(prompt, dict(data, validation_feedback=error)))
             except (host.ModelTransportError, host.OutputTruncated):
                 raise
             except (ValueError, KeyError, TypeError) as exc:
@@ -2647,8 +2647,9 @@ def synthesis_outline(evidence, payload, generate, path):
     if len(topics) == 1:
         groups["T1"] = list(range(len(ids)))
     else:
-        # Small batches avoid asking the model to enumerate hundreds of indices at once.
-        for start, stop in selection_batches(compact, max_bytes=24000):
+        # Independent classification batches use the existing bounded model scheduler.
+        def classify(bounds, call):
+            start, stop = bounds
             data = dict(task=payload["task"], scope=payload["scope"],
                         topics=topic_ids, atoms=compact[start:stop])
             expected = {str(i) for i in range(start, stop)}
@@ -2667,9 +2668,12 @@ def synthesis_outline(evidence, payload, generate, path):
                 'Assign each supplied atom to its best matching topic. Return {"assignments":{"0":"T1","1":"T2"}}. '
                 "Keys must be the actual supplied atom indices as strings. Copy the exact topic ID "
                 "from the topics object as each value. Assign every atom exactly once.",
-                data, validate_assignments)
-            for i in range(start, stop):
-                groups[result["assignments"][str(i)]].append(i)
+                data, validate_assignments, call)
+            return [(i, result["assignments"][str(i)]) for i in range(start, stop)]
+
+        for batch in ordered_model_tasks(selection_batches(compact, max_bytes=24000), classify, generate):
+            for i, topic in batch:
+                groups[topic].append(i)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
         dict(title=topic, items=groups[key]) for key, topic in topic_ids.items() if groups[key]])))
     common.save_record(path, outline)

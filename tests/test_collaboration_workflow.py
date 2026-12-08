@@ -957,23 +957,38 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_outline_assignments_cover_every_atom_in_bounded_batches(self):
+        from threading import Lock
+        from time import sleep
+        lock = Lock()
+        active = peak = 0
         evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
                     for i in range(493)}
         batches = []
         def model(prompt, data):
+            nonlocal active, peak
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["第一类", "第二类"]}
             self.assertTrue(prompt.startswith("Assign each supplied atom"))
             indices = [row["index"] for row in data["atoms"]]
-            batches.append(indices)
-            self.assertEqual(data["topics"], {"T1": "第一类", "T2": "第二类"})
-            return {"assignments": {str(i): f"T{i % 2 + 1}" for i in indices}}
-        with TemporaryDirectory() as temp:
+            with lock:
+                batches.append(indices)
+                active += 1
+                peak = max(peak, active)
+            try:
+                sleep(.04)
+                self.assertEqual(data["topics"], {"T1": "第一类", "T2": "第二类"})
+                return {"assignments": {str(i): f"T{i % 2 + 1}" for i in indices}}
+            finally:
+                with lock:
+                    active -= 1
+        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
             outline = app.synthesis_outline(evidence, payload, model, path)
             self.assertGreater(len(batches), 1)
-            self.assertEqual([i for batch in batches for i in batch], list(range(493)))
+            self.assertEqual(sorted(i for batch in batches for i in batch), list(range(493)))
+            self.assertGreater(peak, 1)
+            self.assertLessEqual(peak, 4)
             self.assertEqual(sorted(i for section in outline["sections"] for i in section["items"]), list(range(493)))
             for section in outline["sections"]:
                 self.assertEqual(len({i % 2 for i in section["items"]}), 1)
