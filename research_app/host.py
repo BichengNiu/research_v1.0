@@ -193,9 +193,19 @@ def _loads(text):
     while rest:
         # One answer split into several top-level objects with distinct keys.
         extra, end = decoder.raw_decode(rest)
-        if not (isinstance(result, dict) and isinstance(extra, dict)) or result.keys() & extra.keys():
+        if not (isinstance(result, dict) and isinstance(extra, dict)):
             raise json.JSONDecodeError("Extra data", rest, 0)
-        result.update(extra)
+        for key, value in extra.items():
+            # A continued answer repeats its envelope: append lists, union disjoint objects.
+            current = result.get(key)
+            if key not in result:
+                result[key] = value
+            elif isinstance(current, list) and isinstance(value, list):
+                current.extend(value)
+            elif isinstance(current, dict) and isinstance(value, dict) and not current.keys() & value.keys():
+                current.update(value)
+            else:
+                raise json.JSONDecodeError("Extra data", rest, 0)
         rest = rest[end:].lstrip()
     return result
 

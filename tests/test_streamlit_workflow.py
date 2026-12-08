@@ -141,13 +141,15 @@ class StreamlitWorkflow(unittest.TestCase):
                 ('{"reasons":{"1":"a"}}}', {"reasons": {"1": "a"}}),
                 ('{"decisions":{"1":{"role":"direct"}}', {"decisions": {"1": {"role": "direct"}}}),
                 ('{"draft":{"a":1}},"issues":{}}', {"draft": {"a": 1}, "issues": {}}),
-                ('{"blocks":[{"t":1}}],"limitations":[]}', {"blocks": [{"t": 1}], "limitations": []})):
+                ('{"blocks":[{"t":1}}],"limitations":[]}', {"blocks": [{"t": 1}], "limitations": []}),
+                ('{"reasons":{"1":"a"},"evidence":[{"x":1}]}\n{"reasons":{},"evidence":[{"x":2}]}',
+                 {"reasons": {"1": "a"}, "evidence": [{"x": 1}, {"x": 2}]})):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
             with patch.object(app.host._session(), "post", return_value=response) as post:
                 self.assertEqual(app.host.model("test", {}, api_key="test-key"), expected)
                 self.assertEqual(post.call_count, 1)
-        for content in ('{"a":1}{"a":2}', '{"a":"x', '{"class":"":"t26"}'):
+        for content in ('{"a":1}{"a":2}', '{"a":{"k":1}}{"a":{"k":2}}', '{"a":"x', '{"class":"":"t26"}'):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
             with patch.object(app.host._session(), "post", return_value=response), \
@@ -954,6 +956,56 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(result["reviews"]["a"]["numbers"],
                          {"1": dict(decision="metadata", reason="Local label")})
         self.assertIn("unlisted", result["review_errors"]["b"])
+
+    def test_compact_atoms_normalize_program_derivable_live_shapes(self):
+        # Shapes recorded in live DeepSeek runs that the host can settle from the source itself.
+        text = "银行业总资产超过5.815万亿迪拉姆。阿联酋与中国贸易增长。"
+        target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
+        payload = dict(chunks=[target], adjacent=[], human_feedback=[], validation_feedback={},
+                       first=[dict(id="original", chunk_id="body", quote="阿联酋与中国贸易增长。",
+                                   quote_start=text.index("阿联酋"), summary="贸易增长")],
+                       numeric_tokens={"1": dict(chunk_id="body", start=text.index("5.815"), token="5.815万亿迪拉姆")})
+        level = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        money = dict(source_id="n1", claim="银行业总资产超过5.815万亿迪拉姆", subjects=["银行业总资产"],
+                     why="水平", relation_anchors=["e1"], **{"class": level}, details=[
+                         {"field": "unit", "value": "迪拉姆", "qualifier": "超过"},
+                         {"field": "geography", "value": "阿联酋"}, {"field": "geography", "value": "阿联酋"}])
+        trade = dict(source_id="1.2", claim="阿联酋与中国贸易增长", subjects=["贸易"], why="趋势", relation_anchors=[],
+                     details=[{"field": "geography", "value": "阿联酋"}, {"field": "geography", "value": "中国"}],
+                     **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")})
+        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=money), dict(op="add", atom=trade)])}}
+        with patch.object(app.host, "model", return_value=response):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual(result["review_errors"], {})
+        first, second = result["reviews"]["body"]["add"]
+        self.assertEqual((first["unit"], first["qualifier"], first["geography"]), ("万亿迪拉姆", "超过", "阿联酋"))
+        self.assertEqual(first["relation_anchors"], [dict(chunk_id="body", quote="阿联酋与中国贸易增长。",
+                                                          quote_start=text.index("阿联酋"))])
+        self.assertEqual(second["geography"], "阿联酋、中国")
+        with patch.object(app.host, "model", return_value={"reviews": {"1": {"reason": "No change"}}}):
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
+                                           **app.resolve_ai_settings("deepseek"))
+        self.assertEqual((result["review_errors"], result["reviews"]["body"]["add"]), ({}, []))
+
+    def test_missing_first_pass_reason_is_rechecked_not_retried(self):
+        doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"], why="Announcement",
+                    details=[], relation_anchors=[],
+                    **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")})
+        reviews = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={}, evidence=[atom])
+            reviews.append(payload)
+            return dict(reviews={"1": dict(reason="Checked", edits=[])})
+        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "missing-reason"}, [], Path(scratch),
+                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(reviews), 1)
+        self.assertIn("首轮未给出理由", reviews[0]["first_warnings"]["1"])
+        self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
 
     def test_compact_review_routes_sibling_block_edits_to_their_owner(self):
         chunks = [dict(chunk_id=key, location=key, kind="paragraph", text=text)

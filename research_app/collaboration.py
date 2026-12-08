@@ -99,6 +99,9 @@ def _issues(response):
     for index, row in enumerate(response["issues"]):
         if not isinstance(row, dict):
             raise ReviewBlocked(f"审查意见 {index + 1} 必须为对象")
+        # Advisory text a finding left out is disclosed as absent, not re-requested.
+        for name in {"evidence", "suggestion"} - set(row):
+            row[name] = "未提供"
         if set(row) != fields:
             raise ReviewBlocked(f"审查意见 {index + 1} 字段无效：缺少 {sorted(fields - set(row))}，"
                                 f"多余 {sorted(set(row) - fields)}")
@@ -122,8 +125,14 @@ def _dispositions(response, ids, *, verification=False):
 
 
 def _verification(response, material):
+    if isinstance(response, dict) and set(response) == {"checks"}:
+        response = dict(response, regressions=[])  # no listed regressions means none found
     if not isinstance(response, dict) or set(response) != {"checks", "regressions"}:
         raise ReviewBlocked("复核必须报告原问题和新问题")
+    if isinstance(response["checks"], dict):
+        # An issue the verifier skipped stays open and is disclosed; it is never treated as resolved.
+        for issue_id in set(material) - response["checks"].keys():
+            response["checks"][issue_id] = {"status": "unresolved", "reason": "复核未给出结论"}
     # The issue ID already determines the target; discard only an exact redundant echo.
     if isinstance(response["checks"], dict):
         for issue_id, row in response["checks"].items():

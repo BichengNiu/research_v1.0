@@ -113,6 +113,15 @@ class CollaborationTests(unittest.TestCase):
         with self.assertRaises(c.ReviewBlocked):
             c._verification(response("different target"), material)
 
+    def test_advisory_review_gaps_are_disclosed_not_retried(self):
+        # Live shapes: a finding without suggestion, a verification without regressions or one skipped issue.
+        issue = {k: v for k, v in ISSUE.items() if k != "suggestion"}
+        self.assertEqual(c._issues({"issues": [issue]})[0]["suggestion"], "未提供")
+        material = {"A1": ISSUE, "A2": dict(ISSUE, target="E2")}
+        checked = c._verification({"checks": {"A1": {"status": "resolved", "reason": "Source"}}}, material)
+        self.assertEqual(checked["checks"]["A2"], {"status": "unresolved", "reason": "复核未给出结论"})
+        self.assertEqual(checked["regressions"], [])
+
     def test_unresolved_issue_blocks(self):
         with self.assertRaises(c.ReviewBlocked) as error:
             c.run(self.model(unresolved=True), "produce", {}, stage="test")
@@ -176,9 +185,9 @@ class CollaborationTests(unittest.TestCase):
                 role = "A" if "source fidelity" in prompt else "B"
                 calls.append(role)
                 if role == "A" and calls.count("A") == 1:
-                    return {"issues": [{k: v for k, v in ISSUE.items() if k != "suggestion"}]}
+                    return {"issues": [dict(ISSUE, severity="high")]}
                 if role == "A":
-                    self.assertIn("suggestion", payload["validation_feedback"])
+                    self.assertIn("严重程度", payload["validation_feedback"])
                 return {"issues": []}
             calls.append("draft")
             return {"year": 2027}
