@@ -2371,20 +2371,23 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     failure, latest, validated = None, None, None
-    importance = None
-    expected = {"blocks": "list", "limitations": "list"}
+    importance, limitations = None, []
+    expected = {"blocks": "list"}
     if section_title is None:
         expected = {"title": "str", **expected, "abstract": "list"}
 
     def validate_revision(revision):
-        nonlocal importance
+        nonlocal importance, limitations
         if section_title is not None:
             # Section title is frozen by the program's topic plan; the only
             # abstract is generated after all reviewed sections are merged.
             revision["title"] = section_title
             revision["abstract"] = []
-        common.fields(revision, ("title", "blocks", "abstract", "limitations"),
-                      ("important_evidence", "omissions"), label="synthesis draft")
+        common.fields(revision, ("title", "blocks", "abstract"),
+                      ("important_evidence", "omissions", "limitations"), label="synthesis draft")
+        if "limitations" in revision:
+            limitations = synthesize.strings(revision["limitations"], "limitations", allow_empty=True)
+        revision["limitations"] = list(limitations)
         # Preserve the initial importance judgment across subsequent corrections.
         if "important_evidence" in revision:
             declared = synthesize.strings(revision["important_evidence"], "important evidence", allow_empty=True)
@@ -2541,6 +2544,9 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                               "A statement explicitly limiting the report to the supplied evidence is a scope declaration, "
                               "not a claim that other sources or later releases do not exist. "
                               "A supported partial answer with explicit limits is valid. "
+                              "An anchored original quote is authoritative; a short summary is not an exhaustive transcript. "
+                              "When a forecast has no identified forecaster, preserve that uncertainty without inventing one. "
+                              "Prefer the corresponding numerical atom where available. "
                               "The host preserves existing importance; corrected results may omit important_evidence "
                               "or identify additional important IDs but cannot downgrade existing importance. "
                               "Do not review publication formatting or rewrite valid wording. " + SOURCE_CONTEXT_RULE))
