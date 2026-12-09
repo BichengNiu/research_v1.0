@@ -37,6 +37,12 @@ def text_fields(obj, names):
     require(all(common.nonempty(obj[n]) for n in names), 'missing text: ' + ', '.join(names))
 
 
+def text_record(obj, names, label):
+    common.fields(obj, names, label=label)
+    text_fields(obj, names)
+    return obj
+
+
 def records(items, label):
     require(isinstance(items, list) and all(isinstance(x, dict) for x in items), 'invalid ' + label)
     return items
@@ -56,17 +62,11 @@ def ids(rows, prefix):
 
 
 def task_config(task):
-    keys = ('objective', 'language', 'scope_confirmation')
-    common.fields(task, keys, label='analysis task')
-    text_fields(task, keys)
-    return task
+    return text_record(task, ('objective', 'language', 'scope_confirmation'), 'analysis task')
 
 
 def contract_config(contract):
-    keys = ('question', 'scope', 'purpose', 'criteria', 'constraints')
-    common.fields(contract, keys, label='research contract')
-    text_fields(contract, keys)
-    return contract
+    return text_record(contract, ('question', 'scope', 'purpose', 'criteria', 'constraints'), 'research contract')
 
 
 def upstream(project, retrieve_run, synthesis_run=None):
@@ -144,16 +144,13 @@ def validate_research(state, evidence):
     require(len({d['question'] for d in state['directions']}) == len(state['directions']), 'duplicate directions')
     require(not state['directions'] or common.nonempty(state['recommendation']), 'missing recommendation')
     for row in records(state['decisions'], 'decisions'):
-        common.fields(row, ('question','answer'), label='decision')
-        text_fields(row, ('question','answer'))
+        text_record(row, ('question', 'answer'), 'decision')
     questions = [x['question'] for x in state['decisions']]
     require(len(questions) == len(set(questions)), 'duplicate answered question')
     if state['proposal'] is not None:
         contract_config(state['proposal'])
     if state['next_question'] is not None:
-        q = state['next_question']
-        common.fields(q, ('question','recommendation'), label='next question')
-        text_fields(q, ('question','recommendation'))
+        q = text_record(state['next_question'], ('question', 'recommendation'), 'next question')
         require(q['question'] not in questions, 'question already answered')
     texts(state['gaps'], 'research gaps')
     require(not state['confirmed'] or (state['proposal'] is not None and state['next_question'] is None), 'unresolved confirmation')
@@ -228,7 +225,7 @@ def validate_candidate(candidate, evidence):
         text_fields(row, ('statement','assessment'))
         for k in ('supporting_evidence','contradicting_evidence'):
             refs(row[k], evidence, k)
-        require(not set(row['supporting_evidence']) & set(row['contradicting_evidence']), 'conflicting hypothesis evidence roles')
+        require(set(row['supporting_evidence']).isdisjoint(row['contradicting_evidence']), 'conflicting hypothesis evidence roles')
     for row in judgments:
         keys = ('id','kind','statement','method_ids','hypothesis_ids','supporting_evidence','contradicting_evidence',
                 'assumptions','rationale','alternatives','confidence','confidence_basis','limitations','revision_triggers')
@@ -237,7 +234,7 @@ def validate_candidate(candidate, evidence):
             text_fields(row, ('time_horizon',))
             texts(row['conditions'], 'prediction conditions', False)
         else:
-            require(not ({'time_horizon','conditions'} & set(row)), 'forecast fields require prediction')
+            require({'time_horizon', 'conditions'}.isdisjoint(row), 'forecast fields require prediction')
         text_fields(row, ('statement','rationale','confidence_basis'))
         require(row['kind'] in ('inference','judgment','prediction','unknown'), 'invalid judgment type')
         require(row['confidence'] in ('high','moderate','low','unknown'), 'invalid confidence')
@@ -247,7 +244,7 @@ def validate_candidate(candidate, evidence):
         refs(row['hypothesis_ids'], hids, 'hypothesis references')
         refs(row['supporting_evidence'], evidence, 'support', unknown)
         refs(row['contradicting_evidence'], evidence, 'contradiction')
-        require(not set(row['supporting_evidence']) & set(row['contradicting_evidence']), 'conflicting judgment evidence roles')
+        require(set(row['supporting_evidence']).isdisjoint(row['contradicting_evidence']), 'conflicting judgment evidence roles')
         for k in ('assumptions','alternatives','limitations','revision_triggers'):
             texts(row[k], k, not (k == 'revision_triggers' or (unknown and k == 'limitations')))
     dispositions = candidate['dispositions']
@@ -269,7 +266,7 @@ def validate_candidate(candidate, evidence):
         text_fields(review, ('first_context','second_context'))
         require(review['first_context'] != review['second_context'], 'review contexts not distinct')
     else:
-        require(not ({'first_context','second_context'} & set(review)), 'same context cannot claim independent identities')
+        require({'first_context', 'second_context'}.isdisjoint(review), 'same context cannot claim independent identities')
     for k in ('findings','corrections','unresolved'):
         texts(review[k], k, k != 'findings')
     require(not review['unresolved'], 'unresolved review errors')
@@ -293,6 +290,10 @@ def render(request, research, candidate, evidence, status):
     note = '验收状态：'+status+'；来源事实未独立核查；置信度为分析判断，不是事件概率。'
     def md_text(s):
         return re.sub(r'([\\\x60*_{}\[\]()<>#+.!|])', r'\\\1', s)
+
+    def md_table_row(cells):
+        return '| ' + ' | '.join(md_text(cell.replace('\n', ' ')) for cell in cells) + ' |\n'
+
     md = '# '+md_text(title.replace('\n',' '))+'\n\n'+note+'\n'
     page = '<!doctype html><html lang="zh"><meta charset="utf-8"><title>'+html.escape(title)+'</title><style>body{max-width:900px;margin:3rem auto;padding:0 1rem;font:17px/1.7 system-ui;color:#263444}h1,h2{color:#214f75}section{border-top:1px solid #ddd}p{white-space:pre-wrap;overflow-wrap:anywhere}.logic{padding:1rem;background:#eef3f7;border-radius:8px}.logic ul{border-left:1px solid #8fa8bb;margin-left:1rem;padding-left:1.2rem}.logic li{margin:.5rem 0}table{border-collapse:collapse;width:100%;font-size:.9em}td,th{border:1px solid #ccd7df;padding:.4rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}</style><main><h1>'+html.escape(title)+'</h1><p>'+html.escape(note)+'</p>'
     for name, rows in sections:
@@ -317,8 +318,9 @@ def render(request, research, candidate, evidence, status):
                     columns, entries = art['columns'], art['rows']
                     page += '<table><thead><tr>'+''.join('<th>'+html.escape(c)+'</th>' for c in columns)+'</tr></thead><tbody>'
                     page += ''.join('<tr>'+''.join('<td>'+html.escape(c)+'</td>' for c in entry)+'</tr>' for entry in entries)+'</tbody></table>'
-                    md += '\n**'+method['id']+'**\n\n| '+' | '.join(md_text(c.replace('\n',' ')) for c in columns)+' |\n| '+' | '.join('---' for _ in columns)+' |\n'
-                    md += ''.join('| '+' | '.join(md_text(c.replace('\n',' ')) for c in entry)+' |\n' for entry in entries)
+                    md += '\n**' + method['id'] + '**\n\n' + md_table_row(columns)
+                    md += md_table_row(['---'] * len(columns))
+                    md += ''.join(md_table_row(entry) for entry in entries)
         elif name == '研判、依据与置信度':
             page += ''.join('<p id="'+j['id']+'">'+html.escape(row)+'</p>' for j,row in zip(candidate['judgments'],rows))
         else:
