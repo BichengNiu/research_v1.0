@@ -14,7 +14,7 @@ class AuditFixes(unittest.TestCase):
     def synthesis(self):
         snap,es=self.baseline(); c,md=candidate(es)
         s.prepare(self.root,'R','S',TASK); _,work=s.run_paths(self.root,'S','synthesize')
-        common.write_json(work/'candidate.json',c); (work/'candidate.md').write_text(md)
+        common.write_json(work/'candidate.json',c); (work/'candidate.md').write_text(md, encoding='utf-8')
         s.finish(self.root,'S'); return c,md,es
     def bundle(self,j): return common.load_record(self.root/'library/atoms'/(j['key']+'.json'))
     def parse(self,j): return common.load_record(self.root/'library/parsed'/(j['parse_key']+'.json'))
@@ -105,13 +105,13 @@ class AuditFixes(unittest.TestCase):
         with zipfile.ZipFile(buf,'w') as z:z.writestr('word/document.xml',xml)
         doc=ingest.parse_document(buf.getvalue(),'sources/test.docx'); self.assertEqual(doc['parse_status'],'parsed',doc); self.assertEqual([c['text'] for c in doc['chunks']],['GDP=C+I+G+NX','2026\n2027'])
     def test_P1_01_extra_files(self):
-        self.synthesis(); (self.root/'output/S/extra.txt').write_text('x')
+        self.synthesis(); (self.root/'output/S/extra.txt').write_text('x', encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'publication files'): s.reuse(self.root,'R','S',TASK)
     def test_P1_02_integrity_before_task(self):
-        self.synthesis(); (self.root/'output/S/synthesis.html').write_text('corrupt')
+        self.synthesis(); (self.root/'output/S/synthesis.html').write_text('corrupt', encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'output hash mismatch'): s.reuse(self.root,'R','S',dict(TASK,objective='changed'))
     def test_P1_03_shared_gate(self):
-        self.baseline(); (self.root/'output/R/extra.txt').write_text('x')
+        self.baseline(); (self.root/'output/R/extra.txt').write_text('x', encoding='utf-8')
         for fn in (r.verify_run,s.upstream):
             with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): fn(self.root,'R')
     def test_P1_04_run_collision(self):
@@ -155,7 +155,7 @@ class AuditFixes(unittest.TestCase):
     def test_P1_14_visual_metadata(self):
         raw=next((Path(__file__).parents[1]/'project/sources').glob('*.docx')).read_bytes(); adapter=next(iter(common.read_json(Path(__file__).parent/'fixtures/word-visuals.json').values())); doc=ingest.parse_document(raw,'sources/test.docx',adapter); self.assertTrue(doc['visuals']); self.assertTrue(all(x.get('method') and x.get('review_note') for x in doc['visuals']))
     def test_P1_15_raw_archive(self):
-        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>'); self.web(html=f); raw=next((self.root/'library/web/raw').glob('*.html')); raw.write_text('corrupt')
+        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>', encoding='utf-8'); self.web(html=f); raw=next((self.root/'library/web/raw').glob('*.html')); raw.write_text('corrupt', encoding='utf-8')
         with self.assertRaisesRegex(ValueError,'raw archive hash mismatch'): self.web()
         with self.assertRaisesRegex(ValueError,'raw archive hash mismatch'): r.plan(self.root,'bad')
     def test_P1_16_all_important_omitted(self):
@@ -188,7 +188,7 @@ class AuditFixes(unittest.TestCase):
         md=md.replace('；机构B预计2026年石油GDP增长7.2%','；')
         with self.assertRaisesRegex(ValueError,'preceding claim'): validate_s(c,md,es,TASK)
     def test_second_audit_alias_archive_checked_once(self):
-        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>'); result=self.web(html=f)
+        f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>', encoding='utf-8'); result=self.web(html=f)
         reg=self.root/'library/web/registry.json'; data=common.read_json(reg); data['https://example.com/alias']=next(iter(data.values())); common.write_json(reg,data,overwrite=True)
         row={'source':'sources/'+result['path'],'source_hash':result['source_hash']}
         with patch('ingest.file_digest',wraps=ingest.file_digest) as check:

@@ -532,8 +532,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(result['status'],'provisional'); self.assertEqual(result['disposition_coverage'],1)
         self.assertEqual(result['important_inclusion_rate'],1); self.assertFalse(work.exists())
         self.assertEqual({p.name for p in final.iterdir()},{'synthesis.md','synthesis.json','synthesis.html'})
-        data=json.loads((final/'synthesis.json').read_text()); self.assertEqual(data['audit']['markdown_hash'],s.digest((final/'synthesis.md').read_bytes()))
-        self.assertIn('未进行独立复查',(final/'synthesis.md').read_text())
+        data=json.loads((final/'synthesis.json').read_text(encoding='utf-8')); self.assertEqual(data['audit']['markdown_hash'],s.digest((final/'synthesis.md').read_bytes()))
+        self.assertIn('未进行独立复查',(final/'synthesis.md').read_text(encoding='utf-8'))
         with self.assertRaises(ValueError): s.finish(self.root,run)
         self.assertEqual(s.upstream(self.root,'R')[0],self.snap)
 
@@ -555,8 +555,8 @@ class Tests(unittest.TestCase):
     def test_reuse_rejects_unresolved_review(self):
         run,_,_,_=self.newrun();s.finish(self.root,run)
         path=self.root/'output'/run/'synthesis.json'
-        data=json.loads(path.read_text());data['review']['unresolved']=['synthetic unresolved']
-        obj=s.unseal(json.loads(path.read_text())); obj['review']=data['review']; s.write_json(path,s.sealed(obj),overwrite=True)
+        data=json.loads(path.read_text(encoding='utf-8'));data['review']['unresolved']=['synthetic unresolved']
+        obj=s.unseal(json.loads(path.read_text(encoding='utf-8'))); obj['review']=data['review']; s.write_json(path,s.sealed(obj),overwrite=True)
         with self.assertRaisesRegex(ValueError,'unresolved semantic review'):
             s.reuse(self.root,'R',run,TASK)
 
@@ -654,7 +654,7 @@ class Tests(unittest.TestCase):
         for ref in c['references']: ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted_ids]
         self.write(work,c,md)
         result=s.finish(self.root,run); self.assertEqual(result['important_inclusion_rate'],.5)
-        self.assertIn('未纳入重要证据',(self.root/'output'/run/'synthesis.md').read_text())
+        self.assertIn('未纳入重要证据',(self.root/'output'/run/'synthesis.md').read_text(encoding='utf-8'))
 
     def test_changed_upstream_after_prepare(self):
         run,work,_,_=self.newrun(); path=self.root/'output/R/audit.json'; before=path.read_bytes()
@@ -737,9 +737,9 @@ class Tests(unittest.TestCase):
                 if 'id' in a:self.ids.append(a['id'])
                 if a.get('href','').startswith('#'):self.targets.append(a['href'][1:])
         run,work,c,md=self.newrun(); c['notes']=[{'id':'N001','text':'示例口径说明'}]; md=md.rstrip()+'[!N001]\n';self.write(work,c,md);s.finish(self.root,run)
-        path=self.root/'output'/run; h=(path/'synthesis.html').read_text(); l=Links(); l.feed(h)
+        path=self.root/'output'/run; h=(path/'synthesis.html').read_text(encoding='utf-8'); l=Links(); l.feed(h)
         self.assertEqual(len(l.ids),len(set(l.ids)));self.assertTrue(set(l.targets)<=set(l.ids));self.assertNotIn('说明与局限',h)
-        self.assertEqual(json.loads((path/'synthesis.json').read_text())['audit']['html_hash'],s.digest((path/'synthesis.html').read_bytes()))
+        self.assertEqual(json.loads((path/'synthesis.json').read_text(encoding='utf-8'))['audit']['html_hash'],s.digest((path/'synthesis.html').read_bytes()))
     def test_metadata_year_and_apa_types(self):
         c,md=copy.deepcopy(self.c),self.md
         r=c['references'][0];r.update(date='2026',title='Synthetic paper',type='journal_article',container='Synthetic Journal',volume='8',issue='2',pages='10–21',short_author='A',url='https://example.invalid/paper')
@@ -980,7 +980,7 @@ class Tests(unittest.TestCase):
         c['notes']=[{'id':'N001','text':'测试口径'}]
         self.write(work,c,md.rstrip()+'[!N001]\n')
         s.finish(self.root,run)
-        data=json.loads((self.root/'output'/run/'synthesis.json').read_text())
+        data=json.loads((self.root/'output'/run/'synthesis.json').read_text(encoding='utf-8'))
         self.assertNotIn('references',data);self.assertNotIn('notes',data)
         self.assertTrue(data['publication']['references'])
         self.assertEqual(sum(n['id']=='N001' for n in data['publication']['notes']),1)
