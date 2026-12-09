@@ -452,7 +452,7 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
             refs = [eid for claim in draft["blocks"][0]["claims"] for eid in claim["evidence_ids"]]
-            text = "两机构分别预计增长6.5%和7.2%"
+            text = "机构A和机构B分别预计增长6.5%和7.2%"
             draft["blocks"][0]["claims"] = [dict(text=text, evidence_ids=refs)]
             draft["abstract"] = [dict(text=text, evidence_ids=refs)]
             calls = []
@@ -576,6 +576,7 @@ class CollaborationWorkflow(unittest.TestCase):
             draft["blocks"].pop()
             draft.pop("omissions")
             _, _, used = app.synthesize.compile_body(draft, evidence, synthesis_fixture.TASK)
+            draft["important_evidence"] = sorted(used)
             omitted = set(evidence) - set(used)
             self.assertTrue(omitted)
             calls = []
@@ -587,7 +588,8 @@ class CollaborationWorkflow(unittest.TestCase):
                                      {evidence[eid]["summary"] for eid in omitted})
                     self.assertTrue(all("id" not in row for row in data["evidence"].values()))
                     self.assertTrue(all(isinstance(statement, str) for statement in data["body"]))
-                    return {key: "测试范围内的未采用证据" for key in data["evidence"]} | {"unknown": "不属于输入"}
+                    return ({key: {"include": False, "reason": "测试范围内的未采用证据"} for key in data["evidence"]}
+                            | {"unknown": {"include": False, "reason": "不属于输入"}})
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(set(data["draft"]["omissions"]), omitted)
@@ -602,6 +604,114 @@ class CollaborationWorkflow(unittest.TestCase):
             result = app.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual({eid for eid, row in result["dispositions"].items()
                               if row["status"] == "omitted"}, omitted)
+
+    def omission_assessment_run(self, repaired):
+        """The first draft omits the explanation paragraph; the assessment says it must be included."""
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            full = synthesis_fixture.model_draft(candidate, markdown)
+            partial = dict(full, blocks=full["blocks"][:1], omissions={})
+            _, _, used = app.synthesize.compile_body(partial, evidence, synthesis_fixture.TASK)
+            partial["important_evidence"] = sorted(used)
+            omitted = set(evidence) - set(used)
+            calls, feedback = [], []
+            def model(prompt, data):
+                if prompt.startswith("Assess only the supplied unused evidence"):
+                    calls.append("omissions")
+                    return {key: {"include": True, "reason": "应纳入：直接回应增长动力"} for key in data["evidence"]}
+                if prompt.startswith("COLLABORATION independent"):
+                    calls.append("review")
+                    return {"issues": []}
+                if prompt.startswith("Repair the reported defects"):
+                    calls.append("repair")
+                    feedback.append(data["validation_feedback"])
+                    return repaired(full, partial)
+                calls.append("draft")
+                return partial
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            return app.read(folder / "output/.synthesize-s/candidate.json"), evidence, omitted, calls, feedback
+
+    def test_omission_assessed_as_required_is_important_and_corrected_into_body(self):
+        result, _, omitted, calls, feedback = self.omission_assessment_run(lambda full, partial: full)
+        self.assertEqual(calls, ["draft", "omissions", "review", "repair", "review"])
+        self.assertTrue(all(eid in feedback[0] for eid in omitted))
+        self.assertTrue(all(row["status"] == "included" for row in result["dispositions"].values()))
+        self.assertTrue(all(result["dispositions"][eid]["important"] for eid in omitted))
+
+    def test_uncorrected_required_omission_is_disclosed_and_counted(self):
+        result, evidence, omitted, calls, _ = self.omission_assessment_run(lambda full, partial: partial)
+        # Two bounded corrections, then the open omission is disclosed rather than hidden.
+        self.assertEqual(calls.count("repair"), 2)
+        for eid in omitted:
+            self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True,
+                                                           "reason": "应纳入：直接回应增长动力"})
+            self.assertIn(app.synthesize.omission_notice(evidence[eid], "应纳入：直接回应增长动力", True),
+                          result["limitations"])
+
+    def test_model_cannot_carry_forward_program_disclosures(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            stale = [app.collaboration.OPEN_PREFIX + "第8段：三者合计约43.0%",
+                     app.synthesize.omission_notice(next(iter(evidence.values())), "旧稿遗漏", True)]
+            draft["limitations"] = [*draft["limitations"], *stale]
+            def model(prompt, data):
+                return {"issues": []} if prompt.startswith("COLLABORATION independent") else draft
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, model)
+            result = app.read(folder / "output/.synthesize-s/candidate.json")
+            self.assertFalse(set(stale) & set(result["limitations"]))
+            self.assertIn("合成测试数据，非真实经济数据。", result["limitations"])
+
+    def test_paragraph_context_joins_same_paragraph_quotes_in_source_order(self):
+        row = dict(source="s.docx", location="body/74")
+        first = "IMF预计，阿联酋经济将在2026年收缩3.9%后，于2027年恢复7.7%的增长。"
+        evidence = {
+            "a": dict(row, quote="其预测建立在霍尔木兹海峡2027年3月开始恢复通航的假设之上。", quote_start=len(first)),
+            "b": dict(row, quote=first, quote_start=0),
+            "c": dict(row, quote="IMF预计，阿联酋经济将在2026年收缩3.9%后", quote_start=0),
+            "d": dict(row, quote="随着能源价格回落", quote_start=200),
+            "e": dict(source="s.docx", location="body/75", quote="单独一句。", quote_start=0)}
+        context = app.source_paragraphs(evidence)
+        self.assertEqual(context, {"s.docx#body/74": evidence["b"]["quote"] + evidence["a"]["quote"]
+                                   + "……" + evidence["d"]["quote"]})
+        self.assertEqual(app.source_paragraphs(evidence, {"s.docx#body/75"}), {})
+
+    def test_paragraph_context_reads_table_row_with_its_header_anchor(self):
+        header = "| 行业 | 实际增速 | 名义增速 | 实际增加值 | GDP占比 |"
+        row = "| 房地产业 | -2.5% | 5.4% | 558 | 11.8% |"
+        atom = dict(source="s.docx", location="image 1/chars 1-231", chunk_id="CH1", quote=row,
+                    quote_start=len(header) + 1, relation_anchors=[
+                        dict(chunk_id="CH1", quote=header, quote_start=0),
+                        dict(chunk_id="CH0", quote="迪拜统计局：2026年上半年", quote_start=0)])
+        # Only the same-chunk header joins the paragraph; another chunk's heading anchor does not.
+        self.assertEqual(app.source_paragraphs({"a": atom}), {"s.docx#image 1/chars 1-231": header + "……" + row})
+        self.assertIn("relation_anchors", app.OMISSION_FIELDS)
+        self.assertEqual(app.synthesis_evidence_view(atom)["relation_anchors"], atom["relation_anchors"])
+
+    def test_stale_limitations_are_removed_against_final_body(self):
+        limitations = ["材料未覆盖财政赤字与政府债务。", "迪拜数据不能等同于全国。"]
+        def model(prompt, data):
+            self.assertTrue(prompt.startswith("Each limitation was written"))
+            self.assertEqual(data["limitations"], {"1": limitations[0], "2": limitations[1]})
+            return {"stale": {"1": "正文写明一季度赤字0.7%与债务率22.8%"}}
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "limitations.json"
+            body = ["一季度财政赤字占GDP的0.7%。", "政府合并债务率为22.8%。"]
+            self.assertEqual(app.current_limitations(limitations, body, model, path), limitations[1:])
+            # The checkpoint is reused without another model call.
+            self.assertEqual(app.current_limitations(limitations, body, None, path), limitations[1:])
 
     def test_synthesis_invalid_json_resumes_review_only(self):
         with TemporaryDirectory() as temp:
@@ -1083,8 +1193,8 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep
-        evidence = {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt",
-                    quote=f"研究事项 {i} 的来源陈述。", summary=f"研究事项 {i} 的来源陈述。",
+        evidence = {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt", location=f"line {i}",
+                    quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
                     original_institution="机构A", value=None, information_type="分析解释")
                     for i in range(70)}
         calls = Counter()
@@ -1102,6 +1212,8 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Audit reviewed sections"):
                 calls["audit"] += 1
                 return {"issues": []}
+            if prompt.startswith("Each limitation was written"):
+                return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
                 return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
@@ -1151,6 +1263,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["audit"] += 1
                     return {"issues": []}
+                if prompt.startswith("Each limitation was written"):
+                    return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
@@ -1247,6 +1361,8 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(set(payload["evidence"]), set(evidence))
                     self.assertTrue(all("quote" not in row for row in payload["evidence"].values()))
                     return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}] if calls["global"] == 1 else []}
+                if prompt.startswith("Each limitation was written"):
+                    return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
@@ -1305,6 +1421,8 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
+                if prompt.startswith("Each limitation was written"):
+                    return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1

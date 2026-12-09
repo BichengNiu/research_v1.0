@@ -400,9 +400,28 @@ def markdown_text(text):
     return text.replace('|', r'\|')
 
 
-def claim_citations(claim, evidence):
+def quote_span(row):
+    return row['source'], row['location'], row.get('quote_start'), row['quote']
+
+
+def cite_quoted_values(claim, statement, evidence):
+    """Cite the atoms of an already cited quote whose literal value the body claim states.
+
+    Atoms split from one quoted sentence share its span; stating one of their values while
+    citing a sibling is the same supported use, not an omission of that atom.
+    """
+    spans = {quote_span(evidence[eid]) for eid in claim['evidence_ids']}
+    claim['evidence_ids'].extend(
+        eid for eid, row in evidence.items()
+        if eid not in claim['evidence_ids'] and nonempty(row.get('value_literal'))
+        and quote_span(row) in spans and row['value_literal'] in statement)
+
+
+def claim_citations(claim, evidence, statement=None):
     refs = ids(claim['evidence_ids'], EID, 'claim')
     require(refs <= evidence.keys(), 'unknown claim evidence')
+    if statement is not None:
+        cite_quoted_values(claim, statement, evidence)
     return ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
 
 
@@ -414,7 +433,8 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         statement = draft_text(claim['text'], 'claim')
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
         require(substantive(text), 'empty claim')
-        citations = claim_citations(claim, evidence)
+        # Abstract citations must stay within included body evidence; only body claims gain siblings.
+        citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
         marker = add_unit(claim, statement) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
@@ -471,7 +491,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             # nonapplicable column must not invalidate other supported cells.
             statement = ' '.join(cells)
             require(substantive(statement), 'empty claim')
-            citations = claim_citations(row, evidence)
+            citations = claim_citations(row, evidence, statement)
             marker = add_unit(row, statement)
             rendered = [markdown_text(cell) for cell in cells]
             rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')
@@ -524,10 +544,33 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     return dict(units=units, paragraphs=paragraphs, notes=notes), '\n\n'.join(lines)+'\n', used
 
 
+# Retrieve taxonomy-1 primary type; a selected direct forecast answers the research question itself.
+FORECAST_TYPE = '预测/估计数据'
+OMISSION_PREFIX = {True: '未纳入重要证据：', False: 'Important evidence omitted: '}
+
+
+def required_importance(row):
+    """Program floor for importance, derived from the frozen selection and extraction classification."""
+    return row.get('relevance') == 'direct' and row.get('information_type') == FORECAST_TYPE
+
+
+def omission_notice(row, reason, zh):
+    return OMISSION_PREFIX[zh] + row['summary'] + ('（' if zh else ' (') + reason + ('）' if zh else ')')
+
+
+def disclosed_limitations(limitations, dispositions, evidence, zh):
+    """Replace every program omission notice with the notices of the current dispositions."""
+    kept = [text for text in limitations if not text.startswith(OMISSION_PREFIX[zh])]
+    notices = [omission_notice(evidence[eid], d['reason'], zh) for eid, d in dispositions.items()
+               if d['status'] == 'omitted' and d['important']]
+    return list(dict.fromkeys([*kept, *notices]))
+
+
 def complete_draft(draft, evidence, task, review, body, markdown, used):
     fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
     important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
     require(important <= evidence.keys(), 'unknown important evidence')
+    important |= {eid for eid, row in evidence.items() if required_importance(row)}
     omissions = draft['omissions']
     require(isinstance(omissions,dict) and omissions.keys() <= evidence.keys(),
             'invalid or unknown omission evidence ID')
@@ -536,15 +579,26 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
     dispositions = {eid: dict(status='included',important=eid in important)
                     if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
                     for eid in evidence}
-    abstract = render_claims(draft['abstract'], evidence, task['language'].lower().startswith('zh'))
+    zh = task['language'].lower().startswith('zh')
+    abstract = render_claims(draft['abstract'], evidence, zh)
     candidate = dict(abstract=abstract, **body, dispositions=dispositions,
-                     limitations=draft['limitations'], review=review, references=[])
+                     limitations=disclosed_limitations(draft['limitations'], dispositions, evidence, zh),
+                     review=review, references=[])
     return candidate, markdown
 
 
 def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
     return complete_draft(draft, evidence, task, review,
                           *compile_body(draft, evidence, task, max_heading_level=max_heading_level))
+
+
+def names_institution(statement, institution):
+    """Each 、-joined institution must be named by its recorded name, bracketed alias or base name."""
+    norm = lambda value: re.sub(r'\s+', '', value).casefold()
+    def named(part):
+        names = [part, re.sub(r'[（(][^）)]*[）)]', '', part), *re.findall(r'[（(]([^）)]+)[）)]', part)]
+        return any(len(norm(name)) >= 2 and norm(name) in norm(statement) for name in names)
+    return all(named(part.strip()) for part in institution.split('、') if part.strip())
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False):
@@ -563,11 +617,19 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
         statements[uid] = markdown_text(u['statement'].strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
         for eid in refs:
             reverse[eid].add(uid)
+    unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
+               for uid, refs in units.items() for eid in sorted(refs)
+               if nonempty(evidence[eid].get('original_institution'))
+               and not names_institution(statements[uid], evidence[eid]['original_institution'])]
+    require(not unnamed, 'each claim must name the original institution of its cited evidence; '
+            'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
     dispositions = candidate['dispositions']
     require(isinstance(dispositions, dict) and dispositions.keys() == evidence.keys(), 'dispositions must cover exactly all input evidence')
     for eid, d in dispositions.items():
         fields(d, ('status','important'), ('reason',), 'disposition ' + eid)
         require(type(d['important']) is bool, 'importance must be boolean: ' + eid)
+        require(d['important'] or not required_importance(evidence[eid]),
+                'selected direct forecast must be important: ' + eid)
         refs = reverse[eid]
         if d['status'] == 'omitted':
             require(not refs and nonempty(d.get('reason')), 'omitted evidence needs reason and no unit: ' + eid)
@@ -601,6 +663,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
     review = candidate['review']
     validate_review(review)
     strings(candidate['limitations'], 'limitations', allow_empty=True)
+    zh = task['language'].lower().startswith('zh')
+    require(candidate['limitations'] == disclosed_limitations(candidate['limitations'], dispositions, evidence, zh),
+            'limitations must disclose exactly the current important omissions')
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}
     if body_only:
         require(candidate['abstract'] == '', 'section body must not contain an abstract')
@@ -723,9 +788,6 @@ def render_publication(candidate, document, evidence, task, snapshot):
     if not candidate['units']:
         notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
     notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
-    for eid, d in candidate['dispositions'].items():
-        if d['status']=='omitted' and d['important']:
-            notices.append(('未纳入重要证据 ' if zh else 'Important omitted evidence ') + eid + ': ' + d['reason'])
     general = ' '.join(dict.fromkeys(notices))
     note_order = ['general'] + note_order
     notes['general'] = general

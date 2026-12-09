@@ -360,7 +360,7 @@ class Tests(unittest.TestCase):
     def test_literal_absolute_value_survives_compilation_and_publication(self):
         evidence = self.es
         first, second = list(evidence)[:2]
-        formula = '按所列数值计算，差值为|7.2−6.5|=0.7个百分点'
+        formula = '按机构A所列数值计算，差值为|7.2−6.5|=0.7个百分点'
         claim = dict(text=formula,evidence_ids=[first,second])
         draft = dict(title='比较',blocks=[dict(kind='paragraph',claims=[claim]),
             dict(kind='table',headers=['|差值|','内容'],rows=[
@@ -650,6 +650,7 @@ class Tests(unittest.TestCase):
         run,work,c,md=self.newrun()
         removed=set(c['paragraphs'].pop()['unit_ids']); omitted_ids=[eid for u in c['units'] if u['id'] in removed for eid in u['evidence_ids']]; c['units']=[u for u in c['units'] if u['id'] not in removed]
         for eid in omitted_ids: c['dispositions'][eid]={'status':'omitted','important':True,'reason':'合成测试：模拟用户明确要求仅保留预测段落'}
+        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
         md=md.split('<!-- P002 -->')[0];
         for ref in c['references']: ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted_ids]
         self.write(work,c,md)
@@ -759,7 +760,7 @@ class Tests(unittest.TestCase):
         eids=[eid for u in selected for eid in u['evidence_ids']]
         p['unit_ids']=[selected[0]['id']]; selected[0]['evidence_ids']=eids
         c['units'].remove(selected[1])
-        selected[0]['statement']='两机构分别预测增长6.5%和7.2%'
+        selected[0]['statement']='机构A和机构B分别预测增长6.5%和7.2%'
         md=self.replace_first_block(md,lambda b:selected[0]['statement']+''.join('['+e+']' for e in eids)+'。')
         validate(c,md,self.es,TASK);_,h,publication=render(c,md,self.es,TASK,self.snap)
         self.assertIn('等）<sup>[',h);self.assertEqual(len(publication['citation_groups'][0]['reference_numbers']),2)
@@ -855,6 +856,7 @@ class Tests(unittest.TestCase):
         removed=set(c['paragraphs'].pop()['unit_ids']); omitted_ids=[eid for u in c['units'] if u['id'] in removed for eid in u['evidence_ids']]; c['units']=[u for u in c['units'] if u['id'] not in removed]
         for eid in omitted_ids:
             c['dispositions'][eid]={'status':'omitted','important':True,'reason':'test omission'}
+        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
         for ref in c['references']:
             ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted_ids]
         c['abstract']+='驱动力['+omitted_ids[0]+']。'
@@ -1055,6 +1057,95 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(ValueError): s.finish(self.root,run)
                 self.assertFalse((self.root/'output'/run).exists())
                 self.assertTrue(work.exists())
+
+
+class OmissionAndAttribution(unittest.TestCase):
+    """Regressions for the round-1 evaluation: hidden core omissions and unnamed institutions."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp=tempfile.TemporaryDirectory()
+        cls.root=project(Path(cls.tmp.name)/'normal'); retrieval(cls.root,'R')
+        cls.snap,cls.es=s.upstream(cls.root,'R'); cls.c,cls.md=candidate(cls.es)
+
+    @classmethod
+    def tearDownClass(cls): cls.tmp.cleanup()
+
+    def forecast_paragraph_removed(self):
+        """The model omits the forecast paragraph and calls those atoms unimportant."""
+        c=copy.deepcopy(self.c)
+        removed=set(c['paragraphs'].pop(0)['unit_ids'])
+        omitted={eid for u in c['units'] if u['id'] in removed for eid in u['evidence_ids']}
+        c['units']=[u for u in c['units'] if u['id'] not in removed]
+        for eid in omitted:
+            c['dispositions'][eid]={'status':'omitted','important':False,'reason':'应纳入：直接回应增长前景'}
+        for ref in c['references']: ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted]
+        c['references']=[ref for ref in c['references'] if ref['evidence_ids']]
+        body=self.md.split('<!-- P002 -->')[1].strip()
+        c['abstract']=body
+        return c,'# 测试材料\n\n<!-- P002 -->\n'+body+'\n',omitted
+
+    def test_selected_direct_forecast_cannot_be_an_unimportant_omission(self):
+        c,md,omitted=self.forecast_paragraph_removed()
+        self.assertTrue(all(s.required_importance(self.es[eid]) for eid in omitted))
+        with self.assertRaisesRegex(ValueError,'selected direct forecast must be important'):
+            validate(c,md,self.es,TASK)
+
+    def test_important_omission_must_be_disclosed_exactly(self):
+        c,md,omitted=self.forecast_paragraph_removed()
+        for eid in omitted: c['dispositions'][eid]['important']=True
+        with self.assertRaisesRegex(ValueError,'disclose exactly the current important omissions'):
+            validate(c,md,self.es,TASK)
+        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
+        stats=validate(c,md,self.es,TASK)
+        # The audit counts the omitted forecasts in its denominator.
+        self.assertLess(stats['important_inclusion_rate'],1)
+        stale=s.omission_notice(self.es[next(iter(set(self.es)-omitted))],'已不再遗漏',True)
+        with self.assertRaisesRegex(ValueError,'disclose exactly'):
+            validate(dict(c,limitations=[*c['limitations'],stale]),md,self.es,TASK)
+
+    def test_compile_records_required_importance_and_disclosure(self):
+        explanation=[eid for eid,e in self.es.items() if not s.required_importance(e)]
+        draft=dict(title='动力',blocks=[dict(kind='paragraph',claims=[
+            dict(text=self.es[eid]['quote'],evidence_ids=[eid]) for eid in explanation])],
+            abstract=[dict(text=self.es[explanation[0]]['quote'],evidence_ids=[explanation[0]])],
+            important_evidence=[],omissions={eid:'范围外' for eid in self.es if eid not in explanation},limitations=[])
+        compiled,_=s.compile_draft(draft,self.es,TASK,self.c['review'])
+        forecasts=set(self.es)-set(explanation)
+        self.assertTrue(all(compiled['dispositions'][eid]['important'] for eid in forecasts))
+        self.assertEqual(sorted(compiled['limitations']),sorted(
+            s.omission_notice(self.es[eid],'范围外',True) for eid in forecasts))
+
+    def test_body_claim_cites_atoms_of_its_quote_whose_value_it_states(self):
+        es=copy.deepcopy(self.es)
+        first=next(eid for eid,e in es.items() if e['value_literal'])
+        stated=dict(es[first],id='E'+'f'*24,value='9.9',value_literal='9.9%')
+        unstated=dict(es[first],id='E'+'e'*24,value='8.8',value_literal='8.8%')
+        es[stated['id']]=stated; es[unstated['id']]=unstated
+        text=es[first]['quote'].rstrip('。')+'，另一数值为9.9%'
+        draft=dict(title='比较',blocks=[dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[first])])],
+            abstract=[dict(text=text,evidence_ids=[first])],important_evidence=[first],
+            omissions={eid:'范围外' for eid in es if eid not in (first,stated['id'])},limitations=[])
+        compiled,_=s.compile_draft(draft,es,TASK,self.c['review'])
+        self.assertEqual(compiled['units'][0]['evidence_ids'],[first,stated['id']])
+        self.assertEqual(compiled['dispositions'][stated['id']]['status'],'included')
+        self.assertEqual(compiled['dispositions'][unstated['id']]['status'],'omitted')
+
+    def test_claim_must_name_each_cited_institution(self):
+        c=copy.deepcopy(self.c); md=self.md
+        for name in ('机构A','机构B'):
+            md=md.replace(name+'预计','一家机构预计')
+            for unit in c['units']: unit['statement']=unit['statement'].replace(name+'预计','一家机构预计')
+        with self.assertRaisesRegex(ValueError,'name the original institution'):
+            validate(c,md,self.es,TASK)
+
+    def test_institution_name_or_bracketed_alias_is_accepted(self):
+        self.assertTrue(s.names_institution('IMF预计2026年收缩3.9%','国际货币基金组织（IMF）'))
+        self.assertTrue(s.names_institution('国际货币基金组织预计收缩','国际货币基金组织（IMF）'))
+        self.assertTrue(s.names_institution('emirates nbd 假设油价回落','Emirates NBD'))
+        self.assertFalse(s.names_institution('另有预测认为油价维持高位','ICAEW'))
+        # A record attributed to several institutions names each of them.
+        self.assertTrue(s.names_institution('IMF与世界银行均预计2027年反弹','IMF、世界银行'))
+        self.assertFalse(s.names_institution('IMF预计2027年反弹','IMF、世界银行'))
 
 
 if __name__=='__main__':
