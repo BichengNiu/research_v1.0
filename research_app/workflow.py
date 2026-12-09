@@ -2406,7 +2406,8 @@ PARAGRAPH_CONTEXT_RULE = (
     "atoms whose quotes jointly support the claim; it is context, not additional evidence. "
     "A non-null original_institution is the institution the source attributes that atom to: name it in every "
     "claim citing the atom and keep different institutions' forecasts in separately attributed claims. "
-    "Keep each atom's own geography and scope (for example GCC versus UAE) in its claim. "
+    "Keep each atom's own geography and scope (for example GCC versus UAE) in its claim; when it is unknown, "
+    "take the scope the same paragraph last states before that quote, not the report's country by default. "
     "Read a table-row quote by the verbatim column header row in its relation_anchors; a value's column "
     "header defines what the value is.")
 ATTRIBUTION_REVIEW_RULE = (
@@ -3247,6 +3248,9 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             coverage_note="保留未受影响段落并重新核对完整证据处置",
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
         candidate["references"] = reference_rows(candidate, evidence, books)
+        # Omission notices follow the revised dispositions, not the frozen draft's.
+        candidate["limitations"] = synthesize.disclosed_limitations(
+            candidate["limitations"], candidate["dispositions"], evidence, zh)
         synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
         validated = candidate, revised
 
@@ -3270,8 +3274,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
                 audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
-            candidate["limitations"] = list(dict.fromkeys([*candidate["limitations"],
-                                                           *collaboration.open_notes(audit)]))
+            candidate["limitations"] = synthesize.disclosed_limitations(
+                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate["dispositions"], evidence, zh)
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise

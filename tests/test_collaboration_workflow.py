@@ -1337,6 +1337,47 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
+    def test_paragraph_revision_discloses_newly_omitted_important_evidence(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books={r["source"]: {"fields": {}} for r in evidence.values()},
+                         history=[])
+            dropped = []
+
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                if prompt.startswith("Revise exactly one mapped paragraph"):
+                    previous = payload["previous_candidate"]
+                    old = previous["candidate"]
+                    draft = synthesis_fixture.model_draft(old, previous["markdown"])
+                    index = next(i for i, p in enumerate(old["paragraphs"]) if p["id"] == payload["target_paragraph"])
+                    claims = draft["blocks"][index]["claims"]
+                    dropped[:] = [eid for claim in claims[1:] for eid in claim["evidence_ids"]]
+                    return {"block": dict(kind="paragraph", claims=claims[:1]), "abstract": draft["abstract"],
+                            "omissions": {eid: "研究者要求本段只保留首项" for eid in dropped}}
+                if "previous_candidate" in payload:
+                    raise app.host.OutputTruncated("fixture output limit")
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return synthesis_fixture.model_draft(candidate, markdown)
+
+            app.synthesis_job(folder, state, model)
+            old = app.read(folder / "output/.synthesize-s/candidate.json")
+            target = old["paragraphs"][1]
+            self.assertGreater(len(target["unit_ids"]), 1)
+            state.update(synth_run="rev", feedback=[dict(paragraph=target["id"], note="只留首项", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            revised = app.read(folder / "output/.synthesize-rev/candidate.json")
+            notices = [t for t in revised["limitations"] if t.startswith(app.synthesize.OMISSION_PREFIX[True])]
+            self.assertTrue(dropped)
+            self.assertEqual(notices, [app.synthesize.omission_notice(evidence[eid], "研究者要求本段只保留首项", True)
+                                       for eid in dropped])
+            app.publish(folder, state, None)
+            self.assertEqual(state["phase"], "published")
+
     def test_global_synthesis_repairs_only_implicated_sections_and_resumes(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
