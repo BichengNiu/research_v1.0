@@ -19,6 +19,8 @@ UPSTREAM = (
     "test_analyze.AnalyzeContracts.test_publish_verify_and_exact_reuse",
 )
 ROUTES = {
+    ".gitattributes": ("test_checksum_checkout",),
+    "SHA256SUMS.txt": ("test_checksum_checkout",),
     "tests/run_related.py": ("test_related_runner",),
     "skills/research-master/SKILL.md": ("test_master_integration",),
     "skills/research-retrieve/SKILL.md": ATOM + COLLAB + ("test_master_integration",),

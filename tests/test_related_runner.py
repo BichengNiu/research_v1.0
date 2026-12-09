@@ -5,6 +5,11 @@ class RelatedRunner(unittest.TestCase):
     def test_docs_only_runs_no_feature_tests(self):
         self.assertEqual(related(["README.md", "docs/acceptance.md"]), [])
 
+    def test_checkout_inputs_run_checksum_regression(self):
+        for path in (".gitattributes", "SHA256SUMS.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(related([path]), ["test_checksum_checkout"])
+
     def test_skill_instructions_route_to_affected_features(self):
         for skill, expected in (
             ("master", "test_master_integration"),
