@@ -71,9 +71,11 @@ ROUTES = {
     "requirements": UI + ATOM,
 }
 
-def related(paths):
+def related(paths, *, deleted_paths=()):
     names = set()
-    for raw in paths:
+    deletion_by_path = dict.fromkeys(deleted_paths, True)
+    deletion_by_path.update(dict.fromkeys(paths, False))
+    for raw, deleted in deletion_by_path.items():
         path = raw.replace("\\", "/")
         if path.startswith("./"):
             path = path[2:]
@@ -89,7 +91,7 @@ def related(paths):
             if (prefix.endswith("/") or prefix == "requirements") and path.startswith(prefix):
                 names.update(tests)
                 matched = True
-        if not matched and (
+        if not matched and not deleted and (
             (path.startswith("research_app/") and path.endswith(".py"))
             or (path.startswith("skills/") and (
                 ("/scripts/" in path and path.endswith(".py"))
@@ -104,10 +106,11 @@ def related(paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*")
+    parser.add_argument("--deleted", action="append", default=[], help="deleted path, which may have no remaining route")
     parser.add_argument("--test", action="append", default=[], help="explicit unittest module or method")
     args = parser.parse_args()
     try:
-        names = sorted(set(related(args.paths)) | set(args.test))
+        names = sorted(set(related(args.paths, deleted_paths=args.deleted)) | set(args.test))
     except ValueError as exc:
         parser.error(str(exc))
     print("Related tests:", ", ".join(names) or "none (no affected executable feature)", flush=True)

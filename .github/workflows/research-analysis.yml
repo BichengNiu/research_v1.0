@@ -46,17 +46,23 @@ jobs:
             range="${BASE_SHA:?Missing PR base SHA}...$HEAD_SHA"
             git diff --check "$range" --
             changed_paths="$RUNNER_TEMP/related-changed-paths"
-            git diff --name-only --no-renames -z "$range" -- > "$changed_paths"
-            mapfile -d '' -t changed < "$changed_paths"
+            git diff --name-status --no-renames -z "$range" -- > "$changed_paths"
+            deleted=()
+            changed=()
             python_files=()
-            for path in "${changed[@]}"; do
+            while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+              if [[ "$status" == D ]]; then
+                deleted+=("--deleted=$path")
+                continue
+              fi
+              changed+=("$path")
               case "$path" in
                 research_app/*.py|skills/*/scripts/*.py|tests/*.py|streamlit_app.py)
                   if [[ -f "$path" ]]; then python_files+=("$path"); fi ;;
               esac
-            done
+            done < "$changed_paths"
             if (( ${#python_files[@]} )); then
               ruff check --select F401,F601,F811,F821,F841,PLE -- "${python_files[@]}"
             fi
-            python tests/run_related.py -- "${changed[@]}"
+            python tests/run_related.py "${deleted[@]}" -- "${changed[@]}"
           fi
