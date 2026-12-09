@@ -2,7 +2,7 @@
 import csv
 from collections import defaultdict, deque, Counter
 from time import monotonic
-from functools import partial
+from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -3537,7 +3537,25 @@ def compact_synthesis_call(instructions, payload, *, generate):
     return walk(response, decode)
 
 
-def job_generator(state, api_key, *, compact=True):
+class JobProgress:
+    """In-memory activity of one running background job, shown by the status panel."""
+
+    def __init__(self):
+        self.started = monotonic()
+        self.calls = 0
+        self._lock = Lock()
+
+    def counted(self, transport):
+        @wraps(transport)
+        def call(*args, **kwargs):
+            result = transport(*args, **kwargs)
+            with self._lock:
+                self.calls += 1
+            return result
+        return call
+
+
+def job_generator(state, api_key, *, compact=True, progress=None):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
         chatgpt.check_login()
@@ -3548,6 +3566,8 @@ def job_generator(state, api_key, *, compact=True):
         transport = host.model
     else:
         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
+    if progress is not None:
+        transport = progress.counted(transport)
     if compact and state.get("phase") == "retrieve_queued":
         return collaboration.bounded(partial(compact_atom_call, **options, **settings),
                                      identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
@@ -3559,16 +3579,31 @@ def job_generator(state, api_key, *, compact=True):
     return collaboration.bounded(generate, identity=[provider, settings])
 
 
+ERROR_FIELDS = ("error", "error_detail", "error_type")
+UNEXPECTED_ERROR = "任务意外中断，已完成的进度已保存，可直接继续。如反复出现，请展开技术细节反馈给维护者。"
+
+
+def error_chain(exc):
+    """Name each explicit or implicit cause so a blocked job keeps its original reason."""
+    causes = []
+    while exc is not None and len(causes) < 5:
+        causes.append(f"{type(exc).__name__}: {exc}")
+        exc = exc.__cause__ if exc.__cause__ is not None or exc.__suppress_context__ else exc.__context__
+    return "\n← ".join(causes)
+
+
 def block_job(state, phase, exc, api_key):
-    message = str(exc)
-    if api_key:
-        message = message.replace(api_key, "[密钥已隐藏]")
-    if not isinstance(exc, ValueError):
-        message = f"{type(exc).__name__}: {message}"
-    state.update(phase="blocked", retry=phase, error=message[:4000])
+    def hidden(text):
+        return (text.replace(api_key, "[密钥已隐藏]") if api_key else text)[:4000]
+    detail = hidden(error_chain(exc))
+    sys.stderr.write(f"[任务受阻] {phase} | {detail}\n")
+    sys.stderr.flush()
+    # Researchers see an actionable message; the raw cause stays available for diagnosis.
+    message = hidden(str(exc)) if isinstance(exc, ValueError) else UNEXPECTED_ERROR
+    state.update(phase="blocked", retry=phase, error=message, error_detail=detail, error_type=type(exc).__name__)
 
 
-def work_once(folder, api_key, expected_revision=None):
+def work_once(folder, api_key, expected_revision=None, progress=None):
     try:
         with project_lock(folder):
             path = folder / "state.json"
@@ -3582,8 +3617,10 @@ def work_once(folder, api_key, expected_revision=None):
             provider = state["provider"]
             if phase in AI_JOBS and provider == "deepseek" and not api_key:
                 return
+            for field in ERROR_FIELDS:
+                state.pop(field, None)
             try:
-                generate = job_generator(state, api_key) if phase in AI_JOBS else None
+                generate = job_generator(state, api_key, progress=progress) if phase in AI_JOBS else None
                 JOBS[phase](folder, state, generate)
             except Exception as exc:
                 block_job(state, phase, exc, api_key)
@@ -3594,22 +3631,32 @@ def work_once(folder, api_key, expected_revision=None):
 
 
 class BackgroundWorker:
-    """Run jobs outside the Streamlit rerun while keeping credentials in memory."""
+    """Run one job per project outside the Streamlit rerun while keeping credentials in memory."""
 
     def __init__(self):
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.lock = Lock()
-        self.pending = set()
+        self.running = {}
 
-    def submit(self, folder, api_key, revision):
+    def submit(self, folder, work):
+        """Start work(progress=...) unless this project already has a running job."""
         with self.lock:
-            if folder not in self.pending:
-                self.pending.add(folder)
-                self.pool.submit(self.run, folder, api_key, revision)
+            if folder in self.running:
+                return
+            progress = self.running[folder] = JobProgress()
+        self.pool.submit(self.run, folder, work, progress)
 
-    def run(self, folder, api_key, revision):
+    def progress(self, folder):
+        with self.lock:
+            return self.running.get(folder)
+
+    def run(self, folder, work, progress):
         try:
-            work_once(folder, api_key, expected_revision=revision)
+            work(progress=progress)
+        except Exception as exc:
+            # The next status poll resubmits; keep the reason in the server log.
+            sys.stderr.write(f"[后台任务] {folder.name} | {error_chain(exc)}\n")
+            sys.stderr.flush()
         finally:
             with self.lock:
-                self.pending.remove(folder)
+                del self.running[folder]

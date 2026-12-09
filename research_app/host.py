@@ -6,6 +6,8 @@ import json
 import os
 import re
 import socket
+import sys
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Lock, local
@@ -22,6 +24,11 @@ MODELS = (MODEL, "deepseek-v4-pro")
 REASONING_EFFORTS = ("none", "low", "high", "max")
 DEFAULT_REASONING_EFFORT = "none"
 API_URL = "https://api.deepseek.com/chat/completions"
+# Bounded transport retries for transient failures: 3 attempts, backoff capped at 30 seconds.
+MAX_ATTEMPTS = 3
+RETRY_DELAY = 2
+MAX_RETRY_DELAY = 30
+TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _sessions = local()
 
 
@@ -31,6 +38,10 @@ class ModelTransportError(ValueError):
 
 class ModelTimeoutError(ModelTransportError):
     """A model request reached its deadline without a complete response."""
+
+
+class ModelAuthError(ModelTransportError):
+    """The provider rejected the credential; only a new API key can resolve it."""
 
 
 class InvalidModelOutput(ValueError):
@@ -144,7 +155,7 @@ def _cassette_replay(path, request):
         row = queue.pop(0) if len(queue) > 1 else queue[0]
     if "error" in row:
         name, message = row["error"]
-        errors = (ModelTransportError, ModelTimeoutError, InvalidModelOutput, OutputTruncated)
+        errors = (ModelTransportError, ModelTimeoutError, ModelAuthError, InvalidModelOutput, OutputTruncated)
         raise {error.__name__: error for error in errors}[name](message)
     return deepcopy(row["result"])
 
@@ -209,8 +220,27 @@ def _loads(text):
     return result
 
 
+def _retry_delay(attempt, response=None):
+    after = response.headers.get("Retry-After", "") if response is not None else ""
+    delay = float(after) if after.strip().isdigit() else RETRY_DELAY * 2 ** (attempt - 1)
+    return min(delay, MAX_RETRY_DELAY)
+
+
+def _transient_failure(attempt, cause, response=None):
+    """Log one transient failure; return True when another bounded attempt remains."""
+    sys.stderr.write(f"[DeepSeek] 第 {attempt}/{MAX_ATTEMPTS} 次请求失败：{cause}\n")
+    sys.stderr.flush()
+    if attempt == MAX_ATTEMPTS:
+        return False
+    time.sleep(_retry_delay(attempt, response))
+    return True
+
+
 def _post(request, api_key, timeout):
-    for _ in range(2):
+    empty = 0
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             session = _session()
             session.cookies.clear()
@@ -218,16 +248,25 @@ def _post(request, api_key, timeout):
                 API_URL, headers={"Authorization": "Bearer " + api_key},
                 json=request, timeout=(10, timeout), allow_redirects=False,
             )
-        except requests.ReadTimeout:
-            raise ModelTimeoutError("DeepSeek 请求超时") from None
-        except requests.RequestException:
-            raise ModelTransportError("无法连接 DeepSeek，请稍后重试") from None
+        except requests.ReadTimeout as exc:
+            # The model used its whole deadline; callers split or stop instead of repeating it.
+            raise ModelTimeoutError("DeepSeek 请求超时") from exc
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
+            if _transient_failure(attempt, f"{type(exc).__name__}: {exc}"):
+                continue
+            raise ModelTransportError(f"无法连接 DeepSeek（已尝试 {attempt} 次），请检查网络后继续") from exc
+        except requests.RequestException as exc:
+            raise ModelTransportError("DeepSeek 请求无法发送，请检查网络或代理设置") from exc
+        if response.status_code in TRANSIENT_STATUS:
+            if _transient_failure(attempt, f"HTTP {response.status_code}", response):
+                continue
+            message = "DeepSeek 请求受限" if response.status_code == 429 else "DeepSeek 服务暂时不可用"
+            raise ModelTransportError(f"{message}（HTTP {response.status_code}，已尝试 {attempt} 次），请稍后继续")
+        if response.status_code == 401:
+            raise ModelAuthError("DeepSeek API Key 无效，请更新后重试")
         if response.status_code != 200:
-            message = {
-                401: "DeepSeek API Key 无效，请更新后重试",
-                402: "DeepSeek 账户余额不足，请充值后重试",
-                429: "DeepSeek 请求受限，请稍后重试",
-            }.get(response.status_code, f"DeepSeek 请求失败（HTTP {response.status_code}）")
+            message = {402: "DeepSeek 账户余额不足，请充值后重试"}.get(
+                response.status_code, f"DeepSeek 请求失败（HTTP {response.status_code}）")
             raise ModelTransportError(message)
         try:
             choice = response.json()["choices"][0]
@@ -245,8 +284,9 @@ def _post(request, api_key, timeout):
             at, doc = getattr(exc, "pos", 0), getattr(exc, "doc", "")
             error.raw = dict(cause=repr(exc), excerpt=doc[max(0, at - 400):at + 400])
             raise error from None
-    else:
-        raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
+        empty += 1
+        if empty == 2:
+            raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
     if not isinstance(result, dict):
         raise InvalidModelOutput("AI 返回格式错误")
     return result

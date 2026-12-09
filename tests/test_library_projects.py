@@ -80,6 +80,60 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(blocked["retry"], "synthesis_queued")
         self.assertEqual(blocked["error"], "x" * 3990 + "[密钥已隐藏]")
 
+    def test_queued_job_clears_stale_block_before_background_run(self):
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        def offline(*args):
+            raise workflow.host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
+        with patch.dict(workflow.JOBS, {"synthesis_queued": offline}):
+            blocked = projects.run_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                       generate=self.model, retrieve_run=run)
+        self.assertEqual((blocked["phase"], blocked["error_type"]), ("blocked", "ModelTransportError"))
+        self.assertIn("ConnectionError: reset by peer", blocked["error_detail"])
+        queued = projects.queue_job(self.root, self.project, blocked["revision"], "synthesis_queued")
+        stored = projects.read_state(self.db, self.project)
+        self.assertEqual(stored, queued)
+        self.assertEqual((stored["phase"], stored["revision"]), ("synthesis_queued", blocked["revision"] + 1))
+        self.assertFalse(set(workflow.ERROR_FIELDS) & stored.keys())
+        # A stale submission is a no-op; only the queued revision runs.
+        self.assertEqual(projects.execute_job(self.root, self.project, blocked["revision"], generate=self.model), stored)
+        with patch.dict(workflow.JOBS, {"synthesis_queued": lambda folder, state, generate: state.update(phase="draft_review")}):
+            done = projects.execute_job(self.root, self.project, queued["revision"], generate=self.model)
+        self.assertEqual((done["phase"], done["revision"]), ("draft_review", queued["revision"] + 1))
+        self.assertEqual(projects.read_state(self.db, self.project), done)
+
+    def test_background_selection_blocks_with_cause_and_resumes(self):
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
+        self.assertEqual(projects.read_state(self.db, self.project)["phase"], projects.SELECTION_JOB)
+        def offline(prompt, payload):
+            raise workflow.host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
+        blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=offline)
+        self.assertEqual((blocked["phase"], blocked["retry"]), ("blocked", projects.SELECTION_JOB))
+        self.assertIn("ConnectionError: reset by peer", blocked["error_detail"])
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            projects.queue_job(self.root, self.project, blocked["revision"], "published")
+        resumed = projects.run_job(self.root, self.project, blocked["revision"], projects.SELECTION_JOB,
+                                   generate=self.model)
+        self.assertEqual(resumed["phase"], "evidence_review", resumed.get("error"))
+        self.assertNotIn("selection_request", resumed)
+        self.assertEqual(len(storage.selected_atoms(self.db, self.project, resumed["catalog_run"])), 2)
+        # Repeating the same scope reuses the frozen run and returns to the phase it was queued from.
+        again = projects.queue_selection(self.root, self.project, resumed, {"query": "预计"}, "确认")
+        same = projects.execute_job(self.root, self.project, again["revision"], generate=self.model)
+        self.assertEqual((same["phase"], same["catalog_run"]), ("evidence_review", resumed["catalog_run"]))
+        self.assertEqual(same["revision"], again["revision"] + 1)
+
+    def test_blocked_selection_can_return_to_its_starting_phase(self):
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
+        def offline(prompt, payload):
+            raise workflow.host.ModelTransportError("无法连接 DeepSeek")
+        blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=offline)
+        back = projects.queue_job(self.root, self.project, blocked["revision"], "new")
+        self.assertEqual(back["phase"], "new")
+        self.assertFalse(set(workflow.ERROR_FIELDS) & back.keys())
+
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         state = projects.read_state(self.db,self.project)
