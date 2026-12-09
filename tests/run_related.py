@@ -63,6 +63,7 @@ ROUTES = {
         "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",
         "test_master_integration.MasterContracts.test_02_current_inventory_reuses_valid_cache",
     ),
+    "skills/research-retrieve/scripts/common.py": ATOM + ("test_master_integration", "test_audit_fixes", "test_file_sharing"),
     "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_audit_fixes"),
     "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow"),
     "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow"),

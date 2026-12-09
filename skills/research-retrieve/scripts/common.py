@@ -1,5 +1,5 @@
 """Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
-import hashlib, json, math, os, tempfile, uuid
+import hashlib, json, math, os, tempfile, time, uuid
 from io import TextIOWrapper
 from pathlib import Path
 VERSION = '0.9.1'
@@ -7,6 +7,9 @@ PARSE_VERSIONS = {'text':'text-3','docx':'docx-5','web':'web-4','pdf-local':'pdf
                   'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
 RETRIEVE_VERSION = 'retrieve-8'
 TAXONOMY_VERSION = 'taxonomy-1'
+# Windows denies replacing, deleting or opening a file while another handle (a reader, antivirus) briefly holds it.
+WINDOWS = os.name == 'nt'
+SHARING_RETRY_SECONDS = 2.0
 
 
 def supported_parse_version(backend, version):
@@ -42,7 +45,19 @@ def decode(data):
         if not math.isfinite(number): invalid(value)
         return number
     return json.loads(data,object_pairs_hook=pairs,parse_constant=invalid,parse_float=finite)
-def read_bytes(path): return regular_file(path).read_bytes()
+def shared(operation, *args):
+    """Run a file operation, waiting a bounded time for transient Windows sharing denials."""
+    deadline=time.monotonic()+SHARING_RETRY_SECONDS
+    delay=0.005
+    while True:
+        try: return operation(*args)
+        except PermissionError:
+            if not WINDOWS or time.monotonic()>=deadline: raise
+        time.sleep(delay)
+        delay=min(delay*2,0.05)
+def read_bytes(path):
+    path=regular_file(path)
+    return shared(path.read_bytes)
 def read_json(path): return decode(read_bytes(path))
 def safe_path(path):
     path=Path(path).absolute()
@@ -100,9 +115,9 @@ def atomic(path,data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp,path)
+        shared(os.replace,tmp,path)
     finally:
-        if tmp and os.path.exists(tmp): os.unlink(tmp)
+        if tmp and os.path.exists(tmp): shared(os.unlink,tmp)
 def save_record(path,payload,*,overwrite=False):
     write_json(path,{'payload':payload,'checksum':digest(canonical(payload))},overwrite=overwrite)
 def read_record(path):
