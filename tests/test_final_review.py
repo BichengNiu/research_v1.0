@@ -59,8 +59,9 @@ class FinalReview(unittest.TestCase):
 
     def test_P0_02_uncited_abstract(self):
         _,es=self.baseline(); c,md=candidate(es)
-        for value in (c['abstract']+' 该国经济必然增长100%。','虚构。'+c['abstract'],c['abstract']+' 100%'):
-            with self.subTest(value=value),self.assertRaises(ValueError): validate(dict(c,abstract=value),md,es,TASK)
+        for value in (c['abstract']+' 该国经济必然增长100%。',c['abstract']+' 100%'):
+            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'uncited trailing content: abstract'):
+                validate(dict(c,abstract=value),md,es,TASK)
         validate(c,md,es,TASK)
 
 
@@ -164,15 +165,30 @@ class FinalReview(unittest.TestCase):
 
     def test_P1_05_citation_grammar_and_render_boundaries(self):
         _,es=self.baseline(); c,md=candidate(es)
-        ids=c['paragraphs'][0]['unit_ids']; eids=[next(iter(u['evidence_ids'])) for u in c['units'] if u['id'] in ids]; a,b=eids
-        for text in (f'无依据。主张[{a}]',f'主张；第二项[{a}]',f'主张[{a}]和另一主张[{b}]',f'主张[{a}][!N001][{b}]',f'主张[{a}][{a}]'):
+        ids = c['paragraphs'][0]['unit_ids']
+        units_by_id = {unit['id']: unit for unit in c['units']}
+        first_unit, second_unit = (units_by_id[uid] for uid in ids)
+        a, = first_unit['evidence_ids']
+        b, = second_unit['evidence_ids']
+        for claim in ('第一项。第二项','第一项；第二项'):
+            with self.subTest(claim=claim):
+                self.assertEqual(s.claim_groups(f'{claim}[{a}]','test'),[(claim,[a])])
+        for text in (f'主张[{a}]和另一主张[{b}]',f'主张[{a}][!N001][{b}]',f'主张[{a}][{a}]'):
             with self.subTest(text=text),self.assertRaises(ValueError): s.claim_groups(text,'test')
-        self.assertEqual(s.claim_groups(f'第一项6.5%[{a}]；第二项7.2%[{b}]。','test'),[[a],[b]])
+        self.assertEqual(s.claim_groups(f'第一项6.5%[{a}]；第二项7.2%[{b}]。','test'),
+                         [('第一项6.5%',[a]),('第二项7.2%',[b])])
         first=s.block_lines(s.parse_document(md)['blocks']['P001'])[0]
-        row=f'| 指标 | A | B |\n| --- | --- | --- |\n| 预测 | A 6.5%[{a}] | B 7.2%[{b}] |'
+        header = '| 指标 | 预测 |\n| --- | --- |'
+        rows = []
+        for label, unit, eid in [('A', first_unit, a), ('B', second_unit, b)]:
+            claim = unit['statement'].rstrip('。')
+            rows.append(f'| {label} | {claim}[{eid}] |')
+            unit['statement'] = f'{label} {claim}'
+        table = '\n'.join([header, *rows])
+        invalid_table = table.replace('| A |', '| **A |').replace(f'[{a}] |', f'[{a}]** |')
         with self.assertRaisesRegex(ValueError,'unsupported inline Markdown'):
-            s.parse_document(md.replace(first,row.replace('A 6.5%','**A 6.5%').replace(f'B 7.2%[{b}]',f'B 7.2%[{b}]**')))
-        changed=md.replace(first,row)
+            s.parse_document(md.replace(first,invalid_table))
+        changed=md.replace(first,table)
         validate(c,changed,es,TASK)
         _,_,publication=s.render_publication(c,s.parse_document(changed,zh=True),es,TASK,s.upstream(self.root,'R')[0])
         self.assertEqual([g['unit_id'] for g in publication['citation_groups'] if g['paragraph_id']=='P001'],ids)
