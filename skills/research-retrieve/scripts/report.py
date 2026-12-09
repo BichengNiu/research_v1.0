@@ -37,11 +37,13 @@ def appendix_layout(file,spanmap):
     an unrelated heading into an appended image or across document boundaries.
     """
     headings={c['chunk_id'] for c in file['chunks'] if c['kind']=='heading'}
+    hits=set()
     context=set()
     active=None
-    hits={c['chunk_id'] for c in file['chunks'] if spanmap.get(c['chunk_id'])}
     for c in file['chunks']:
         cid=c['chunk_id']
+        if spanmap.get(cid):
+            hits.add(cid)
         if c['kind']=='visual_transcription':
             active=None
             continue
@@ -159,15 +161,13 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
                     data=z.read(meta['media'])
                     if digest(data)!=meta['media_hash']:
                         raise ValueError('visual hash mismatch')
-                    visuals[(src,loc)]=(meta,data)
+                    visuals[(src,loc)]=meta
                     assets[src+'#'+loc]=data
                     asset_hashes[src+'#'+loc]=meta['media_hash']
         except Exception as exc:
             issues.append('原图读取失败：'+src+': '+str(exc))
     def asset_size(x):
         return len(x) if isinstance(x,bytes) else x.stat().st_size
-    def asset_bytes(x):
-        return x if isinstance(x,bytes) else x.read_bytes()
     external=sum(asset_size(x) for x in assets.values())>16*1024*1024
     asset_links={}
     if external and output_dir is None:
@@ -175,7 +175,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     def asset_url(k,mime):
         item=assets[k]
         if not external:
-            data=asset_bytes(item)
+            data=item if isinstance(item,bytes) else item.read_bytes()
             return data_uri(data,mime)
         if k not in asset_links:
             name=digest(k.encode())[7:27]+Path(k).suffix.lower()
@@ -214,6 +214,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     visual_links={}
     for src,f in docs.items():
         headings,hits,context=appendix_layout(f,spanmap)
+        visible=hits|context
         default_hits.update(hits)
         default_context.update(context-hits)
         structural.update(headings)
@@ -230,7 +231,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
         for i,c in enumerate(f['chunks'],1):
             cid=c['chunk_id']
             ch=chunks.get(cid)
-            if not ch or cid not in hits|context:continue
+            if not ch or cid not in visible:continue
             ids=sorted({x[3] for x in spanmap[cid]},key=lambda x:labels[x])
             is_heading=cid in headings and not ids
             klass='structural-heading' if is_heading else 'block compact-block'
@@ -239,16 +240,15 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
                 H.append(f'<small class="block-meta">原文段落 {i:03} · {len(ids)} 条关联记录'+(' · PDF 第'+str(ch['page'])+'页' if 'page' in ch else '')+'</small>')
             if ch['kind']=='visual_transcription':
                 loc=visual_location(ch['location'])
-                v=visuals.get((src,loc))
+                meta=visuals.get((src,loc))
                 key=src+'#'+loc
-                if v:
+                if meta is not None:
                     if key in visual_links:
                         H.append(f'<p><a href="#{visual_links[key]}">查看同一原图</a></p>')
                     else:
                         shown_assets.add(key)
                         anchor='visual-'+digest(key.encode())[7:27]
                         visual_links[key]=anchor
-                        meta,b=v
                         mime=mimetypes.guess_type(meta['media'])[0]
                         if mime in ('image/png','image/jpeg','image/gif','image/webp'):H.append(f'<p id="{anchor}"><img data-asset="{esc(key)}" alt="原始嵌入图表" src="{asset_url(key,mime)}"></p>')
                         else:H.append(f'<p id="{anchor}"><a data-asset="{esc(key)}" download="{esc(Path(meta["media"]).name)}" href="{asset_url(key,"application/octet-stream")}">下载原图（不支持预览）</a></p>')
