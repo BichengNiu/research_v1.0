@@ -1,5 +1,8 @@
 name: Related research tests
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       test:
@@ -8,6 +11,9 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  group: related-research-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   unittest:
     runs-on: ubuntu-latest
@@ -15,7 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          lfs: false
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -23,27 +32,37 @@ jobs:
       - run: sha256sum -c SHA256SUMS.txt
       - name: Run related features
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           EXPLICIT_TEST: ${{ inputs.test }}
           PYTHONUTF8: "1"
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -n "$EXPLICIT_TEST" ]]; then
-            python tests/run_related.py --test "$EXPLICIT_TEST"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python tests/run_related.py --test="$EXPLICIT_TEST"
           else
-            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            git diff --check "$BASE_SHA" HEAD
-            mapfile -d '' -t changed < <(git diff --name-only -z "$BASE_SHA" HEAD)
+            range="${BASE_SHA:?Missing PR base SHA}...$HEAD_SHA"
+            git diff --check "$range" --
+            changed_paths="$RUNNER_TEMP/related-changed-paths"
+            git diff --name-status --no-renames -z "$range" -- > "$changed_paths"
+            deleted=()
+            changed=()
             python_files=()
-            for path in "${changed[@]}"; do
+            while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+              if [[ "$status" == D ]]; then
+                deleted+=("--deleted=$path")
+                continue
+              fi
+              changed+=("$path")
               case "$path" in
                 research_app/*.py|skills/*/scripts/*.py|tests/*.py|streamlit_app.py)
                   if [[ -f "$path" ]]; then python_files+=("$path"); fi ;;
               esac
-            done
+            done < "$changed_paths"
             if (( ${#python_files[@]} )); then
-              ruff check --select F401,F601,F811,F821,F841,PLE "${python_files[@]}"
+              ruff check --select F401,F601,F811,F821,F841,PLE -- "${python_files[@]}"
             fi
-            python tests/run_related.py "${changed[@]}"
+            python tests/run_related.py "${deleted[@]}" -- "${changed[@]}"
           fi

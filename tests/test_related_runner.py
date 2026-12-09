@@ -5,6 +5,20 @@ class RelatedRunner(unittest.TestCase):
     def test_docs_only_runs_no_feature_tests(self):
         self.assertEqual(related(["README.md", "docs/acceptance.md"]), [])
 
+    def test_checkout_inputs_run_checksum_regression(self):
+        for path in (".gitattributes", "SHA256SUMS.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(related([path]), ["test_checksum_checkout"])
+
+    def test_deleted_paths_may_have_retired_routes(self):
+        self.assertEqual(
+            related(["research_app/transcription.py"], deleted_paths=["research_app/old_transcription.py"]),
+            ["test_streamlit_workflow"],
+        )
+        self.assertEqual(related([], deleted_paths=["research_app/transcription.py"]), ["test_streamlit_workflow"])
+        with self.assertRaisesRegex(ValueError, "No related test route"):
+            related(["research_app/new_feature.py"], deleted_paths=["research_app/old_transcription.py"])
+
     def test_skill_instructions_route_to_affected_features(self):
         for skill, expected in (
             ("master", "test_master_integration"),
