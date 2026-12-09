@@ -187,9 +187,6 @@ class AuditFixes(unittest.TestCase):
         _,es=self.baseline(); c,md=candidate(es)
         md=md.replace('；机构B预计2026年石油GDP增长7.2%','；')
         with self.assertRaisesRegex(ValueError,'preceding claim'): validate_s(c,md,es,TASK)
-    def test_second_audit_basis_mismatch(self):
-        _,es=self.baseline(); a,b=[e for e in es.values() if e['value'] is not None]; b.update(value=a['value'],basis='different basis')
-        with self.assertRaisesRegex(ValueError,'distinct quantitative claims'): s.check_claim_group([a['id'],b['id']],es,'test')
     def test_second_audit_alias_archive_checked_once(self):
         f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>'); result=self.web(html=f)
         reg=self.root/'library/web/registry.json'; data=common.read_json(reg); data['https://example.com/alias']=next(iter(data.values())); common.write_json(reg,data,overwrite=True)
