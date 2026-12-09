@@ -10,7 +10,7 @@
 
 Run commands from the repository root. The Python CLIs run directly from source.
 
-- `python -m pip install -r skills/research-retrieve/requirements.txt` installs the PDF and HTML parsing dependencies.
+- `python -m pip install -r requirements.txt` installs the full application and test dependencies, including `filelock` and the PDF and HTML parsing libraries.
 - `python tests/run_related.py PATH [PATH ...]` runs only tests for changed files and affected interfaces. Use explicit test module/method names when narrowing further.
 - `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
