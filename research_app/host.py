@@ -172,8 +172,8 @@ def _loads(text):
             result, end = decoder.raw_decode(text)
         except json.JSONDecodeError as exc:
             quote = text.rfind('"', 0, exc.pos)
-            if exc.msg == "Expecting ',' delimiter" and exc.pos >= len(text) and _closers(text):
-                text += _closers(text)  # complete content missing its final closing brackets
+            if exc.msg == "Expecting ',' delimiter" and exc.pos >= len(text) and (closers := _closers(text)):
+                text += closers  # complete content missing its final closing brackets
             elif (exc.msg == "Expecting ',' delimiter" and exc.pos < len(text) and text[exc.pos] in "}]"
                     and _closers(text[:exc.pos])[:1] not in ("", text[exc.pos])):
                 text = text[:exc.pos] + text[exc.pos + 1:]  # stray closer that does not match the open bracket
@@ -184,14 +184,13 @@ def _loads(text):
                 raise
             continue
         rest = text[end:].lstrip()
-        if rest[:1] and rest[0] in ",]}":
+        if rest and rest[0] in ",]}":
             text = text[:end - 1] + text[end:]  # a stray closer ended the object before its remaining keys
             continue
         break
     else:
         raise json.JSONDecodeError("Unrepairable JSON", text, 0)
     while rest:
-        # One answer split into several top-level objects with distinct keys.
         extra, end = decoder.raw_decode(rest)
         if not (isinstance(result, dict) and isinstance(extra, dict)):
             raise json.JSONDecodeError("Extra data", rest, 0)
