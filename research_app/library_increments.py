@@ -219,6 +219,7 @@ if __name__ == "__main__":
     from contextlib import closing
     from pathlib import Path
     import sqlite3
+    from common import print_cli_json
 
     parser = argparse.ArgumentParser(description="Read-only historical increment review")
     parser.add_argument("database", type=Path)
@@ -226,4 +227,4 @@ if __name__ == "__main__":
     with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
-        print(json.dumps(audit_history(db), ensure_ascii=False, indent=2))
+        print_cli_json(audit_history(db), indent=2)
