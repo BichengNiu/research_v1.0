@@ -70,12 +70,12 @@ class AnalyzeContracts(unittest.TestCase):
         self.focus()
         a.finish(self.root,'a')
         path=self.root/'output/a/analysis.md'
-        path.write_text('tampered')
+        path.write_text('tampered', encoding='utf-8')
         with self.assertRaises(ValueError): a.verify(self.root,'a')
 
     def test_frozen_input_integrity(self):
         self.focus()
-        (self.root/'output/r/evidence.jsonl').write_text('{}')
+        (self.root/'output/r/evidence.jsonl').write_text('{}', encoding='utf-8')
         with self.assertRaises(ValueError): a.finish(self.root,'a')
 
     def test_unconfirmed_and_unresolved_reject(self):

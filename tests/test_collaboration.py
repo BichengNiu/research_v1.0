@@ -154,7 +154,7 @@ class CollaborationTests(unittest.TestCase):
             kwargs = dict(stage="test", checkpoint=Path(temp))
             c.run(self.model(), "produce", {}, **kwargs)
             path = next(Path(temp).rglob("draft.json"))
-            path.write_text('{"payload":{},"checksum":"bad"}')
+            path.write_text('{"payload":{},"checksum":"bad"}', encoding="utf-8")
             with self.assertRaises(c.CheckpointCorrupt):
                 c.run(self.model(), "produce", {}, **kwargs)
 
@@ -322,7 +322,7 @@ class CollaborationTests(unittest.TestCase):
             self.assertIn("verify-B", audit["steps"])
             path = next(Path(temp).rglob("receipt.json"))
             self.assertEqual(c.key(c.load_record(path)), audit["receipt_hash"])
-            path.write_text('{"payload":{},"checksum":"bad"}')
+            path.write_text('{"payload":{},"checksum":"bad"}', encoding="utf-8")
             with self.assertRaises(c.CheckpointCorrupt):
                 c.run(self.model(), "produce", {}, stage="test", checkpoint=Path(temp))
 

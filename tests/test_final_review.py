@@ -30,7 +30,7 @@ class FinalReview(unittest.TestCase):
         s.prepare(self.root, upstream, run, TASK)
         _, work = common.run_paths(self.root, run, 'synthesize')
         common.write_json(work / 'candidate.json', c)
-        (work / 'candidate.md').write_text(md)
+        (work / 'candidate.md').write_text(md, encoding='utf-8')
         return s.finish(self.root, run)
 
     def host(self, **changes):
@@ -157,7 +157,7 @@ class FinalReview(unittest.TestCase):
     def test_P1_04_web_shared_status(self):
         for units,assets,expected in [([],[],'failed'),([{'kind':'heading','text':'Title'}],[],'partial'),([{'kind':'paragraph','text':'Body'}],[{'kind':'image'}],'partial'),([{'kind':'paragraph','text':'Body'}],[],'parsed')]:
             with self.subTest(units=units,assets=assets): self.assertEqual(self.host(units=units,assets=assets)[0]['status'],expected)
-        f=self.root.parent/'article.html';f.write_text('<title>Title</title><article><p>This is a sufficiently long example of the article body for complete HTML capture; no other content is present.</p></article>')
+        f=self.root.parent/'article.html';f.write_text('<title>Title</title><article><p>This is a sufficiently long example of the article body for complete HTML capture; no other content is present.</p></article>', encoding='utf-8')
         out=ingest.import_web('https://example.com/article',self.root/'sources',self.root/'library/web',html=f)
         self.assertEqual(out['status'],'parsed')
         doc=ingest.parse_document(common.read_bytes(self.root/'sources'/out['path']),'sources/'+out['path']);v.validate_parse(doc);self.assertEqual(doc['parse_status'],out['status'])

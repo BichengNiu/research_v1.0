@@ -11,7 +11,7 @@ from research_app import library_changes as changes, library_sync as sync, stora
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE).strip()
+    return subprocess.check_output(["git", "-C", str(root), *args], encoding="utf-8", stderr=subprocess.PIPE).strip()
 
 
 def publish_now(store, method, *args):
