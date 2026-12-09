@@ -12,7 +12,7 @@ from pathlib import Path
 # The installed toolkit is one versioned distribution; Retrieve owns the shared contract.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/scripts'))
 from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, atomic,
-                    fields, sequence, safe_path, read_bytes, write_json, load_record, save_record,
+                    fields, sequence, safe_path, read_bytes, read_json, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
 import information
 import increments
@@ -688,9 +688,12 @@ def render_publication(candidate, document, evidence, task, snapshot):
     refs = sorted(candidate['references'], key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
     by_eid = {}
     groups = {}
+    def citation_key(reference):
+        author = reference['author'] or reference['title'] or reference.get('description')
+        year = (reference['date'] or 'n.d.')[:4]
+        return author, year
     for r in refs:
-        key = (r['author'] or r['title'] or r.get('description'), (r['date'] or 'n.d.')[:4])
-        groups.setdefault(key, []).append(r)
+        groups.setdefault(citation_key(r), []).append(r)
     def suffix(i):
         out = ''
         while i >= 0:
@@ -700,10 +703,10 @@ def render_publication(candidate, document, evidence, task, snapshot):
     published = []
     positions={id(r):i for group in groups.values() for i,r in enumerate(group)}
     for i, r in enumerate(refs, 1):
-        key = (r['author'] or r['title'] or r.get('description'), (r['date'] or 'n.d.')[:4])
-        siblings = groups[key]
-        year = key[1] + (('-' if key[1]=='n.d.' else '') + suffix(positions[id(r)]) if len(siblings)>1 else '')
-        item = {**r, 'number':i, 'anchor':f'ref-{i}', 'citation_year':year, 'citation_author':r.get('short_author') or key[0]}
+        author, year = citation_key(r)
+        if len(groups[author, year]) > 1:
+            year += ('-' if year == 'n.d.' else '') + suffix(positions[id(r)])
+        item = {**r, 'number':i, 'anchor':f'ref-{i}', 'citation_year':year, 'citation_author':r.get('short_author') or author}
         published.append(item)
         for eid in r['evidence_ids']:
             by_eid[eid] = item
@@ -729,10 +732,11 @@ def render_publication(candidate, document, evidence, task, snapshot):
     note_num = {n:i for i,n in enumerate(note_order,1)}
     def esc(s): return html.escape(str(s), quote=True)
     def literal(s): return esc(s).replace(r'\|', '&#124;')
+    def note_label(i): return ('注' if zh else 'n') + str(i)
+    opening, closing = ('（', '）') if zh else ('(', ')')
     def note_link(n):
         i = note_num[n]
-        label = ('注' if zh else 'n') + str(i)
-        return f'<sup><a id="note-back-{i}" href="#note-{i}" title="Note {i}">[{label}]</a></sup>'
+        return f'<sup><a id="note-back-{i}" href="#note-{i}" title="Note {i}">[{note_label(i)}]</a></sup>'
     citation_groups = []
     claim_ids={p['id']:p['unit_ids'] for p in candidate['paragraphs']}
     claim_cursor=iter(())
@@ -744,11 +748,12 @@ def render_publication(candidate, document, evidence, task, snapshot):
         citation_groups.append({'id':f'C{j:03}', 'paragraph_id':current, 'unit_id':next(claim_cursor), 'evidence_ids':eids,'reference_numbers':[r['number'] for r in rows]})
         if len(rows)==1:
             r=rows[0]
-            return f'<a class="citation" id="cite-{j}" href="#{r["anchor"]}">（{esc(r["citation_author"])}, {esc(r["citation_year"])}）</a>' if zh else f'<a class="citation" id="cite-{j}" href="#{r["anchor"]}">({esc(r["citation_author"])}, {esc(r["citation_year"])})</a>'
+            label = f'{opening}{esc(r["citation_author"])}, {esc(r["citation_year"])}{closing}'
+            return f'<a class="citation" id="cite-{j}" href="#{r["anchor"]}">{label}</a>'
         names = {r['citation_author'] for r in rows}
         name = by_eid[eids[0]]['citation_author'] + (('等' if zh else ' et al.') if len(names)>1 else '')
         nums = ', '.join(f'<a href="#{r["anchor"]}">{r["number"]}</a>' for r in rows)
-        label = f'（{esc(name)}）' if zh else f'({esc(name)})'
+        label = f'{opening}{esc(name)}{closing}'
         return f'<span class="citation" id="cite-{j}">{label}<sup>[{nums}]</sup></span>'
     current = None
     tree = document['tree']
@@ -821,8 +826,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
     html_lines.append(f'<section class="notes"><h2>{note_heading}</h2>')
     for n in note_order:
         i=note_num[n]
-        label = ('注' if zh else 'n') + str(i)
-        line=f'<p id="note-{i}"><sup>[{label}]</sup> {esc(notes[n])} <a href="#note-back-{i}" aria-label="Back">↩</a></p>'
+        line=f'<p id="note-{i}"><sup>[{note_label(i)}]</sup> {esc(notes[n])} <a href="#note-back-{i}" aria-label="Back">↩</a></p>'
         md_lines.append(line); html_lines.append(line)
     html_lines.append('</section>')
     md_lines.extend(['','## '+ref_heading,''])
@@ -882,7 +886,7 @@ def finish(project, run):
     validate_source_context(request.get('source_context', {}), evidence)
     if request.get('increments') and request['increments'] != increments.context(project, request['input']['retrieve_run'], evidence):
         raise ValueError('frozen increment context changed')
-    candidate = decode(read_bytes(work / 'candidate.json'))
+    candidate = read_json(work / 'candidate.json')
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
     stats = validate_candidate(candidate, document, evidence, task)
@@ -964,7 +968,7 @@ def compile_file(project, run, path):
     request = load_record(work / 'request.json')
     snapshot, evidence = upstream(project, request['input']['retrieve_run'])
     require(request['input'] == snapshot, 'upstream changed since prepare')
-    obj = decode(read_bytes(Path(path)))
+    obj = read_json(path)
     fields(obj, ('draft','review','references'), label='reviewed draft')
     candidate, markdown = compile_draft(obj['draft'], evidence, request['task'], obj['review'])
     candidate['references'] = obj['references']
@@ -994,7 +998,7 @@ def main():
         if args.command == 'compile':
             return compile_file(args.project,args.run,args.draft)
         operation = prepare if args.command == 'prepare' else reuse
-        return operation(args.project,args.retrieve_run,args.run,decode(read_bytes(Path(args.task))))
+        return operation(args.project,args.retrieve_run,args.run,read_json(args.task))
     return cli_result(operation)
 
 
