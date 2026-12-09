@@ -6,7 +6,7 @@ import tempfile
 import re
 
 from common import (VERSION, atomic, cli_result, decode, digest, ensure_available,
-                    fields, key, nonempty, publication_files, read_json, record_payload, file_digest,
+                    fields, key, load_record, nonempty, publication_files, read_json, record_payload, file_digest,
                     run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
@@ -106,7 +106,7 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
     validate_decisions(decisions, atoms)
     snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions, review_receipts=review_receipts, policy=policy)
     if final.exists():
-        if record_payload(read_json(final / 'plan.json')) != snapshot:
+        if load_record(final / 'plan.json') != snapshot:
             raise ValueError('selection run already belongs to a different request')
         from retrieve import read_publication, verify_run
         return read_publication(project, run) if return_publication else verify_run(project, run)
