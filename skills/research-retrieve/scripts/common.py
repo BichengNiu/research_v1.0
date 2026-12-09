@@ -1,5 +1,6 @@
 """Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
 import hashlib, json, math, os, tempfile, time, uuid
+from contextlib import contextmanager
 from io import TextIOWrapper
 from pathlib import Path
 VERSION = '0.9.1'
@@ -55,6 +56,12 @@ def shared(operation, *args):
             if not WINDOWS or time.monotonic()>=deadline: raise
         time.sleep(delay)
         delay=min(delay*2,0.05)
+@contextmanager
+def temporary_directory(**options):
+    """TemporaryDirectory whose removal waits out transient Windows sharing denials."""
+    folder=tempfile.TemporaryDirectory(**options)
+    try: yield folder.name
+    finally: shared(folder.cleanup)
 def read_bytes(path):
     path=regular_file(path)
     return shared(path.read_bytes)

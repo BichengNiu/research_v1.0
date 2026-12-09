@@ -1,6 +1,7 @@
-"""Atomic JSON writes and reads survive transient Windows sharing denials without losing atomicity."""
+"""Atomic writes, reads and project publication survive transient Windows sharing denials."""
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -8,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from research_app import workflow
+from research_app import library_ingest, workflow
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "research-retrieve" / "scripts"))
@@ -16,6 +17,13 @@ import common
 
 REAL_REPLACE = os.replace
 REAL_READ_BYTES = Path.read_bytes
+REAL_RENAME = Path.rename
+REAL_CLEANUP = tempfile.TemporaryDirectory.cleanup
+REAL_SAVE = workflow.save
+WEB_URL = "https://example.org/research"
+WEB_HTML = (b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers "
+            b"increase investment and improve the reliability of electricity supplies across the region.</p>"
+            b"</article></body></html>")
 
 
 def denied(times, real):
@@ -136,6 +144,121 @@ class WindowsHandles(unittest.TestCase):
         self.assertGreater(counts["save"], 0)
         self.assertGreater(counts["read"], 0)
         self.assertEqual(sorted(p.name for p in self.state.parent.iterdir()), ["state.json"])
+
+
+class PublicationRetry(unittest.TestCase):
+    """Project and intake folders are published by renaming a staged directory whose files may be held open."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(workflow.host, "model", return_value={"fields": {}}))
+        self.enterContext(patch.object(workflow.host, "public_html", return_value=(WEB_HTML, WEB_URL, {})))
+
+    def publish_project(self):
+        return workflow.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],
+                                             provider="deepseek", api_key="key", credential_secret="secret")
+
+    def publish_web_batch(self):
+        return library_ingest.initialize_web_batch(self.root, WEB_URL, provider="deepseek", api_key="key",
+                                                   credential_secret="secret")[0]
+
+    def staged_rename(self, times):
+        calls = []
+
+        def rename(path, target):
+            if ".initializing-" in str(path):
+                calls.append(target)
+                if len(calls) <= times:
+                    raise PermissionError(13, "Access is denied")
+            return REAL_RENAME(path, target)
+        return rename, calls
+
+    @staticmethod
+    def staged_cleanup(times):
+        calls = []
+
+        def cleanup(folder):
+            if ".initializing-" in folder.name:
+                calls.append(folder.name)
+                if len(calls) <= times:
+                    raise PermissionError(32, "The file is being used by another process")
+            return REAL_CLEANUP(folder)
+        return cleanup, calls
+
+    def leftovers(self):
+        return list(self.root.rglob(".initializing-*"))
+
+    def test_publication_retries_transient_denial_on_windows(self):
+        for publish in (self.publish_project, self.publish_web_batch):
+            with self.subTest(publish=publish.__name__):
+                rename, calls = self.staged_rename(2)
+                with patch.object(common, "WINDOWS", True), patch.object(Path, "rename", rename):
+                    folder = publish()
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(self.leftovers(), [])
+
+    def test_staging_cleanup_retries_transient_denial_after_publication(self):
+        for publish in (self.publish_project, self.publish_web_batch):
+            with self.subTest(publish=publish.__name__):
+                cleanup, calls = self.staged_cleanup(2)
+                with patch.object(common, "WINDOWS", True), patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+                    folder = publish()
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(self.leftovers(), [])
+
+    def test_staging_cleanup_denial_past_deadline_raises(self):
+        cleanup, calls = self.staged_cleanup(10**6)
+        with patch.object(common, "WINDOWS", True), patch.object(common, "SHARING_RETRY_SECONDS", 0.05),                 patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup), self.assertRaises(PermissionError):
+            self.publish_project()
+        self.assertGreater(len(calls), 1)
+
+    def test_publication_denial_past_deadline_raises_without_partial_project(self):
+        for publish, parent in ((self.publish_project, self.root / "owner"),
+                                (self.publish_web_batch, self.root / ".intake")):
+            with self.subTest(publish=publish.__name__):
+                rename, calls = self.staged_rename(10**6)
+                with patch.object(common, "WINDOWS", True), patch.object(common, "SHARING_RETRY_SECONDS", 0.05),                         patch.object(Path, "rename", rename), self.assertRaises(PermissionError):
+                    publish()
+                self.assertGreater(len(calls), 1)
+                self.assertFalse(calls[0].exists())
+                self.assertEqual([p.name for p in parent.iterdir() if not p.name.startswith(".")], [])
+                self.assertEqual(self.leftovers(), [])
+
+    @unittest.skipUnless(os.name == "nt", "real Windows sharing semantics")
+    def test_publication_waits_for_open_handle_inside_staged_folder(self):
+        holders = []
+
+        def hold(path, seconds, opened):
+            with open(path, "rb"):
+                opened.set()
+                time.sleep(seconds)
+
+        def save(path, value):
+            # state.json blocks renaming its folder; a lock file left beside it, scanned for longer,
+            # still blocks removing the staging folder after the rename succeeds.
+            REAL_SAVE(path, value)
+            leftover = Path(path).parent.parent / ".scanned.lock"
+            leftover.touch()
+            for held, seconds in ((Path(path), 0.3), (leftover, 0.6)):
+                opened = threading.Event()
+                holder = threading.Thread(target=hold, args=(held, seconds, opened))
+                holder.start()
+                holders.append(holder)
+                opened.wait()
+        for publish in (self.publish_project, self.publish_web_batch):
+            with self.subTest(publish=publish.__name__):
+                try:
+                    with patch.object(workflow, "save", save):
+                        folder = publish()
+                finally:
+                    for holder in holders:
+                        holder.join()
+                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(self.leftovers(), [])
 
 
 if __name__ == "__main__":

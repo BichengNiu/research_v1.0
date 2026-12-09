@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import shutil
-from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
@@ -259,7 +258,7 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
             destination = workspace / project_id
             if destination.exists():
                 raise ValueError("相同资料的入库批次已存在，请先完成或清理该批次。")
-        with TemporaryDirectory(prefix=".initializing-", dir=workspace) as temporary:
+        with common.temporary_directory(prefix=".initializing-", dir=workspace) as temporary:
             # The same owner and project basenames preserve the encryption context after rename.
             folder = Path(temporary) / workspace.name / destination.name
             state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
@@ -273,7 +272,7 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
                 state["revision"] += 1
                 save(folder / "state.json", state)
             with stage("发布项目"):
-                folder.rename(destination)
+                common.shared(folder.rename, destination)
     return destination
 
 
