@@ -6,7 +6,6 @@ Original files and full parsed text exist only in intake staging.
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 import shutil
 
@@ -59,7 +58,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
         if provider == "deepseek" and not api_key:
             raise ValueError("请填写 DeepSeek API Key")
         destination = intake / uuid4().hex
-        with TemporaryDirectory(prefix=".initializing-", dir=intake) as temporary:
+        with common.temporary_directory(prefix=".initializing-", dir=intake) as temporary:
             folder = Path(temporary) / intake.name / destination.name
             state = workflow.stage_project(folder, "网页资料入库", [], True, provider=provider,
                                            api_key=api_key, credential_secret=credential_secret,
@@ -72,7 +71,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
                     return None, [source["label"]]
             state["revision"] += 1
             workflow.save(folder / "state.json", state)
-            folder.rename(destination)
+            common.shared(folder.rename, destination)
         return destination, []
 
 
