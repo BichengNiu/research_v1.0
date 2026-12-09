@@ -1,7 +1,9 @@
 import hashlib
+import sqlite3
 import subprocess
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -192,9 +194,11 @@ class GitLfsLibrary(unittest.TestCase):
         self.assertEqual(set(git(self.remote, "diff", "--name-only", pending, second).splitlines()),
                          {"manifest.json", "changes/000000000001.jsonl"})
         restored = client.restore(self.root / "actions-restored")
-        with storage.open_library(restored) as db:
+        with closing(storage.open_library(restored)) as db:
             self.assertEqual(storage.current_atoms(db), storage.current_atoms(self.db))
             self.assertEqual(changes.head(db), changes.head(self.db))
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+            db.execute("SELECT 1")
 
     def test_actions_rejects_candidate_with_unrelated_file(self):
         publish_now(self.store, "initialize", self.db, self.assets)
