@@ -2629,6 +2629,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             common.save_record(repair_path, repaired)
         return revision
 
+    held = None  # the reviewed draft held while the bounded omission correction runs
     for attempt in range(3):
         review_audit = {}
         try:
@@ -2642,6 +2643,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                 except (ValueError, KeyError, TypeError) as exc:
                     repair_feedback = collaboration.feedback(exc)
                     if attempt == 2:
+                        if held:
+                            return held
                         raise ValueError("定向修复失败：" + repair_feedback) from exc
                     continue
             error = collaboration.feedback(failure) if initial is None and failure is not None else ""
@@ -2685,6 +2688,7 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                        if decision["status"] == "omitted" and decision["important"]]
             if omitted and attempt < 2:
                 # Bounded correction; an omission still open afterwards is disclosed, not hidden.
+                held = candidate, markdown, revision
                 failure = ValueError("Important evidence is missing from the body. Include each item with its "
                                      "attribution, or keep a substantive reason only if it is out of scope: "
                                      + "; ".join(f"{eid}: {evidence[eid]['summary']}" for eid in omitted))
@@ -2693,6 +2697,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             raise
         except collaboration.ReviewBlocked as exc:
             if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
+                if held:
+                    return held
                 raise ValueError("候选稿未通过校验：" + collaboration.feedback(exc)) from exc
             failure = exc
             continue
@@ -2700,6 +2706,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             failure = exc
             continue
         return candidate, markdown, revision
+    if held:
+        return held
     raise ValueError("候选稿未通过校验：" + collaboration.feedback(failure))
 
 

@@ -654,6 +654,15 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertIn(app.synthesize.omission_notice(evidence[eid], "应纳入：直接回应增长动力", True),
                           result["limitations"])
 
+    def test_failed_omission_correction_keeps_reviewed_draft_with_disclosure(self):
+        # Both correction repairs are invalid; the reviewed draft stands with its omissions disclosed.
+        result, evidence, omitted, calls, _ = self.omission_assessment_run(lambda full, partial: {})
+        self.assertEqual(calls, ["draft", "omissions", "review", "repair", "repair"])
+        for eid in omitted:
+            self.assertEqual(result["dispositions"][eid]["status"], "omitted")
+            self.assertIn(app.synthesize.omission_notice(evidence[eid], "应纳入：直接回应增长动力", True),
+                          result["limitations"])
+
     def test_model_cannot_carry_forward_program_disclosures(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
