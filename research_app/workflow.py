@@ -243,7 +243,7 @@ def initialization_stage(project_id, label):
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
                          ai_settings=None, scoped_sources=False):
     """Publish an intake workspace only after its bibliography job succeeds."""
-    # Shared-library batch IDs follow the uploaded bytes, so evidence IDs and model requests are reproducible.
+    # Keep upload order in the ID because source paths are numbered in that order.
     project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
                   if scoped_sources else uuid4().hex)
     stage = partial(initialization_stage, project_id)
