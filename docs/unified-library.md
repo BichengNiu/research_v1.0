@@ -15,6 +15,16 @@ implicit migration or deletion of historical projects is performed.
    deterministically; different assertions are not re-reviewed as cross-document
    increments. This scope does not imply factual verification. Local Codex can search explicitly
    approved public search terms without transmitting private evidence.
+
+   The UI creates upload and web batches through `library_ingest.initialize_batch`
+   and `library_ingest.initialize_web_batch`. Creation takes the intake lock and
+   allows one active batch. Resuming work takes the batch folder lock. Reserve
+   `.intake` for this workflow and use separate project directories
+   for workspace helpers and skills CLIs. Direct writes to live staging can repeat
+   AI work, leave multiple active batches, or put files out of sync with batch
+   state. Shared publication checks source scope, hashes, and the library head
+   before committing in one transaction. Separate host roots can repeat AI work for
+   the same input, but promotion rejects divergent transaction histories.
 2. Library and search: browse sources, correct bibliography, deactivate sources,
    search and filter current evidence, record corrections, withdrawal, origins
    and verification. Preserve referenced versions. Review outcomes are not
