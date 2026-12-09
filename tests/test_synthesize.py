@@ -1130,6 +1130,17 @@ class OmissionAndAttribution(unittest.TestCase):
         self.assertEqual(compiled['dispositions'][stated['id']]['status'],'included')
         self.assertEqual(compiled['dispositions'][unstated['id']]['status'],'omitted')
 
+    def test_sibling_citation_needs_the_complete_value_and_its_period(self):
+        es=copy.deepcopy(self.es)
+        first=next(eid for eid,e in es.items() if e['value_literal'])
+        rows=dict(stated=('f','15','2031'),suffix=('e','5','2031'),other_year=('d','15','2032'))
+        for name,(char,value,period) in rows.items():
+            es['E'+char*24]=dict(es[first],id='E'+char*24,value=value,value_literal=value+'%',reference_period=period)
+        text=es[first]['quote'].rstrip('。')+'，2031年另一数值为15%'
+        claim=dict(text=text,evidence_ids=[first])
+        s.cite_quoted_values(claim,text,es)
+        self.assertEqual(claim['evidence_ids'],[first,'E'+'f'*24])
+
     def test_claim_must_name_each_cited_institution(self):
         c=copy.deepcopy(self.c); md=self.md
         for name in ('机构A','机构B'):

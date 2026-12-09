@@ -404,17 +404,27 @@ def quote_span(row):
     return row['source'], row['location'], row.get('quote_start'), row['quote']
 
 
+YEAR = re.compile(r'(?<!\d)\d{4}(?!\d)')
+
+
+def states_value(statement, row):
+    """The statement names the atom's complete value literal and every year of its period."""
+    value = re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
+    years = YEAR.findall(row.get('reference_period') or '')
+    return bool(value.search(statement)) and all(re.search(r'(?<!\d)' + y + r'(?!\d)', statement) for y in years)
+
+
 def cite_quoted_values(claim, statement, evidence):
     """Cite the atoms of an already cited quote whose literal value the body claim states.
 
-    Atoms split from one quoted sentence share its span; stating one of their values while
-    citing a sibling is the same supported use, not an omission of that atom.
+    Atoms split from one quoted sentence share its span; stating one of their values (with its
+    period) while citing a sibling is the same supported use, not an omission of that atom.
     """
     spans = {quote_span(evidence[eid]) for eid in claim['evidence_ids']}
     claim['evidence_ids'].extend(
         eid for eid, row in evidence.items()
         if eid not in claim['evidence_ids'] and nonempty(row.get('value_literal'))
-        and quote_span(row) in spans and row['value_literal'] in statement)
+        and quote_span(row) in spans and states_value(statement, row))
 
 
 def claim_citations(claim, evidence, statement=None):
