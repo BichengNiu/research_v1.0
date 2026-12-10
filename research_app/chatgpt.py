@@ -123,8 +123,20 @@ def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
         raise ModelTransportError("无法启动 Codex CLI，请检查项目运行时文件是否完整。") from None
     if result.returncode != 0:
         # Keep the CLI's own reason (quota, model access, network) for diagnosis.
-        cause = RuntimeError(f"Codex CLI 退出码 {result.returncode}：{result.stderr.strip()[-800:]}")
-        reason = result.stderr.casefold()
+        failure = ""
+        for line in reversed(result.stdout.splitlines()):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "turn.failed":
+                error = event.get("error")
+                if isinstance(error, dict) and isinstance(error.get("message"), str):
+                    failure = error["message"].strip()
+                break
+        detail = "\n".join(filter(None, (result.stderr.strip(), failure)))
+        cause = RuntimeError(f"Codex CLI 退出码 {result.returncode}：{detail[-800:]}")
+        reason = detail.casefold().replace("’", "'")
         if any(marker in reason for marker in ("usage limit reached", "you've hit your usage limit",
                                                 "usage_limit_reached")):
             raise ModelTransportError(

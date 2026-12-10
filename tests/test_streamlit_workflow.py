@@ -2129,17 +2129,23 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(state["error_detail"],
                          "ModelTransportError: 无法连接 [密钥已隐藏]\n← OSError: proxy rejected [密钥已隐藏]")
 
-    def test_chatgpt_cli_failure_keeps_stderr_reason(self):
-        failed = Mock(returncode=1, stdout="", stderr="Error: usage limit reached for this plan")
-        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
-                patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
-                self.assertRaises(app.host.ModelTransportError) as raised:
-            app.chatgpt.generate("test", {})
-        state = {}
-        app.block_job(state, "synthesis_queued", raised.exception, None)
-        self.assertIn("订阅额度", state["error"])
-        self.assertIn("手动选择「DeepSeek API · deepseek-flash · 关闭思考」", state["error"])
-        self.assertIn("usage limit reached", state["error_detail"])
+    def test_chatgpt_cli_quota_failure_keeps_reason_and_guides_manual_selection(self):
+        stderr_message = "Error: usage limit reached for this plan"
+        event_message = "You’ve hit your usage limit. Try again tomorrow."
+        event = json.dumps({"type": "turn.failed", "error": {"message": event_message}})
+        for stdout, stderr, reason in (("", stderr_message, stderr_message),
+                                       (event + "\ninvalid line", "", event_message)):
+            with self.subTest(reason=reason):
+                failed = Mock(returncode=1, stdout=stdout, stderr=stderr)
+                with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
+                        patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
+                        self.assertRaises(app.host.ModelTransportError) as raised:
+                    app.chatgpt.generate("test", {})
+                state = {}
+                app.block_job(state, "synthesis_queued", raised.exception, None)
+                self.assertIn("订阅额度已用完", state["error"])
+                self.assertIn("手动选择「DeepSeek API · deepseek-flash · 关闭思考」", state["error"])
+                self.assertIn(reason, state["error_detail"])
 
     def test_chatgpt_network_failure_does_not_show_quota_switch_guidance(self):
         failed = Mock(returncode=1, stdout="", stderr="Error: connection reset")
