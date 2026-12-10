@@ -1132,16 +1132,19 @@ class OmissionAndAttribution(unittest.TestCase):
 
     def test_sibling_citation_needs_the_complete_value_and_its_period(self):
         es=copy.deepcopy(self.es)
-        first=next(eid for eid,e in es.items() if e['value_literal'])
-        rows=dict(stated=('f','15','2031'),suffix=('e','5','2031'),other_year=('d','15','2032'))
-        for name,(char,value,period) in rows.items():
-            es['E'+char*24]=dict(es[first],id='E'+char*24,value=value,value_literal=value+'%',reference_period=period)
-        # Same quote, value and period, but another indicator: the claim does not state it.
-        es['E'+'c'*24]=dict(es['E'+'f'*24],id='E'+'c'*24,indicator='核心通胀')
-        text=es[first]['quote'].rstrip('。')+'，2031年另一数值为15%'
-        claim=dict(text=text,evidence_ids=[first])
+        base=next(e for e in es.values() if e['value_literal'])
+        quote='机构A预计2031年整体通胀15%、核心通胀15%、非石油增长8%与工业增长5%，2032年整体通胀15%。'
+        rows=dict(a=('整体通胀','15','2031'),b=('核心通胀','15','2031'),c=('非石油增长','8','2031'),
+                  d=('工业增长','5','2031'),e=('整体通胀','15','2032'))
+        for char,(indicator,value,period) in rows.items():
+            es['E'+char*24]=dict(base,id='E'+char*24,quote=quote,indicator=indicator,value=value,
+                                 value_literal=value+'%',reference_period=period)
+        text='机构A预计2031年整体通胀15%，非石油增长8%'
+        claim=dict(text=text,evidence_ids=['E'+'a'*24])
         s.cite_quoted_values(claim,text,es)
-        self.assertEqual(claim['evidence_ids'],[first,'E'+'f'*24])
+        # c: another measure whose value occurs once in the quote; b: 15% is ambiguous between measures;
+        # d: 5% is only a substring of 15%; e: the claim does not state 2032.
+        self.assertEqual(claim['evidence_ids'],['E'+'a'*24,'E'+'c'*24])
 
     def test_table_header_names_the_institutions_of_its_rows(self):
         draft=model_draft(self.c,self.md)

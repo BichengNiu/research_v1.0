@@ -407,26 +407,34 @@ def quote_span(row):
 YEAR = re.compile(r'(?<!\d)\d{4}(?!\d)')
 
 
+def value_pattern(row):
+    """The atom's complete value literal, not a substring of a longer number (5% inside 15%)."""
+    return re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
+
+
 def states_value(statement, row):
     """The statement names the atom's complete value literal and every year of its period."""
-    value = re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
     years = YEAR.findall(row.get('reference_period') or '')
-    return bool(value.search(statement)) and all(re.search(r'(?<!\d)' + y + r'(?!\d)', statement) for y in years)
+    return bool(value_pattern(row).search(statement)) and all(
+        re.search(r'(?<!\d)' + y + r'(?!\d)', statement) for y in years)
 
 
 def cite_quoted_values(claim, statement, evidence):
     """Cite the atoms of an already cited quote whose literal value the body claim states.
 
     Atoms split from one quoted sentence share its span; stating one of their values (with its
-    period) for the same indicator and institution as a cited sibling is the same supported use,
-    not an omission of that atom.
+    period) for the same institution as a cited sibling is the same supported use, not an omission
+    of that atom. A sibling of another indicator qualifies only when its value occurs once in the
+    quote, so the stated number cannot belong to a different measure (headline vs core 2.0%).
     """
-    sibling = lambda row: (quote_span(row), row.get('indicator'), row.get('original_institution'))
+    sibling = lambda row: (quote_span(row), row.get('original_institution'))
     cited = {sibling(evidence[eid]) for eid in claim['evidence_ids']}
+    measures = {(*sibling(evidence[eid]), evidence[eid].get('indicator')) for eid in claim['evidence_ids']}
     claim['evidence_ids'].extend(
         eid for eid, row in evidence.items()
         if eid not in claim['evidence_ids'] and nonempty(row.get('value_literal'))
-        and sibling(row) in cited and states_value(statement, row))
+        and sibling(row) in cited and states_value(statement, row)
+        and ((*sibling(row), row.get('indicator')) in measures or len(value_pattern(row).findall(row['quote'])) == 1))
 
 
 def claim_citations(claim, evidence, statement=None):
