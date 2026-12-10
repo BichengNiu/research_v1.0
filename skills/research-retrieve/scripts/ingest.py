@@ -3,6 +3,7 @@ import argparse, csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, pos
 import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from collections import defaultdict
 from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
                     nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
@@ -29,7 +30,14 @@ def word_text(node):
 def parse_docx(raw, adapter=None):
     units=[]
     issues=[]
-    def walk(node, prefix):
+    # Reading-order position of each drawing: (part, blip ordinal) -> index in units.
+    positions={}
+    counts=defaultdict(int)
+    def place_images(part, child):
+        for _ in child.iter(A+'blip'):
+            counts[part]+=1
+            positions[part,counts[part]]=len(units)
+    def walk(node, prefix, part):
         for i, child in enumerate(node,1):
             loc=f'{prefix}/{i}'
             if child.tag==W+'p':
@@ -46,7 +54,11 @@ def parse_docx(raw, adapter=None):
                     v=' | '.join('\n'.join(word_text(para) for para in cell.findall(W+'p')) for cell in row.findall(W+'tc'))
                     if v.strip(' |'): units.append(dict(location=f'{loc}/row {j}',kind='table_row',text=v))
             elif child.tag in (W+'sectPr',W+'pPr',W+'tblPr'): continue
-            else: walk(child,loc)
+            else:
+                walk(child,loc,part)
+                continue
+            # A drawing is read after the text of its own paragraph or table.
+            place_images(part, child)
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         names=z.namelist()
         xml=word_parts(z)
@@ -59,14 +71,14 @@ def parse_docx(raw, adapter=None):
             if any(e.tag.startswith(M) and e.tag not in (M+'oMath',M+'oMathPara',M+'r',M+'t',M+'rPr',M+'oMathParaPr') for e in root.iter()): issues.append(f'{n}: structured mathematical expression needs review')
             if found: issues.append(f'{n}: complex content needs review: {", ".join(found)}')
             if any(t.find('.//'+W+'tbl') is not None for t in root.iter(W+'tbl')): issues.append(f'{n}: nested tables')
-            if n.endswith('document.xml'): walk(root.find(W+'body'),n+'/body')
+            if n.endswith('document.xml'): walk(root.find(W+'body'),n+'/body',n)
             elif n.endswith(('footnotes.xml','endnotes.xml','comments.xml')):
                 for note in root:
                     if note.get(W+'type') in ('separator','continuationSeparator'): continue
-                    walk(note,n+'/id '+str(note.get(W+'id')))
-            else: walk(root,n)
+                    walk(note,n+'/id '+str(note.get(W+'id')),n)
+            else: walk(root,n,n)
         if any(n.startswith(('word/embeddings/','word/media/','word/charts/','word/diagrams/')) for n in names): issues.append('embedded media/objects need inspection')
-        return supplement(z,xml,units,issues,adapter)
+        return supplement(z,xml,units,issues,adapter,positions)
 
 def parse_pdf(raw):
     import fitz
@@ -155,13 +167,14 @@ def validate_adapter(adapter,source_hash):
         if e['status']=='no_research_text' and 'text' in e: raise ValueError('unexpected visual transcription')
         locations.add(e['location'])
 
-def supplement(z, xml, units, issues, adapter):
+def supplement(z, xml, units, issues, adapter, positions):
     inv=[m for m,_ in image_occurrences(z,xml,include_data=False)]
     entries=adapter.get('images',[]) if adapter else []
     by={e['location']:e for e in entries}
     expected={m['location'] for m in inv}
     if set(by)-expected: raise ValueError('unknown visual occurrence')
     resolved=[]
+    placed=[]
     for m in inv:
         e=by.get(m['location'])
         loc=m['location']
@@ -171,9 +184,14 @@ def supplement(z, xml, units, issues, adapter):
             resolved.append(loc)
             continue
         text=e['text']
-        # Retain entire visual as a single contextual unit, not headerless cells.
-        units.append(dict(location=loc,kind='visual_transcription',text=text))
+        # Retain entire visual as a single contextual unit, not headerless cells,
+        # at the reading position of its drawing so it keeps its section context.
+        part,ordinal=re.fullmatch(r'(.+)/image (\d+)/.+',loc).groups()
+        placed.append((positions.get((part,int(ordinal)),len(units)),
+                       dict(location=loc,kind='visual_transcription',text=text)))
         resolved.append(loc)
+    for position,unit in reversed(sorted(placed,key=lambda item:item[0])):
+        units.insert(position,unit)
     # Only discharge pure drawing/media flags when all embedded assets and drawings are simple images.
     media={n for n in z.namelist() if n.startswith('word/media/') and not n.endswith('/')}
     other=any(n.startswith(('word/embeddings/','word/charts/','word/diagrams/')) for n in z.namelist())

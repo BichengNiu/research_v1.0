@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from io import TextIOWrapper
 from pathlib import Path
 VERSION = '0.9.1'
-PARSE_VERSIONS = {'text':'text-3','docx':'docx-5','web':'web-4','pdf-local':'pdf-local-2',
+PARSE_VERSIONS = {'text':'text-3','docx':'docx-6','web':'web-4','pdf-local':'pdf-local-2',
                   'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
 RETRIEVE_VERSION = 'retrieve-8'
 TAXONOMY_VERSION = 'taxonomy-1'
