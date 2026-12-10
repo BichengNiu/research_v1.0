@@ -125,6 +125,8 @@ class ExtractionQuality(unittest.TestCase):
                          "行业：房地产业；实际增速：-2.5%；GDP占比：11.8%")
         docx = dict(quote="Oil | 4%", relation_anchors=[dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0)])
         self.assertEqual(validate.display_quote(docx), "Indicator：Oil；Change：4%")
+        other = dict(chunk_id="CHt3", quote="Gas | 5%", quote_start=0)
+        self.assertEqual(validate.display_quote(dict(docx, relation_anchors=[*docx["relation_anchors"], other])), "Oil；4%")
         self.assertEqual(validate.display_quote(dict(quote="普通正文", relation_anchors=[])), "普通正文")
 
     def test_year_column_header_supplies_unknown_reference_period(self):
@@ -297,6 +299,13 @@ class ExtractionQuality(unittest.TestCase):
     def test_value_bounds_normalize_ranges_and_fractions(self):
         self.assertEqual(validate.value_bounds("1/3"), dict(value_min=1/3, value_max=1/3))
         self.assertEqual(validate.value_bounds("1.7—1.8"), dict(value_min=1.7, value_max=1.8))
+        with self.assertRaisesRegex(ValueError, "zero denominator"):
+            validate.value_bounds("3/0")
+        text = "完成率为3/0。"
+        chunk = dict(chunk_id="CHz", kind="paragraph", text=text, location="word/document.xml/body/1")
+        record = dict(chunk_id="CHz", quote=text, quote_start=0, value="3/0", value_literal="3/0", value_start=3)
+        validate.host_context(record, chunk, [chunk])
+        self.assertNotIn("value_min", record)
         self.assertEqual(validate.value_bounds("90-110"), dict(value_min=90.0, value_max=110.0))
         self.assertEqual(validate.value_bounds("-2.5"), dict(value_min=-2.5, value_max=-2.5))
         self.assertEqual(validate.value_bounds("3,000"), dict(value_min=3000.0, value_max=3000.0))

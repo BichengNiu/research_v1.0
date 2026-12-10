@@ -616,15 +616,17 @@ def _display_cells(text):
 
 
 def display_quote(e):
-    """Reader-facing quote: a table row becomes 列名：值 pairs from its header anchor."""
+    """Reader-facing quote: a table row becomes 列名：值 pairs from its single header anchor."""
     quote = e['quote']
     cells = _display_cells(quote)
     if cells is None:
         return quote
-    header = next((labels for a in e.get('relation_anchors', []) if a['quote'] != quote
-                   for labels in [_display_cells(a['quote'])] if labels and len(labels) == len(cells)), None)
-    if header is None:
+    # Label columns only from a single candidate header anchor; never guess between several.
+    headers = [labels for a in e.get('relation_anchors', []) if a['quote'] != quote
+               for labels in [_display_cells(a['quote'])] if labels and len(labels) == len(cells)]
+    if len(headers) != 1:
         return '；'.join(cells)
+    header, = headers
     return '；'.join(f'{h}：{c}' if h else c for h, c in zip(header, cells))
 
 
@@ -646,6 +648,8 @@ def value_bounds(value):
     text = normalize_number(str(value))
     fraction = re.fullmatch(r'(\d+)/(\d+)', text)
     if fraction:
+        if int(fraction[2]) == 0:
+            raise ValueError('fraction with zero denominator')
         number = float(Decimal(fraction[1]) / Decimal(fraction[2]))
         return dict(value_min=number, value_max=number)
     parts = NUMBER_PARTS.fullmatch(text)
