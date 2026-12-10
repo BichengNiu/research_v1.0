@@ -1219,28 +1219,6 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2]), ("财政", [3])])
 
-    def test_section_restating_another_headings_fact_gets_a_program_repair_finding(self):
-        """Cross-section repetition in the merged draft is found by the program, not left to the advisory audit."""
-        with TemporaryDirectory() as temp:
-            folder = synthesis_fixture.project(Path(temp) / "project")
-            synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
-        a, a_view, b, b_view = evidence
-        def claim(eid): return dict(text=evidence[eid]["quote"], evidence_ids=[eid])
-        def section(title, owned): return dict(draft=dict(title=title), candidate=dict(dispositions=dict.fromkeys(owned, {})))
-        sections = [section("增长", [a]), section("增长", [a_view]), section("观点", [b, b_view])]
-        draft = dict(title="测试", blocks=[
-            dict(kind="heading", level=2, text="增长"),
-            dict(kind="paragraph", claims=[claim(a), claim(b)]),       # restates the other heading's fact
-            dict(kind="paragraph", claims=[claim(a_view), claim(a)]),  # same heading, continuation section
-            dict(kind="heading", level=2, text="观点"),
-            dict(kind="paragraph", claims=[claim(b), claim(b_view)])])
-        mapping = {"P001": dict(section=0), "P002": dict(section=1), "P003": dict(section=2)}
-        self.assertEqual(app.foreign_restatements(sections, draft, mapping, evidence, synthesis_fixture.TASK),
-                         [dict(sections=[0], problem=f"「增长」一节复述了「观点」一节陈述的事实「{evidence[b]['summary']}」（{b}）；"
-                               "同一数据只在后者陈述，删去前者的这一复述。")])
-        self.assertEqual(draft["blocks"][0]["level"], 2)
-
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep

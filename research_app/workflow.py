@@ -3094,23 +3094,6 @@ def assemble_sections(outline, sections):
     return draft, dispositions, mapping, summaries
 
 
-def foreign_restatements(sections, draft, mapping, evidence, task):
-    """Program findings: a section whose compiled claims cite evidence another heading owns.
-
-    Sections compile against their own partition; the merged draft compiles against all evidence, where a
-    claim restating another value of the same source sentence also cites that value's evidence.
-    """
-    body, _, _ = synthesize.compile_body(deepcopy(draft), evidence, task)
-    owner = {eid: index for index, section in enumerate(sections) for eid in section["candidate"]["dispositions"]}
-    def title(index): return sections[index]["draft"]["title"]
-    section_of = {uid: mapping[row["id"]]["section"] for row in body["paragraphs"] for uid in row["unit_ids"]}
-    foreign = dict.fromkeys((section_of[unit["id"]], eid) for unit in body["units"] for eid in unit["evidence_ids"]
-                            if title(owner[eid]) != title(section_of[unit["id"]]))
-    return [dict(sections=[index], problem=f"「{title(index)}」一节复述了「{title(owner[eid])}」一节陈述的事实"
-                 f"「{evidence[eid]['summary']}」（{eid}）；同一数据只在后者陈述，删去前者的这一复述。")
-            for index, eid in foreign]
-
-
 STALE_LIMITATIONS_PROMPT = (
     "Each limitation was written by one section or reviewer before the sections were merged and repaired. "
     "Check every supplied limitation against the final merged body. A limitation is stale only if the final body "
@@ -3334,9 +3317,6 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 raise ValueError("全局正文审查校验失败：" + error)
             record = dict(identity=identity, issues=issues)
             common.save_record(issue_path, record)
-        # The model audit is advisory; cross-section restatement is a program finding on the same repair path.
-        issues = [*issues, *foreign_restatements(sections, draft, mapping, evidence, task)]
-        repairs = group_issues(issues)
         if not repairs:
             break
         if round_index == 2:
