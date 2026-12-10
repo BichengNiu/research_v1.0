@@ -548,18 +548,18 @@ def table_header(chunk, quote_start, chunks):
     width = len(_row_cells(row[1]))
     image = visual_location(chunk['location'])
     segment = lambda c: int(m[1]) if (m := re.search(r'/chars (\d+)-\d+$', c['location'])) else 1
-    header = None
-    for source in sorted((c for c in chunks if c['kind'] == 'visual_transcription'
-                          and visual_location(c['location']) == image and segment(c) <= segment(chunk)), key=segment):
-        lines = _pipe_rows(source['text'])
-        for (start, text, divider), following in zip(lines, lines[1:]):
-            if source['chunk_id'] == chunk['chunk_id'] and start >= row[0]:
-                break
-            if not divider and following[2] and len(_row_cells(text)) == width:
-                header = dict(chunk_id=source['chunk_id'], quote=text, quote_start=start)
-    if header is not None and header['chunk_id'] == chunk['chunk_id'] and header['quote_start'] == row[0]:
+    # Rows of every segment of the same image in reading order: (chunk_id, start, row, is_divider).
+    lines = [(source['chunk_id'], *line) for source in sorted(
+        (c for c in chunks if c['kind'] == 'visual_transcription' and visual_location(c['location']) == image),
+        key=segment) for line in _pipe_rows(source['text'])]
+    current = lines.index((chunk['chunk_id'], *row))
+    is_header = lambda i: not lines[i][3] and i + 1 < len(lines) and lines[i + 1][3]
+    if is_header(current):
         return None
-    return header
+    for i in range(current - 1, -1, -1):
+        if is_header(i) and len(_row_cells(lines[i][2])) == width:
+            return dict(chunk_id=lines[i][0], quote=lines[i][2], quote_start=lines[i][1])
+    return None
 
 
 def table_value_cell(chunk, start, chunks):

@@ -89,6 +89,24 @@ class ExtractionQuality(unittest.TestCase):
         self.assertFalse(validate.table_value_cell(row, row["text"].index("2026"), [top, row]))
         self.assertFalse(validate.table_value_cell(top, top["text"].index("2027"), [top, row]))
 
+    def test_repeated_header_in_one_image_starts_a_new_table(self):
+        text = ("| 指标 | 2025 |\n| --- | --- |\n| GDP | 4.1 |\n"
+                "| 指标 | 2026 |\n| --- | --- |\n| GDP | 5.2 |\n")
+        chunk = dict(chunk_id="CHv", kind="visual_transcription", text=text, location=f"{IMAGE}/chars 1-{len(text)}")
+        second = text.index("| 指标 | 2026 |")
+        self.assertIsNone(validate.table_header(chunk, second, [chunk]))
+        self.assertFalse(validate.table_value_cell(chunk, text.index("2026"), [chunk]))
+        self.assertEqual(validate.table_header(chunk, text.index("| GDP | 5.2 |"), [chunk]),
+                         dict(chunk_id="CHv", quote="| 指标 | 2026 |", quote_start=second))
+        head = "| 指标 | 2027 |\n"
+        rest = "| --- | --- |\n| GDP | 6.0 |\n"
+        first = dict(chunk_id="CHa", kind="visual_transcription", text=head, location=f"{IMAGE}/chars 1-{len(head)}")
+        tail = dict(chunk_id="CHb", kind="visual_transcription", text=rest,
+                    location=f"{IMAGE}/chars {len(head)+1}-{len(head)+len(rest)}")
+        self.assertIsNone(validate.table_header(first, 0, [first, tail]))
+        self.assertEqual(validate.table_header(tail, rest.index("| GDP"), [first, tail]),
+                         dict(chunk_id="CHa", quote="| 指标 | 2027 |", quote_start=0))
+
     def test_host_attaches_header_and_validator_requires_it(self):
         first, second = visual_chunks()
         document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[first, second])
