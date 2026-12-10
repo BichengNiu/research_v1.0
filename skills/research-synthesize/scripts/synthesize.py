@@ -625,16 +625,22 @@ def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
                           *compile_body(draft, evidence, task, max_heading_level=max_heading_level))
 
 
+REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强调|警告|提示|判断|测算|称)')
+
+
 def names_institution(statement, institution, quote=''):
     """Each 、-joined institution must be named by its recorded name, bracketed alias or base name,
-    or by the short form a quote uses instead of the full name (惠誉预计… for 惠誉评级)."""
+    or by the Chinese short form a quote uses as its designation instead (惠誉预计… for 惠誉评级)."""
     norm = lambda value: re.sub(r'\s+', '', value).casefold()
     text, source = norm(statement), norm(quote)
     def short_form(name):
-        # Only a quote that never writes the full name uses a short form; take its longest prefix.
+        # Only a quote that never writes the full name uses a short form: the longest leading Chinese
+        # prefix that the quote follows with a reporting verb, so 世界 in 世界经济 is not the 世界银行.
         if name in source:
             return None
-        return next((name[:size] for size in range(len(name) - 1, 1, -1) if name[:size] in source), None)
+        lead = re.match(r'[\u4e00-\u9fff]*', name).group()
+        return next((lead[:size] for size in range(min(len(lead), len(name) - 1), 1, -1)
+                     if re.search(re.escape(lead[:size]) + REPORTING.pattern, source)), None)
     def named(part):
         names = [norm(name) for name in (part, re.sub(r'[（(][^）)]*[）)]', '', part),
                                          *re.findall(r'[（(]([^）)]+)[）)]', part))]

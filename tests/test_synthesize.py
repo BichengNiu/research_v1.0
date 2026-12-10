@@ -1188,6 +1188,12 @@ class OmissionAndAttribution(unittest.TestCase):
         # A quote that writes the full name has no short form, even if a generic word shares its prefix.
         self.assertFalse(s.names_institution('世界经济增长2.6%','世界银行','世界银行预计2026年世界经济增长2.6%。'))
         self.assertFalse(s.names_institution('国际油价上涨','国际货币基金组织','国际油价上涨，但国际货币基金组织预计增长。'))
+        # Without the full name, only a Chinese prefix used as a designation (followed by a reporting verb) counts.
+        self.assertFalse(s.names_institution('世界经济增长2.6%','世界银行','世界经济增长2.6%，低于上年。'))
+        self.assertFalse(s.names_institution('Growth slows in 2026','International Monetary Fund',
+                                             'IMF expects growth to slow in 2026.'))
+        self.assertTrue(s.names_institution('IMF expects slower growth','International Monetary Fund (IMF)',
+                                            'IMF expects growth to slow in 2026.'))
         self.assertFalse(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉评级预计收缩近5%。'))
 
     def test_claim_must_name_each_cited_institution(self):
