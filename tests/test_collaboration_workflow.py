@@ -1489,6 +1489,44 @@ class CollaborationWorkflow(unittest.TestCase):
             report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
             self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", report["limitations"])
 
+    def test_open_abstract_finding_is_not_checked_against_body_only(self):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            issue = dict(severity="major", target="abstract", problem="摘要数值无正文支持",
+                         evidence="Fixture", suggestion="Remove it")
+            checked = []
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": [issue] if set(payload["draft"]) == {"abstract"} else []}
+                if prompt.startswith("COLLABORATION main"):
+                    return payload["draft"]
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {key: dict(status="unresolved", reason="Fixture")
+                                       for key in payload["issues"]}, "regressions": []}
+                if prompt.startswith("Plan one coherent"):
+                    return {"title": "研究材料", "topics": ["第一组", "第二组"]}
+                if prompt.startswith("Assign each supplied atom"):
+                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                if prompt.startswith("Audit reviewed sections"):
+                    return {"issues": []}
+                if prompt.startswith("Each limitation was written"):
+                    checked.extend(payload["limitations"].values())
+                    return {"stale": {key: "正文已不含此问题" for key in payload["limitations"]}}
+                if prompt.startswith("Synthesize global abstract"):
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + payload["section"]))
+            app.synthesis_job(folder, state, model)
+            note = app.collaboration.OPEN_PREFIX + "abstract：摘要数值无正文支持"
+            self.assertTrue(checked)
+            self.assertNotIn(note, checked)
+            self.assertIn(note, app.read(folder / "output/.synthesize-s/candidate.json")["limitations"])
+
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
         calls = []

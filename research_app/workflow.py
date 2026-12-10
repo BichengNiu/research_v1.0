@@ -3172,10 +3172,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                      "numerical accuracy, qualifications and exact included-evidence support. "
                      "Do not revise or reopen the accepted body.")
     draft["abstract"] = result["abstract"]
-    draft["limitations"] = current_limitations(
-        list(dict.fromkeys([*draft["limitations"], *collaboration.open_notes(audit)])),
-        [unit["statement"] for section in sections for unit in section["candidate"]["units"]],
-        generate, root / "limitations.json")
+    # Only section limitations are checked against the body; fresh abstract findings stay disclosed.
+    draft["limitations"] = list(dict.fromkeys([*current_limitations(
+        draft["limitations"], [unit["statement"] for section in sections for unit in section["candidate"]["units"]],
+        generate, root / "limitations.json"), *collaboration.open_notes(audit)]))
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + common.key(record)
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
