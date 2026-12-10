@@ -1083,11 +1083,19 @@ def finding_text(text):
     return ''.join(kept or sentences).strip()
 
 
+ID_RUN = re.compile(EID + r'(?:\s*[、,/]\s*' + EID + r')*')
+
+
+def located(text, locate):
+    """Reader text with each run of evidence IDs replaced by its distinct source positions."""
+    def positions(run):
+        return '、'.join(dict.fromkeys(locate(eid) for eid in re.findall(EID, run[0])))
+    return reader_terms(ID_RUN.sub(positions, text))
+
+
 def limitation_groups(limitations, notices, locate, zh):
     """Group limitations by topic for the reader; evidence IDs become source positions."""
     language = 0 if zh else 1
-    def readable(text):
-        return reader_terms(re.sub(EID, lambda match: locate(match[0]), text))
     groups = {}
     for text in limitations:
         if text.startswith(OMISSION_PREFIX[zh]):
@@ -1096,7 +1104,7 @@ def limitation_groups(limitations, notices, locate, zh):
             topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
         else:
             topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
-        groups.setdefault(topic, []).append(readable(text))
+        groups.setdefault(topic, []).append(located(text, locate))
     if notices:
         groups[PROCESS_TOPIC] = list(notices)
     order = [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
@@ -1184,7 +1192,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
         return '相关证据' if zh else 'related evidence'
     note_order = NOTE.findall(document['text'])
     note_num = {n: i for i, n in enumerate(note_order, 1)}
-    notes = {n['id']: reader_terms(re.sub(EID, lambda m: locate(m[0]), n['text'])) for n in candidate['notes']}
+    notes = {n['id']: located(n['text'], locate) for n in candidate['notes']}
     notices = []
     if snapshot['retrieval_status']=='blocked':
         notices.append('上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')

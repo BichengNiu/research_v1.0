@@ -1345,6 +1345,12 @@ class Readability(unittest.TestCase):
         self.assertNotRegex(m,s.EID)
         self.assertIn('综合过程说明\n\n- ',m)
 
+    def test_evidence_id_run_becomes_its_distinct_positions(self):
+        a,b,c='E'+'a'*24,'E'+'b'*24,'E'+'c'*24
+        spots={a:'材料图片4',b:'材料图片4',c:'材料第42段'}
+        text=f'见表格摘录（{a}、{b}、{c}）与{a}/{b}，另见{c}；{a}。'
+        self.assertEqual(s.located(text,spots.get),'见表格摘录（材料图片4、材料第42段）与材料图片4，另见材料第42段；材料图片4。')
+
     def test_reader_locations_cover_every_parser_format(self):
         from common import reader_location
         cases={'word/document.xml/body/64':'第64段','word/document.xml/body/19/row 3':'第19段表格第3行',
