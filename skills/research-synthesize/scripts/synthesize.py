@@ -425,16 +425,21 @@ def cite_quoted_values(claim, statement, evidence):
     Atoms split from one quoted sentence share its span; stating one of their values (with its
     period) for the same institution as a cited sibling is the same supported use, not an omission
     of that atom. A sibling of another indicator qualifies only when its value occurs once in the
-    quote, so the stated number cannot belong to a different measure (headline vs core 2.0%).
+    quote and no cited evidence already supplies that value, so the stated number cannot belong to
+    a different measure (headline vs core 2.0%, or another year's 2.0% forecast).
     """
     sibling = lambda row: (quote_span(row), row.get('original_institution'))
     cited = {sibling(evidence[eid]) for eid in claim['evidence_ids']}
     measures = {(*sibling(evidence[eid]), evidence[eid].get('indicator')) for eid in claim['evidence_ids']}
-    claim['evidence_ids'].extend(
-        eid for eid, row in evidence.items()
-        if eid not in claim['evidence_ids'] and nonempty(row.get('value_literal'))
-        and sibling(row) in cited and states_value(statement, row)
-        and ((*sibling(row), row.get('indicator')) in measures or len(value_pattern(row).findall(row['quote'])) == 1))
+    values = {evidence[eid].get('value_literal') for eid in claim['evidence_ids']}
+    for eid, row in evidence.items():
+        if (eid in claim['evidence_ids'] or not nonempty(row.get('value_literal'))
+                or sibling(row) not in cited or not states_value(statement, row)):
+            continue
+        if ((*sibling(row), row.get('indicator')) in measures
+                or (row['value_literal'] not in values and len(value_pattern(row).findall(row['quote'])) == 1)):
+            claim['evidence_ids'].append(eid)
+            values.add(row['value_literal'])
 
 
 def claim_citations(claim, evidence, statement=None):

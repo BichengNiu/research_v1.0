@@ -1145,6 +1145,16 @@ class OmissionAndAttribution(unittest.TestCase):
         # c: another measure whose value occurs once in the quote; b: 15% is ambiguous between measures;
         # d: 5% is only a substring of 15%; e: the claim does not state 2032.
         self.assertEqual(claim['evidence_ids'],['E'+'a'*24,'E'+'c'*24])
+        # Another quote's cited 2.0% already supplies that value; inflation 2.0% is not stated.
+        two='机构A预计2025年GDP增长4.0%，通胀2.0%。'
+        for char,(quote,indicator,value,period) in dict(g=(two,'GDP','4.0','2025'),i=(two,'通胀','2.0','2025'),
+                h=('机构A预计2026年GDP增长2.0%。','GDP','2.0','2026')).items():
+            es['E'+char*24]=dict(base,id='E'+char*24,quote=quote,indicator=indicator,value=value,
+                                 value_literal=value+'%',reference_period=period)
+        text='机构A预计2025年GDP增长4.0%，2026年放缓至2.0%'
+        claim=dict(text=text,evidence_ids=['E'+'g'*24,'E'+'h'*24])
+        s.cite_quoted_values(claim,text,es)
+        self.assertEqual(claim['evidence_ids'],['E'+'g'*24,'E'+'h'*24])
 
     def test_table_header_names_the_institutions_of_its_rows(self):
         draft=model_draft(self.c,self.md)
