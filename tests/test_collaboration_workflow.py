@@ -1458,7 +1458,7 @@ class CollaborationWorkflow(unittest.TestCase):
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
-            calls = Counter()
+            calls, checked = Counter(), []
             def model(prompt, payload):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
@@ -1472,7 +1472,9 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Each limitation was written"):
-                    return {"stale": {}}
+                    # Even a stale check that deletes everything it sees cannot drop an open audit finding.
+                    checked.extend(payload["limitations"].values())
+                    return {"stale": {key: "正文已不含此问题" for key in payload["limitations"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
@@ -1488,6 +1490,8 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(state["phase"], "published")
             report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
             self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", report["limitations"])
+            self.assertTrue(checked)
+            self.assertNotIn(app.collaboration.OPEN_PREFIX + "修正第一组", checked)
 
     def test_open_abstract_finding_is_not_checked_against_body_only(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
