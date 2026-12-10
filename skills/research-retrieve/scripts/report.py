@@ -33,8 +33,9 @@ def paint(t,spans,targets=None):
 
 def appendix_layout(file,spanmap):
     """All cited and relation-anchor blocks, plus their local heading.
-    Unmatched blocks remain in the library and original files. Never carry
-    an unrelated heading into an appended image or across document boundaries.
+    Unmatched blocks remain in the library and original files. Transcribed
+    images sit at their reading position and share their section heading;
+    never carry a heading across document boundaries.
     """
     headings={c['chunk_id'] for c in file['chunks'] if c['kind']=='heading'}
     hits=set()
@@ -44,9 +45,6 @@ def appendix_layout(file,spanmap):
         cid=c['chunk_id']
         if spanmap.get(cid):
             hits.add(cid)
-        if c['kind']=='visual_transcription':
-            active=None
-            continue
         if cid in headings:active=cid
         if cid in hits and active is not None and active!=cid:context.add(active)
     return headings,hits,context
@@ -92,10 +90,25 @@ class Inspect(HTMLParser):
 
 CSS='''*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#eef2f5;color:#172b3b;font:15px/1.65 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}main{max-width:1120px;margin:0 auto;background:white;padding:42px 48px 80px}h1{font-size:32px;line-height:1.25;margin:0 0 14px}h2{font-size:23px;border-bottom:2px solid #d7e0e7;padding-bottom:8px;margin-top:44px}h3{font-size:18px;margin:26px 0 10px}p{margin:8px 0 14px}a{color:#145d8f;overflow-wrap:anywhere}small,.muted{color:#526777}.notice{border-left:4px solid #9e7328;background:#faf6e9;padding:12px 16px;margin:16px 0}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #dce4e8;vertical-align:top;overflow-wrap:anywhere}th{background:#f0f5f8;color:#34546a}section.block{border-top:1px solid #dbe4e8;padding:12px 0 20px}section:target{outline:2px solid #507d9d;outline-offset:3px}.source-text{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0}mark{color:inherit;background:transparent}.quote-hit{background:#fff0a0}.value-hit{background:#ffc77d;font-weight:bold}.relation-hit{text-decoration:underline 2px #2278bc;text-underline-offset:3px}img{max-width:100%;height:auto;border:1px solid #dce4e8}.links{display:flex;gap:8px;flex-wrap:wrap}.links a{font-size:12px}.legend span{padding:2px 6px;margin-right:12px}@media(max-width:650px){main{padding:20px}h1{font-size:25px}table{font-size:12px}}@media print{body{background:white}main{max-width:none;padding:0}mark{-webkit-print-color-adjust:exact;print-color-adjust:exact}a{color:inherit}section.block{break-inside:avoid}.filters{display:none}#knowledge-table tr[hidden]{display:table-row!important}}'''
 
-CSS += """.filters{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:12px 0}.filters label{display:grid;gap:4px;font-size:13px;color:#526777}.filters input,.filters select{padding:7px 9px;border:1px solid #c6d2db;border-radius:5px;background:white;color:#172b3b;font:inherit}.table-wrap{overflow-x:auto}#knowledge-table{min-width:640px}#knowledge-table th:nth-child(2){width:53%}#knowledge-table td:not(:nth-child(2)){font-size:13px}#knowledge-table td:last-child{white-space:nowrap}#knowledge-table tr:target{background:#e6f0fa}.source-anchor{scroll-margin-top:24px}mark.focus-hit{outline:2px solid #2878b3;outline-offset:1px}"""
-FILTER_JS = """<script>(()=>{const q=document.getElementById('search'),k=document.getElementById('kind'),rows=[...document.querySelectorAll('#knowledge-table tbody tr')],c=document.getElementById('row-count');function filter(){let count=0;for(const r of rows){r.hidden=!(r.dataset.search.toLowerCase().includes(q.value.trim().toLowerCase())&&(!k.value||r.dataset.kind===k.value));if(!r.hidden)count++}c.textContent=count+' 条'}q.addEventListener('input',filter);k.addEventListener('change',filter);function reveal(){const hash=location.hash.slice(1),r=document.getElementById(hash);document.querySelectorAll('mark.focus-hit').forEach(m=>m.classList.remove('focus-hit'));if(hash.startsWith('src-')&&r){const id=hash.slice(4),block=r.closest('[data-chunk]');if(block)block.querySelectorAll('mark').forEach(m=>{if(m.dataset.ids.split(' ').includes(id))m.classList.add('focus-hit')})}if(r&&r.closest('#knowledge-table')&&r.hidden){q.value=k.value='';filter();r.scrollIntoView()}}window.addEventListener('hashchange',reveal);reveal()})();</script>"""
+CSS += """.filters{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:12px 0}.filters label{display:grid;gap:4px;font-size:13px;color:#526777}.filters input,.filters select{padding:7px 9px;border:1px solid #c6d2db;border-radius:5px;background:white;color:#172b3b;font:inherit}.table-wrap{overflow-x:auto}#knowledge-table{min-width:640px}#knowledge-table th:nth-child(2){width:46%}#knowledge-table td:nth-child(3){white-space:nowrap}#knowledge-table td:not(:nth-child(2)){font-size:13px}#knowledge-table td:last-child{white-space:nowrap}#knowledge-table tr:target{background:#e6f0fa}.source-anchor{scroll-margin-top:24px}mark.focus-hit{outline:2px solid #2878b3;outline-offset:1px}"""
+FILTER_JS = """<script>(()=>{const q=document.getElementById('search'),k=document.getElementById('kind'),o=document.getElementById('institution'),rows=[...document.querySelectorAll('#knowledge-table tbody tr')],c=document.getElementById('row-count');function filter(){let count=0;for(const r of rows){r.hidden=!(r.dataset.search.toLowerCase().includes(q.value.trim().toLowerCase())&&(!k.value||r.dataset.kind===k.value)&&(!o.value||r.dataset.institution===o.value));if(!r.hidden)count++}c.textContent=count+' 条'}q.addEventListener('input',filter);k.addEventListener('change',filter);o.addEventListener('change',filter);function reveal(){const hash=location.hash.slice(1),r=document.getElementById(hash);document.querySelectorAll('mark.focus-hit').forEach(m=>m.classList.remove('focus-hit'));if(r){for(let d=r.closest('details');d;d=d.parentElement.closest('details'))d.open=true}if(hash.startsWith('src-')&&r){const id=hash.slice(4),block=r.closest('[data-chunk]');if(block)block.querySelectorAll('mark').forEach(m=>{if(m.dataset.ids.split(' ').includes(id))m.classList.add('focus-hit')});r.scrollIntoView()}if(r&&r.closest('#knowledge-table')&&r.hidden){q.value=k.value=o.value='';filter();r.scrollIntoView()}}window.addEventListener('hashchange',reveal);window.addEventListener('beforeprint',()=>document.querySelectorAll('details').forEach(d=>d.open=true));reveal()})();</script>"""
 
-CSS += """[hidden]{display:none!important}.structural-heading{margin:24px 0 0;padding:0;color:#233f52;font-size:17px;font-weight:650}.structural-heading .source-text{margin:0 0 4px}.compact-block{padding:10px 0 12px!important}.block-meta{font-size:12px;color:#617585}.appendix-return{margin:4px 0 0;text-align:right;line-height:1.4}.appendix-return a{font-size:12px;font-weight:400}.empty-source{color:#617585;font-size:13px}"""
+SEARCH_FIELDS=('summary','quote','indicator','geography','reference_period','value','unit','original_institution','attribution','publication_date','information_subtype')
+
+
+def search_text(e):
+    """Compact per-row search index: the reader-facing fields, not the whole record."""
+    return ' '.join(str(x) for x in [*(e.get(k) for k in SEARCH_FIELDS),*e.get('subjects',[])] if x is not None)
+
+
+def figure(e):
+    """Value, unit and period of a numeric record, or empty for qualitative records."""
+    if e.get('value') is None: return ''
+    unit='' if e.get('unit') in (None,'unknown') else e['unit']
+    period='' if e.get('reference_period') in (None,'unknown') else e['reference_period']
+    return ' '.join(x for x in (str(e.get('qualifier') or '')+str(e['value'])+unit,period) if x)
+
+CSS += """[hidden]{display:none!important}.structural-heading{margin:24px 0 0;padding:0;color:#233f52;font-size:17px;font-weight:650}.structural-heading .source-text{margin:0 0 4px}.compact-block{padding:10px 0 12px!important}.block-meta{font-size:12px;color:#617585}.appendix-return{margin:4px 0 0;text-align:right;line-height:1.4}.appendix-return a{font-size:12px;font-weight:400}.empty-source{color:#617585;font-size:13px}details.source-doc>summary{cursor:pointer;font-size:18px;font-weight:650;margin:26px 0 10px}details.source-doc>summary h3{display:inline;font-size:inherit;margin:0}"""
 
 def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_hashes):
     issues=[]
@@ -198,11 +211,12 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     labels={eid:f'K{i:03}' for i,eid in enumerate(evidence,1)}
     counts=Counter(e['information_type'] for e in evidence.values())
     subtype_counts=Counter(e['information_subtype'] for e in evidence.values())
-    H.append('<div class="filters"><label>搜索 <input id="search" type="search" placeholder="信息点、指标、时期、机构"></label><label>信息类型 <select id="kind"><option value="">全部</option>'+''.join(f'<option value="{esc(k)}">{esc(k)}</option>' for k in [k for k in TAXONOMY if k in counts])+'</select></label><span id="row-count" aria-live="polite">'+str(len(evidence))+' 条</span></div>')
-    H.append('<div class="table-wrap"><table id="knowledge-table"><thead><tr><th>编号</th><th>信息点</th><th>信息类型</th><th>原始机构</th><th>原文定位</th></tr></thead><tbody>')
+    institutions=Counter(esc(e.get('original_institution')) for e in evidence.values())
+    H.append('<div class="filters"><label>搜索 <input id="search" type="search" placeholder="信息点、指标、时期、机构"></label><label>信息类型 <select id="kind"><option value="">全部</option>'+''.join(f'<option value="{esc(k)}">{esc(k)}</option>' for k in [k for k in TAXONOMY if k in counts])+'</select></label><label>原始机构 <select id="institution"><option value="">全部</option>'+''.join(f'<option value="{k}">{k}（{n}）</option>' for k,n in sorted(institutions.items(),key=lambda x:(-x[1],x[0])))+'</select></label><span id="row-count" aria-live="polite">'+str(len(evidence))+' 条</span></div>')
+    H.append('<div class="table-wrap"><table id="knowledge-table"><thead><tr><th>编号</th><th>信息点</th><th>数值与时期</th><th>信息类型</th><th>原始机构</th><th>原文定位</th></tr></thead><tbody>')
     for eid,e in evidence.items():
         link=f'<a href="#src-{esc(eid)}">查看原文 →</a>' if eid in valid else '待核验'
-        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-search="{esc(json.dumps(e,ensure_ascii=False))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(e.get("original_institution"))}</td><td>{link}</td></tr>')
+        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-institution="{esc(e.get("original_institution"))}" data-search="{esc(labels[eid]+" "+search_text(e))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{html.escape(figure(e))}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(e.get("original_institution"))}</td><td>{link}</td></tr>')
     H.append('</tbody></table></div>')
     H.append('<h2 id="appendix">2. 原文核验</h2>')
     if external: H.append('<p class="muted">移动报告时请同时保留 attachments/ 目录。</p>')
@@ -219,7 +233,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
         default_context.update(context-hits)
         structural.update(headings)
         web=f.get('web')
-        H.append('<h3>'+esc(web['title'] if web and web['title'] else Path(src).name)+'</h3>')
+        H.append(f'<details class="source-doc"><summary><h3>'+esc(web['title'] if web and web['title'] else Path(src).name)+f'</h3> <small class="muted">{len(hits)} 个命中原文段落，点击展开</small></summary>')
         if web and web['url'].startswith(('https://','http://')):
             scope=' · 网页正文摘录' if web['capture_kind']=='article_excerpt' else ''
             H.append(f'<p><a href="{esc(web["url"])}">打开网页原文</a>{scope}</p>')
@@ -258,6 +272,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
             if ids:H.append('<div class="links">'+''.join(f'<a href="#{esc(eid)}">{labels[eid]} ↗</a>' for eid in ids)+'</div>')
             H.append('<div class="appendix-return"><a href="#knowledge" data-return-index="1">↑ 返回 1. 全部信息点和标签</a></div>')
             H.append('</section>')
+        H.append('</details>')
     # Validate actual emitted HTML rather than only inputs.
     parser=Inspect()
     parser.feed(''.join(H)+'</main></html>')

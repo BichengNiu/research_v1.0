@@ -42,8 +42,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("房地产").run()
-            # A quoted table row reads as 「row label：values」 rather than raw Markdown pipes.
-            self.assertEqual(ui.dataframe[0].value.iloc[0]["原文"], "房地产业：-2.5%，5.4%")
+            # A quoted table row is shown through the shared display_quote, never as raw Markdown pipes.
+            self.assertEqual(ui.dataframe[0].value.iloc[0]["原文"], "房地产业；-2.5%；5.4%")
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")

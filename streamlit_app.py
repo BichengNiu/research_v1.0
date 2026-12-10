@@ -865,24 +865,6 @@ def extraction_form(folder, state):
                     st.text("\n".join(details), width="stretch")
 
 
-TABLE_ROW = re.compile(r"^\s*\|(.*)\|\s*$")
-
-
-def plain_quote(text):
-    """Show a Markdown table row quote as 「row label：values」 instead of raw pipes."""
-    lines = []
-    for line in text.splitlines():
-        if not (row := TABLE_ROW.match(line)):
-            lines.append(line)
-            continue
-        cells = [cell.strip() for cell in row[1].split("|")]
-        if all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
-            continue
-        label, *values = cells
-        lines.append(f"{label}：{'，'.join(values)}" if values else label)
-    return "\n".join(lines)
-
-
 def source_titles(state):
     """Bibliography title of each batch source, falling back to its uploaded file name."""
     return {row["source"]: state["books"].get(row["source"], {}).get("fields", {}).get("title", {}).get("value")
@@ -1451,7 +1433,7 @@ def intake_batch_page(folder):
         st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
         titles = source_titles(state)
         st.dataframe([{"信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
-                       "原文": plain_quote(a["quote"])} for a in atoms.values()], hide_index=True, width="stretch")
+                       "原文": app.validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
                            "retrieval.zip", mime="application/zip", type="primary")
         if st.button("确认入库", type="primary"):
@@ -1632,7 +1614,7 @@ def shared_project_page(pid):
                 term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
                 titles = dict(sources)
                 rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
-                         "原文": plain_quote(a["quote"]), "来源": titles.get(a["source"], a["source"])}
+                         "原文": app.validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
                         for a in atoms.values()
                         if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
                 st.dataframe(rows, hide_index=True, width="stretch")
@@ -1783,7 +1765,7 @@ def shared_catalog_page():
         for version, atom in rows:
             delta = deltas.get(version, {})
             results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
-                            "来源": names.get(atom["source"], atom["source"]), "原文": plain_quote(atom["quote"]),
+                            "来源": names.get(atom["source"], atom["source"]), "原文": app.validate.display_quote(atom),
                             "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
                             "新增内容": delta.get("increment", "")})
         st.dataframe(results, hide_index=True, width="stretch")

@@ -1,0 +1,344 @@
+"""Extraction data quality: section context, table headers, provenance, duplicates and numeric bounds."""
+import io
+import unittest
+from zipfile import ZipFile
+
+from research_app import workflow as app
+
+validate = app.validate
+ingest = app.ingest
+
+HEADER = "| 行业 | 实际增速 | GDP占比 |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |\n"
+ROWS = "| 房地产业 | -2.5% | 11.8% |\n| 制造业 | -0.9% | — |\n"
+IMAGE = "word/document.xml/image 1/word/media/image1.png"
+
+
+def visual_chunks():
+    first = dict(chunk_id="CHhead", kind="visual_transcription", text=HEADER,
+                 location=f"{IMAGE}/chars 1-{len(HEADER)}")
+    second = dict(chunk_id="CHrows", kind="visual_transcription", text=ROWS,
+                  location=f"{IMAGE}/chars {len(HEADER)+1}-{len(HEADER)+len(ROWS)}")
+    return first, second
+
+
+def raw_atom(chunk, quote, literal, **fields):
+    start = chunk["text"].index(quote)
+    return dict(dict(chunk_id=chunk["chunk_id"], quote=quote, quote_start=start, summary="房地产业占迪拜实际GDP 11.8%",
+                     subjects=["房地产业"], information_type="事实数据", information_subtype="结构数据",
+                     classification_reason="表格数值", reference_period="2026年上半年", value=literal.rstrip("%"),
+                     unit="%", value_literal=literal, value_start=start + quote.index(literal)), **fields)
+
+
+class ExtractionQuality(unittest.TestCase):
+    def test_docx_visual_transcription_keeps_reading_position(self):
+        from PIL import Image
+
+        png = io.BytesIO()
+        Image.new("RGB", (2, 2), "white").save(png, format="PNG")
+        raw = io.BytesIO()
+        with ZipFile(raw, "w") as archive:
+            archive.writestr("word/document.xml", """
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                    xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                <w:p><w:r><w:t>Emirates NBD:</w:t></w:r></w:p>
+                <w:p><w:r><w:t>预计年底达到430万桶。</w:t></w:r></w:p>
+                <w:p><w:r><w:drawing><a:blip r:embed="img"/></w:drawing></w:r></w:p>
+                <w:p><w:r><w:t>世界银行：</w:t></w:r></w:p>
+                </w:body></w:document>""")
+            archive.writestr("word/_rels/document.xml.rels",
+                             '<Relationships><Relationship Id="img" Type="test/image" Target="media/image1.png"/></Relationships>')
+            archive.writestr("word/media/image1.png", png.getvalue())
+        data = raw.getvalue()
+        image, = ingest.images(data)
+        adapter = dict(source_hash=ingest.digest(data), images=[dict(
+            location=image[0]["location"], media_hash=image[0]["media_hash"], status="transcribed",
+            method="visual_transcription", review_note="已核对", text="| 指标 | 阿联酋 |\n| --- | --- |\n| 2026年底石油日产量 | 430万桶 |")])
+        record = ingest.parse_document(data, "sources/report.docx", adapter)
+        self.assertEqual(record["parse_version"], "docx-6")
+        kinds = [(c["kind"], c["text"][:6]) for c in record["chunks"]]
+        self.assertEqual([k for k, _ in kinds], ["heading", "paragraph", "visual_transcription", "heading"])
+        visual = record["chunks"][2]
+        self.assertEqual(validate.section_heading(record["chunks"], visual["chunk_id"])["text"], "Emirates NBD:")
+        context = app.required_context(record["chunks"])
+        self.assertIn(0, context[2])
+
+    def test_table_row_header_anchor_is_found_across_segments(self):
+        first, second = visual_chunks()
+        quote = "| 房地产业 | -2.5% | 11.8% |"
+        header = validate.table_header(second, ROWS.index(quote), [first, second])
+        self.assertEqual(header, dict(chunk_id="CHhead", quote="| 行业 | 实际增速 | GDP占比 |", quote_start=0))
+        self.assertIsNone(validate.table_header(first, 0, [first, second]))
+        self.assertIsNone(validate.table_header(first, HEADER.index("| ---"), [first, second]))
+        table = dict(chunk_id="CHt2", kind="table_row", text="Oil | 4%", location="word/document.xml/body/5/row 2")
+        top = dict(chunk_id="CHt1", kind="table_row", text="Indicator | Change", location="word/document.xml/body/5/row 1")
+        self.assertEqual(validate.table_header(table, 0, [top, table]),
+                         dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0))
+        self.assertIsNone(validate.table_header(top, 0, [top, table]))
+
+    def test_numbers_in_headed_table_data_cells_cannot_be_disposed(self):
+        first, second = visual_chunks()
+        chunks = [first, second]
+        self.assertTrue(validate.table_value_cell(second, ROWS.index("11.8"), chunks))
+        self.assertFalse(validate.table_value_cell(first, HEADER.index("GDP"), chunks))  # header row
+        labelled = dict(second, text="| 2026年 | 4.4 |\n")
+        self.assertFalse(validate.table_value_cell(labelled, labelled["text"].index("2026"), [first, labelled]))
+        top = dict(chunk_id="CHt1", kind="table_row", text="Indicator | 2027f", location="word/document.xml/body/5/row 1")
+        row = dict(chunk_id="CHt2", kind="table_row", text="Oil 2026 | 4.4", location="word/document.xml/body/5/row 2")
+        self.assertTrue(validate.table_value_cell(row, row["text"].index("4.4"), [top, row]))
+        self.assertFalse(validate.table_value_cell(row, row["text"].index("2026"), [top, row]))
+        self.assertFalse(validate.table_value_cell(top, top["text"].index("2027"), [top, row]))
+
+    def test_repeated_header_in_one_image_starts_a_new_table(self):
+        text = ("| 指标 | 2025 |\n| --- | --- |\n| GDP | 4.1 |\n"
+                "| 指标 | 2026 |\n| --- | --- |\n| GDP | 5.2 |\n")
+        chunk = dict(chunk_id="CHv", kind="visual_transcription", text=text, location=f"{IMAGE}/chars 1-{len(text)}")
+        second = text.index("| 指标 | 2026 |")
+        self.assertIsNone(validate.table_header(chunk, second, [chunk]))
+        self.assertFalse(validate.table_value_cell(chunk, text.index("2026"), [chunk]))
+        self.assertEqual(validate.table_header(chunk, text.index("| GDP | 5.2 |"), [chunk]),
+                         dict(chunk_id="CHv", quote="| 指标 | 2026 |", quote_start=second))
+        head = "| 指标 | 2027 |\n"
+        rest = "| --- | --- |\n| GDP | 6.0 |\n"
+        first = dict(chunk_id="CHa", kind="visual_transcription", text=head, location=f"{IMAGE}/chars 1-{len(head)}")
+        tail = dict(chunk_id="CHb", kind="visual_transcription", text=rest,
+                    location=f"{IMAGE}/chars {len(head)+1}-{len(head)+len(rest)}")
+        self.assertIsNone(validate.table_header(first, 0, [first, tail]))
+        self.assertEqual(validate.table_header(tail, rest.index("| GDP"), [first, tail]),
+                         dict(chunk_id="CHa", quote="| 指标 | 2027 |", quote_start=0))
+
+    def test_host_attaches_header_and_validator_requires_it(self):
+        first, second = visual_chunks()
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[first, second])
+        visible = {"CHhead": first, "CHrows": second}
+        atom, = app.attach_candidates([raw_atom(second, "| 房地产业 | -2.5% | 11.8% |", "11.8%")],
+                                      document, visible, "Report").values()
+        self.assertIn(dict(chunk_id="CHhead", quote="| 行业 | 实际增速 | GDP占比 |", quote_start=0), atom["relation_anchors"])
+        self.assertEqual(validate.atom_issues(document, atom, second, visible), [])
+        self.assertEqual(validate.display_quote(atom), "行业：房地产业；实际增速：-2.5%；GDP占比：11.8%")
+        stripped = dict(atom, relation_anchors=[])
+        self.assertIn("table row evidence requires its exact header row anchor",
+                      validate.atom_issues(document, stripped, second, visible))
+        self.assertEqual(validate.display_quote(stripped), "房地产业；-2.5%；11.8%")
+        own_row = dict(chunk_id="CHrows", quote=atom["quote"], quote_start=atom["quote_start"])
+        self.assertEqual(validate.display_quote(dict(atom, relation_anchors=[own_row, *atom["relation_anchors"]])),
+                         "行业：房地产业；实际增速：-2.5%；GDP占比：11.8%")
+        docx = dict(quote="Oil | 4%", relation_anchors=[dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0)])
+        self.assertEqual(validate.display_quote(docx), "Indicator：Oil；Change：4%")
+        other = dict(chunk_id="CHt3", quote="Gas | 5%", quote_start=0)
+        self.assertEqual(validate.display_quote(dict(docx, relation_anchors=[*docx["relation_anchors"], other])), "Oil；4%")
+        self.assertEqual(validate.display_quote(dict(quote="普通正文", relation_anchors=[])), "普通正文")
+
+    def test_year_column_header_supplies_unknown_reference_period(self):
+        text = "| 指标 | 2026e | 2027f |\n| --- | --- | --- |\n| CPI通胀率 | 2.7 | 1.8 |"
+        chunk = dict(chunk_id="CHwb", kind="visual_transcription", text=text, location=IMAGE)
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
+        row = "| CPI通胀率 | 2.7 | 1.8 |"
+        raw = dict(raw_atom(chunk, row, "1.8"), unit="unknown", reference_period="unknown",
+                   summary="CPI通胀率预测为1.8", information_type="预测/估计数据", information_subtype="预测数据")
+        raw["value_start"] = text.index(row) + row.rindex("1.8")
+        atom, = app.attach_candidates([raw], document, {"CHwb": chunk}, "Report").values()
+        self.assertEqual(atom["reference_period"], "2027f")
+        self.assertEqual((atom["value_min"], atom["value_max"]), (1.8, 1.8))
+        self.assertEqual(validate.atom_issues(document, atom, {"CHwb": chunk}["CHwb"], {"CHwb": chunk}), [])
+        self.assertEqual(atom["indicator"], "CPI通胀率")
+        regional = "| 地区 | 2023年 | 2024年 |\n| --- | --- | --- |\n| 北京 | 5.2 | 5.0 |"
+        chunk = dict(chunk_id="CHrg", kind="visual_transcription", text=regional, location=IMAGE)
+        row = "| 北京 | 5.2 | 5.0 |"
+        raw = dict(raw_atom(chunk, row, "5.0"), unit="unknown", reference_period="unknown", summary="北京2024年为5.0")
+        raw["value_start"] = regional.index(row) + row.rindex("5.0")
+        atom, = app.attach_candidates([raw], dict(document, chunks=[chunk]), {"CHrg": chunk}, "Report").values()
+        self.assertEqual((atom["reference_period"], atom["indicator"]), ("2024年", "unknown"))
+
+    def test_institution_and_publication_date_anchor_to_section_heading(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/73")
+        text = "预计2027年通胀率降至2.5%。"
+        body = dict(chunk_id="CHb", kind="paragraph", text=text, location="word/document.xml/body/74")
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[heading, body])
+        visible = {"CHh": heading, "CHb": body}
+        raw = dict(chunk_id="CHb", quote=text, quote_start=0, summary="IMF预计2027年阿联酋通胀率降至2.5%",
+                   subjects=["通胀率"], information_type="预测/估计数据", information_subtype="预测数据",
+                   classification_reason="机构预测", reference_period="2027年", value="2.5", unit="%",
+                   value_literal="2.5%", value_start=text.index("2.5%"),
+                   original_institution="IMF", publication_date="2026年10月")
+        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        self.assertEqual((atom["original_institution"], atom["publication_date"]), ("IMF", "2026年10月"))
+        self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), atom["relation_anchors"])
+        self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
+        translated, = app.attach_candidates([dict(raw, original_institution="国际货币基金组织")],
+                                            document, visible, "Report").values()
+        self.assertIsNone(translated["original_institution"])
+        unanchored = dict(atom, relation_anchors=[])
+        issues = validate.atom_issues(document, unanchored, body, visible)
+        self.assertIn("original_institution must be printed in the quote or a relation anchor such as the section heading", issues)
+        self.assertIn("publication_date must be printed in the quote or a relation anchor such as the section heading", issues)
+        cited = dict(chunk_id="CHc", kind="paragraph", text="报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。",
+                     location="word/document.xml/body/76")
+        record = dict(raw, chunk_id="CHc", quote=cited["text"], value="4", value_literal="4%",
+                      value_start=cited["text"].index("4%"), original_institution="摩根大通", publication_date=None,
+                      reference_period="2026年", summary="摩根大通预计2026年阿联酋经济收缩4%")
+        atom, = app.attach_candidates([record], dict(document, chunks=[heading, body, cited]),
+                                      dict(visible, CHc=cited), "Report").values()
+        self.assertEqual(atom["original_institution"], "摩根大通")
+        self.assertEqual(atom["relation_anchors"], [])
+
+    def test_duplicate_summary_in_one_block_is_flagged_for_review(self):
+        text = "阿联酋将基准利率从3.65%提高到3.9%。"
+        chunk = dict(chunk_id="CHr", kind="paragraph", text=text, location="word/document.xml/body/15")
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
+        rows = [dict(chunk_id="CHr", quote=text, quote_start=0, summary="阿联酋基准利率从3.65%提高到3.9%。",
+                     subjects=["基准利率"], information_type="事实数据", information_subtype="变化数据",
+                     classification_reason="利率调整", reference_period="unknown", value=v, unit="%",
+                     value_literal=v + "%", value_start=text.index(v + "%")) for v in ("3.65", "3.9")]
+        atoms = list(app.attach_candidates(rows, document, {"CHr": chunk}, "Report").values())
+        self.assertEqual(validate.duplicate_summaries(atoms), {a["id"] for a in atoms})
+        distinct = [dict(atoms[0], summary="阿联酋基准利率调整前为3.65%"), dict(atoms[1], summary="阿联酋基准利率提高到3.9%")]
+        self.assertEqual(validate.duplicate_summaries(distinct), set())
+        other = dict(atoms[1], chunk_id="CHother")
+        self.assertEqual(validate.duplicate_summaries([atoms[0], other]), set())
+
+    def test_document_context_inherits_heading_institution_and_unique_place(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="惠誉评级：", location="word/document.xml/body/29")
+        first = dict(chunk_id="CHa", kind="paragraph", text="惠誉预计2026年阿联酋实际GDP仅增长0.5%。", location="word/document.xml/body/30")
+        second = dict(chunk_id="CHb", kind="paragraph", text="迪拜经济收缩近5%，阿曼与沙特均放缓。", location="word/document.xml/body/31")
+        other = dict(chunk_id="CHo", kind="heading", text="贸易、信贷与工业生产：海湾经济", location="word/document.xml/body/58")
+        third = dict(chunk_id="CHc", kind="paragraph", text="报告认为海湾经济正逐步摆脱冲击。", location="word/document.xml/body/59")
+        document = dict(chunks=[heading, first, second, other, third])
+        base = dict(relation_anchors=[], geography="unknown", original_institution=None)
+        number = lambda chunk, literal: dict(value=literal.rstrip("%"), value_literal=literal, value_start=chunk["text"].index(literal))
+        evidence = [dict(base, id="E1", summary="E1", chunk_id="CHa", quote=first["text"], quote_start=0, original_institution="惠誉",
+                         geography="阿联酋"),
+                    dict(base, id="E2", summary="E2", chunk_id="CHa", quote=first["text"], quote_start=0, **number(first, "0.5%")),
+                    dict(base, id="E3", summary="E3", chunk_id="CHb", quote=second["text"], quote_start=0, geography="沙特"),
+                    dict(base, id="E4", summary="E4", chunk_id="CHb", quote=second["text"], quote_start=0, **number(second, "5%")),
+                    dict(base, id="E5", summary="E5", chunk_id="CHc", quote=third["text"], quote_start=0)]
+        review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass={}, second_pass={}, final_ids=["E1", "E2"])
+        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
+        rows = {row["id"]: row for row in result["evidence"]}
+        self.assertEqual(rows["E2"]["original_institution"], "惠誉")
+        self.assertIn(dict(chunk_id="CHh", quote="惠誉评级：", quote_start=0), rows["E2"]["relation_anchors"])
+        self.assertEqual(rows["E2"]["geography"], "阿联酋")
+        self.assertEqual(rows["E4"]["geography"], "unknown")  # the value's clause names only 迪拜, which is not a known place
+        self.assertIsNone(rows["E5"]["original_institution"])
+        self.assertEqual(result["reviews"][0]["review_receipt"],
+                         validate.review_record_hash(review, [rows["E1"], rows["E2"]]))
+        self.assertIsNone(evidence[1]["original_institution"])
+
+    def test_document_context_inherits_located_attribution_institution(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="CaixaBank:", location="word/document.xml/body/8")
+        first = dict(chunk_id="CHa", kind="paragraph", text="CaixaBank认为阿联酋经济韧性较强。", location="word/document.xml/body/9")
+        second = dict(chunk_id="CHb", kind="paragraph", text="非石油部门增长4.5%。", location="word/document.xml/body/10")
+        document = dict(chunks=[heading, first, second])
+        evidence = [dict(id="E1", chunk_id="CHa", quote=first["text"], quote_start=0, relation_anchors=[], summary="a",
+                         original_institution=None, attribution="CaixaBank"),
+                    dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
+                         original_institution=None, attribution=None, value="4.5", geography="阿联酋")]
+        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[]))
+        rows = {row["id"]: row for row in result["evidence"]}
+        self.assertEqual((rows["E1"]["original_institution"], rows["E2"]["original_institution"]), ("CaixaBank", "CaixaBank"))
+
+    def test_report_heading_supplies_publication_date_for_its_institution(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="世界银行：2026年10月中东北非经济展望", location="word/document.xml/body/1")
+        first = dict(chunk_id="CHa", kind="paragraph", text="世界银行预计阿联酋2027年增长5.6%。", location="word/document.xml/body/2")
+        other = dict(chunk_id="CHo", kind="heading", text="2026年9月迪拜经济简报", location="word/document.xml/body/3")
+        second = dict(chunk_id="CHb", kind="paragraph", text="IMF认为迪拜非石油经济放缓。", location="word/document.xml/body/4")
+        document = dict(chunks=[heading, first, other, second])
+        evidence = [dict(id="E1", chunk_id="CHa", quote=first["text"], quote_start=0, relation_anchors=[], summary="a",
+                         original_institution="世界银行"),
+                    dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
+                         original_institution="IMF")]
+        rows = {row["id"]: row for row in app.inherit_document_context(document, dict(evidence=evidence, reviews=[]))["evidence"]}
+        self.assertEqual(rows["E1"]["publication_date"], "2026年10月")
+        self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), rows["E1"]["relation_anchors"])
+        self.assertTrue(validate.anchored_source_field(rows["E1"], "publication_date"))
+        self.assertNotIn("publication_date", rows["E2"])  # the heading does not name IMF
+
+    def test_valueless_copy_of_numeric_claim_is_replaced_with_traceable_review(self):
+        chunk = dict(chunk_id="CHa", kind="paragraph", text="迪拜酒店入住率达到180%。", location="word/document.xml/body/3")
+        document = dict(chunks=[chunk])
+        base = dict(chunk_id="CHa", quote=chunk["text"], quote_start=0, relation_anchors=[], original_institution=None,
+                    geography="迪拜", summary="迪拜酒店入住率达到180%")
+        evidence = [dict(base, id="E1", value=None),
+                    dict(base, id="E2", value="180", value_literal="180%", value_start=chunk["text"].index("180%"))]
+        passes = dict(decision="include", candidates=["E1", "E2"], reason="r")
+        review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass=passes, second_pass=passes,
+                      final_ids=["E1", "E2"], numeric_dispositions=[], unresolved=[])
+        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
+        self.assertEqual([row["id"] for row in result["evidence"]], ["E2"])
+        row, = result["reviews"]
+        self.assertEqual(row["final_ids"], ["E2"])
+        rejected, = row["rejected_candidates"]
+        self.assertEqual((rejected["id"], rejected["decision"], rejected["replacement_ids"]), ("E1", "replace", ["E2"]))
+        self.assertTrue(row["resolution"])
+        self.assertEqual(row["review_receipt"], validate.review_record_hash(row, result["evidence"]))
+        self.assertEqual(review["final_ids"], ["E1", "E2"])
+
+    def test_clause_and_row_label_periods_and_table_indicators(self):
+        text = "2026年第一季度实际GDP增长3.0%，非石油经济增长4.8%。"
+        self.assertEqual(app.clause_period(dict(quote=text, quote_start=0, value_start=text.index("3.0%"))), "2026年第一季度")
+        self.assertIsNone(app.clause_period(dict(quote=text, quote_start=0, value_start=text.index("4.8%"))))
+        listed = "1. 迪拜10月通胀率已达5.5%，交通费加速上涨。"
+        self.assertEqual(app.clause_period(dict(quote=listed, quote_start=0, value_start=listed.index("5.5%"))), "10月")
+        budget = "内阁批准2027—2029年总额2925亿迪拉姆的预算"
+        self.assertEqual(app.clause_period(dict(quote=budget, quote_start=0, value_start=budget.index("2925"))), "2027—2029年")
+        paired = "涨幅由9月的14.7%加快至10月的19.3%。"
+        self.assertIsNone(app.clause_period(dict(quote=paired, quote_start=0, value_start=paired.index("19.3%"))))
+        decimal = "1.5%的增速"
+        self.assertIsNone(app.clause_period(dict(quote=decimal, quote_start=0, value_start=0)))
+        row = "| 2026年底石油日产量 | 430万桶 | 870万桶 |"
+        self.assertEqual(app.clause_period(dict(quote=row, quote_start=0, value_start=row.index("430"))), "2026年底")
+        table = "| 指标 | 阿联酋 | 沙特 |\n| --- | --- | --- |\n" + row
+        chunk = dict(chunk_id="CHt", kind="visual_transcription", text=table, location=IMAGE)
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
+        raw = dict(raw_atom(chunk, row, "430万桶"), value="430", unit="万桶/日", reference_period="unknown",
+                   summary="阿联酋2026年底石油日产量预计为430万桶", information_type="预测/估计数据",
+                   information_subtype="预测数据")
+        atom, = app.attach_candidates([raw], document, {"CHt": chunk}, "Report").values()
+        self.assertEqual((atom["reference_period"], atom["indicator"]), ("2026年底", "2026年底石油日产量"))
+
+    def test_value_bounds_normalize_ranges_and_fractions(self):
+        self.assertEqual(validate.value_bounds("1/3"), dict(value_min=1/3, value_max=1/3))
+        self.assertEqual(validate.value_bounds("1.7—1.8"), dict(value_min=1.7, value_max=1.8))
+        with self.assertRaisesRegex(ValueError, "zero denominator"):
+            validate.value_bounds("3/0")
+        text = "完成率为3/0。"
+        chunk = dict(chunk_id="CHz", kind="paragraph", text=text, location="word/document.xml/body/1")
+        record = dict(chunk_id="CHz", quote=text, quote_start=0, value="3/0", value_literal="3/0", value_start=3)
+        validate.host_context(record, chunk, [chunk])
+        self.assertNotIn("value_min", record)
+        self.assertEqual(validate.value_bounds("90-110"), dict(value_min=90.0, value_max=110.0))
+        self.assertEqual(validate.value_bounds("-2.5"), dict(value_min=-2.5, value_max=-2.5))
+        self.assertEqual(validate.value_bounds("3,000"), dict(value_min=3000.0, value_max=3000.0))
+        text = "海合会通胀率预计降至约1.7%—1.8%。"
+        chunk = dict(chunk_id="CHo", kind="paragraph", text=text, location="word/document.xml/body/54")
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
+        raw = dict(chunk_id="CHo", quote=text, quote_start=0, summary="海合会通胀率预计降至约1.7%—1.8%",
+                   subjects=["通胀率"], information_type="预测/估计数据", information_subtype="预测数据",
+                   classification_reason="预测区间", reference_period="2027年", value="1.7—1.8", unit="%",
+                   value_literal="1.7%—1.8%", value_start=text.index("1.7%"), qualifier="约", geography="海合会")
+        atom, = app.attach_candidates([raw], document, {"CHo": chunk}, "Report").values()
+        self.assertEqual((atom["value_min"], atom["value_max"]), (1.7, 1.8))
+        self.assertEqual(validate.atom_issues(document, atom, chunk, {"CHo": chunk}), [])
+        self.assertIn("value_min/value_max must equal the bounds of value",
+                      validate.atom_issues(document, dict(atom, value_max=2.0), chunk, {"CHo": chunk}))
+        self.assertIn("value bounds without numeric value",
+                      validate.atom_issues(document, dict(atom, value=None), chunk, {"CHo": chunk}))
+        external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
+        self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
+
+    def test_report_filters_by_institution_without_embedding_records(self):
+        from report import figure, search_text
+
+        row = dict(summary="IMF预计2027年通胀率降至2.5%", quote="预计2027年通胀率降至2.5%。", indicator="通胀率",
+                   geography="阿联酋", reference_period="2027年", value="2.5", unit="%", qualifier=None,
+                   original_institution="IMF", subjects=["通胀率"], source_hash="sha256:secret")
+        text = search_text(row)
+        self.assertIn("IMF", text)
+        self.assertIn("2027年", text)
+        self.assertNotIn("sha256", text)
+        self.assertEqual(figure(row), "2.5% 2027年")
+        self.assertEqual(figure(dict(row, value=None)), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
