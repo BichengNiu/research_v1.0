@@ -2125,6 +2125,34 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         self.assertEqual(progress.calls, 2)
 
+    def test_empty_responses_share_the_bounded_attempt_budget(self):
+        requests = app.host.requests
+        for outcomes, error in (
+                ((requests.ConnectionError("reset"), requests.ConnectionError("reset"), self.response(200, " ")),
+                 app.host.InvalidModelOutput),
+                ((self.response(200, " "), requests.ConnectionError("reset"), requests.ConnectionError("reset"),
+                  self.response(200)), app.host.ModelTransportError)):
+            with self.subTest(first=type(outcomes[0]).__name__):
+                post, sleep = self.post(*outcomes)
+                with post as sent, sleep, self.assertRaises(error):
+                    app.host.model("test", {}, api_key="test-key")
+                self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
+
+    def test_retrieval_progress_counts_compact_extraction_calls(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="retrieve_queued")
+        blocks = [dict(chunk_id="a", location="a", kind="paragraph", text="甲增长4%。")]
+        payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"], why="增速", details=[],
+                    relation_anchors=[], **{"class": code})
+        progress = app.JobProgress()
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
+            plain = app.job_generator(state, "test-key")
+            generate = app.job_generator(state, "test-key", progress=progress)
+            generate(app.EXTRACT_PROMPT, payload)
+        self.assertEqual(generate.execution_identity, plain.execution_identity)
+        self.assertEqual(progress.calls, 1)
+
     def test_background_worker_runs_one_job_per_folder_and_exposes_progress(self):
         worker = app.BackgroundWorker()
         started, release = Event(), Event()

@@ -230,7 +230,7 @@ def _transient_failure(attempt, cause, response=None):
     """Log one transient failure; return True when another bounded attempt remains."""
     sys.stderr.write(f"[DeepSeek] 第 {attempt}/{MAX_ATTEMPTS} 次请求失败：{cause}\n")
     sys.stderr.flush()
-    if attempt == MAX_ATTEMPTS:
+    if attempt >= MAX_ATTEMPTS:
         return False
     time.sleep(_retry_delay(attempt, response))
     return True
@@ -238,9 +238,8 @@ def _transient_failure(attempt, cause, response=None):
 
 def _post(request, api_key, timeout):
     empty = 0
-    attempt = 0
-    while True:
-        attempt += 1
+    # Every attempt, including an empty response, spends the same bounded budget.
+    for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             session = _session()
             session.cookies.clear()
@@ -285,8 +284,8 @@ def _post(request, api_key, timeout):
             error.raw = dict(cause=repr(exc), excerpt=doc[max(0, at - 400):at + 400])
             raise error from None
         empty += 1
-        if empty == 2:
-            raise InvalidModelOutput("DeepSeek 两次返回空内容，请重试")
+        if empty == 2 or attempt == MAX_ATTEMPTS:
+            raise InvalidModelOutput("DeepSeek 返回空内容，请重试")
     if not isinstance(result, dict):
         raise InvalidModelOutput("AI 返回格式错误")
     return result

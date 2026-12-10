@@ -124,6 +124,24 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual((same["phase"], same["catalog_run"]), ("evidence_review", resumed["catalog_run"]))
         self.assertEqual(same["revision"], again["revision"] + 1)
 
+    def test_blocked_selection_resumes_from_its_checkpoints(self):
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
+        def review_offline(prompt, payload):
+            if "first" in payload:
+                raise workflow.host.ModelTransportError("无法连接 DeepSeek")
+            return self.model(prompt, payload)
+        blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=review_offline)
+        self.assertEqual(blocked["phase"], "blocked")
+        calls = []
+        def model(prompt, payload):
+            calls.append("first" in payload)
+            return self.model(prompt, payload)
+        resumed = projects.run_job(self.root, self.project, blocked["revision"], projects.SELECTION_JOB, generate=model)
+        self.assertEqual(resumed["phase"], "evidence_review", resumed.get("error"))
+        # The saved first-pass decisions are reused; only the failed review pass runs again.
+        self.assertEqual(calls, [True])
+
     def test_blocked_selection_can_return_to_its_starting_phase(self):
         state = projects.read_state(self.db, self.project)
         queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")

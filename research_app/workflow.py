@@ -747,7 +747,8 @@ def source_excerpts(text, kind):
             yield start + len(raw) - len(raw.lstrip()), raw.strip()
 
 
-def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, **options):
+def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, progress=None,
+                      **options):
     extracting = instructions == EXTRACT_PROMPT
     numeric_only = bool(payload.get("numeric_only"))
     target_key = "target" if extracting else "chunks"
@@ -907,6 +908,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                                                              numeric_only=compact.get("numeric_only", ()))
         response = chatgpt.generate(prompt, compact,
                                    model_name=model_name, reasoning_effort=reasoning_effort, **options)
+    if progress is not None:
+        progress.record()
 
     def atom_block(row):
         source_id = row.get("source_id")
@@ -3545,12 +3548,15 @@ class JobProgress:
         self.calls = 0
         self._lock = Lock()
 
+    def record(self):
+        with self._lock:
+            self.calls += 1
+
     def counted(self, transport):
         @wraps(transport)
         def call(*args, **kwargs):
             result = transport(*args, **kwargs)
-            with self._lock:
-                self.calls += 1
+            self.record()
             return result
         return call
 
@@ -3569,7 +3575,7 @@ def job_generator(state, api_key, *, compact=True, progress=None):
     if progress is not None:
         transport = progress.counted(transport)
     if compact and state.get("phase") == "retrieve_queued":
-        return collaboration.bounded(partial(compact_atom_call, **options, **settings),
+        return collaboration.bounded(partial(compact_atom_call, **options, **settings, progress=progress),
                                      identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
                                                COMPACT_ATOM_PROTOCOL])
     generate = partial(transport, **options, **settings)

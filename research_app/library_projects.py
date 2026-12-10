@@ -67,8 +67,12 @@ def select(root, project_id, scope, confirmation, generate):
         return _select(db,root,folder,project_id,scope,confirmation,generate)
 
 
-def _select(db, root, folder, project_id, scope, confirmation, generate):
-    """Run one selection while the caller holds the project lock."""
+def _select(db, root, folder, project_id, scope, confirmation, generate, run_head=None):
+    """Run one selection while the caller holds the project lock.
+
+    A queued selection passes the head recorded when it was queued, so a retry after its own
+    blocked-state writes keeps the same run and resumes from its checkpoints.
+    """
     db.execute("BEGIN")
     head = library_changes.head(db)
     info = project(db,project_id)
@@ -82,7 +86,8 @@ def _select(db, root, folder, project_id, scope, confirmation, generate):
         raise ValueError("duplicate active evidence ID")
     policy = workflow.selection_policy(getattr(generate,"execution_identity",None))
     review_key = common.key([info["objective"], scope, confirmation, policy, versions])
-    request = dict(run=common.key([project_id, head, review_key])[:32], objective=info["objective"],
+    run_head = head if run_head is None else run_head
+    request = dict(run=common.key([project_id, run_head, review_key])[:32], objective=info["objective"],
                    scope=scope, scope_confirmation=confirmation, candidate_hash=common.key(versions))
     previous = db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? AND review_key=? "
                           "ORDER BY rowid DESC", (project_id,review_key)).fetchall()
@@ -257,8 +262,11 @@ def queue_job(root,project_id,revision,phase,**updates):
 
 def queue_selection(root,project_id,state,scope,confirmation):
     _check_scope(scope,confirmation)
+    with closing(storage.open_library(Path(root)/"research.db")) as db:
+        head = list(library_changes.head(db))
     return queue_job(root,project_id,state["revision"],SELECTION_JOB,
-                     selection_request=dict(scope=scope,confirmation=confirmation,return_phase=state["phase"]))
+                     selection_request=dict(scope=scope,confirmation=confirmation,return_phase=state["phase"],
+                                            head=head))
 
 
 def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=None):
@@ -276,7 +284,8 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
                 generate = workflow.job_generator(state,api_key,compact=phase != SELECTION_JOB,progress=progress)
             if phase == SELECTION_JOB:
                 request = state["selection_request"]
-                _select(db,root,folder,project_id,request["scope"],request["confirmation"],generate)
+                _select(db,root,folder,project_id,request["scope"],request["confirmation"],generate,
+                        run_head=request["head"])
                 return read_state(db,project_id)
             # Restore the selected run and previous drafts/results only as needed.
             if not (folder/"output").is_dir():
