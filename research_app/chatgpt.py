@@ -17,7 +17,7 @@ BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin
 MODEL = "gpt-6-luna"
 MODELS = (MODEL, "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_REASONING_EFFORT = "medium"
+DEFAULT_REASONING_EFFORT = "low"
 _login_lock = Lock()
 _login_process = None
 
@@ -124,6 +124,13 @@ def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
     if result.returncode != 0:
         # Keep the CLI's own reason (quota, model access, network) for diagnosis.
         cause = RuntimeError(f"Codex CLI 退出码 {result.returncode}：{result.stderr.strip()[-800:]}")
+        reason = result.stderr.casefold()
+        if any(marker in reason for marker in ("usage limit reached", "you've hit your usage limit",
+                                                "usage_limit_reached")):
+            raise ModelTransportError(
+                "ChatGPT 订阅额度已用完。额度恢复后可继续此任务。"
+                "若要改用其他服务，可在新建项目或添加资料时手动选择「DeepSeek API · deepseek-flash · 关闭思考」。"
+            ) from cause
         raise ModelTransportError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
                          "请检查账号是否支持该模型、订阅额度和网络后重试。") from cause
 
