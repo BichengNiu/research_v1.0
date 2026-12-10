@@ -139,6 +139,14 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(atom["reference_period"], "2027f")
         self.assertEqual((atom["value_min"], atom["value_max"]), (1.8, 1.8))
         self.assertEqual(validate.atom_issues(document, atom, {"CHwb": chunk}["CHwb"], {"CHwb": chunk}), [])
+        self.assertEqual(atom["indicator"], "CPI通胀率")
+        regional = "| 地区 | 2023年 | 2024年 |\n| --- | --- | --- |\n| 北京 | 5.2 | 5.0 |"
+        chunk = dict(chunk_id="CHrg", kind="visual_transcription", text=regional, location=IMAGE)
+        row = "| 北京 | 5.2 | 5.0 |"
+        raw = dict(raw_atom(chunk, row, "5.0"), unit="unknown", reference_period="unknown", summary="北京2024年为5.0")
+        raw["value_start"] = regional.index(row) + row.rindex("5.0")
+        atom, = app.attach_candidates([raw], dict(document, chunks=[chunk]), {"CHrg": chunk}, "Report").values()
+        self.assertEqual((atom["reference_period"], atom["indicator"]), ("2024年", "unknown"))
 
     def test_institution_and_publication_date_anchor_to_section_heading(self):
         heading = dict(chunk_id="CHh", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/73")

@@ -1455,9 +1455,12 @@ def attach_source_context(item, chunk, chunks, visible):
             elif period := clause_period(item):
                 item["reference_period"] = period
         if label and item.get("indicator") in (None, "unknown"):
-            # A header whose first column is 指标 lists indicators by row; otherwise columns name them.
-            by_row = YEAR_COLUMN.fullmatch(label) or row_label(header["quote"]) == "指标"
-            item["indicator"] = row_label(item["quote"]) if by_row else label
+            # A header whose first column is 指标 lists indicators by row; otherwise a non-year
+            # column names the indicator. Other row labels (地区, 行业) are not indicators.
+            if row_label(header["quote"]) == "指标":
+                item["indicator"] = row_label(item["quote"])
+            elif not YEAR_COLUMN.fullmatch(label):
+                item["indicator"] = label
     for field in validate.SOURCE_TEXT_FIELDS:
         value = item.get(field)
         if common.nonempty(value) and not validate.anchored_source_field(item, field):
