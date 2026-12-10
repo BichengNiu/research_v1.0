@@ -3094,6 +3094,20 @@ def assemble_sections(outline, sections):
     return draft, dispositions, mapping, summaries
 
 
+def foreign_restatements(sections, evidence):
+    """Program findings: a section citing evidence another heading owns restates a fact stated there."""
+    owner = {eid: index for index, section in enumerate(sections) for eid in section["candidate"]["dispositions"]}
+    def title(index): return sections[index]["draft"]["title"]
+    issues = []
+    for index, section in enumerate(sections):
+        foreign = dict.fromkeys(eid for unit in section["candidate"]["units"] for eid in unit["evidence_ids"]
+                                if title(owner[eid]) != title(index))
+        issues.extend(dict(sections=[index], problem=f"「{title(index)}」一节复述了「{title(owner[eid])}」一节陈述的事实"
+                           f"「{evidence[eid]['summary']}」（{eid}）；同一数据只在后者陈述，删去前者的这一复述。")
+                      for eid in foreign)
+    return issues
+
+
 STALE_LIMITATIONS_PROMPT = (
     "Each limitation was written by one section or reviewer before the sections were merged and repaired. "
     "Check every supplied limitation against the final merged body. A limitation is stale only if the final body "
@@ -3317,6 +3331,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 raise ValueError("全局正文审查校验失败：" + error)
             record = dict(identity=identity, issues=issues)
             common.save_record(issue_path, record)
+        # The model audit is advisory; cross-section restatement is a program finding on the same repair path.
+        issues = [*issues, *foreign_restatements(sections, evidence)]
+        repairs = group_issues(issues)
         if not repairs:
             break
         if round_index == 2:

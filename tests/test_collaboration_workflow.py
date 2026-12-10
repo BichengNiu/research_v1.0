@@ -1219,6 +1219,21 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2]), ("财政", [3])])
 
+    def test_section_restating_another_headings_fact_gets_a_program_repair_finding(self):
+        """Cross-section repetition is found by the program, not left to the advisory audit."""
+        growth, inflation, extra = (f"E{i:024x}" for i in range(3))
+        evidence = {growth: dict(summary="世界银行预计2026年GDP下降1.6%"), inflation: dict(summary="世界银行预计2026年通胀2.7%"),
+                    extra: dict(summary="增长补充")}
+        def section(title, owned, cited):
+            return dict(draft=dict(title=title), candidate=dict(dispositions=dict.fromkeys(owned, {}),
+                        units=[dict(evidence_ids=ids) for ids in cited]))
+        sections = [section("增长", [growth], [[growth, inflation]]),
+                    section("增长", [extra], [[extra, growth]]),  # a continuation of the same heading
+                    section("通胀", [inflation], [[inflation]])]
+        self.assertEqual(app.foreign_restatements(sections, evidence), [dict(sections=[0], problem=
+            f"「增长」一节复述了「通胀」一节陈述的事实「世界银行预计2026年通胀2.7%」（{inflation}）；"
+            "同一数据只在后者陈述，删去前者的这一复述。")])
+
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep
