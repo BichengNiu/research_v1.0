@@ -1370,6 +1370,28 @@ class Readability(unittest.TestCase):
         text=f'见表格摘录（{a}、{b}、{c}）与{a}/{b}，另见{c}；{a}。'
         self.assertEqual(s.located(text,spots.get),'见表格摘录（材料图片4、材料第42段）与材料图片4，另见材料第42段；材料图片4。')
 
+    def test_publication_preserves_note_ratings_and_non_review_terms(self):
+        a = self.ids[0]
+        rating = '穆迪评级为A1，B2级和P3是原文分类。'
+        blocks = [dict(kind='paragraph', claims=[
+            dict(text=self.es[a]['quote'], evidence_ids=[a], note=rating)])]
+        _, candidate, markdown = self.compile(blocks, limitations=[rating])
+        md, html, publication = render(candidate, markdown, self.es, TASK, self.snap)
+        for text in (md, html):
+            self.assertIn(rating, text)
+        self.assertIn(rating, [n['text'] for n in publication['notes']])
+        english = 'The section notes that the claims differ.'
+        groups = s.limitation_groups([english, s.REVIEW_PREFIX + english], [], lambda _: '', False)
+        self.assertEqual([group['items'] for group in groups], [[english], [english]])
+
+    def test_substantive_negative_conclusion_stays_in_body_and_abstract(self):
+        a = self.ids[0]
+        conclusion = '机构A认为油价回落不应视为财政风险上升'
+        claim = dict(text=self.es[a]['quote'].rstrip('。') + '；' + conclusion, evidence_ids=[a])
+        _, candidate, _ = self.compile([dict(kind='paragraph', claims=[claim])], [claim])
+        self.assertIn(conclusion, candidate['units'][0]['statement'])
+        self.assertIn(conclusion, candidate['abstract'])
+
     def test_reader_locations_cover_every_parser_format(self):
         from common import reader_location
         cases={'word/document.xml/body/64':'第64段','word/document.xml/body/19/row 3':'第19段表格第3行',

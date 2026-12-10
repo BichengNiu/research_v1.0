@@ -2919,9 +2919,13 @@ def synthesis_request_fits(instructions, payload):
 
 def stated_fact(row):
     """Identity of an attributed numeric statement across its text and table extractions."""
-    if not (common.nonempty(row.get("value_literal")) and common.nonempty(row.get("original_institution"))):
+    fields = ("value_literal", "original_institution", "indicator", "geography", "reference_period")
+    if not all(common.nonempty(row.get(field)) for field in fields):
         return None
-    return row["value_literal"], row["original_institution"], tuple(re.findall(r"\d{4}", row.get("reference_period") or ""))
+    value, institution, indicator, geography, period = (row[field].strip() for field in fields)
+    # Normalize whole-year table labels without collapsing quarters, months or ranges.
+    annual = re.fullmatch(r"(\d{4})\s*[年eEfF]?", period)
+    return value, institution, indicator, geography, annual[1] if annual else period
 
 
 def synthesis_outline(evidence, payload, generate, path):

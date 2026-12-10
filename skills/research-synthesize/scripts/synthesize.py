@@ -464,12 +464,19 @@ def claim_citations(claim, evidence, statement=None):
 # Method narration about comparability, attribution reasoning or source gaps: notes, not findings.
 META = re.compile(
     r'原文主语|按正文|归属为.{0,24}?而非|引文为节选|节选|本节|本稿|本文|正文(?:已|未|仅|中|不)'
-    r'|不(?:能|宜|应|可)(?:被)?(?:直接|简单)?(?:合并|平均|加总|视为|作为|等同|比较|排序|横比|相互|互相|并入)'
     r'|未作(?:平均|裁决|换算|统一|排序)|不作(?:平均|裁决|换算|因果|排序)|不构成(?:独立)?(?:佐证|印证)'
     r'|(?:资料|材料|来源|原文)(?:中)?未(?:作|予)?(?:说明|解释|披露|提供)|原始资料未'
     r'|cannot be (?:directly )?(?:compared|combined|averaged)|not directly comparable|the source does not (?:state|explain)')
 META_SEGMENT = re.compile(r'[；;]')
 META_ASIDE = re.compile(r'[（(]([^（）()]*)[）)]')
+META_COMPARISON = re.compile(
+    r'不(?:能|宜|应|可)(?:被)?(?:直接|简单)?(?:合并|平均|加总|视为|作为|等同|比较|排序|横比|相互|互相|并入)')
+COMPARISON_CONTEXT = re.compile(r'口径|数据|数值|预测|来源|两者|二者')
+
+
+def is_method_narration(text):
+    return not re.search(r'\d', text) and (
+        META.search(text) or (META_COMPARISON.search(text) and COMPARISON_CONTEXT.search(text)))
 
 
 def split_meta(text):
@@ -480,7 +487,7 @@ def split_meta(text):
     """
     moved = []
     def aside(match):
-        if META.search(match[1]) and not re.search(r'\d', match[1]):
+        if is_method_narration(match[1]):
             moved.append(match[1].strip())
             return ''
         return match[0]
@@ -488,7 +495,7 @@ def split_meta(text):
     segments = META_SEGMENT.split(text)
     kept = [segments[0]]
     for segment in segments[1:]:
-        if META.search(segment) and not re.search(r'\d', segment):
+        if is_method_narration(segment):
             moved.append(segment.strip().rstrip('。！？；;!?.，,：:'))
         else:
             kept.append(segment)
@@ -1126,7 +1133,7 @@ def located(text, locate):
     """Reader text with each run of evidence IDs replaced by its distinct source positions."""
     def positions(run):
         return '、'.join(dict.fromkeys(locate(eid) for eid in re.findall(EID, run[0])))
-    return reader_terms(ID_RUN.sub(positions, text))
+    return ID_RUN.sub(positions, text)
 
 
 def limitation_groups(limitations, notices, locate, zh):
@@ -1138,6 +1145,8 @@ def limitation_groups(limitations, notices, locate, zh):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
         elif text.startswith(REVIEW_PREFIX):
             topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
+            if zh:
+                text = reader_terms(text)
         else:
             topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
         groups.setdefault(topic, []).append(located(text, locate))

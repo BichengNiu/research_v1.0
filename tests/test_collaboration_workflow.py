@@ -1201,14 +1201,17 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_outline_keeps_one_stated_fact_in_one_topic(self):
         """A value stated in text and again in a table belongs to one section, not two."""
-        def atom(summary, value=None, institution=None, period=None):
+        def atom(summary, value=None, institution=None, period=None, indicator="实际GDP增速", geography="阿联酋"):
             return dict(summary=summary, source="sources/a.txt", value_literal=value,
-                        original_institution=institution, reference_period=period)
+                        original_institution=institution, reference_period=period, indicator=indicator, geography=geography)
         evidence = {f"E{i:024x}": row for i, row in enumerate([
             atom("世界银行预计2027年增长9.5%", "9.5%", "世界银行", "2027年"),
             atom("世界银行表格：2027f 9.5", "9.5%", "世界银行", "2027f"),
             atom("IMF预计2027年增长9.5%", "9.5%", "IMF", "2027年"),
-            atom("定性判断")])}
+            atom("定性判断"),
+            atom("世界银行预计通胀率9.5%", "9.5%", "世界银行", "2027年", indicator="通胀率"),
+            atom("世界银行预计海合会增长9.5%", "9.5%", "世界银行", "2027年", geography="海合会"),
+            atom("世界银行预计首季增长9.5%", "9.5%", "世界银行", "2027年第一季度")])}
         def model(prompt, data):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
@@ -1217,7 +1220,7 @@ class CollaborationWorkflow(unittest.TestCase):
             outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
-                         [("增长", [0, 1, 2]), ("财政", [3])])
+                         [("增长", [0, 1, 2]), ("财政", [3, 4, 5, 6])])
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
