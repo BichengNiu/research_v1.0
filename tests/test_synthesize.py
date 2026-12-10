@@ -1136,10 +1136,27 @@ class OmissionAndAttribution(unittest.TestCase):
         rows=dict(stated=('f','15','2031'),suffix=('e','5','2031'),other_year=('d','15','2032'))
         for name,(char,value,period) in rows.items():
             es['E'+char*24]=dict(es[first],id='E'+char*24,value=value,value_literal=value+'%',reference_period=period)
+        # Same quote, value and period, but another indicator: the claim does not state it.
+        es['E'+'c'*24]=dict(es['E'+'f'*24],id='E'+'c'*24,indicator='核心通胀')
         text=es[first]['quote'].rstrip('。')+'，2031年另一数值为15%'
         claim=dict(text=text,evidence_ids=[first])
         s.cite_quoted_values(claim,text,es)
         self.assertEqual(claim['evidence_ids'],[first,'E'+'f'*24])
+
+    def test_table_header_names_the_institutions_of_its_rows(self):
+        draft=model_draft(self.c,self.md)
+        ids=[eid for claim in draft['blocks'][0]['claims'] for eid in claim['evidence_ids']]
+        def table(headers):
+            return dict(draft,blocks=[dict(kind='table',headers=headers,
+                rows=[dict(cells=['2026年石油GDP增长','6.5%','7.2%'],evidence_ids=ids)]),*draft['blocks'][1:]])
+        for headers,named in ((['指标','机构A','机构B'],True),(['指标','甲','乙'],False)):
+            c,md=s.compile_draft(table(headers),self.es,TASK,self.c['review'])
+            c['references']=self.c['references']
+            if named:
+                validate(c,md,self.es,TASK)
+            else:
+                with self.assertRaisesRegex(ValueError,'name the original institution'):
+                    validate(c,md,self.es,TASK)
 
     def test_claim_must_name_each_cited_institution(self):
         c=copy.deepcopy(self.c); md=self.md

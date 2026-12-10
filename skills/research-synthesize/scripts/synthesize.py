@@ -418,13 +418,15 @@ def cite_quoted_values(claim, statement, evidence):
     """Cite the atoms of an already cited quote whose literal value the body claim states.
 
     Atoms split from one quoted sentence share its span; stating one of their values (with its
-    period) while citing a sibling is the same supported use, not an omission of that atom.
+    period) for the same indicator and institution as a cited sibling is the same supported use,
+    not an omission of that atom.
     """
-    spans = {quote_span(evidence[eid]) for eid in claim['evidence_ids']}
+    sibling = lambda row: (quote_span(row), row.get('indicator'), row.get('original_institution'))
+    cited = {sibling(evidence[eid]) for eid in claim['evidence_ids']}
     claim['evidence_ids'].extend(
         eid for eid, row in evidence.items()
         if eid not in claim['evidence_ids'] and nonempty(row.get('value_literal'))
-        and quote_span(row) in spans and states_value(statement, row))
+        and sibling(row) in cited and states_value(statement, row))
 
 
 def claim_citations(claim, evidence, statement=None):
@@ -627,12 +629,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
         statements[uid] = markdown_text(u['statement'].strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
         for eid in refs:
             reverse[eid].add(uid)
-    unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
-               for uid, refs in units.items() for eid in sorted(refs)
-               if nonempty(evidence[eid].get('original_institution'))
-               and not names_institution(statements[uid], evidence[eid]['original_institution'])]
-    require(not unnamed, 'each claim must name the original institution of its cited evidence; '
-            'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
     dispositions = candidate['dispositions']
     require(isinstance(dispositions, dict) and dispositions.keys() == evidence.keys(), 'dispositions must cover exactly all input evidence')
     for eid, d in dispositions.items():
@@ -669,6 +665,18 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
         used_units.update(refs)
     require(seen == blocks.keys() and used_units == units.keys(), 'unmapped paragraph or unused unit')
     require(list(blocks) == [p['id'] for p in candidate['paragraphs']], 'paragraph order mismatch')
+    # A table row is read with its header row, which may name the institution of each column.
+    naming = dict(statements)
+    for p in candidate['paragraphs']:
+        if blocks[p['id']]['kind'] == 'table':
+            header = ' '.join(blocks[p['id']]['rows'][0])
+            naming.update({uid: header + ' ' + statements[uid] for uid in p['unit_ids']})
+    unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
+               for uid, refs in units.items() for eid in sorted(refs)
+               if nonempty(evidence[eid].get('original_institution'))
+               and not names_institution(naming[uid], evidence[eid]['original_institution'])]
+    require(not unnamed, 'each claim must name the original institution of its cited evidence; '
+            'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
