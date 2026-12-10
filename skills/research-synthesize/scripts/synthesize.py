@@ -460,10 +460,9 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
-        if add_unit is not None:
+        if add_unit is not None and (missing := missing_institutions(text, claim['evidence_ids'], evidence)):
             # Body claims carry the attribution of every cited institution; the program supplies omissions.
-            text = attributed(text, missing_institutions(text, claim['evidence_ids'], evidence), zh)
-            statement = text
+            statement = text = attributed(text, missing, zh)
         marker = add_unit(claim, statement) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
