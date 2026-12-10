@@ -235,6 +235,9 @@ class MasterContracts(unittest.TestCase):
         job, = self.plan()['jobs']
         doc = read(self.project/'library/parsed'/(job['parse_key']+'.json'))['payload']
         bundle = read(QA/'word-annotations.json')
+        # Submit derives host-owned fields (header/heading anchors, numeric bounds) before validation.
+        chunks = {c['chunk_id']: c for c in doc['chunks']}
+        bundle['evidence'] = [validate.host_context(e, chunks[e['chunk_id']], doc['chunks']) for e in bundle['evidence']]
         audit = validate.validate(doc, bundle, parsed_checksum=bundle['parse_checksum'])
         self.assertNotEqual(audit['status'], 'blocked', audit['issues'])
         # Move one unit-bearing atom back to a "context only" disposition, as a model might.

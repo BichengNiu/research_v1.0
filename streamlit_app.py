@@ -1236,7 +1236,7 @@ def intake_batch_page(folder):
     if phase == "evidence_review":
         _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
         st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
-        st.dataframe([{"信息": a["summary"], "来源": a["source"], "原文": a["quote"]}
+        st.dataframe([{"信息": a["summary"], "来源": a["source"], "原文": app.validate.display_quote(a)}
                       for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
                            "retrieval.zip", mime="application/zip", type="primary")
@@ -1406,7 +1406,7 @@ def shared_project_page(pid):
                 st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
                 term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
                 rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
-                         "原文": a["quote"], "来源": a["source"]} for a in atoms.values()
+                         "原文": app.validate.display_quote(a), "来源": a["source"]} for a in atoms.values()
                         if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
                 st.dataframe(rows, hide_index=True, width="stretch")
                 download, synthesis, analysis = st.columns(3)
@@ -1544,7 +1544,7 @@ def shared_catalog_page():
         for version, atom in rows:
             delta = deltas.get(version, {})
             results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
-                            "来源": names.get(atom["source"], atom["source"]), "原文": atom["quote"],
+                            "来源": names.get(atom["source"], atom["source"]), "原文": app.validate.display_quote(atom),
                             "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
                             "新增内容": delta.get("increment", "")})
         st.dataframe(results, hide_index=True, width="stretch")

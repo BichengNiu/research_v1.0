@@ -1153,7 +1153,7 @@ class StreamlitWorkflow(unittest.TestCase):
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
         compact = app.ingest.parse_document(raw, key, adapter)
         self.assertEqual(compact["source_hash"], app.common.digest(raw))
-        self.assertEqual(compact["parse_version"], "docx-5")
+        self.assertEqual(compact["parse_version"], "docx-6")
         app.validate.validate_parse(compact)
 
         def figures(document):

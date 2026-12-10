@@ -46,7 +46,7 @@ ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
-ATOM_CHECKPOINT_VERSION = "atom-direct-7"
+ATOM_CHECKPOINT_VERSION = "atom-direct-8"
 # Planning estimates; explicit output truncation still triggers local splitting.
 ATOM_INPUT_BYTES = 128000
 ATOM_OUTPUT_TOKENS = 14000
@@ -67,7 +67,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-25"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-27"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -98,7 +98,15 @@ COMPACT_ATOM_FIELDS = (
     'Every atom needs at least one nonempty, distinct, source-supported subject label. '
     'Table titles, year headers and column labels alone are metadata, not evidence. '
     'Treat 翻倍, 加倍 and 两位数 without a printed numeral as qualitative; preserve the wording and omit '
-    'value, unit and value_literal. Do not calculate. Use one atom per independent source claim.'
+    'value, unit and value_literal. Do not calculate. Use one atom per independent source claim. '
+    'Include geography, indicator, reference_period, event_time, original_institution, publication_date and qualifiers '
+    'whenever the excerpt, its table header or caption, the section heading or adjacent context determines them. '
+    'original_institution is who originally produced the claim, forecast or data, in source wording: the institution named '
+    'in the excerpt, otherwise the institution whose report the section heading names. When a report cites another '
+    'institution (报告引用摩根大通预测), original_institution is the cited institution and attribution is the citing report. '
+    'publication_date is the report date printed in the excerpt or section heading (e.g. 2026年10月); never infer it. '
+    'Copy both exactly as printed; never translate them. A table or chart value that the context states as 预计/预测 '
+    'is a forecast or estimate, not a fact. Give each atom its own distinct claim; for 从A到B state what each value is.'
 )
 
 MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
@@ -846,7 +854,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 'Adjudicate only the requested numeric occurrences in numbers using their source excerpts and context. '
                 'Return {"numbers":{"n1":{"decision":"metadata","reason":"year label"},'
                 '"n2":{"claim":"source assertion","subjects":["subject"],"class":"t1","why":"brief reason",'
-                '"details":[],"relation_anchors":[]}}}. Copy each requested n key exactly once. '
+                '"details":[{"field":"indicator","value":"source indicator"},{"field":"geography","value":"source place"}],"relation_anchors":[]}}}. Copy each requested n key exactly once. '
                 'For a substantive figure return the atom fields directly as in n2; the key supplies the source and printed value. '
                 'For a non-substantive figure return decision metadata or context_only and a source-grounded reason. '
                 'Use decision unresolved with a reason if the source is genuinely unclear. '
@@ -880,19 +888,19 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         # DeepSeek JSON mode has no constrained schema; state the compact contract explicitly.
         prompt += (
             ' Each atom is {"source_id":"n1","claim":"source claim","subjects":["subject"],'
-            '"class":"t1","why":"brief reason","details":[],"relation_anchors":[]}. '
+            '"class":"t1","why":"brief reason",'
+            '"details":[{"field":"indicator","value":"source indicator"},{"field":"geography","value":"source place"}],"relation_anchors":[]}. '
             'Copy source_id exactly from numbers or the current target excerpts (for example n1 or 1.1). '
             'Candidate IDs start with e; context IDs start with c and are supporting anchors only. '
             'The class is a taxonomy key. '
             'Each details entry is {"field":"geography","value":"中国"}; field must be one of: ' + ", ".join(COMPACT_ATOM_DETAILS) + '. '
-            'Include geography, indicator, reference_period, event_time, institution and qualifiers when supported. '
             'For unknown fields omit the detail; never invent a value. Preserve original source ambiguity '
             'in the claim and qualifier instead of demanding facts not in the source. '
             'Return every target block key exactly once. For normal review blocks use edits:[] when no changes are needed. '
             'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
-            'Only supply details needed to preserve the source claim. With an n ID omit value and value_literal; '
+            'Supply every detail the source supports. With an n ID omit value and value_literal; '
             'provide unit only if necessary for additional source context. With an excerpt ID for an unlisted numeric claim, '
             'exact value, unit and printed value_literal are required. '
             'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
@@ -1389,11 +1397,151 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                                                unknown_issues.append, chunk["kind"], cells=cells_by_chunk[cid])
                         if not unknown_issues:
                             item["unit"] = "unknown"
+        attach_source_context(item, chunk, document["chunks"], visible)
         item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
         candidates[item["id"]] = item
     return candidates
+
+
+SOURCE_DATE = re.compile(r"\d{4}(?:[—–-]\d{4})?年(?:第[一二三四]季度|[上下]半年|前三季度|\d{1,2}月(?:底|末)?|底|末|全年)?"
+                         r"|(?<![\d年])\d{1,2}月(?:底|末)?")
+LIST_MARKER = re.compile(r"\s*\d+[.、](?!\d)\s*")
+REPORT_MONTH = re.compile(r"\d{4}年\d{1,2}月(?:\d{1,2}日)?")
+YEAR_COLUMN = re.compile(r"\d{4}年?[A-Za-z]?")
+
+
+def row_label(quote):
+    return quote.strip().strip("|").split("|")[0].strip()
+
+
+def value_clause(item):
+    """The punctuation-delimited clause of the quote that contains the value."""
+    quote, position = item["quote"], item["value_start"] - item["quote_start"]
+    left = max(quote.rfind(mark, 0, position) for mark in "，,。；;") + 1
+    right = min([i for i in (quote.find(mark, position) for mark in "，,。；;") if i >= 0] or [len(quote)])
+    return quote[left:right]
+
+
+def clause_period(item):
+    """The single date of the clause (or table row label) holding the value's only number."""
+    quote = item["quote"]
+    if validate.TABLE_LINE.fullmatch(quote):
+        clause = row_label(quote)
+    else:
+        clause = value_clause(item)
+        if quote.startswith(clause) and (marker := LIST_MARKER.match(clause)):
+            clause = clause[marker.end():]
+        if len(validate.VALUE.findall(SOURCE_DATE.sub("", clause))) != 1:
+            return None
+    dates = SOURCE_DATE.findall(clause)
+    return dates[0] if len(dates) == 1 else None
+
+
+def attach_source_context(item, chunk, chunks, visible):
+    """Host-owned, deterministic source context: table header, column period and
+    indicator, clause period, section-heading provenance and numeric bounds.
+    Fills only fields the model left unknown; never invents source text."""
+    ordered = [row for row in chunks if row["chunk_id"] in visible]
+    item.update(validate.host_context(item, chunk, ordered))
+    header = validate.table_header(chunk, item["quote_start"], ordered)
+    start = item.get("value_start")
+    if item.get("value") is not None and type(start) is int:
+        label = validate.header_cell(header, item["quote"], start - item["quote_start"]) if header else None
+        if item.get("reference_period") in (None, "unknown"):
+            if label and YEAR_COLUMN.fullmatch(label):
+                item["reference_period"] = label
+            elif period := clause_period(item):
+                item["reference_period"] = period
+        if label and item.get("indicator") in (None, "unknown"):
+            # A header whose first column is 指标 lists indicators by row; otherwise columns name them.
+            by_row = YEAR_COLUMN.fullmatch(label) or row_label(header["quote"]) == "指标"
+            item["indicator"] = row_label(item["quote"]) if by_row else label
+    for field in validate.SOURCE_TEXT_FIELDS:
+        value = item.get(field)
+        if common.nonempty(value) and not validate.anchored_source_field(item, field):
+            # Unprinted provenance is left unspecified rather than invented.
+            item[field] = None
+
+
+def unique_names(text, names):
+    """Names printed in text, excluding names contained in a longer printed name."""
+    found = {name for name in names if name in text}
+    found = {name for name in found if not any(name != other and name in other for other in found)}
+    return found
+
+
+def inherit_document_context(document, bundle):
+    """Document-level host inference from the model's own accepted vocabulary.
+    A qualitative copy of a numeric record's exact claim in one block is replaced
+    by that record; an unattributed record inherits the single known institution its section
+    heading names (and that heading's single month date as publication_date when it
+    also names the record's institution), and a numeric record of unknown geography the single known
+    place named in the value's clause (or its table column header). Review receipts are re-bound to the result."""
+    evidence = [dict(row, relation_anchors=list(row.get("relation_anchors", []))) for row in bundle["evidence"]]
+    # A qualitative copy of a numeric record's exact claim in the same block is redundant.
+    numeric = defaultdict(list)
+    for row in evidence:
+        if row.get("value") is not None:
+            numeric[row["chunk_id"], row["summary"]].append(row["id"])
+    redundant = {row["id"]: numeric[row["chunk_id"], row["summary"]] for row in evidence
+                 if row.get("value") is None and numeric.get((row["chunk_id"], row["summary"]))}
+    removed = {row["id"]: row for row in evidence if row["id"] in redundant}
+    evidence = [row for row in evidence if row["id"] not in redundant]
+    institutions = {part.strip() for row in evidence for field in ("original_institution", "attribution")
+                    if common.nonempty(row.get(field)) and validate.anchored_text(row, row[field])
+                    for part in row[field].split("、") if part.strip()}
+    places = {row["geography"] for row in evidence if common.nonempty(row.get("geography"))
+              and row["geography"] != "unknown" and "、" not in row["geography"]}
+    chunks = document["chunks"]
+    by_id = {row["chunk_id"]: row for row in chunks}
+    for row in evidence:
+        heading = validate.section_heading(chunks, row["chunk_id"])
+        anchor = heading and dict(chunk_id=heading["chunk_id"], quote=heading["text"], quote_start=0)
+        if heading and not common.nonempty(row.get("original_institution")):
+            names = unique_names(heading["text"], institutions)
+            if len(names) == 1:
+                row["original_institution"], = names
+                if anchor not in row["relation_anchors"]:
+                    row["relation_anchors"].append(anchor)
+        if (heading and not common.nonempty(row.get("publication_date")) and common.nonempty(row.get("original_institution"))
+                and all(part in heading["text"] for part in row["original_institution"].split("、"))):
+            # A heading naming the record's institution and one month date titles that institution's report.
+            dates = REPORT_MONTH.findall(heading["text"])
+            if len(dates) == 1:
+                row["publication_date"], = dates
+                if anchor not in row["relation_anchors"]:
+                    row["relation_anchors"].append(anchor)
+        if row.get("geography") in (None, "unknown") and row.get("value") is not None and type(row.get("value_start")) is int:
+            header = validate.table_header(by_id[row["chunk_id"]], row["quote_start"], chunks)
+            if header is not None:
+                text = validate.header_cell(header, row["quote"], row["value_start"] - row["quote_start"]) or ""
+            elif validate.TABLE_LINE.fullmatch(row["quote"]):
+                text = ""
+            else:
+                text = value_clause(row)
+            names = unique_names(text, places)
+            if len(names) == 1:
+                row["geography"], = names
+    by_chunk = defaultdict(list)
+    for row in evidence:
+        by_chunk[row["chunk_id"]].append(row)
+    reviews = []
+    for review in bundle["reviews"]:
+        review = dict(review)
+        dropped = [eid for eid in review["final_ids"] if eid in removed]
+        if dropped:
+            review["final_ids"] = [eid for eid in review["final_ids"] if eid not in removed]
+            note = "程序去除与同块数值记录摘要相同的无数值副本"
+            review["resolution"] = "\n".join(x for x in (review.get("resolution"), note) if x)
+            review["rejected_candidates"] = [*review.get("rejected_candidates", []), *(
+                dict({k: removed[eid][k] for k in ("id", "summary", "quote", "quote_start")},
+                     decision="replace", reason=note, replacement_ids=redundant[eid]) for eid in dropped)]
+        if "review_receipt" in review:
+            review["review_receipt"] = validate.review_record_hash(review, by_chunk[review["chunk_id"]])
+        reviews.append(review)
+    return dict(bundle, evidence=evidence, reviews=reviews)
 
 
 def exact_offset(text, quote, offset, *, value_start=None, value_literal=None):
@@ -1447,6 +1595,11 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
             issues = [str(exc)]
         if issues:
             candidate_issues[eid] = issues
+    for eid in validate.duplicate_summaries(first.values()):
+        if first[eid]["chunk_id"] not in (accepted or {}):
+            candidate_issues.setdefault(eid, []).append(
+                "another candidate in this block has the identical summary; state what this value is "
+                "in its own distinct claim, or reject the duplicate")
 
     def stage(attempt, pending):
         show_stage("second_missing" if attempt else "second_pass",
@@ -1577,6 +1730,9 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                         if validate.unit_bearing(token["token"]):
                             raise ValueError(f"「{token['token']}」带计量单位，是实质数值，不能标为 {decision['decision']}；"
                                              "请在本块该处原文提取为证据，其他段落的相同数值不算覆盖。")
+                        if validate.table_value_cell(chunk, token["start"], document["chunks"]):
+                            raise ValueError(f"「{token['token']}」位于有表头的表格数据单元格，表头已给出列义，是实质数值，"
+                                             f"不能标为 {decision['decision']}；请按表头列名提取为证据。")
                         numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
                 row = dict(chunk_id=cid,
                            first_pass=dict(decision="include" if current else "exclude",
@@ -1747,7 +1903,7 @@ def required_context(chunks):
     for index, chunk in enumerate(chunks):
         if chunk["kind"] == "heading":
             heading = index
-        if heading is not None and chunk["kind"] != "visual_transcription":
+        if heading is not None:
             headings[index] = heading
     return [tables.get(index, set()) | captions.get(index, set()) |
             ({headings[index]} if index in headings else set()) for index in range(len(chunks))]
@@ -1898,6 +2054,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             work["bundle"]["evidence"].extend(result["evidence"])
             work["bundle"]["reviews"].extend(result["reviews"])
         report(work)
+        work["bundle"] = inherit_document_context(work["document"], work["bundle"])
         on_done(work["job"], work["bundle"])
         work["done"] = True
 
