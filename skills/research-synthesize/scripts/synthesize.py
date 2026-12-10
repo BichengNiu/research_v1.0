@@ -831,7 +831,7 @@ def attribution_targets(statement, refs, evidence):
 
 CLAUSE = re.compile(r'[，,；;：:。]')
 ATTRIBUTION_MATCH = 8  # shortest verbatim quote fragment that identifies the clause restating it
-VALUE_UNIT = re.compile(r'/[^\s，,；;：:。（()）、]{1,4}')  # a per-unit suffix such as 190万桶/日
+VALUE_UNIT = re.compile(r'[%％‰]|/[^\s，,；;：:。（()）、]{1,4}')
 
 
 def clause_around(segment, start, end):
@@ -874,13 +874,17 @@ def attribution_position(segments, rows):
             ambiguous = ambiguous or position is False
     if ambiguous:
         return None
+    # A shared fragment can name the period or geography without restating a forecast.
+    qualitative = [row for row in rows if not nonempty(row.get('value_literal'))]
+    if not qualitative:
+        return None
     plain = lambda value: re.sub(r'[\s\W_]+', '', value)
     best, position = ATTRIBUTION_MATCH - 1, None
     for index, segment in enumerate(segments):
         start = 0
         for end in [m.start() for m in CLAUSE.finditer(segment)] + [len(segment)]:
             clause = plain(segment[start:end])
-            for row in rows:
+            for row in qualitative:
                 quote = plain(row['quote'])
                 size = SequenceMatcher(None, clause, quote, autojunk=False).find_longest_match(
                     0, len(clause), 0, len(quote)).size

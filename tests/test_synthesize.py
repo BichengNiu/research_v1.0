@@ -1256,6 +1256,16 @@ class Readability(unittest.TestCase):
         row=dict(self.es[self.ids[0]],value_literal='190万桶')
         self.assertEqual(s.attributed('石油日产量为190万桶/日（产量）',{'机构A':[row]},True),'石油日产量为190万桶/日（机构A）（产量）')
 
+    def test_attribution_follows_a_percent_suffix_outside_the_literal(self):
+        row=dict(self.es[self.ids[0]],value_literal='25.0')
+        self.assertEqual(s.attributed('财政收入占GDP的25.0%',{'机构A':[row]},True),
+                         '财政收入占GDP的25.0%（机构A）')
+
+    def test_unstated_forecast_does_not_inherit_a_clause_with_shared_wording(self):
+        row=dict(self.es[self.ids[0]],value_literal='0.5%',quote='2026年阿联酋经济将增长0.5%')
+        self.assertEqual(s.attributed('2026年阿联酋经济将出现明显收缩',{'机构A':[row]},True),
+                         '2026年阿联酋经济将出现明显收缩（所引资料：机构A）')
+
     def test_repeated_value_is_attributed_by_its_reference_year_or_left_to_the_citation(self):
         def row(name,year): return dict(value_literal='3%',reference_period=year,quote=f'{name}预计{year}增长3%')
         targets={'机构A':[row('机构A','2026年')],'机构B':[row('机构B','2027年')]}
