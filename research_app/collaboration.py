@@ -173,6 +173,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             for retry in range(limit):
                 try:
                     response = generate(request_prompt, request)
+                    # Synthesis validation may enrich the draft in place. Replay must
+                    # start from the same model response, not those derived fields.
+                    snapshot = deepcopy(response) if stage == "synthesis" else response
                     checked = check(response)
                 except ReviewFormatError as exc:
                     error = exc
@@ -187,7 +190,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 request["validation_feedback"] = feedback(error)
                 request_prompt = prompt + "\nCorrect the rejected response contract in validation_feedback. Return one valid JSON object."
             if path is not None:
-                save_record(path, response)
+                save_record(path, snapshot)
         step_hashes[name] = key(response)
         return checked
 

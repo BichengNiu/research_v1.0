@@ -14,6 +14,43 @@ import test_analyze as analysis_fixture
 
 
 class CollaborationWorkflow(unittest.TestCase):
+    def test_synthesis_resume_revalidates_original_model_responses_after_timeout(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            calls = []
+            interrupted = True
+
+            def model(prompt, data):
+                section = data["section"] if "section" in data else data["input"]["section"]
+                calls.append(section)
+                if interrupted and section == 2:
+                    raise app.host.ModelTimeoutError("interrupted between sections")
+                if prompt.startswith("COLLABORATION"):
+                    return {"issues": []}
+                return {"important_evidence": []}
+
+            def validate(result):
+                # A recorded importance judgment belongs to the host, and must
+                # not be mistaken for a model declaration when revalidated.
+                if result["important_evidence"]:
+                    result["omissions"] = {"example": "assessed as already important"}
+                result["important_evidence"] = ["example"]
+
+            def section(index, audit):
+                return app.collaboration.run(model, "draft", {"section": index}, stage="synthesis",
+                    checkpoint=root, audit=audit, validate_result=validate)
+
+            accepted = {}
+            with self.assertRaises(app.host.ModelTimeoutError):
+                self.assertEqual(section(1, accepted), {"important_evidence": ["example"]})
+                section(2, {})
+            interrupted = False
+            replayed = {}
+            self.assertEqual(section(1, replayed), {"important_evidence": ["example"]})
+            self.assertEqual(replayed, accepted)
+            self.assertEqual(section(2, {}), {"important_evidence": ["example"]})
+            self.assertEqual(calls, [1, 1, 2, 2, 2])
+
     def test_metadata_catalog_selection_and_cache_reuse(self):
         seen = []
         fixture = atoms_fixture.AtomWorkflow()

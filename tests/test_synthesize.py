@@ -1330,7 +1330,7 @@ class Readability(unittest.TestCase):
         titles=[n['title'] for n in s.parse_document(md,zh=True)['tree']]
         self.assertEqual(titles,['测试材料','一、石油增长','二、机构分歧','（一）机构B预测','（二）机构B观点'])
 
-    def test_abstract_has_one_paragraph_per_body_section_and_a_length_limit(self):
+    def test_abstract_has_one_paragraph_per_body_section_without_a_length_gate(self):
         a,a_view,b,b_view=self.ids
         para=lambda eid:dict(kind='paragraph',claims=[dict(text=self.es[eid]['quote'],evidence_ids=[eid])])
         blocks=[dict(kind='heading',level=2,text='机构A'),para(a),para(a_view),dict(kind='heading',level=2,text='机构B'),para(b),para(b_view)]
@@ -1339,8 +1339,17 @@ class Readability(unittest.TestCase):
         self.assertEqual(len(c['abstract'].split('\n\n')),2)
         validate(c,md,self.es,TASK)
         long=dict(text='机构A预计2026年石油GDP增长6.5%'+'，石油部门产出恢复'*130,evidence_ids=[a])
-        with self.assertRaisesRegex(ValueError,'abstract is too long'):
-            s.validate_abstract(s.render_claims([long],self.es,True),{a},self.es)
+        s.validate_abstract(s.render_claims([long],self.es,True),{a},self.es)
+
+    def test_publication_reflows_long_prose_without_moving_citations(self):
+        a = self.ids[0]
+        citation = '[' + a + ']'
+        text = '石油产量回升' * 45 + '；' + '替代出口通道提供支持' * 25 + citation + '。'
+        parts = s.prose_parts(text, True)
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(''.join(parts), text)
+        self.assertNotIn(citation, parts[0])
+        self.assertTrue(parts[1].endswith(citation + '。'))
 
     def test_markdown_is_clean_and_html_keeps_links(self):
         a,a_view,b,b_view=self.ids

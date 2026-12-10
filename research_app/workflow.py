@@ -2551,9 +2551,10 @@ ABSTRACT_CLAIMS_RULE = (
     " Return abstract as a list of {text,evidence_ids} claims, without hand-written citations. "
     "A comparison may cite several distinct values; preserve their individual attribution and context. "
     "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications. "
-    "Follow the body's top-level section order with one or two key conclusions per section, at most "
-    "800 Chinese characters (500 English words) in total; the program rejects more than "
-    f"{synthesize.ABSTRACT_LIMIT['han_characters']} characters ({synthesize.ABSTRACT_LIMIT['words']} words). "
+    "Follow the body's top-level section order with one or two key conclusions per section. "
+    "Aim for 800 Chinese characters (500 English words). When forecasts directly answer the research "
+    "question, give the ranges and main institutions' numerical forecasts for each requested year, "
+    "with the indicator, units and scenario where relevant. Keep these findings when condensing. "
     "State findings only; leave comparability caveats and source gaps to the body notes."
 )
 
@@ -2623,6 +2624,9 @@ SOURCE_CONTEXT_RULE = (
     "A citation to an atom includes the frozen source_context for that same document. "
     "An anchored document title, publisher or date can establish the cited claim's attribution, release identity "
     "and time without a separate metadata atom. A missing atom field does not invalidate anchored document metadata. "
+    "Distinguish the reporter from an explicitly credited underlying data producer. "
+    "If an accompanying chart explicitly credits the underlying source and the series, period and geography "
+    "match, say the reporting institution cites those data. "
     "Do not infer metadata from filenames, or count document metadata as independent corroboration. "
     "Do not raise a defect merely because a same-document anchored date, title or publisher lacks a separate atom ID."
 )
@@ -2761,10 +2765,21 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
         synthesize.validate_candidate(candidate, document, evidence, task, body_only=section_title is not None)
         return candidate, markdown
 
+    def validate_attempt(revision):
+        nonlocal importance, limitations
+        prior_importance, prior_limitations, prior_assessments = importance, limitations, dict(assessments)
+        try:
+            return validate_revision(revision)
+        except (ValueError, KeyError, TypeError):
+            importance, limitations = prior_importance, prior_limitations
+            assessments.clear()
+            assessments.update(prior_assessments)
+            raise
+
     def check(revision):
         nonlocal latest, validated
         latest, validated = revision, None
-        validated = validate_revision(revision)
+        validated = validate_attempt(revision)
 
     repair_feedback = ""
 
@@ -2795,7 +2810,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
             revision = dict(previous, abstract=repaired["abstract"])
         else:
             revision = repaired
-        validate_revision(revision)
+        # Keep repair checkpoints in the same raw form as collaboration responses.
+        validate_attempt(deepcopy(revision))
         if not cached:
             common.save_record(repair_path, repaired)
         return revision
@@ -3014,7 +3030,9 @@ def synthesis_outline(evidence, payload, generate, path):
 
     plan = checked(path.with_name("outline-topics.json"),
         "Plan one coherent pyramid-structured synthesis. Return {title:string,topics:[string]}. "
-        "Identify a small set of broad substantive conclusion titles that together cover all supplied evidence. "
+        "Identify a small set of broad topics that together cover all supplied evidence. "
+        "Use short noun phrases for titles, ideally at most 18 Chinese characters or 8 English words. "
+        "Put conclusions in the body. "
         "Combine related indicators and institutions into broader themes; subordinate headings are written within sections. "
         "Group related, duplicate and conflicting assertions under the same topic. "
         "Do not return evidence indices, draft text or capacity calculations.",
@@ -3104,7 +3122,9 @@ STALE_LIMITATIONS_PROMPT = (
     "contradicts it (for example it says the material lacks data that the body states) or it describes a defect, "
     "number, calculation or wording that the final body no longer contains. "
     'Return only {"stale":{"key":"specific reason citing the final body"}} using the supplied keys; '
-    'use {"stale":{}} when every limitation still applies. Do not rewrite, merge or add limitations.')
+    'use {"stale":{}} when every limitation still applies and is distinct. '
+    'Flag a later entry if an earlier retained entry conveys the same scope and caveat. '
+    'For duplicates give the retained item key. Do not rewrite or add limitations.')
 
 
 def current_limitations(limitations, statements, generate, path):
@@ -3211,6 +3231,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         section_instructions = instructions.replace(SYNTHESIS, section_rules) + (
             "\nWrite only the assigned section body. Its title is supplied by the host; omit title and abstract. "
             "Use at most two levels of subordinate headings (level 2 or 3). "
+            "Use brief topic phrases for headings and put the main finding in the first cited body sentence. "
+            "Start a paragraph for each distinct argument. Write each evidence-backed claim as one concise sentence. "
             "Account for all and only the supplied section evidence.")
         if repair_round:
             section_payload.update(previous_candidate=previous["draft"], feedback=findings, peer_sections=peers)
@@ -3325,9 +3347,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             break
         if round_index == 2:
             # Sections already passed program validation; disclose the model audit for the researcher.
-            titles = [section["title"] for section in outline["sections"]]
-            global_notes = [re.sub(r"第(\d+)节", lambda match: f"「{titles[int(match[1])]}」一节"
-                                   if int(match[1]) < len(titles) else match[0], collaboration.open_note(issue))
+            global_notes = [re.sub(r"第(\d+)节", lambda match: f"第{int(match[1]) + 1}节"
+                                   if int(match[1]) < len(outline["sections"]) else match[0],
+                                   collaboration.open_note(issue))
                             for issue in issues]
             break
         repair_round = round_index + 1

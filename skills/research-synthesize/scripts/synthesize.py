@@ -320,9 +320,6 @@ def block_claim_groups(block,label):
     return [group for row in rows for group in claim_groups(row,label)]
 
 
-ABSTRACT_LIMIT = {'han_characters': 1000, 'words': 600}
-
-
 def validate_abstract(text, included, evidence):
     """Abstract repeats body-supported claims; never contributes to body coverage."""
     require(isinstance(text, str), 'abstract must be a string')
@@ -332,10 +329,6 @@ def validate_abstract(text, included, evidence):
     paragraphs = text.split('\n\n')
     require(nonempty(text) and '\r' not in text and all(p and p == p.strip() and '\n' not in p for p in paragraphs),
             'abstract must be nonempty paragraphs separated by one blank line')
-    metric = 'han_characters' if re.search(r'[\u4e00-\u9fff]', text) else 'words'
-    length = count_length(text, metric)
-    require(length <= ABSTRACT_LIMIT[metric], f'abstract is too long: {length} {metric}, limit '
-            f'{ABSTRACT_LIMIT[metric]}; keep one or two key conclusions per body section')
     require(not re.search(r'<!--|-->|<[^>]*>|\]\s*\(|\[\^|\[!N|^#', text),
             'abstract must be plain text with evidence citations only')
     refs = set(CITE.findall(text))
@@ -594,6 +587,26 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
 
 
 PARAGRAPH_LIMIT = {'han_characters': 400, 'words': 250}
+
+
+def prose_parts(text, zh):
+    """Reflow long prose at sentence or clause breaks without changing its citations."""
+    metric = 'han_characters' if zh else 'words'
+    limit = PARAGRAPH_LIMIT[metric]
+    if count_length(text, metric) <= limit:
+        return [text]
+    boundary = r'(?<=[。！？；])' if zh else r'(?<=[.!?;])\s+'
+    clauses = [part.strip() for part in re.split(boundary, text) if part.strip()]
+    groups, group, size = [], [], 0
+    joiner = '' if zh else ' '
+    for part in clauses:
+        length = count_length(part, metric)
+        if group and size + length > limit:
+            groups.append(joiner.join(group))
+            group, size = [], 0
+        group.append(part)
+        size += length
+    return [*groups, joiner.join(group)]
 
 
 def heading_levels(blocks):
@@ -1308,7 +1321,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
                 # Abstract's validated evidence IDs remain in candidate/JSON only.
                 abstract_title = '摘要' if zh else 'Abstract'
                 text = CITE.sub('', candidate['abstract']) or ('本次未纳入有效证据，无法形成实质性综合摘要。' if zh else 'No evidence was included; a substantive abstract cannot be produced.')
-                paragraphs = text.split('\n\n')
+                paragraphs = [part for paragraph in text.split('\n\n') for part in prose_parts(paragraph, zh)]
                 md_lines.extend(['**'+abstract_title+'**', ''])
                 for paragraph in paragraphs:
                     md_lines.extend([indent + paragraph, ''])
@@ -1333,12 +1346,14 @@ def render_publication(candidate, document, evidence, task, snapshot):
             html_lines.append(f'<{tag}>'+''.join('<li>'+text[1]+'</li>' for _,text in items)+f'</{tag}>')
             lines = [mark + ' ' + text[0] for mark,text in items]
         else:
-            rendered = [inline(line) for line in block['lines']]
-            first = rendered[0]
-            rendered[0] = (first[0].lstrip(' \t\u3000'), first[1].lstrip(' \t\u3000')) if zh else first
-            html_lines.append('<p class="body-paragraph">'+'<br>'.join(v[1] for v in rendered)+'</p>')
-            lines = [v[0] for v in rendered]
-            lines[0] = indent + lines[0]
+            lines = []
+            for line in block['lines']:
+                for part in prose_parts(line, zh):
+                    md_part, html_part = inline(part.lstrip(' \t\u3000') if zh else part)
+                    if lines:
+                        lines.append('')
+                    lines.append(indent + md_part)
+                    html_lines.append('<p class="body-paragraph">' + html_part + '</p>')
         if block.get('note'):
             marker = inline(block['note'])
             lines.extend(['', marker[0]])
