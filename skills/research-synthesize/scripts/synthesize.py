@@ -627,18 +627,18 @@ def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
 
 def names_institution(statement, institution, quote=''):
     """Each 、-joined institution must be named by its recorded name, bracketed alias or base name,
-    or by a short form the cited quote itself uses (惠誉 for 惠誉评级, not 世界 inside 世界银行)."""
+    or by the short form a quote uses instead of the full name (惠誉预计… for 惠誉评级)."""
     norm = lambda value: re.sub(r'\s+', '', value).casefold()
     text, source = norm(statement), norm(quote)
-    def short_forms(name):
-        for size in range(2, len(name)):
-            short = name[:size]
-            if any(not source.startswith(name, i) for i in (m.start() for m in re.finditer(re.escape(short), source))):
-                yield short
+    def short_form(name):
+        # Only a quote that never writes the full name uses a short form; take its longest prefix.
+        if name in source:
+            return None
+        return next((name[:size] for size in range(len(name) - 1, 1, -1) if name[:size] in source), None)
     def named(part):
         names = [norm(name) for name in (part, re.sub(r'[（(][^）)]*[）)]', '', part),
                                          *re.findall(r'[（(]([^）)]+)[）)]', part))]
-        return any(len(name) >= 2 and (name in text or any(short in text for short in short_forms(name)))
+        return any(len(name) >= 2 and (name in text or ((short := short_form(name)) is not None and short in text))
                    for name in names)
     return all(named(part.strip()) for part in institution.split('、') if part.strip())
 

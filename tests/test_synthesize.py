@@ -1185,6 +1185,9 @@ class OmissionAndAttribution(unittest.TestCase):
         self.assertTrue(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉预计2026年迪拜经济收缩近5%。'))
         # 世界 only occurs inside the full name 世界银行, so it is not a short form of that institution.
         self.assertFalse(s.names_institution('世界经济放缓','世界银行','世界银行预计2026年收缩1.6%。'))
+        # A quote that writes the full name has no short form, even if a generic word shares its prefix.
+        self.assertFalse(s.names_institution('世界经济增长2.6%','世界银行','世界银行预计2026年世界经济增长2.6%。'))
+        self.assertFalse(s.names_institution('国际油价上涨','国际货币基金组织','国际油价上涨，但国际货币基金组织预计增长。'))
         self.assertFalse(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉评级预计收缩近5%。'))
 
     def test_claim_must_name_each_cited_institution(self):
