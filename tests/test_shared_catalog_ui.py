@@ -34,9 +34,16 @@ class SharedCatalogUI(unittest.TestCase):
                 version = storage.put_atom(db, "digest", atom)
                 db.execute("INSERT INTO increments VALUES (?,?)",
                            (version, storage.encode({"relation": "new", "increment": "增长"})))
+                row = storage.put_atom(db, "digest", dict(atom, claim_id="table", summary="房地产业增速",
+                                                          quote="| 房地产业 | -2.5% | 5.4% |"))
+                db.execute("INSERT INTO increments VALUES (?,?)",
+                           (row, storage.encode({"relation": "new", "increment": "增速"})))
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
+            next(w for w in ui.text_input if w.label == "搜索信息").set_value("房地产").run()
+            # A quoted table row is shown through the shared display_quote, never as raw Markdown pipes.
+            self.assertEqual(ui.dataframe[0].value.iloc[0]["原文"], "房地产业；-2.5%；5.4%")
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")
@@ -55,6 +62,44 @@ class SharedCatalogUI(unittest.TestCase):
             next(w for w in ui.selectbox if w.label == "增量关系").set_value("update").run()
             self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
+
+    def test_empty_library_shows_only_the_intake_prompt_named_like_its_button(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            self.assertFalse(ui.exception)
+            # No search, filter or page controls before anything was committed.
+            self.assertFalse(ui.text_input)
+            self.assertFalse(ui.selectbox)
+            self.assertFalse(ui.number_input)
+            self.assertIn("请点击上方「添加资料」", ui.info[0].value)
+            from research_app import library_ingest
+            with patch.object(app.host, "model", return_value={"fields": {}}):
+                library_ingest.initialize_batch(Path(scratch)/"unified", [("first.txt", "石油".encode())],
+                                                provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
+            ui.run()
+            self.assertEqual(ui.button(key="nav-shared-intake").label, "继续处理资料")
+            self.assertIn("请点击上方「继续处理资料」", ui.info[0].value)
+            ui.radio(key="library-view").set_value("资料管理").run()
+            self.assertIn("请点击上方「继续处理资料」", ui.info[0].value)
+
+    def test_new_project_entry_and_effort_labels_match_across_pages(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            self.assertEqual(ui.button(key="nav-new").label, "新建研究项目")
+            self.assertIn("「新建研究项目」", ui.info[0].value)
+            ui.button(key="nav-new").click().run()
+            self.assertEqual(ui.title[0].value, "新建研究项目")
+            project = ui.selectbox(key="shared-project-effort-deepseek")
+            self.assertEqual(project.options, ["关闭（none）", "低（low）", "高（high）", "最高（max）"])
+            ui.selectbox(key="shared-project-provider").set_value("chatgpt").run()
+            self.assertEqual(ui.selectbox(key="shared-project-effort-chatgpt").options,
+                             ["低（low）", "中（medium）", "高（high）", "很高（xhigh）", "最高（max）"])
+            ui.button(key="nav-shared-library").click().run()
+            ui.button(key="nav-shared-intake").click().run()
+            self.assertEqual(ui.selectbox(key="new-ai-deepseek-effort").options, project.options)
 
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -113,16 +158,24 @@ class SharedCatalogUI(unittest.TestCase):
                     provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
+            self.assertEqual(ui.button(key="nav-shared-intake").label, "继续处理资料")
             ui.button(key="nav-shared-intake").click().run()
-            next(b for b in ui.button if b.label == "继续处理资料").click().run()
             self.assertFalse(ui.exception)
+            # The only open batch opens directly instead of through a one-item chooser.
+            self.assertEqual(ui.session_state["route"], "intake/" + folder.name)
             self.assertTrue(any(b.label == "开始提取" for b in ui.button))
             self.assertFalse(any(b.label == "添加资料" for b in ui.button))
+            # Empty metadata is explained instead of shown as silently blank fields.
+            self.assertTrue(any("不会编造" in row.value for row in ui.info))
             retrieval(folder, "fixture")
             state = app.read_project(folder)
+            source = state["sources"][0]["source"]
+            state["books"][source]["fields"]["title"] = dict(value="石油预测笔记", status="人工修订", source="研究者录入")
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
             app.save(folder/"state.json", state)
             ui.run()
+            # The review table names the bibliography title, never the internal sources/<batch>/ path.
+            self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
             with patch.object(app, "job_generator", return_value=lambda p,x: {
                 eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                 for eid in x["targets"]}):
@@ -208,12 +261,53 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(root/"research.db")) as db:
                 draft = library_projects.read_state(db, pid)
                 self.assertEqual(draft["phase"], "draft_review", draft.get("error"))
+            self.assertDraftIsReadable(ui, folder, draft["synth_run"], evidence)
             next(w for w in ui.button if w.label == "确认交付").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
                 done = library_projects.read_state(db, pid)
                 self.assertEqual(done["phase"], "published", done.get("error"))
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
+            # Delivered results come first, in Chinese; the raw audit and new-synthesis form are folded below.
+            delivered = next(w for w in ui.selectbox if w.label == "已交付综合")
+            self.assertEqual(delivered.options, ["第 1 次交付（最新） · 归纳石油GDP预测"])
+            self.assertIn("验收：暂定通过 · 来源未独立核查", [row.value for row in ui.caption])
+            self.assertEqual({"正文篇幅", "采用证据", "重要证据纳入率"} - {m.label for m in ui.metric}, set())
+            details = next(row for row in ui.expander if row.label == "技术详情")
+            # The hexadecimal run ID is kept only for diagnosis inside the folded details.
+            self.assertEqual([row.value for row in ui.caption if done["synth_run"] in row.value],
+                             [row.value for row in details.caption])
+            self.assertEqual((len(details.json), len(ui.json)), (1, 1))
+            settings = next(row for row in ui.expander if row.label == "新综合设置")
+            self.assertTrue(any(b.label == "开始综合" for b in settings.button))
+            tab = next(t for t in ui.tabs if t.label == "信息综合")
+            order = [type(e).__name__ + ":" + str(getattr(e, "label", getattr(e, "value", ""))) for e in tab]
+            self.assertLess(order.index("Selectbox:已交付综合"), order.index("Expander:新综合设置"))
+
+    def assertDraftIsReadable(self, ui, folder, run, evidence):
+        _, work = app.common.run_paths(folder, run, "synthesize")
+        original = app.read(work / "candidate.json")
+        eid = next(iter(evidence))
+        note = (app.collaboration.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
+                f"A5 修订引入（{eid}）。")
+        app.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
+        try:
+            ui.run()
+            self.assertFalse(ui.exception)
+            warning = ui.warning[0].value
+            self.assertIn("AI 复核仍有 1 条未决意见", warning)
+            # Internal terms are translated, but the quoted source text stays verbatim.
+            self.assertIn("第1段 附注（“A5 型 note 原句 P002”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ",
+                          warning)
+            shown = " ".join(row.value for row in ui.markdown)
+            self.assertNotRegex(shown + warning, r"E[0-9a-f]{24}")
+            self.assertIn("〔证据 1", shown)
+            self.assertEqual(ui.selectbox(key="para-" + run).options[0], "第 1 段")
+            cited = next(row for row in ui.expander if row.label.startswith("查看本段引用的证据"))
+            self.assertTrue(cited.selectbox[0].options[0].startswith("证据 1 · "))
+        finally:
+            app.save(work / "candidate.json", original)
+            ui.run()
 
 
 
@@ -392,7 +486,6 @@ class SharedCatalogUI(unittest.TestCase):
                 app.save(folder/"state.json", state)
                 ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
-                next(b for b in ui.button if b.label == "继续处理资料").click().run()
                 with patch.object(app, "job_generator", return_value=lambda p,x: {
                     eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                     for eid in x["targets"]}):

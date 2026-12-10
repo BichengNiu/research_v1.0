@@ -10,3 +10,6 @@ codeFont = "Microsoft YaHei, Microsoft YaHei UI, sans-serif"
 
 [server]
 maxUploadSize = 20
+
+[client]
+toolbarMode = "minimal"
