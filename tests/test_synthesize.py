@@ -1256,6 +1256,15 @@ class Readability(unittest.TestCase):
         row=dict(self.es[self.ids[0]],value_literal='190万桶')
         self.assertEqual(s.attributed('石油日产量为190万桶/日（产量）',{'机构A':[row]},True),'石油日产量为190万桶/日（机构A）（产量）')
 
+    def test_repeated_value_is_attributed_by_its_reference_year_or_left_to_the_citation(self):
+        def row(name,year): return dict(value_literal='3%',reference_period=year,quote=f'{name}预计{year}增长3%')
+        targets={'机构A':[row('机构A','2026年')],'机构B':[row('机构B','2027年')]}
+        self.assertEqual(s.attributed('一家机构预计2026年增长3%，另一家机构预计2027年增长3%',targets,True),
+                         '一家机构预计2026年增长3%（机构A），另一家机构预计2027年增长3%（机构B）')
+        # Neither clause names a year: guessing would credit one forecast to both institutions.
+        self.assertEqual(s.attributed('两家机构分别预计增长3%和3%',targets,True),
+                         '两家机构分别预计增长3%和3%（所引资料：机构A、机构B）')
+
     def test_unnamed_institution_is_named_after_the_clause_restating_its_quote(self):
         a_view=self.ids[1]
         text='该机构认为石油增产是增长动力，但机构B另有判断'

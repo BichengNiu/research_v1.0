@@ -834,14 +834,46 @@ ATTRIBUTION_MATCH = 8  # shortest verbatim quote fragment that identifies the cl
 VALUE_UNIT = re.compile(r'/[^\s，,；;：:。（()）、]{1,4}')  # a per-unit suffix such as 190万桶/日
 
 
+def clause_around(segment, start, end):
+    """The clause of a segment containing the span start..end."""
+    left = max((m.end() for m in CLAUSE.finditer(segment, 0, start)), default=0)
+    right = next((m.start() for m in CLAUSE.finditer(segment, end)), len(segment))
+    return segment[left:right]
+
+
+def value_position(segments, row):
+    """Offset after the one occurrence of the row's value, narrowed by its reference years when repeated.
+
+    Returns None when the value is not stated and False when its occurrence remains ambiguous.
+    """
+    spots = [(index, match) for index, segment in enumerate(segments) for match in value_pattern(row).finditer(segment)]
+    if not spots:
+        return None
+    if len(spots) > 1:
+        years = re.findall(r'\d{4}', row.get('reference_period') or '')
+        spots = [(index, match) for index, match in spots
+                 if all(year in clause_around(segments[index], match.start(), match.end()) for year in years)]
+    if len(spots) != 1:
+        return False
+    index, match = spots[0]
+    unit = VALUE_UNIT.match(segments[index], match.end())
+    return index, unit.end() if unit else match.end()
+
+
 def attribution_position(segments, rows):
-    """(segment, offset) just after the stated value, else at the end of the clause restating the quote."""
+    """(segment, offset) just after the stated value, else at the end of the clause restating the quote.
+
+    A value stated more than once that its reference years cannot pin to one clause is not placed.
+    """
+    ambiguous = False
     for row in rows:
         if nonempty(row.get('value_literal')):
-            for index, segment in enumerate(segments):
-                if match := value_pattern(row).search(segment):
-                    unit = VALUE_UNIT.match(segment, match.end())
-                    return index, unit.end() if unit else match.end()
+            position = value_position(segments, row)
+            if position:
+                return position
+            ambiguous = ambiguous or position is False
+    if ambiguous:
+        return None
     plain = lambda value: re.sub(r'[\s\W_]+', '', value)
     best, position = ATTRIBUTION_MATCH - 1, None
     for index, segment in enumerate(segments):
