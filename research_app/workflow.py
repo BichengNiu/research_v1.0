@@ -2920,7 +2920,7 @@ def synthesis_request_fits(instructions, payload):
 def stated_fact(row):
     """Identity of an attributed numeric statement across its text and table extractions."""
     fields = ("value_literal", "original_institution", "indicator", "geography", "reference_period")
-    if not all(common.nonempty(row.get(field)) for field in fields):
+    if not all(common.nonempty(row.get(field)) and row[field].strip().casefold() != "unknown" for field in fields):
         return None
     value, institution, indicator, geography, period = (row[field].strip() for field in fields)
     # Normalize whole-year table labels without collapsing quarters, months or ranges.

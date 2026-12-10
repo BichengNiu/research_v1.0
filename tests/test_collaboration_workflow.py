@@ -1211,16 +1211,18 @@ class CollaborationWorkflow(unittest.TestCase):
             atom("定性判断"),
             atom("世界银行预计通胀率9.5%", "9.5%", "世界银行", "2027年", indicator="通胀率"),
             atom("世界银行预计海合会增长9.5%", "9.5%", "世界银行", "2027年", geography="海合会"),
-            atom("世界银行预计首季增长9.5%", "9.5%", "世界银行", "2027年第一季度")])}
+            atom("世界银行预计首季增长9.5%", "9.5%", "世界银行", "2027年第一季度"),
+            atom("世界银行预计首季制造业收缩3.0%", "3.0%", "世界银行", "2027年第一季度", indicator="unknown"),
+            atom("世界银行预计首季GDP增长3.0%", "3.0%", "世界银行", "2027年第一季度", indicator="unknown")])}
         def model(prompt, data):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
-            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2) else "T2") for row in data["atoms"]}}
+            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2, 8) else "T2") for row in data["atoms"]}}
         with TemporaryDirectory() as temp:
             outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
-                         [("增长", [0, 1, 2]), ("财政", [3, 4, 5, 6])])
+                         [("增长", [0, 1, 2, 8]), ("财政", [3, 4, 5, 6, 7])])
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
