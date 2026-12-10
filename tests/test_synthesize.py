@@ -1190,6 +1190,8 @@ class OmissionAndAttribution(unittest.TestCase):
         self.assertFalse(s.names_institution('国际油价上涨','国际货币基金组织','国际油价上涨，但国际货币基金组织预计增长。'))
         # Without the full name, only a Chinese prefix used as a designation (followed by a reporting verb) counts.
         self.assertFalse(s.names_institution('世界经济增长2.6%','世界银行','世界经济增长2.6%，低于上年。'))
+        # A country name that prefixes the institution is not its designation (the bank is 该行 here).
+        self.assertFalse(s.names_institution('阿联酋2025年经济增长4.5%','阿联酋中央银行','该行预计阿联酋2025年经济增长4.5%。'))
         self.assertFalse(s.names_institution('Growth slows in 2026','International Monetary Fund',
                                              'IMF expects growth to slow in 2026.'))
         self.assertTrue(s.names_institution('IMF expects slower growth','International Monetary Fund (IMF)',
