@@ -151,7 +151,11 @@ class AuditFixes(unittest.TestCase):
         for ref in c['references']: ref.update(author='同一作者',title='《同一报告》')
         with self.assertRaisesRegex(ValueError,'duplicate bibliography work'): validate_s(c,md,es,TASK)
     def test_P1_13_search_fields(self):
-        self.baseline(); h=(self.root/'output/R-catalog/report.html').read_text(encoding='utf8'); fields=[json.loads(html.unescape(x)) for x in re.findall('data-search="([^"]+)"',h)]; self.assertTrue(fields); self.assertTrue(all('indicator' in f and 'reference_period' in f for f in fields))
+        _,es=self.baseline(); h=(self.root/'output/R-catalog/report.html').read_text(encoding='utf8'); rows={i:html.unescape(x) for i,x in re.findall(r'<tr id="(E[0-9a-f]{24})"[^>]*data-search="([^"]*)"',h)}; self.assertTrue(rows)
+        for e in (es.values() if isinstance(es,dict) else es):
+            self.assertTrue(all(str(e[k]) in rows[e['id']] for k in ('summary','indicator') if e.get(k) is not None))
+            if e.get('reference_period') is not None: self.assertIn(e['reference_period'],rows[e['id']])
+        self.assertNotIn('source_hash',h.split('<h2 id="appendix">')[0])
     def test_P1_14_visual_metadata(self):
         raw=next((Path(__file__).parents[1]/'project/sources').glob('*.docx')).read_bytes(); adapter=next(iter(common.read_json(Path(__file__).parent/'fixtures/word-visuals.json').values())); doc=ingest.parse_document(raw,'sources/test.docx',adapter); self.assertTrue(doc['visuals']); self.assertTrue(all(x.get('method') and x.get('review_note') for x in doc['visuals']))
     def test_P1_15_raw_archive(self):

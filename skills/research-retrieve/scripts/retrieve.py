@@ -9,7 +9,7 @@ from common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, record_payload, read_bytes)
 import ingest
 import information
-from validate import ATOM_VERSION,validate,validate_parse,number_candidates
+from validate import ATOM_VERSION,validate,validate_parse,number_candidates,host_context
 
 def roots(project,run_id):
     p=project_root(project)
@@ -208,12 +208,17 @@ def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     if j['action']!='scan': raise ValueError('job not pending')
     # Only current document is read; other live files checked once at finish.
     if file_digest(source_path(root,j['source']))[0]!=j['source_hash']: raise ValueError('source changed; new plan required')
+    doc=read_parse(lib,j)
+    # Host-owned derived fields are computed by the program for every host.
+    chunks={c['chunk_id']:c for c in doc['chunks']}
+    if isinstance(bundle,dict) and isinstance(bundle.get('evidence'),list):
+        bundle=dict(bundle,evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'])
+                                     if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in bundle['evidence']])
     receipt=out/(j['key']+'.json')
     if safe_path(receipt).exists():
         accepted,audit,_=accepted_submission(out,lib,j,run_id)
         if accepted!=information.identify(bundle,accepted): raise ValueError('job already accepted; use a new authorized correction run')
         return audit
-    doc=read_parse(lib,j)
     path=evidence_path(lib,j)
     old,checksum=read_record(path) if path.exists() else (None,None)
     if claim_links and not j.get('correction'): raise ValueError('claim links require authorized correction')

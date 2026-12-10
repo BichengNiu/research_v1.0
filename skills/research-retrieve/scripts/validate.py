@@ -60,7 +60,7 @@ FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
-EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time'}
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max'}
 
 ATOM_VERSION = 'atom-1'
 
@@ -456,12 +456,207 @@ def review_record_hash(row,evidence):
                 sorted(({k:v for k,v in e.items() if k not in IDENTITY_FIELDS} for e in evidence),key=lambda e:e['id'])])
 
 
-def anchored_event_time(atom):
-    value = atom.get('event_time')
+def anchored_text(atom, value, extra=()):
+    """Every listed part of value occurs in the main quote, a relation anchor or extra source text."""
     if not nonempty(value):
         return False
-    quotes = [atom.get('quote'), *(a.get('quote') for a in atom.get('relation_anchors', []) if isinstance(a,dict))]
-    return any(isinstance(quote,str) and value in quote for quote in quotes)
+    quotes = [atom.get('quote'), *(a.get('quote') for a in atom.get('relation_anchors', []) if isinstance(a,dict)), *extra]
+    return all(any(isinstance(quote,str) and part in quote for quote in quotes)
+               for part in (x.strip() for x in str(value).split('、')) if part) and bool(str(value).strip('、 '))
+
+
+def printed_date(value):
+    """Source wording of a normalized YYYY-MM[-DD] date (2026-10 -> 2026年10月); other values unchanged."""
+    match = re.fullmatch(r'(\d{4})-(\d{2})(?:-(\d{2}))?', str(value))
+    if not match:
+        return value
+    return f'{match[1]}年{int(match[2])}月' + (f'{int(match[3])}日' if match[3] else '')
+
+
+def anchored_source_field(atom, field):
+    value = atom.get(field)
+    extra = web_source_text(atom)
+    return anchored_text(atom, value, extra) or (field == 'publication_date' and anchored_text(atom, printed_date(value), extra))
+
+
+def anchored_event_time(atom):
+    return anchored_text(atom, atom.get('event_time'))
+
+
+# Source attribution fields must be printed in the cited source text, never inferred.
+SOURCE_TEXT_FIELDS = ('original_institution', 'publication_date')
+
+
+def web_source_text(atom):
+    web = atom.get('web_source')
+    return [web[k] for k in ('title', 'publisher', 'publication_date') if isinstance(web, dict) and isinstance(web.get(k), str)]
+
+
+def section_heading(chunks, chunk_id):
+    """Nearest preceding heading of a block in document reading order."""
+    heading = None
+    for chunk in chunks:
+        if chunk['chunk_id'] == chunk_id:
+            return heading
+        if chunk['kind'] == 'heading':
+            heading = chunk
+    return None
+
+
+TABLE_LINE = re.compile(r'[ \t]*\|[^\n]*\|[ \t]*')
+DIVIDER_CELL = re.compile(r'\s*:?-{3,}:?\s*')
+
+
+def _row_cells(line):
+    return line.strip().strip('|').split('|')
+
+
+def _pipe_rows(text):
+    """(start, exact stripped row, is_divider) for each pipe-delimited line."""
+    rows = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip('\r\n')
+        if TABLE_LINE.fullmatch(body):
+            lead = len(body) - len(body.lstrip())
+            rows.append((offset + lead, body.strip(), all(DIVIDER_CELL.fullmatch(c) for c in _row_cells(body))))
+        offset += len(line)
+    return rows
+
+
+def table_header(chunk, quote_start, chunks):
+    """Exact header row anchor for a quoted table data row, or None.
+
+    DOCX table rows use row 1 of the same table. Transcribed tables use the
+    nearest preceding Markdown header (a row followed by a divider) of the same
+    image with the same number of columns.
+    """
+    if type(quote_start) is not int:
+        return None
+    if chunk['kind'] == 'table_row':
+        match = re.fullmatch(r'(.+)/row (\d+)', chunk['location'])
+        if not match or match[2] == '1':
+            return None
+        header = next((c for c in chunks if c['kind'] == 'table_row' and c['location'] == match[1] + '/row 1'), None)
+        return None if header is None else dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
+    if chunk['kind'] != 'visual_transcription':
+        return None
+    rows = _pipe_rows(chunk['text'])
+    row = next((r for r in rows if r[0] <= quote_start < r[0] + len(r[1])), None)
+    if row is None or row[2]:
+        return None
+    width = len(_row_cells(row[1]))
+    image = visual_location(chunk['location'])
+    segment = lambda c: int(m[1]) if (m := re.search(r'/chars (\d+)-\d+$', c['location'])) else 1
+    # Rows of every segment of the same image in reading order: (chunk_id, start, row, is_divider).
+    lines = [(source['chunk_id'], *line) for source in sorted(
+        (c for c in chunks if c['kind'] == 'visual_transcription' and visual_location(c['location']) == image),
+        key=segment) for line in _pipe_rows(source['text'])]
+    current = lines.index((chunk['chunk_id'], *row))
+    is_header = lambda i: not lines[i][3] and i + 1 < len(lines) and lines[i + 1][3]
+    if is_header(current):
+        return None
+    for i in range(current - 1, -1, -1):
+        if is_header(i) and len(_row_cells(lines[i][2])) == width:
+            return dict(chunk_id=lines[i][0], quote=lines[i][2], quote_start=lines[i][1])
+    return None
+
+
+def table_value_cell(chunk, start, chunks):
+    """Whether offset start lies in a data cell (not the row-label column) of a
+    table row whose exact header is known; such a number is a reported value."""
+    if table_header(chunk, start, chunks) is None:
+        return False
+    if chunk['kind'] == 'table_row':
+        return ' | ' in chunk['text'][:start]
+    row = next(r for r in _pipe_rows(chunk['text']) if r[0] <= start < r[0] + len(r[1]))
+    return chunk['text'][row[0]:start].count('|') > 1
+
+
+def duplicate_summaries(evidence):
+    """IDs of records sharing their block and exact summary with another record (a review prompt, not a gate)."""
+    groups = defaultdict(list)
+    for e in evidence:
+        groups[e.get('chunk_id'), e.get('summary')].append(e.get('id'))
+    return {eid for ids in groups.values() if len(ids) > 1 for eid in ids}
+
+
+def host_context(e, chunk, chunks):
+    """Deterministic host-owned fields shared by every submission path: the
+    exact table header anchor, the section heading anchor for provenance printed
+    only there, and numeric bounds. chunks are in reading order. Returns a new record."""
+    e = dict(e)
+    header = table_header(chunk, e.get('quote_start'), chunks)
+    anchors = list(e.get('relation_anchors', []))
+    if header is not None and header not in anchors:
+        anchors.append(header)
+    e['relation_anchors'] = anchors
+    heading = section_heading(chunks, chunk['chunk_id'])
+    for k in SOURCE_TEXT_FIELDS:
+        if (heading is not None and nonempty(e.get(k)) and not anchored_source_field(e, k)
+                and anchored_source_field(dict(e, quote=heading['text'], relation_anchors=[]), k)):
+            anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
+            if anchor not in anchors:
+                anchors.append(anchor)
+    e.pop('value_min', None)
+    e.pop('value_max', None)
+    if e.get('value') is not None:
+        try:
+            e.update(value_bounds(e['value']))
+        except ValueError:
+            pass  # check_numeric reports the unsupported value itself.
+    return e
+
+
+def _display_cells(text):
+    """Cells of a Markdown table row or a DOCX ' | '-joined table row, else None."""
+    if TABLE_LINE.fullmatch(text):
+        return [c.strip() for c in _row_cells(text)]
+    return [c.strip() for c in text.split(' | ')] if ' | ' in text else None
+
+
+def display_quote(e):
+    """Reader-facing quote: a table row becomes 列名：值 pairs from its single header anchor."""
+    quote = e['quote']
+    cells = _display_cells(quote)
+    if cells is None:
+        return quote
+    # Label columns only from a single candidate header anchor; never guess between several.
+    headers = [labels for a in e.get('relation_anchors', []) if a['quote'] != quote
+               for labels in [_display_cells(a['quote'])] if labels and len(labels) == len(cells)]
+    if len(headers) != 1:
+        return '；'.join(cells)
+    header, = headers
+    return '；'.join(f'{h}：{c}' if h else c for h, c in zip(header, cells))
+
+
+def header_cell(header, row, column_offset):
+    """Header text of the column containing column_offset within an exact row string."""
+    cells = _row_cells(row)
+    lead = len(row) - len(row.lstrip().lstrip('|'))
+    position = lead
+    for index, cell in enumerate(cells):
+        if position <= column_offset < position + len(cell):
+            labels = _row_cells(header['quote'])
+            return labels[index].strip() if index < len(labels) else None
+        position += len(cell) + 1
+    return None
+
+
+def value_bounds(value):
+    """Numeric lower/upper bounds of a validated printed value, range or supported fraction."""
+    text = normalize_number(str(value))
+    fraction = re.fullmatch(r'(\d+)/(\d+)', text)
+    if fraction:
+        if int(fraction[2]) == 0:
+            raise ValueError('fraction with zero denominator')
+        number = float(Decimal(fraction[1]) / Decimal(fraction[2]))
+        return dict(value_min=number, value_max=number)
+    parts = NUMBER_PARTS.fullmatch(text)
+    if not parts:
+        raise ValueError('unsupported numeric value')
+    low, high = (float(Decimal(normalize_number(x))) for x in (parts[1], parts[2] or parts[1]))
+    return dict(value_min=min(low, high), value_max=max(low, high))
 
 
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
@@ -477,6 +672,9 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
         if not nonempty(event_time): bad('invalid event time')
         elif not anchored_event_time(e):
             bad('event time must be supported by an exact source quote')
+    for k in SOURCE_TEXT_FIELDS:
+        if nonempty(e.get(k)) and not anchored_source_field(e, k):
+            bad(k+' must be printed in the quote or a relation anchor such as the section heading')
     if IDENTITY_FIELDS & e.keys():
         if not IDENTITY_FIELDS <= e.keys(): bad('incomplete information identity')
         if e.get('source_id')!=source_id(e.get('source')): bad('invalid source ID')
@@ -507,6 +705,14 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
         for anchor in anchors:
             try: locate(anchor_chunks[anchor['chunk_id']]['text'],anchor['quote'],quote_start=anchor.get('quote_start'))
             except Exception: bad('invalid relation anchor')
+        if ch is not None:
+            header=table_header(ch,e.get('quote_start'),anchor_chunks.values())
+            if header is not None and header not in anchors: bad('table row evidence requires its exact header row anchor')
+    if e.get('value') is not None:
+        try:
+            if {k:e.get(k) for k in ('value_min','value_max')}!=value_bounds(e['value']): bad('value_min/value_max must equal the bounds of value')
+        except ValueError: pass
+    elif 'value_min' in e or 'value_max' in e: bad('value bounds without numeric value')
     for k in ('summary','geography','indicator','report_label'):
         if not nonempty(e.get(k)): bad('missing '+k)
     for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
@@ -630,6 +836,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
             ident=(cid,n.get('start'),n.get('end'),n.get('token'))
             if type(n.get('start')) is not int or type(n.get('end')) is not int or ident in disposed or n.get('decision') not in ('metadata','context_only') or not nonempty(n.get('reason')): add('invalid/unresolved numeric disposition '+str(ident))
             elif unit_bearing(n.get('token')): add('unit-bearing number must be extracted as evidence, not '+n['decision']+' '+str(ident))
+            elif table_value_cell(ch,n['start'],anchor_chunks.values()): add('table data cell under an exact header must be extracted as evidence, not '+n['decision']+' '+str(ident))
             disposed[ident]=n
     if seen!=set(chunks): add('missing review rows')
     if first_done!=set(chunks) or second_done!=set(chunks): add('incomplete pass coverage')
