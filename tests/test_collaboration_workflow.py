@@ -1,6 +1,7 @@
 """Real orchestration and existing stage validators with scripted model responses."""
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,40 +17,46 @@ import test_analyze as analysis_fixture
 class CollaborationWorkflow(unittest.TestCase):
     def test_synthesis_resume_revalidates_original_model_responses_after_timeout(self):
         with TemporaryDirectory() as temp:
-            root = Path(temp)
-            calls = []
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            full = synthesis_fixture.model_draft(candidate, markdown)
+            partial = deepcopy(full)
+            partial["blocks"] = [block for block in full["blocks"] if block["kind"] == "paragraph"][:1]
+            partial["important_evidence"] = sorted({eid for claim in partial["blocks"][0]["claims"]
+                                                   for eid in claim["evidence_ids"]})
+            assessment_calls = []
             interrupted = True
 
             def model(prompt, data):
-                section = data["section"] if "section" in data else data["input"]["section"]
-                calls.append(section)
-                if interrupted and section == 2:
-                    raise app.host.ModelTimeoutError("interrupted between sections")
-                if prompt.startswith("COLLABORATION"):
+                if prompt.startswith("Assess only"):
+                    assessment_calls.append([row["important"] for row in data["evidence"].values()])
+                    return {key: {"include": True, "reason": "Already important" if row["important"]
+                                  else "Found important by assessment"} for key, row in data["evidence"].items()}
+                if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
-                return {"important_evidence": []}
+                if prompt.startswith("Repair the reported"):
+                    if interrupted:
+                        raise app.host.ModelTimeoutError("timeout after the first review receipt")
+                    return deepcopy(full)
+                return deepcopy(partial)
 
-            def validate(result):
-                # A recorded importance judgment belongs to the host, and must
-                # not be mistaken for a model declaration when revalidated.
-                if result["important_evidence"]:
-                    result["omissions"] = {"example": "assessed as already important"}
-                result["important_evidence"] = ["example"]
+            def run():
+                return app.reviewed_synthesis(synthesis_fixture.TASK, evidence, books, "Draft section",
+                    {"scope": {}}, model, folder / "checkpoints", section_title="Growth")
 
-            def section(index, audit):
-                return app.collaboration.run(model, "draft", {"section": index}, stage="synthesis",
-                    checkpoint=root, audit=audit, validate_result=validate)
-
-            accepted = {}
             with self.assertRaises(app.host.ModelTimeoutError):
-                self.assertEqual(section(1, accepted), {"important_evidence": ["example"]})
-                section(2, {})
+                run()
+            receipts = list((folder / "checkpoints").rglob("receipt.json"))
+            self.assertEqual(len(receipts), 1)
+            first_receipt = receipts[0].read_bytes()
             interrupted = False
-            replayed = {}
-            self.assertEqual(section(1, replayed), {"important_evidence": ["example"]})
-            self.assertEqual(replayed, accepted)
-            self.assertEqual(section(2, {}), {"important_evidence": ["example"]})
-            self.assertEqual(calls, [1, 1, 2, 2, 2])
+            result, _, _ = run()
+            self.assertEqual(assessment_calls, [[False, False]])
+            self.assertEqual(receipts[0].read_bytes(), first_receipt)
+            self.assertTrue(all(row["status"] == "included" for row in result["dispositions"].values()))
 
     def test_metadata_catalog_selection_and_cache_reuse(self):
         seen = []
