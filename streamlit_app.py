@@ -594,7 +594,7 @@ def visuals(folder, state, source, *, inline=False, items=None):
         return
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
     with (st.container() if inline else st.expander("原图核对与转录")), st.container(
-            key="image-review-" + re.sub(r"\W", "-", source)):
+            key="image-review-" + app.common.digest(source.encode("utf-8")).removeprefix("sha256:")[:16]):
         # Long transcriptions scroll the image tabs away; pin them just below the fixed app header.
         st.html("""<style>
         [class*="st-key-image-review-"] [role="tablist"] {
@@ -940,6 +940,8 @@ REVIEW_TERMS = (
     (re.compile(r"(?<![A-Za-z0-9_])B(\d+)(?![A-Za-z0-9_])"), r"推理审查意见\1"),
     (re.compile(r"(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])"), r"第\1段"),
 )
+# Quoted source text inside a review note is reproduced verbatim, never rewritten.
+QUOTED = re.compile(r"(“[^”]*”|「[^」]*」|‘[^’]*’|\"[^\"]*\")")
 AUDIT_STATUS = {"passed": "通过", "provisional": "暂定通过", "blocked": "未通过"}
 LENGTH_UNITS = {"han_characters": "字", "words": "词"}
 
@@ -970,10 +972,13 @@ def readable_text(text, numbers, by_id):
 
 def readable_review(text, numbers, by_id, language):
     text = readable_text(text, numbers, by_id)
-    if language.lower().startswith("zh"):
+    if not language.lower().startswith("zh"):
+        return text
+    pieces = QUOTED.split(text)
+    for index in range(0, len(pieces), 2):
         for pattern, replacement in REVIEW_TERMS:
-            text = pattern.sub(replacement, text)
-    return text
+            pieces[index] = pattern.sub(replacement, pieces[index])
+    return "".join(pieces)
 
 
 def paragraph_label(pid):

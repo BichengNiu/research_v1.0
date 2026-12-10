@@ -288,7 +288,7 @@ class SharedCatalogUI(unittest.TestCase):
         _, work = app.common.run_paths(folder, run, "synthesize")
         original = app.read(work / "candidate.json")
         eid = next(iter(evidence))
-        note = (app.collaboration.OPEN_PREFIX + "P001 note（“6.5%”）：claim 2 与 peer_sections 中的判断矛盾；"
+        note = (app.collaboration.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
         app.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
         try:
@@ -296,7 +296,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             warning = ui.warning[0].value
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
-            self.assertIn("第1段 附注（“6.5%”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ", warning)
+            # Internal terms are translated, but the quoted source text stays verbatim.
+            self.assertIn("第1段 附注（“A5 型 note 原句 P002”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ",
+                          warning)
             shown = " ".join(row.value for row in ui.markdown)
             self.assertNotRegex(shown + warning, r"E[0-9a-f]{24}")
             self.assertIn("〔证据 1", shown)

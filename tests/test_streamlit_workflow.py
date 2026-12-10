@@ -1764,6 +1764,42 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("text", saved[1])
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
 
+    def test_blocked_batch_renders_image_review_for_each_pending_docx(self):
+        from zipfile import ZipFile
+        from streamlit.testing.v1 import AppTest
+
+        first = self.image_document()
+        second = io.BytesIO()
+        with ZipFile(io.BytesIO(first)) as source, ZipFile(second, "w") as target:
+            for item in source.infolist():
+                data = source.read(item)
+                target.writestr(item, data.replace(b"Example report", b"Second report")
+                                if item.filename == "word/document.xml" else data)
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            # File names that normalize alike must still get distinct image-review containers.
+            folder = intake_fixture("图片核对", [("a b.docx", first), ("a-b.docx", second.getvalue())], False)
+            state_path = folder / "state.json"
+            state = app.read(state_path)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            # Give the sources keys that a lossy key normalization would merge.
+            encoded = json.dumps(state, ensure_ascii=False)
+            for index, name in ((1, "a b"), (2, "a-b")):
+                (folder / f"sources/{index:03}.docx").rename(folder / f"sources/{name}.docx")
+                encoded = encoded.replace(f"sources/{index:03}.docx", f"sources/{name}.docx")
+            state = json.loads(encoded)
+            state.update(phase="blocked", retry="retrieve_queued", error="提取暂停")
+            app.save(state_path, state)
+            self.assertEqual(sorted(app.extraction_readiness(state)[1]), ["sources/a b.docx", "sources/a-b.docx"])
+
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            forms = [button for button in ui.button if button.label == "保存图片核对结果"]
+            self.assertEqual(len(forms), 2)
+
     def test_deepseek_start_extraction_skips_untranscribed_images(self):
         from streamlit.testing.v1 import AppTest
 
