@@ -14,6 +14,11 @@ from streamlit.testing.v1 import AppTest
 UI_SECRET = None if sys.platform == "win32" else "fixture-secret"
 
 
+def run_inline(worker, folder, work):
+    """Run the background job inside the click so AppTest sees its saved result deterministically."""
+    work(progress=app.JobProgress())
+
+
 class SharedCatalogUI(unittest.TestCase):
     def test_search_reads_shared_atoms_without_touching_unrelated_files(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -140,7 +145,8 @@ class SharedCatalogUI(unittest.TestCase):
         from research_app import library_ingest
         from test_synthesize import retrieval
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(app.BackgroundWorker, "submit", run_inline):
             root = Path(scratch) / "unified"
             with patch.object(app.host, "model", return_value={"fields": {}}):
                 batch, _ = library_ingest.initialize_batch(root, [
@@ -210,6 +216,110 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
 
 
+
+    def shared_project(self, scratch, **state):
+        root = Path(scratch) / "unified"
+        pid = library_projects.create(root, "稳健性", "阿联酋增长前景")
+        folder = library_projects.folder_for(root, pid)
+        (folder / "output").mkdir(parents=True)
+        with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
+            current = library_projects.read_state(db, pid)
+            library_projects.save_state(db, pid, current | state)
+        ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+        ui.session_state["route"] = "shared-project/" + pid
+        return ui.run(), folder
+
+    def test_blocked_job_shows_actionable_notice_and_key_action_only_for_auth(self):
+        detail = "ModelTransportError: 无法连接 DeepSeek（已尝试 3 次）\n← ConnectionError: reset by peer"
+        blocked = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture",
+                       error="无法连接 DeepSeek（已尝试 3 次），请检查网络后继续", error_detail=detail,
+                       error_type="ModelTransportError")
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui, _ = self.shared_project(scratch, **blocked)
+            self.assertFalse(ui.exception)
+            notice = " ".join(row.value for row in ui.warning)
+            self.assertIn("任务已暂停：无法连接 DeepSeek（已尝试 3 次），请检查网络后继续。", notice)
+            self.assertIn("点击「继续此运行」从中断处继续", notice)
+            self.assertNotIn("ConnectionError", notice)
+            self.assertEqual([row.label for row in ui.expander if row.label == "技术细节"], ["技术细节"])
+            self.assertIn(detail, [row.value for row in ui.code])
+            labels = [row.label for row in ui.button]
+            self.assertIn("继续此运行", labels)
+            self.assertNotIn("更新 DeepSeek API Key", labels)
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui, _ = self.shared_project(scratch, **blocked | dict(
+                error="DeepSeek API Key 无效，请更新后重试", error_type="ModelAuthError",
+                error_detail="ModelAuthError: DeepSeek API Key 无效，请更新后重试"))
+            self.assertIn("更新 DeepSeek API Key", [row.label for row in ui.button])
+
+    def test_running_shared_job_shows_progress_instead_of_stale_block(self):
+        progress = app.JobProgress()
+        progress.calls = 4
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(app.BackgroundWorker, "submit") as submit, \
+                patch.object(app.BackgroundWorker, "progress", return_value=progress):
+            root = Path(scratch) / "unified"
+            ui, folder = self.shared_project(scratch, phase="synthesis_queued", catalog_run="fixture",
+                                             retry="synthesis_queued")
+            self.assertFalse(ui.exception)
+            self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
+            submit.assert_not_called()
+            # A key saved once for the library lets the queued job start without a project key.
+            app.save_project_key(root / ".credentials", "fixture-key", UI_SECRET)
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("正在生成并校验综合稿", [row.value for row in ui.info])
+            self.assertTrue(any("已完成 4 次 AI 调用" in row.value and "关闭页面不会中断任务" in row.value
+                                for row in ui.caption))
+            self.assertFalse(ui.warning)
+            self.assertNotIn("继续此运行", [row.label for row in ui.button])
+            submitted_folder, work = submit.call_args.args
+            self.assertEqual(submitted_folder, folder)
+            self.assertEqual((work.func, work.keywords), (library_projects.execute_job, {"api_key": "fixture-key"}))
+            self.assertFalse(any(row.label == "配置 AI 连接" for row in ui.button))
+
+    def test_running_selection_opens_its_tab_despite_stale_retry_marker(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(app.BackgroundWorker, "submit"):
+            # A synthesis resumed earlier leaves retry behind; the queued selection must still be visible.
+            ui, _ = self.shared_project(scratch, phase=library_projects.SELECTION_JOB, retry="synthesis_queued",
+                                        selection_request=dict(scope={}, confirmation="确认", return_phase="new"))
+            self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
+            app.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("AI 正在逐项审查共享证据", [row.value for row in ui.info])
+
+    def test_intake_reuses_saved_key_and_warns_about_chatgpt_quota(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(app.BackgroundWorker, "submit"), \
+                patch.object(app.host, "model", return_value={"fields": {}}) as generate:
+            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            ui.button(key="nav-shared-intake").click().run()
+            self.assertTrue(any("只用于本批资料的书目识别和信息提取" in row.value for row in ui.caption))
+            ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
+            self.assertTrue(any("订阅额度" in row.value and "无法查询剩余额度" in row.value for row in ui.info))
+            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
+            self.assertFalse(any("订阅额度" in row.value for row in ui.info))
+            ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
+            next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("fixture-key")
+            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            self.assertFalse(ui.exception)
+            root = Path(scratch) / "unified"
+            self.assertEqual(app.read_project_key(root / ".credentials", UI_SECRET), "fixture-key")
+            # A second batch and a new research project need no second key entry.
+            ui.session_state["route"] = "home"
+            ui.run()
+            ui.button(key="nav-new").click().run()
+            self.assertTrue(any("将复用已保存的 DeepSeek API Key" in row.value for row in ui.caption))
+            self.assertTrue(any("资料入库使用「添加资料」时的设置" in row.value for row in ui.caption))
+            generate.assert_called_once()
 
     def test_local_cleanup_error_does_not_misreport_remote_sync(self):
         from research_app import library_ingest
