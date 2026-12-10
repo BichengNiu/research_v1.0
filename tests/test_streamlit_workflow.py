@@ -55,8 +55,11 @@ class StreamlitWorkflow(unittest.TestCase):
             blocked = app.read_project(folder)
             self.assertEqual(blocked["phase"], "blocked")
             self.assertEqual(blocked["retry"], phase)
-            self.assertIn("RuntimeError", blocked["error"])
-            self.assertNotIn(key, blocked["error"])
+            # Researchers see an actionable message; the raw cause is kept for diagnosis.
+            self.assertEqual(blocked["error"], app.UNEXPECTED_ERROR)
+            self.assertEqual(blocked["error_type"], "RuntimeError")
+            self.assertIn("RuntimeError: [密钥已隐藏] backend failure", blocked["error_detail"])
+            self.assertNotIn(key, blocked["error_detail"])
 
     def test_initialization_confirms_clear_books_and_flags_conflicts(self):
         def extract(_instructions, payload, *, api_key, **settings):
@@ -203,7 +206,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual((model.value, effort.value), ("deepseek-flash", "none"))
             model.set_value("deepseek-v4-pro")
             effort.set_value("high")
-            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
+            next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(any(widget.label == "AI 模型" for widget in ui.selectbox))
@@ -1496,13 +1499,21 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn("正在验收证据并生成报告", [row.value for row in ui.info])
             self.assertEqual([row[2] for row in batch_rows()], ["已校验"] * 3)
 
-            state.update(phase="blocked", retry="retrieve_queued", error="模拟连接中断")
+            raw = r"PermissionError: [WinError 5] 拒绝访问。: 'C:\data\tmp' -> 'C:\data\state.json'"
+            state.update(phase="blocked", retry="retrieve_queued", error=app.UNEXPECTED_ERROR,
+                         error_detail=raw, error_type="PermissionError")
             state["progress"].update(stage="scan", done=0)
             document.update(stage="batches", completed_batches=1, verified_batches=[2], failed_batches=[1])
             app.save(path, state)
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertTrue(any("模拟连接中断" in row.value for row in ui.warning))
+            notice = " ".join(row.value for row in ui.warning)
+            self.assertIn("信息提取已暂停：任务意外中断", notice)
+            self.assertIn("已校验的 1 / 3 批已保存，点击「开始提取」从中断处继续", notice)
+            self.assertNotIn("PermissionError", notice)
+            self.assertIn(raw, [row.value for row in ui.code])
+            # A non-credential failure never offers to replace the key.
+            self.assertNotIn("更新 DeepSeek API Key", [button.label for button in ui.button])
             self.assertIn("开始提取", [button.label for button in ui.button])
             self.assertNotIn("返回新建项目", [button.label for button in ui.button])
             self.assertEqual([row[2] for row in batch_rows()], ["提取未通过", "已校验", "待继续"])
@@ -1580,7 +1591,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("task", queued)
             self.assertNotIn("scope", queued)
             self.assertNotIn("extraction_mode", queued)
-            submit.assert_called_with(folder, "test-key", queued["revision"])
+            submitted_folder, work = submit.call_args.args
+            self.assertEqual(submitted_folder, folder)
+            self.assertEqual((work.func, work.args), (app.work_once, (folder, "test-key", queued["revision"])))
             retrieval_submissions = submit.call_count
 
             def model(system, payload, *, api_key, **settings):
@@ -1925,7 +1938,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(ui.error[0].value, "请填写 DeepSeek API Key。")
             self.assertFalse(intake_paths())
 
-            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
+            next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
@@ -1975,7 +1988,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue(uploader.accept_directory)
             uploader.upload("reports/first.txt", b"First report", "text/plain")
             uploader.upload("reports/archive/second.txt", b"Second report", "text/plain")
-            next(field for field in ui.text_input if field.label == "项目 DeepSeek API Key").set_value("test-key")
+            next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
@@ -1991,6 +2004,175 @@ class StreamlitWorkflow(unittest.TestCase):
             next(b for b in ui.button if b.label=="创建研究项目").click().run()
             self.assertIn("请填写项目名称和研究问题", ui.error[0].value)
             self.assertFalse(ui.file_uploader)
+
+
+class ModelTransportRobustness(unittest.TestCase):
+    """Bounded DeepSeek retries keep the original cause; non-transient failures fail at once."""
+
+    @staticmethod
+    def response(status, content='{"ok": true}', headers=None):
+        result = Mock(status_code=status, headers=headers or {})
+        result.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+        return result
+
+    def post(self, *outcomes):
+        session = app.host._session()
+        return patch.object(session, "post", side_effect=list(outcomes)), patch.object(app.host.time, "sleep")
+
+    def test_transient_connection_failures_retry_with_bounded_backoff(self):
+        requests = app.host.requests
+        post, sleep = self.post(requests.ConnectionError("reset"), requests.ConnectTimeout("connect"),
+                                self.response(200))
+        with post as sent, sleep as waited:
+            self.assertEqual(app.host.model("test", {}, api_key="test-key"), {"ok": True})
+        self.assertEqual(sent.call_count, 3)
+        self.assertEqual([call.args[0] for call in waited.call_args_list], [2, 4])
+
+    def test_exhausted_retries_keep_the_original_cause(self):
+        requests = app.host.requests
+        failure = requests.ConnectionError("ProxyError: tunnel closed")
+        post, sleep = self.post(failure, failure, failure)
+        with post as sent, sleep as waited, self.assertRaises(app.host.ModelTransportError) as raised:
+            app.host.model("test", {}, api_key="test-key")
+        self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
+        self.assertEqual(waited.call_count, app.host.MAX_ATTEMPTS - 1)
+        self.assertIn("已尝试 3 次", str(raised.exception))
+        self.assertIs(raised.exception.__cause__, failure)
+        state = {}
+        app.block_job(state, "synthesis_queued", raised.exception, "test-key")
+        self.assertEqual(state["error"], str(raised.exception))
+        self.assertEqual(state["error_type"], "ModelTransportError")
+        self.assertIn("ConnectionError: ProxyError: tunnel closed", state["error_detail"])
+
+    def test_server_errors_and_rate_limits_retry_honoring_capped_retry_after(self):
+        post, sleep = self.post(self.response(503), self.response(429, headers={"Retry-After": "7"}),
+                                self.response(200))
+        with post as sent, sleep as waited:
+            self.assertEqual(app.host.model("test", {}, api_key="test-key"), {"ok": True})
+        self.assertEqual(sent.call_count, 3)
+        self.assertEqual([call.args[0] for call in waited.call_args_list], [2, 7])
+        limited = self.response(429, headers={"Retry-After": "600"})
+        post, sleep = self.post(limited, limited, limited)
+        with post, sleep as waited, self.assertRaisesRegex(app.host.ModelTransportError, "HTTP 429，已尝试 3 次"):
+            app.host.model("test", {}, api_key="test-key")
+        self.assertEqual([call.args[0] for call in waited.call_args_list], [30, 30])
+
+    def test_non_transient_failures_are_not_retried(self):
+        requests = app.host.requests
+        cases = ((self.response(401), app.host.ModelAuthError, "API Key 无效"),
+                 (self.response(402), app.host.ModelTransportError, "余额不足"),
+                 (self.response(400), app.host.ModelTransportError, "HTTP 400"),
+                 (requests.ReadTimeout("deadline"), app.host.ModelTimeoutError, "请求超时"),
+                 (requests.exceptions.InvalidURL("bad"), app.host.ModelTransportError, "无法发送"))
+        for outcome, error, message in cases:
+            with self.subTest(error=message):
+                post, sleep = self.post(outcome)
+                with post as sent, sleep as waited, self.assertRaisesRegex(error, message) as raised:
+                    app.host.model("test", {}, api_key="test-key")
+                self.assertEqual(sent.call_count, 1)
+                waited.assert_not_called()
+                if isinstance(outcome, Exception):
+                    self.assertIs(raised.exception.__cause__, outcome)
+        self.assertFalse(issubclass(app.host.ModelTransportError, app.host.ModelAuthError))
+
+    def test_blocked_job_hides_key_in_message_and_detail(self):
+        key = "synthetic-test-api-key"
+        try:
+            try:
+                raise OSError(f"proxy rejected {key}")
+            except OSError as cause:
+                raise app.host.ModelTransportError(f"无法连接 {key}") from cause
+        except app.host.ModelTransportError as exc:
+            state = {}
+            app.block_job(state, "selection_queued", exc, key)
+        self.assertEqual((state["phase"], state["retry"]), ("blocked", "selection_queued"))
+        self.assertEqual(state["error"], "无法连接 [密钥已隐藏]")
+        self.assertEqual(state["error_detail"],
+                         "ModelTransportError: 无法连接 [密钥已隐藏]\n← OSError: proxy rejected [密钥已隐藏]")
+
+    def test_chatgpt_cli_failure_keeps_stderr_reason(self):
+        failed = Mock(returncode=1, stdout="", stderr="Error: usage limit reached for this plan")
+        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
+                patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
+                self.assertRaises(app.host.ModelTransportError) as raised:
+            app.chatgpt.generate("test", {})
+        state = {}
+        app.block_job(state, "synthesis_queued", raised.exception, None)
+        self.assertIn("订阅额度", state["error"])
+        self.assertIn("usage limit reached", state["error_detail"])
+
+    def test_cassette_replays_auth_errors_as_auth_errors(self):
+        with TemporaryDirectory() as scratch:
+            path = Path(scratch) / "cassette.jsonl"
+            failure = self.response(401)
+            with patch.dict(os.environ, {"RESEARCH_MODEL_CASSETTE": f"record:{path}"}), \
+                    patch.object(app.host._session(), "post", return_value=failure), \
+                    self.assertRaises(app.host.ModelAuthError):
+                app.host.model("test", {}, api_key="test-key")
+            with patch.dict(os.environ, {"RESEARCH_MODEL_CASSETTE": f"replay:{path}"}), \
+                    self.assertRaises(app.host.ModelAuthError):
+                app.host.model("test", {}, api_key="test-key")
+
+    def test_job_progress_counts_completed_model_calls_without_changing_identity(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="synthesis_queued")
+        progress = app.JobProgress()
+        with patch.object(app.host, "model", return_value={"ok": True}) as model:
+            plain = app.job_generator(state, "test-key")
+            counted = app.job_generator(state, "test-key", progress=progress)
+            counted("test", {})
+            counted("test", {})
+        self.assertEqual(counted.execution_identity, plain.execution_identity)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(progress.calls, 2)
+
+    def test_empty_responses_share_the_bounded_attempt_budget(self):
+        requests = app.host.requests
+        for outcomes, error in (
+                ((requests.ConnectionError("reset"), requests.ConnectionError("reset"), self.response(200, " ")),
+                 app.host.InvalidModelOutput),
+                ((self.response(200, " "), requests.ConnectionError("reset"), requests.ConnectionError("reset"),
+                  self.response(200)), app.host.ModelTransportError)):
+            with self.subTest(first=type(outcomes[0]).__name__):
+                post, sleep = self.post(*outcomes)
+                with post as sent, sleep, self.assertRaises(error):
+                    app.host.model("test", {}, api_key="test-key")
+                self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
+
+    def test_retrieval_progress_counts_compact_extraction_calls(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="retrieve_queued")
+        blocks = [dict(chunk_id="a", location="a", kind="paragraph", text="甲增长4%。")]
+        payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
+        code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
+        atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"], why="增速", details=[],
+                    relation_anchors=[], **{"class": code})
+        progress = app.JobProgress()
+        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
+            plain = app.job_generator(state, "test-key")
+            generate = app.job_generator(state, "test-key", progress=progress)
+            generate(app.EXTRACT_PROMPT, payload)
+        self.assertEqual(generate.execution_identity, plain.execution_identity)
+        self.assertEqual(progress.calls, 1)
+
+    def test_background_worker_runs_one_job_per_folder_and_exposes_progress(self):
+        worker = app.BackgroundWorker()
+        started, release = Event(), Event()
+        calls = []
+
+        def work(progress):
+            calls.append(progress)
+            started.set()
+            release.wait(5)
+
+        folder = Path("project")
+        worker.submit(folder, work)
+        self.assertTrue(started.wait(5))
+        worker.submit(folder, work)
+        self.assertIs(worker.progress(folder), calls[0])
+        release.set()
+        worker.pool.shutdown(wait=True)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(worker.progress(folder))
+
 
 if __name__ == "__main__":
     unittest.main()

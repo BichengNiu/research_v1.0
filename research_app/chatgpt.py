@@ -122,8 +122,10 @@ def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
     except OSError:
         raise ModelTransportError("无法启动 Codex CLI，请检查项目运行时文件是否完整。") from None
     if result.returncode != 0:
+        # Keep the CLI's own reason (quota, model access, network) for diagnosis.
+        cause = RuntimeError(f"Codex CLI 退出码 {result.returncode}：{result.stderr.strip()[-800:]}")
         raise ModelTransportError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
-                         "请检查账号是否支持该模型、订阅额度和网络后重试。")
+                         "请检查账号是否支持该模型、订阅额度和网络后重试。") from cause
 
     answer = None
     completed = False

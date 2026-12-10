@@ -1,6 +1,8 @@
 """金轩写作的 Streamlit 界面。"""
 from base64 import b64encode
 from contextlib import closing
+from functools import partial
+from time import monotonic
 import json
 import html
 import io
@@ -102,8 +104,11 @@ PHASES = {
     "analysis_published": "情报分析已交付",
     "analysis_search_queued": "正在搜索公开资料",
     "analysis_web_queued": "正在获取并验收网页",
+    "selection_queued": "AI 正在逐项审查共享证据",
     "blocked": "运行受阻",
 }
+RUNNING = app.JOBS.keys() | {library_projects.SELECTION_JOB}
+AI_RUNNING = app.AI_JOBS | {library_projects.SELECTION_JOB}
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
@@ -142,16 +147,43 @@ def credential_secret():
     return secret
 
 
+def library_key_folder():
+    # The local version keeps one DeepSeek key for intake and every research project; never synced.
+    folder = shared_root() / ".credentials"
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
+def shared_deepseek_key():
+    """Hosted deployments share only the server key; a researcher's own key stays in their project."""
+    if shared_online():
+        return config_value("RESEARCH_DEEPSEEK_API_KEY") or None
+    try:
+        return app.read_project_key(library_key_folder(), credential_secret())
+    except (ValueError, OSError, Timeout):
+        return None
+
+
+def save_deepseek_key(key, folder=None):
+    secret = credential_secret()
+    if folder is not None:
+        app.save_project_key(folder, key, secret)
+    if not shared_online():
+        app.save_project_key(library_key_folder(), key, secret)
+
+
 def credential(provider, folder):
     if provider == "deepseek":
         try:
-            return app.read_project_key(folder, credential_secret()) or (config_value("RESEARCH_DEEPSEEK_API_KEY") if shared_online() else None)
+            return app.read_project_key(folder, credential_secret()) or shared_deepseek_key()
         except (ValueError, OSError, Timeout):
             return None
 
 
 def chatgpt_connection(location):
     st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
+    st.info("每次 AI 调用都会消耗这台电脑上 Codex 所登录 ChatGPT 账号的订阅额度，与该账号的其他 Codex 用量共用。"
+            "本应用无法查询剩余额度；资料越多调用越多。额度用完时任务会暂停并保留已完成部分，额度恢复后可继续。")
     with st.container(horizontal=True, gap="small"):
         login = st.button("打开 ChatGPT 登录", key=f"chatgpt-login-{location}")
         check = st.button("检查 ChatGPT 登录", key=f"chatgpt-check-{location}")
@@ -186,21 +218,35 @@ def sidebar():
                           on_click=st.session_state.update, kwargs={"route": page})
 
 
+def submit_job(folder, key, state):
+    """Run the queued job in the background; the status panel polls the saved state."""
+    if state.get("shared_library"):
+        work = partial(library_projects.execute_job, shared_root(), folder.name, state["revision"], api_key=key)
+    else:
+        work = partial(app.work_once, folder, key, state["revision"])
+    background_worker().submit(folder, work)
+
+
+def queue_shared(folder, key, queue, *args):
+    try:
+        state = queue(shared_root(), folder.name, *args)
+    except (ValueError, OSError, Timeout) as exc:
+        st.warning("后台仍在处理，请稍后重试。" if isinstance(exc, Timeout) else str(exc))
+        return
+    if state["phase"] in RUNNING:
+        submit_job(folder, key, state)
+    sync_and_rerun()
+
+
 def transition(folder, state, phase, **changes):
     provider = project_provider(state)
     key = credential(provider, folder)
-    if phase in app.AI_JOBS:
+    if phase in AI_RUNNING:
         if provider == "deepseek" and not key:
             project_key_dialog(folder)
             return
     if state.get("shared_library"):
-        try:
-            with st.spinner("正在执行研究任务并保存成果……"):
-                library_projects.run_job(shared_root(), folder.name, state["revision"], phase, api_key=key, **changes)
-        except (ValueError, OSError, Timeout) as exc:
-            st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
-            return
-        sync_and_rerun()
+        queue_shared(folder, key, partial(library_projects.queue_job, **changes), state["revision"], phase)
         return
     try:
         app.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
@@ -208,7 +254,7 @@ def transition(folder, state, phase, **changes):
         st.warning(str(exc) if isinstance(exc, ValueError) else "后台仍在处理，请稍后重试。")
     else:
         if phase in app.JOBS:
-            background_worker().submit(folder, key, state["revision"] + 1)
+            submit_job(folder, key, dict(state, revision=state["revision"] + 1))
         st.rerun()
 
 
@@ -337,14 +383,24 @@ def retrieval_progress(state):
         st.text(next(iter(names.values())))
 
 
+def shared_state(project_id):
+    with closing(storage.open_library(shared_root() / "research.db")) as db:
+        return library_projects.read_state(db, project_id)
+
+
 @st.fragment(run_every=3)
-def live_status(folder, key):
-    state = active_project(folder)
-    if state["phase"] not in app.JOBS:
+def live_status(folder, key, shared=False):
+    state = shared_state(folder.name) if shared else active_project(folder)
+    if state["phase"] not in RUNNING:
         st.rerun()
-    background_worker().submit(folder, key, state["revision"])
+    # Resubmitting is idempotent and resumes a queued job after an app restart.
+    submit_job(folder, key, state)
     finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
     st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
+    if progress := background_worker().progress(folder):
+        minutes, seconds = divmod(int(monotonic() - progress.started), 60)
+        st.caption(f"已运行 {minutes} 分 {seconds:02} 秒 · 已完成 {progress.calls} 次 AI 调用 · "
+                   "关闭页面不会中断任务，完成后状态自动更新")
     if state["phase"] in {"bibliography_queued"}:
         done, total = len(state["books"]), len(state["sources"])
         if total:
@@ -387,7 +443,11 @@ def new_intake():
                     st.write(lead["title"], lead["url"], lead["reason"])
         url = st.text_input("或输入公开 HTTPS 网页地址")
         approved_url = st.checkbox("确认获取该公开网页")
-        with st.expander("AI 服务及模型设置", expanded=not (shared_online() and config_value("RESEARCH_DEEPSEEK_API_KEY"))):
+        saved_key = shared_deepseek_key()
+        with st.expander("AI 服务及模型设置", expanded=not saved_key):
+            st.caption("这里的设置只用于本批资料的书目识别和信息提取。研究项目的选证、综合和分析使用新建项目时选择的模型。"
+                       + ("DeepSeek API Key 只需填写一次，加密保存在本机，入库和所有研究项目共用。"
+                          if not shared_online() else ""))
             provider = "deepseek"
             if chatgpt.local_mode():
                 provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
@@ -409,9 +469,10 @@ def new_intake():
                     format_func=lambda effort: "关闭" if effort == "none" else effort,
                     key=f"new-ai-{provider}-effort")
                 if provider == "deepseek":
-                    project_key = st.text_input("项目 DeepSeek API Key", type="password", max_chars=256).strip()
-                    if not project_key and shared_online():
-                        project_key = config_value("RESEARCH_DEEPSEEK_API_KEY")
+                    project_key = st.text_input(
+                        "DeepSeek API Key", type="password", max_chars=256,
+                        placeholder="已保存，留空即复用" if saved_key else None).strip()
+                    project_key = project_key or saved_key or ""
                 initialize = st.form_submit_button("开始处理资料", type="primary")
     if initialize:
         errors = app.project_input_errors(name, files or ([url] if url else []))
@@ -444,6 +505,9 @@ def new_intake():
                 message = message.replace(key, "[密钥已隐藏]")
             st.error(message or "初始化失败，请重试。")
             return
+        if key and key != saved_key:
+            # The batch's metadata calls just accepted this key; reuse it for research projects.
+            save_deepseek_key(key)
         st.session_state["route"] = "intake/" + folder.name
         st.rerun()
 
@@ -724,7 +788,11 @@ def extraction_form(folder, state):
         st.markdown("#### 信息提取")
         st.caption("逐份提取授权原件中的事实、数据、观点和分析，供多个研究问题复用。")
         if show_pause:
-            st.warning(f"提取暂停。{state.get('error') or '请继续提取。'}")
+            documents = (state.get("progress") or {}).get("documents", {}).values()
+            done = sum(document.get("completed_batches", 0) for document in documents)
+            total = sum(document.get("batches", 0) for document in documents)
+            saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
+            blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
         if st.button("开始提取", type="primary", disabled=initialization_failed):
             if pending_books:
                 st.session_state[notice_key] = True
@@ -754,7 +822,7 @@ def extraction_form(folder, state):
                            parse_issues=[], error=None, **changes)
         inline_parse_warnings(folder, state)
         if initialization_failed:
-            st.warning(f"资料初始化遇到问题。{state.get('error') or '请重试资料解析。'}")
+            blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
             if st.button("重试资料解析"):
                 transition(folder, state, state["retry"], error=None)
         elif show_pause:
@@ -925,26 +993,38 @@ def project_key_dialog(folder):
             st.error("请输入有效的 DeepSeek API Key。")
             return
         try:
-            app.save_project_key(folder, key, credential_secret())
+            save_deepseek_key(key, folder)
         except (ValueError, OSError, Timeout) as exc:
             st.error(str(exc))
             return
         st.rerun()
 
 
+def blocked_notice(state, summary, action):
+    """State what was kept and what to click; keep the raw cause folded for diagnosis."""
+    reason = state.get("error") or ""
+    st.warning(f"{summary}{reason.rstrip('。')}。{action}" if reason else f"{summary}{action}")
+    if state.get("error_detail"):
+        with st.expander("技术细节"):
+            st.code(state["error_detail"], language=None, wrap_lines=True)
+
+
 def project_job_status(folder, state):
     phase = state["phase"]
     provider = project_provider(state)
     key = credential(provider, folder)
-    if phase in app.AI_JOBS and provider == "deepseek" and not key:
+    if phase in AI_RUNNING and provider == "deepseek" and not key:
         if st.button("输入 DeepSeek API Key 以继续任务"):
             project_key_dialog(folder)
-    elif phase in app.JOBS:
-        live_status(folder, key)
+    elif phase in RUNNING:
+        live_status(folder, key, shared=bool(state.get("shared_library")))
     elif phase == "blocked":
-        if state.get("retry") in {"synthesis_queued", "publish_queued"}:
-            st.error(state["error"])
-        if provider == "deepseek" and state.get("retry") in app.AI_JOBS:
+        retry = state.get("retry") or ""
+        if retry in {"synthesis_queued", "publish_queued", library_projects.SELECTION_JOB} or retry.startswith("analysis_"):
+            label = "继续情报分析" if retry.startswith("analysis_") else "继续此运行"
+            blocked_notice(state, "任务已暂停：", f"已完成的步骤已保存，点击「{label}」从中断处继续。")
+        # Only a rejected credential is fixed by a new key; network and quota failures are not.
+        if provider == "deepseek" and state.get("error_type") == "ModelAuthError":
             if st.button("更新 DeepSeek API Key"):
                 project_key_dialog(folder)
         elif provider == "chatgpt" and "登录" in (state.get("error") or ""):
@@ -1271,8 +1351,13 @@ def shared_projects_page(*, create=False):
         objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
         st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
         with st.expander("AI 服务及模型设置"):
+            st.caption("这里的设置用于本项目的研究选证、信息综合和情报分析；资料入库使用「添加资料」时的设置。")
             provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
                                     format_func=AI_LABELS.get, key="shared-project-provider")
+            if provider == "deepseek":
+                st.caption("将复用已保存的 DeepSeek API Key。" if shared_deepseek_key() else
+                           "尚未保存 DeepSeek API Key，创建项目后在项目页填写一次即可，之后入库和其他项目共用。"
+                           if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
             service = app.AI_PROVIDERS[provider]
             model = st.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
                                  key="shared-project-model-" + provider)
@@ -1356,8 +1441,12 @@ def shared_project_page(pid):
         chatgpt_connection("shared-" + pid)
     phase = state["phase"]
     tabs = ("相关信息", "信息综合", "情报分析")
-    default = tabs[2] if phase.startswith("analysis_") or (state.get("retry") or "").startswith("analysis_") else (
-        tabs[1] if phase in {"draft_review", "published"} or state.get("retry") in {"synthesis_queued", "publish_queued"} else tabs[0])
+    synthesis_phases = {"synthesis_queued", "publish_queued"}
+    # A resumed job leaves its old retry marker behind; only a blocked project is defined by it.
+    retry = (state.get("retry") or "") if phase == "blocked" else ""
+    default = tabs[2] if phase.startswith("analysis_") or retry.startswith("analysis_") else (
+        tabs[1] if phase in {"draft_review", "published", *synthesis_phases} or retry in synthesis_phases
+        else tabs[0])
     tabs_key = "shared-tabs-" + pid + "-" + phase
     views = st.tabs(tabs, default=default, on_change="rerun", key=tabs_key)
     if views[0].open:
@@ -1375,6 +1464,14 @@ def shared_project_page(pid):
             if st.button("补充研究资料", key="project-add-material"):
                 st.session_state.update(route="shared-intake", library_return_project=pid)
                 st.rerun()
+            selection_job = library_projects.SELECTION_JOB
+            if phase == selection_job or (phase == "blocked" and state.get("retry") == selection_job):
+                project_job_status(folder, state)
+                if phase == "blocked":
+                    if st.button("继续此运行", key="selection-retry"):
+                        transition(folder, state, selection_job)
+                    if st.button("放弃本次选证", key="selection-cancel"):
+                        transition(folder, state, state["selection_request"]["return_phase"])
             if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
                 with st.expander("高级范围设置"):
                     query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
@@ -1393,14 +1490,7 @@ def shared_project_page(pid):
                             project_key_dialog(folder)
                         else:
                             scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
-                            try:
-                                with st.spinner("正在逐项审查共享证据……"):
-                                    library_projects.select(root, pid, scope, "研究者确认范围",
-                                        app.job_generator(state, key, compact=False))
-                            except (ValueError, OSError, Timeout) as exc:
-                                st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
-                            else:
-                                sync_and_rerun()
+                            queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
             if run := state.get("catalog_run"):
                 _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
                 st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
@@ -1424,7 +1514,9 @@ def shared_project_page(pid):
                           kwargs={tabs_key: "相关信息"})
             elif phase == "draft_review":
                 draft_view(folder, state)
-            elif phase == "blocked" and state.get("retry") in {"synthesis_queued", "publish_queued"}:
+            elif phase in synthesis_phases:
+                project_job_status(folder, state)
+            elif phase == "blocked" and state.get("retry") in synthesis_phases:
                 project_job_status(folder, state)
                 if st.button("继续此运行"):
                     transition(folder, state, state["retry"], error=None)
