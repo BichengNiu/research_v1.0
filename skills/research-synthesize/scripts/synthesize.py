@@ -460,6 +460,10 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
+        if add_unit is not None:
+            # Body claims carry the attribution of every cited institution; the program supplies omissions.
+            text = attributed(text, missing_institutions(text, claim['evidence_ids'], evidence), zh)
+            statement = text
         marker = add_unit(claim, statement) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
@@ -517,6 +521,11 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             statement = ' '.join(cells)
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
+            # A header row may name each column's institution; otherwise the last cell carries attribution.
+            missing = missing_institutions(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence)
+            if missing:
+                cells[-1] = attributed(cells[-1].rstrip('。！？；;!?.，,：:').rstrip(), missing, zh)
+                statement = ' '.join(cells)
             marker = add_unit(row, statement)
             rendered = [markdown_text(cell) for cell in cells]
             rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')
@@ -617,13 +626,40 @@ def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
                           *compile_body(draft, evidence, task, max_heading_level=max_heading_level))
 
 
-def names_institution(statement, institution):
-    """Each 、-joined institution must be named by its recorded name, bracketed alias or base name."""
+def names_institution(statement, institution, quote=''):
+    """Each 、-joined institution must be named by its recorded name, bracketed alias or base name,
+    or by a short form the cited quote itself uses (惠誉 for 惠誉评级, not 世界 inside 世界银行)."""
     norm = lambda value: re.sub(r'\s+', '', value).casefold()
+    text, source = norm(statement), norm(quote)
+    def short_forms(name):
+        for size in range(2, len(name)):
+            short = name[:size]
+            if any(not source.startswith(name, i) for i in (m.start() for m in re.finditer(re.escape(short), source))):
+                yield short
     def named(part):
-        names = [part, re.sub(r'[（(][^）)]*[）)]', '', part), *re.findall(r'[（(]([^）)]+)[）)]', part)]
-        return any(len(norm(name)) >= 2 and norm(name) in norm(statement) for name in names)
+        names = [norm(name) for name in (part, re.sub(r'[（(][^）)]*[）)]', '', part),
+                                         *re.findall(r'[（(]([^）)]+)[）)]', part))]
+        return any(len(name) >= 2 and (name in text or any(short in text for short in short_forms(name)))
+                   for name in names)
     return all(named(part.strip()) for part in institution.split('、') if part.strip())
+
+
+def missing_institutions(statement, refs, evidence):
+    """Recorded institutions of the cited evidence that the statement does not name, in citation order."""
+    missing = []
+    for eid in refs:
+        institution = evidence[eid].get('original_institution')
+        if nonempty(institution):
+            missing.extend(part.strip() for part in institution.split('、') if part.strip()
+                           and not names_institution(statement, part.strip(), evidence[eid]['quote']))
+    return list(dict.fromkeys(missing))
+
+
+def attributed(text, missing, zh):
+    """Append the program attribution of institutions the claim text leaves unnamed."""
+    if not missing:
+        return text
+    return text + ('（' + '、'.join(missing) + '）' if zh else ' (' + '; '.join(missing) + ')')
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False):
@@ -687,7 +723,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
     unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
                for uid, refs in units.items() for eid in sorted(refs)
                if nonempty(evidence[eid].get('original_institution'))
-               and not names_institution(naming[uid], evidence[eid]['original_institution'])]
+               and not names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])]
     require(not unnamed, 'each claim must name the original institution of its cited evidence; '
             'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.

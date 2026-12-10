@@ -1162,14 +1162,30 @@ class OmissionAndAttribution(unittest.TestCase):
         def table(headers):
             return dict(draft,blocks=[dict(kind='table',headers=headers,
                 rows=[dict(cells=['2026年石油GDP增长','6.5%','7.2%'],evidence_ids=ids)]),*draft['blocks'][1:]])
-        for headers,named in ((['指标','机构A','机构B'],True),(['指标','甲','乙'],False)):
+        for headers,attribution in ((['指标','机构A','机构B'],''),(['指标','甲','乙'],'（机构A、机构B）')):
             c,md=s.compile_draft(table(headers),self.es,TASK,self.c['review'])
             c['references']=self.c['references']
-            if named:
-                validate(c,md,self.es,TASK)
-            else:
-                with self.assertRaisesRegex(ValueError,'name the original institution'):
-                    validate(c,md,self.es,TASK)
+            validate(c,md,self.es,TASK)
+            # A header that names the institutions needs no program attribution; otherwise the last cell carries it.
+            self.assertEqual(c['units'][0]['statement'],'2026年石油GDP增长 6.5% 7.2%'+attribution)
+
+    def test_program_attributes_institutions_a_claim_leaves_unnamed(self):
+        draft=model_draft(self.c,self.md)
+        claims=draft['blocks'][0]['claims']
+        claims[0]['text']=claims[0]['text'].replace('机构A','一家机构')
+        claims[1]['text']='各机构预计2026年石油GDP增长6.5%与7.2%。'
+        claims[1]['evidence_ids']=[*claims[0]['evidence_ids'],*claims[1]['evidence_ids']]
+        claims.pop(0)
+        c,md=s.compile_draft(draft,self.es,TASK,self.c['review'])
+        c['references']=self.c['references']
+        validate(c,md,self.es,TASK)
+        self.assertEqual(c['units'][0]['statement'],'各机构预计2026年石油GDP增长6.5%与7.2%（机构A、机构B）')
+
+    def test_short_name_used_by_the_quote_names_the_institution(self):
+        self.assertTrue(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉预计2026年迪拜经济收缩近5%。'))
+        # 世界 only occurs inside the full name 世界银行, so it is not a short form of that institution.
+        self.assertFalse(s.names_institution('世界经济放缓','世界银行','世界银行预计2026年收缩1.6%。'))
+        self.assertFalse(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉评级预计收缩近5%。'))
 
     def test_claim_must_name_each_cited_institution(self):
         c=copy.deepcopy(self.c); md=self.md
