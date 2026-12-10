@@ -2270,11 +2270,12 @@ def reference_rows(candidate, evidence, books):
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
-        locations = list(dict.fromkeys(f"{key}: {field['source']}" for key, field in fields.items()))
+        origins = list(dict.fromkeys(field["source"] for field in fields.values()))
         date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
         reference = dict(author=value.get("author"), date=date[0] if date else None,
                          title=value.get("title"), evidence_ids=ids,
-                         provenance=f"{source} · " + ("；".join(locations) or "用户确认书目信息缺失"))
+                         provenance=(evidence[ids[0]].get("report_label") or Path(source).name) + " · "
+                         + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))
         if evidence[ids[0]].get("web_source", {}).get("capture_kind") == "article_excerpt":
             reference["provenance"] += " · 网页正文摘录"
         if not reference["title"]:
@@ -2333,7 +2334,8 @@ def publication_view(folder, run, cache):
 SELECTION_PROMPT = (
     "Select evidence for this research question from already accepted source claims. "
     "Return a JSON object with only decisions, mapping each requested ID to an object "
-    "with role and a concise specific reason. Roles: direct, indirect, necessary_context, exclude. "
+    "with role and a concise specific reason written in the language of the research question. "
+    "Roles: direct, indirect, necessary_context, exclude. "
     "Include counterevidence, conflicting sources and context needed to interpret claims. "
     "Respect time, entities and scope. Constituent regions of the studied entity (for example an emirate of "
     "the studied country) and recent short-period data such as monthly price components are within scope "
@@ -2346,7 +2348,8 @@ SELECTION_REVIEW = (
     "recent short-period indicator that informs the asked outlook or risks is not out of scope merely for "
     "being granular. Return a JSON object with only decisions. "
     "Map each requested ID to null if its first decision is correct, or a replacement object "
-    "with role and concise specific reason if it needs correction. "
+    "with role and concise specific reason if it needs correction; also replace a first decision whose reason "
+    "is not written in the language of the research question. "
     "Roles: direct, indirect, necessary_context, exclude. Do not edit or invent evidence.")
 
 
@@ -2497,6 +2500,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                             row = initial[eid]
                         try:
                             selection.validate_decisions({eid: row}, {eid: pending[eid]})
+                            selection.check_reason_language(row, request["objective"])
                         except (ValueError, KeyError, TypeError) as exc:
                             errors.append(eid + ": " + str(exc))
                         else:
@@ -2546,7 +2550,11 @@ def review_selection(folder, request, generate, atoms, prior, policy):
 ABSTRACT_CLAIMS_RULE = (
     " Return abstract as a list of {text,evidence_ids} claims, without hand-written citations. "
     "A comparison may cite several distinct values; preserve their individual attribution and context. "
-    "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications."
+    "Summarize only substantive claims already included in the body; preserve uncertainty and source qualifications. "
+    "Follow the body's top-level section order with one or two key conclusions per section, at most "
+    "800 Chinese characters (500 English words) in total; the program rejects more than "
+    f"{synthesize.ABSTRACT_LIMIT['han_characters']} characters ({synthesize.ABSTRACT_LIMIT['words']} words). "
+    "State findings only; leave comparability caveats and source gaps to the body notes."
 )
 
 
@@ -2909,6 +2917,13 @@ def synthesis_request_fits(instructions, payload):
                           overhead=size)
 
 
+def stated_fact(row):
+    """Identity of an attributed numeric statement across its text and table extractions."""
+    if not (common.nonempty(row.get("value_literal")) and common.nonempty(row.get("original_institution"))):
+        return None
+    return row["value_literal"], row["original_institution"], tuple(re.findall(r"\d{4}", row.get("reference_period") or ""))
+
+
 def synthesis_outline(evidence, payload, generate, path):
     """Plan semantic topics, assign bounded batches, then allocate section capacity."""
     ids = list(evidence)
@@ -3030,9 +3045,16 @@ def synthesis_outline(evidence, payload, generate, path):
                 data, validate_assignments, call)
             return [(i, result["assignments"][str(i)]) for i in range(start, stop)]
 
+        assigned = {}
         for batch in ordered_model_tasks(selection_batches(compact, max_bytes=90000), classify, generate):
-            for i, topic in batch:
-                groups[topic].append(i)
+            assigned.update(batch)
+        # One stated fact (value, institution, years) extracted from both text and a table belongs to
+        # the topic of its first atom, so a single section states it instead of two sections repeating it.
+        home = {}
+        for i in sorted(assigned):
+            if fact := stated_fact(evidence[ids[i]]):
+                assigned[i] = home.setdefault(fact, assigned[i])
+            groups[assigned[i]].append(i)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
         dict(title=topic, items=groups[key]) for key, topic in topic_ids.items() if groups[key]])))
     common.save_record(path, outline)
@@ -3052,7 +3074,7 @@ def assemble_sections(outline, sections):
         dispositions.update(candidate["dispositions"])
         draft["important_evidence"].extend(part["important_evidence"])
         draft["omissions"].update(part["omissions"])
-        draft["limitations"].extend(part["limitations"])
+        draft["limitations"].extend(text.replace("本节", f"「{part['title']}」一节") for text in part["limitations"])
         summaries.append(dict(title=part["title"], blocks=part["blocks"], section_index=index))
         if not candidate["paragraphs"]:
             continue
@@ -3299,7 +3321,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             break
         if round_index == 2:
             # Sections already passed program validation; disclose the model audit for the researcher.
-            global_notes = [collaboration.open_note(issue) for issue in issues]
+            titles = [section["title"] for section in outline["sections"]]
+            global_notes = [re.sub(r"第(\d+)节", lambda match: f"「{titles[int(match[1])]}」一节"
+                                   if int(match[1]) < len(titles) else match[0], collaboration.open_note(issue))
+                            for issue in issues]
             break
         repair_round = round_index + 1
         indices = sorted(repairs)
@@ -3320,8 +3345,12 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     abstract_payload = {key: global_payload[key] for key in ("task", "scope", "title", "sections")}
     def check_abstract(result):
         synthesize.draft_fields(result, ("abstract",), label="global abstract")
-        synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
-            task["language"].lower().startswith("zh")), included, evidence)
+        try:
+            synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
+                task["language"].lower().startswith("zh")), included, evidence)
+        except ValueError as exc:
+            # A contract defect (length, citations) is corrected by the bounded response repair.
+            raise host.InvalidModelOutput(str(exc)) from exc
 
     audit = {}
     result = collaboration.run(generate,
@@ -3414,7 +3443,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             elif eid in newly_omitted:
                 candidate["dispositions"][eid] = dict(status="omitted", important=decision["important"],
                                                        reason=patch["omissions"][eid])
-        candidate["abstract"] = synthesize.render_claims(patch["abstract"], evidence, zh)
+        candidate["abstract"] = synthesize.render_abstract(patch["abstract"], evidence, zh, candidate["units"],
+                                                           candidate["paragraphs"], revised)
         candidate["review"] = dict(method="same_context", origin="后台局部段落修订",
             coverage_note="保留未受影响段落并重新核对完整证据处置",
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])

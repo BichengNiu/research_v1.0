@@ -6,6 +6,7 @@ from datetime import date
 from urllib.parse import urlsplit
 import re
 import sys
+from difflib import SequenceMatcher
 import tempfile
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/scripts'))
 from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, atomic,
                     fields, sequence, safe_path, read_bytes, read_json, write_json, load_record, save_record,
-                    seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result)
+                    seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, cli_result,
+                    reader_location)
 import information
 import increments
 from retrieve import read_publication
@@ -318,14 +320,22 @@ def block_claim_groups(block,label):
     return [group for row in rows for group in claim_groups(row,label)]
 
 
+ABSTRACT_LIMIT = {'han_characters': 1000, 'words': 600}
+
+
 def validate_abstract(text, included, evidence):
     """Abstract repeats body-supported claims; never contributes to body coverage."""
     require(isinstance(text, str), 'abstract must be a string')
     if not included:
         require(text == '', 'empty body requires empty abstract')
         return
-    require(nonempty(text) and text == text.strip() and '\n' not in text and '\r' not in text,
-            'abstract must be one nonempty paragraph')
+    paragraphs = text.split('\n\n')
+    require(nonempty(text) and '\r' not in text and all(p and p == p.strip() and '\n' not in p for p in paragraphs),
+            'abstract must be nonempty paragraphs separated by one blank line')
+    metric = 'han_characters' if re.search(r'[\u4e00-\u9fff]', text) else 'words'
+    length = count_length(text, metric)
+    require(length <= ABSTRACT_LIMIT[metric], f'abstract is too long: {length} {metric}, limit '
+            f'{ABSTRACT_LIMIT[metric]}; keep one or two key conclusions per body section')
     require(not re.search(r'<!--|-->|<[^>]*>|\]\s*\(|\[\^|\[!N|^#', text),
             'abstract must be plain text with evidence citations only')
     refs = set(CITE.findall(text))
@@ -334,7 +344,8 @@ def validate_abstract(text, included, evidence):
     require(substantive(plain) and not re.search(r'\[E[^\]\n]*\]', plain), 'invalid abstract text/citation')
     reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
-    claim_groups(text, 'abstract')
+    for paragraph in paragraphs:
+        claim_groups(paragraph, 'abstract')
 
 
 def render_logic_tree(nodes, zh):
@@ -355,9 +366,9 @@ def render_logic_tree(nodes, zh):
         label = '正文未设置分级标题，仅显示总标题。' if zh else 'No section headings; only the document title is shown.'
     root = nodes[0]
     section = '<section class="logic-map"><h2>'+name+'</h2><p class="logic-caption">'+label+'</p><div class="logic-tree"><div class="logic-root">'+link(root)+'</div>'+branches(root)+'</div></section>'
-    # Portable outline in Markdown; same labels, anchors, order as HTML.
-    md = ['','## '+name,'',label,'']
-    md.extend('  '*(n['level']-1)+'- '+link(n) for n in nodes)
+    # Portable plain outline in Markdown; same labels and order as HTML.
+    md = ['## '+name,'',label,'']
+    md.extend('  '*(n['level']-1)+'- '+n['title'] for n in nodes)
     return md, section
 
 
@@ -450,41 +461,83 @@ def claim_citations(claim, evidence, statement=None):
     return ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
 
 
+# Method narration about comparability, attribution reasoning or source gaps: notes, not findings.
+META = re.compile(
+    r'原文主语|按正文|归属为.{0,24}?而非|引文为节选|节选|本节|本稿|本文|正文(?:已|未|仅|中|不)'
+    r'|不(?:能|宜|应|可)(?:被)?(?:直接|简单)?(?:合并|平均|加总|视为|作为|等同|比较|排序|横比|相互|互相|并入)'
+    r'|未作(?:平均|裁决|换算|统一|排序)|不作(?:平均|裁决|换算|因果|排序)|不构成(?:独立)?(?:佐证|印证)'
+    r'|(?:资料|材料|来源|原文)(?:中)?未(?:作|予)?(?:说明|解释|披露|提供)|原始资料未'
+    r'|cannot be (?:directly )?(?:compared|combined|averaged)|not directly comparable|the source does not (?:state|explain)')
+META_SEGMENT = re.compile(r'[；;]')
+META_ASIDE = re.compile(r'[（(]([^（）()]*)[）)]')
+
+
+def split_meta(text):
+    """Separate digit-free method narration from a claim: whole clauses and parenthetical asides.
+
+    The first clause always stays, so the claim keeps its subject; a clause stating a number stays
+    in the body because its value may be what the citation supports.
+    """
+    moved = []
+    def aside(match):
+        if META.search(match[1]) and not re.search(r'\d', match[1]):
+            moved.append(match[1].strip())
+            return ''
+        return match[0]
+    text = META_ASIDE.sub(aside, text)
+    segments = META_SEGMENT.split(text)
+    kept = [segments[0]]
+    for segment in segments[1:]:
+        if META.search(segment) and not re.search(r'\d', segment):
+            moved.append(segment.strip().rstrip('。！？；;!?.，,：:'))
+        else:
+            kept.append(segment)
+    separator = '；' if re.search(r'[一-鿿]', text) else '; '
+    return separator.join(part.strip() for part in kept).strip(), [part for part in moved if part]
+
+
 def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
         draft_fields(claim, ('text','evidence_ids'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
+        statement, moved = split_meta(statement)
+        # Method narration moves to the claim's note (never into the draft itself); the abstract omits it.
+        note = ('；' if zh else '; ').join([*filter(None, [claim.get('note')]), *moved]) or None
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
-        if add_unit is not None and (missing := missing_institutions(text, claim['evidence_ids'], evidence)):
+        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence)):
             # Body claims carry the attribution of every cited institution; the program supplies omissions.
-            statement = text = attributed(text, missing, zh)
-        marker = add_unit(claim, statement) if add_unit is not None else ''
+            statement = text = attributed(text, targets, zh)
+        marker = add_unit(claim, statement, note) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
         return ''
-    return ('；' if zh else '; ').join(parts) + ('。' if zh else '.')
+    # Each claim is its own sentence; a semicolon chain reads as one run-on sentence.
+    end = '。' if zh else '. '
+    return end.join(parts).rstrip() + end.rstrip()
 
 
 def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offset=0):
     """Create a single mapped block; each claim is used exactly once."""
     kind = block.get('kind') if isinstance(block, dict) else None
-    def add_note(owner):
+    def add_note(owner, text=None):
         if owner.get('note') is None:
             owner.pop('note', None)
+        text = owner.get('note') if text is None else text
+        if text is None:
             return ''
         nid = f'N{note_offset + len(notes)+1:03}'
-        notes.append(dict(id=nid, text=draft_text(owner['note'], 'note')))
+        notes.append(dict(id=nid, text=draft_text(text, 'note')))
         return '[!' + nid + ']'
 
-    def add_unit(claim, text):
+    def add_unit(claim, text, note=None):
         uid = f'S{unit_offset + len(units)+1:03}'
         units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids']))
-        return add_note(claim)
+        return add_note(claim, note)
 
     def render(claims):
         value = render_claims(claims, evidence, zh, add_unit=add_unit)
@@ -521,9 +574,9 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
             # A header row may name each column's institution; otherwise the last cell carries attribution.
-            missing = missing_institutions(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence)
-            if missing:
-                cells[-1] = attributed(cells[-1].rstrip('。！？；;!?.，,：:').rstrip(), missing, zh)
+            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence)
+            if targets:
+                cells = attributed(cells, targets, zh)
                 statement = ' '.join(cells)
             marker = add_unit(row, statement)
             rendered = [markdown_text(cell) for cell in cells]
@@ -531,6 +584,78 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             rows.append(rendered)
         return with_block_note('\n'.join('| ' + ' | '.join(row) + ' |' for row in rows))
     raise ValueError('invalid draft block kind')
+
+
+PARAGRAPH_LIMIT = {'han_characters': 400, 'words': 250}
+
+
+def heading_levels(blocks):
+    """Effective nesting depth (1 = below the title) of each well-formed heading, by block index."""
+    levels, stack = {}, []
+    for index, block in blocks:
+        if isinstance(block, dict) and block.get('kind') == 'heading' and type(block.get('level')) is int:
+            while stack and stack[-1] >= block['level']:
+                stack.pop()
+            stack.append(block['level'])
+            levels[index] = len(stack)
+    return levels
+
+
+def without_lone_subheadings(blocks):
+    """Drop a section heading that is the only subheading of its parent section; its content belongs to the parent."""
+    while True:
+        levels = heading_levels(blocks)
+        positions = [index for index, _ in blocks if index in levels]
+        lone = None
+        for parent in positions:
+            depth = levels[parent]
+            after = positions[positions.index(parent) + 1:]
+            children = []
+            for index in after:
+                if levels[index] <= depth:
+                    break
+                if levels[index] == depth + 1:
+                    children.append(index)
+            if len(children) == 1:
+                lone = children[0]
+                break
+        if lone is None:
+            return blocks
+        blocks = [(index, block) for index, block in blocks if index != lone]
+
+
+def balanced_groups(claims, metric):
+    """Split claims into near-equal consecutive groups; only a single overlong claim exceeds the limit."""
+    sizes = [count_length(claim['text'], metric) for claim in claims]
+    parts = -(-sum(sizes) // PARAGRAPH_LIMIT[metric])
+    if parts <= 1:
+        return [claims]
+    limit, target, groups, size = PARAGRAPH_LIMIT[metric], sum(sizes) / parts, [[]], 0
+    for claim, length in zip(claims, sizes):
+        if groups[-1] and (size + length > limit or (size + length / 2 > target and len(groups) < parts)):
+            groups.append([])
+            size = 0
+        groups[-1].append(claim)
+        size += length
+    return groups
+
+
+def well_formed_claims(claims):
+    return isinstance(claims, list) and all(isinstance(c, dict) and isinstance(c.get('text'), str) for c in claims)
+
+
+def balanced_paragraphs(block, metric):
+    """Split an overlong paragraph at claim boundaries; the paragraph note stays with the last part."""
+    claims = block.get('claims') if isinstance(block, dict) and block.get('kind') == 'paragraph' else None
+    if not well_formed_claims(claims):
+        return [block]
+    groups = balanced_groups(claims, metric)
+    if len(groups) == 1:
+        return [block]
+    blocks = [dict(kind='paragraph', claims=group) for group in groups]
+    if 'note' in block:
+        blocks[-1]['note'] = block['note']
+    return blocks
 
 
 def compile_body(draft, evidence, task, *, max_heading_level=4):
@@ -541,7 +666,10 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     counts = [0,0,0]
     heading_stack = []
     errors = []
-    for block_index, block in enumerate(sequence(draft['blocks'],'blocks')):
+    metric = 'han_characters' if zh else 'words'
+    # Readable structure is derived here, never written back into the model draft.
+    blocks = without_lone_subheadings(list(enumerate(sequence(draft['blocks'],'blocks'))))
+    for block_index, block in [(index, part) for index, block in blocks for part in balanced_paragraphs(block, metric)]:
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
                 draft_fields(block, ('kind','level','text'), label='heading')
@@ -575,6 +703,40 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
         raise ValueError('; '.join(errors))
     used = {eid for unit in units for eid in unit['evidence_ids']}
     return dict(units=units, paragraphs=paragraphs, notes=notes), '\n\n'.join(lines)+'\n', used
+
+
+def evidence_sections(units, paragraphs, markdown):
+    """Index of the first top-level body section citing each evidence ID."""
+    section, of_paragraph = -1, {}
+    for line in markdown.splitlines():
+        if line.startswith('## '):
+            section += 1
+        elif match := MARKER.fullmatch(line):
+            of_paragraph[match[1]] = section
+    unit_section = {uid: of_paragraph[p['id']] for p in paragraphs for uid in p['unit_ids']}
+    sections = {}
+    for unit in units:
+        for eid in unit['evidence_ids']:
+            sections.setdefault(eid, unit_section[unit['id']])
+    return sections
+
+
+def render_abstract(claims, evidence, zh, units, paragraphs, markdown):
+    """One abstract paragraph per body section its claims summarize, each within the paragraph limit."""
+    claims = sequence(claims, 'abstract')
+    if not well_formed_claims(claims):
+        return render_claims(claims, evidence, zh)
+    sections = evidence_sections(units, paragraphs, markdown)
+    groups, last = [], None
+    for claim in claims:
+        cited = [sections[eid] for eid in claim.get('evidence_ids') or () if eid in sections]
+        section = min(cited) if cited else last
+        if not groups or section != last:
+            groups.append([])
+        groups[-1].append(claim)
+        last = section
+    metric = 'han_characters' if zh else 'words'
+    return '\n\n'.join(render_claims(part, evidence, zh) for group in groups for part in balanced_groups(group, metric))
 
 
 # Retrieve taxonomy-1 primary type; a selected direct forecast answers the research question itself.
@@ -613,7 +775,7 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
                     if eid in used else dict(status='omitted',important=eid in important,reason=omissions[eid])
                     for eid in evidence}
     zh = task['language'].lower().startswith('zh')
-    abstract = render_claims(draft['abstract'], evidence, zh)
+    abstract = render_abstract(draft['abstract'], evidence, zh, body['units'], body['paragraphs'], markdown)
     candidate = dict(abstract=abstract, **body, dispositions=dispositions,
                      limitations=disclosed_limitations(draft['limitations'], dispositions, evidence, zh),
                      review=review, references=[])
@@ -651,20 +813,76 @@ def names_institution(statement, institution, quote=''):
 
 def missing_institutions(statement, refs, evidence):
     """Recorded institutions of the cited evidence that the statement does not name, in citation order."""
-    missing = []
+    return list(attribution_targets(statement, refs, evidence))
+
+
+def attribution_targets(statement, refs, evidence):
+    """Each unnamed recorded institution with the cited evidence rows it is recorded for."""
+    targets = {}
     for eid in refs:
         institution = evidence[eid].get('original_institution')
         if nonempty(institution):
-            missing.extend(part.strip() for part in institution.split('、') if part.strip()
-                           and not names_institution(statement, part.strip(), evidence[eid]['quote']))
-    return list(dict.fromkeys(missing))
+            for part in institution.split('、'):
+                part = part.strip()
+                if part and not names_institution(statement, part, evidence[eid]['quote']):
+                    targets.setdefault(part, []).append(evidence[eid])
+    return targets
 
 
-def attributed(text, missing, zh):
-    """Append the program attribution of institutions the claim text leaves unnamed."""
-    if not missing:
-        return text
-    return text + ('（' + '、'.join(missing) + '）' if zh else ' (' + '; '.join(missing) + ')')
+CLAUSE = re.compile(r'[，,；;：:。]')
+ATTRIBUTION_MATCH = 8  # shortest verbatim quote fragment that identifies the clause restating it
+VALUE_UNIT = re.compile(r'/[^\s，,；;：:。（()）、]{1,4}')  # a per-unit suffix such as 190万桶/日
+
+
+def attribution_position(segments, rows):
+    """(segment, offset) just after the stated value, else at the end of the clause restating the quote."""
+    for row in rows:
+        if nonempty(row.get('value_literal')):
+            for index, segment in enumerate(segments):
+                if match := value_pattern(row).search(segment):
+                    unit = VALUE_UNIT.match(segment, match.end())
+                    return index, unit.end() if unit else match.end()
+    plain = lambda value: re.sub(r'[\s\W_]+', '', value)
+    best, position = ATTRIBUTION_MATCH - 1, None
+    for index, segment in enumerate(segments):
+        start = 0
+        for end in [m.start() for m in CLAUSE.finditer(segment)] + [len(segment)]:
+            clause = plain(segment[start:end])
+            for row in rows:
+                quote = plain(row['quote'])
+                size = SequenceMatcher(None, clause, quote, autojunk=False).find_longest_match(
+                    0, len(clause), 0, len(quote)).size
+                if size > best:
+                    best, position = size, (index, len(segment[:end].rstrip()))
+            start = end + 1
+    return position
+
+
+def attributed(segments, targets, zh):
+    """Name each unnamed institution beside the value or clause it supports.
+
+    Text that never restates the institution's evidence gets an explicit note on the citation,
+    so the institution is not read as the author of a neighbouring clause.
+    """
+    single = isinstance(segments, str)
+    segments = [segments] if single else list(segments)
+    if not targets:
+        return segments[0] if single else segments
+    placed, unplaced = {}, []
+    for name, rows in targets.items():
+        position = attribution_position(segments, rows)
+        if position is None:
+            unplaced.append(name)
+        else:
+            placed.setdefault(position, []).append(name)
+    opening, closing, join = ('（', '）', '、') if zh else (' (', ')', '; ')
+    for (index, offset), names in sorted(placed.items(), reverse=True):
+        segment = segments[index]
+        segments[index] = segment[:offset] + opening + join.join(names) + closing + segment[offset:]
+    if unplaced:
+        label = '所引资料：' if zh else 'cited material: '
+        segments[-1] = segments[-1].rstrip('。！？；;!?.，,：:').rstrip() + opening + label + join.join(unplaced) + closing
+    return segments[0] if single else segments
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False):
@@ -819,8 +1037,115 @@ def validate_publication(candidate, markdown, evidence, included):
     require(not re.search(r'\]\s*\(|\[\^|<[^\n]*>', MARKER.sub('', markdown)), 'candidate links, footnotes or HTML are not allowed')
 
 
+REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
+# Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
+READER_TERMS = (
+    (re.compile(r'peer_sections'), '同主题段落'),
+    (re.compile(r'(?<![A-Za-z_])claims?(?![A-Za-z_])'), '论断'),
+    (re.compile(r'(?<![A-Za-z_])notes?(?![A-Za-z_])'), '附注'),
+    (re.compile(r'(?<![A-Za-z0-9_])A(\d+)(?![A-Za-z0-9_])'), r'原文核对意见\1'),
+    (re.compile(r'(?<![A-Za-z0-9_])B(\d+)(?![A-Za-z0-9_])'), r'推理审查意见\1'),
+    (re.compile(r'(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])'), r'第\1段'),
+)
+# Quoted source text is reproduced verbatim, never rewritten.
+QUOTED = re.compile(r'(“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*")')
+PRESCRIPTION = re.compile(r'^(?:应当?|建议|需要|需|须|宜|请|可改为|改为|Should|Recommend)')
+# Reader-facing limitation topics, matched in order; unmatched limitations are data gaps.
+LIMITATION_TOPICS = (
+    (re.compile(r'^(?:本节|本稿|本文|本报告|本综合|「[^」]+」一节)(?:仅|只)|仅依据|冻结(?:的)?(?:资料|材料)|only the supplied|frozen', re.I),
+     ('范围说明', 'Scope')),
+    (re.compile(r'口径|可比|比较|合并|平均|排序|换算|裁决|并列|compar|averag|combin', re.I),
+     ('口径与可比性', 'Comparability')),
+    (re.compile(r'年份|时点|期间|月度|季度|发布时间|日期|未标明|未注明|period|date|year', re.I),
+     ('时间与期间', 'Periods and dates')),
+    (re.compile(r'转引|署名|作者|归属|引文|节选|attribut|quot', re.I),
+     ('来源与归属', 'Sources and attribution')),
+)
+OTHER_TOPIC = ('数据缺口与不确定性', 'Data gaps and uncertainty')
+OMITTED_TOPIC = ('未纳入的重要证据', 'Important evidence omitted')
+REVIEW_TOPIC = ('AI 复核未决意见（研究者确认交付时已知）', 'Open AI review findings (known at delivery)')
+PROCESS_TOPIC = ('综合过程说明', 'Synthesis process')
+
+
+def reader_terms(text):
+    """Replace contract and reviewer terms outside quoted source text."""
+    pieces = QUOTED.split(text)
+    for index in range(0, len(pieces), 2):
+        for pattern, replacement in READER_TERMS:
+            pieces[index] = pattern.sub(replacement, pieces[index])
+    return ''.join(pieces)
+
+
+def finding_text(text):
+    """The defect a review finding describes, without the reviewer's repair instructions."""
+    sentences = [s for s in re.split(r'(?<=[。！？])', text) if s.strip()]
+    kept = [s for s in sentences if not PRESCRIPTION.match(s.strip())]
+    return ''.join(kept or sentences).strip()
+
+
+def limitation_groups(limitations, notices, locate, zh):
+    """Group limitations by topic for the reader; evidence IDs become source positions."""
+    language = 0 if zh else 1
+    def readable(text):
+        return reader_terms(re.sub(EID, lambda match: locate(match[0]), text))
+    groups = {}
+    for text in limitations:
+        if text.startswith(OMISSION_PREFIX[zh]):
+            topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
+        elif text.startswith(REVIEW_PREFIX):
+            topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
+        else:
+            topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
+        groups.setdefault(topic, []).append(readable(text))
+    if notices:
+        groups[PROCESS_TOPIC] = list(notices)
+    order = [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
+    return [dict(topic=topic[language], items=list(dict.fromkeys(groups[topic]))) for topic in order if topic in groups]
+
+
+def reference_entry(r, esc, italic):
+    """APA-style entry from known fields only; a missing title uses its bracketed description."""
+    kind = r.get('type', 'report')
+    title = (esc(r['title']) if kind in {'journal_article', 'chapter'} else italic(esc(r['title']))) if r['title'] else f'[{esc(r["description"])}]'
+    if r.get('edition') and kind != 'chapter':
+        title += ' (' + esc(r['edition']) + ')'
+    d, when = r['date'], r['citation_year']
+    if d and len(d) > 4 and kind in {'report', 'webpage'}:
+        dt = date.fromisoformat(d + ('-01' if len(d) == 7 else ''))
+        when += ', ' + dt.strftime('%B') + (f' {dt.day}' if len(d) == 10 else '')
+    entry = f'{esc(r["author"])}. ({esc(when)}). {title}.' if r['author'] else f'{title}. ({esc(when)}).'
+    if kind == 'journal_article':
+        entry += ' ' + italic(esc(r['container']))
+        if r.get('volume'): entry += ', ' + italic(esc(r['volume']))
+        if r.get('issue'): entry += '(' + esc(r['issue']) + ')'
+        if r.get('pages'): entry += ', ' + esc(r['pages'])
+        entry += '.'
+    elif kind == 'chapter':
+        entry += ' In ' + esc(r['editors']) + ', ' + italic(esc(r['container']))
+        extras = ([r['edition']] if r.get('edition') else []) + (['pp. ' + r['pages']] if r.get('pages') else [])
+        if extras: entry += ' (' + esc(', '.join(extras)) + ')'
+        entry += '.'
+    if kind != 'journal_article' and r.get('publisher') and r['publisher'] != r['author']:
+        entry += ' ' + esc(r['publisher']) + '.'
+    return entry
+
+
+def cited_institutions(r, evidence, zh):
+    """Institutions the reference's cited evidence is attributed to, with their release dates."""
+    seen = {}
+    for eid in r['evidence_ids']:
+        row = evidence[eid]
+        if nonempty(row.get('original_institution')):
+            dates = seen.setdefault(row['original_institution'], set())
+            if nonempty(row.get('publication_date')):
+                dates.add(row['publication_date'])
+    opening, closing, join = ('（', '）', '、') if zh else (' (', ')', ', ')
+    return (join if zh else '; ').join(name + (opening + join.join(sorted(dates)) + closing if dates else '')
+                                      for name, dates in seen.items())
+
+
 def render_publication(candidate, document, evidence, task, snapshot):
-    """Render reference-level links from evidence IDs; preserve the evidence chain in JSON."""
+    """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
     refs = sorted(candidate['references'], key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
     by_eid = {}
@@ -847,11 +1172,22 @@ def render_publication(candidate, document, evidence, task, snapshot):
         published.append(item)
         for eid in r['evidence_ids']:
             by_eid[eid] = item
-    notes = {n['id']: n['text'] for n in candidate['notes']}
+    def esc(s): return html.escape(str(s), quote=True)
+    def literal(s): return esc(s).replace(r'\|', '&#124;')
+    def place(eid): return reader_location(evidence[eid]['location'], zh)
+    def locate(eid):
+        """A reader locator for an evidence ID named in a note or limitation."""
+        if eid in by_eid:
+            return by_eid[eid]['citation_author'] + ('' if zh else ', ') + place(eid)
+        if eid in evidence:
+            return ('原文' if zh else 'source, ') + place(eid)
+        return '相关证据' if zh else 'related evidence'
     note_order = NOTE.findall(document['text'])
-    notices = list(candidate['limitations'])
+    note_num = {n: i for i, n in enumerate(note_order, 1)}
+    notes = {n['id']: reader_terms(re.sub(EID, lambda m: locate(m[0]), n['text'])) for n in candidate['notes']}
+    notices = []
     if snapshot['retrieval_status']=='blocked':
-        notices.insert(0, '上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')
+        notices.append('上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')
         notices.extend(snapshot['issues']+snapshot['report_issues'])
     elif snapshot['retrieval_status']=='provisional':
         notices.append('上游检索复查为暂定结果，未进行独立复查。' if zh else 'Upstream review is provisional, not independent.')
@@ -860,142 +1196,141 @@ def render_publication(candidate, document, evidence, task, snapshot):
     if not candidate['units']:
         notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
     notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
-    general = ' '.join(dict.fromkeys(notices))
-    note_order = ['general'] + note_order
-    notes['general'] = general
-    note_num = {n:i for i,n in enumerate(note_order,1)}
-    def esc(s): return html.escape(str(s), quote=True)
-    def literal(s): return esc(s).replace(r'\|', '&#124;')
-    def note_label(i): return ('注' if zh else 'n') + str(i)
+    limitations = limitation_groups(candidate['limitations'], list(dict.fromkeys(notices)), locate, zh)
     opening, closing = ('（', '）') if zh else ('(', ')')
-    def note_link(n):
+    part_join, place_join = ('；', '、') if zh else ('; ', ', ')
+    def note_label(i): return ('注' if zh else 'n') + str(i)
+    def note_html(n):
         i = note_num[n]
         return f'<sup><a id="note-back-{i}" href="#note-{i}" title="Note {i}">[{note_label(i)}]</a></sup>'
+    def note_md(n):
+        return ('〔' if zh else '[') + note_label(note_num[n]) + ('〕' if zh else ']')
     citation_groups = []
     claim_ids={p['id']:p['unit_ids'] for p in candidate['paragraphs']}
     claim_cursor=iter(())
-    # One generated token per citation cluster; multiple works refer to the SAME claim.
+    # One generated citation per cluster: each cited work with the source positions it supports.
     def citation(match):
         eids = list(dict.fromkeys(CITE.findall(match.group())))
-        rows = sorted({by_eid[e]['number']:by_eid[e] for e in eids}.values(),key=lambda r:r['number'])
+        works = {}
+        for eid in eids:
+            works.setdefault(by_eid[eid]['number'], (by_eid[eid], {}))[1].setdefault(place(eid))
+        rows = [(r, list(spots)) for _, (r, spots) in sorted(works.items(), key=lambda item: item[0])]
+        def part(r, spots):
+            fields_ = [r['citation_author']] + ([] if r['citation_year'] == 'n.d.' and zh else [r['citation_year']])
+            return ('，' if zh else ', ').join([*fields_, place_join.join(spots)])
+        label = opening + part_join.join(part(r, spots) for r, spots in rows) + closing
         j = len(citation_groups)+1
-        citation_groups.append({'id':f'C{j:03}', 'paragraph_id':current, 'unit_id':next(claim_cursor), 'evidence_ids':eids,'reference_numbers':[r['number'] for r in rows]})
-        if len(rows)==1:
-            r=rows[0]
-            label = f'{opening}{esc(r["citation_author"])}, {esc(r["citation_year"])}{closing}'
-            return f'<a class="citation" id="cite-{j}" href="#{r["anchor"]}">{label}</a>'
-        names = {r['citation_author'] for r in rows}
-        name = by_eid[eids[0]]['citation_author'] + (('等' if zh else ' et al.') if len(names)>1 else '')
-        nums = ', '.join(f'<a href="#{r["anchor"]}">{r["number"]}</a>' for r in rows)
-        label = f'{opening}{esc(name)}{closing}'
-        return f'<span class="citation" id="cite-{j}">{label}<sup>[{nums}]</sup></span>'
+        citation_groups.append({'id':f'C{j:03}', 'paragraph_id':current, 'unit_id':next(claim_cursor), 'evidence_ids':eids,
+                                'reference_numbers':[r['number'] for r, _ in rows], 'label': label})
+        links = part_join.join(f'<a href="#{r["anchor"]}">{esc(part(r, spots))}</a>' for r, spots in rows)
+        return label, f'<span class="citation" id="cite-{j}">{opening}{links}{closing}</span>'
     current = None
     tree = document['tree']
     md_lines, html_lines = [], []
     def inline(line):
-        # Interpret only original input tokens; never reprocess generated HTML.
-        parts, end = [], 0
+        """(Markdown, HTML) of one original line; generated text is never reprocessed."""
+        md, page, end = [], [], 0
         for match in INLINE.finditer(line):
-            parts.append(literal(line[end:match.start()]))
+            text = line[end:match.start()]
+            md.append(text); page.append(literal(text))
             if match[1]:
-                parts.append(note_link(match[1]))
+                md.append(note_md(match[1])); page.append(note_html(match[1]))
             elif match[2]:
-                parts.append('<strong>' + inline(match[2]) + '</strong>')
+                inner_md, inner_html = inline(match[2])
+                md.append('**' + inner_md + '**'); page.append('<strong>' + inner_html + '</strong>')
             else:
-                parts.append(citation(match))
+                label, link = citation(match)
+                md.append(label); page.append(link)
             end = match.end()
-        parts.append(literal(line[end:]))
-        return ''.join(parts)
-
+        md.append(line[end:]); page.append(literal(line[end:]))
+        return ''.join(md), ''.join(page)
+    indent = '\u3000\u3000' if zh else ''
     for kind, value in document['order']:
         if kind == 'heading':
             current = None
-            level, content = value['level'], esc(value['title'])
-            if level == 1:
-                content += note_link('general')
-            anchor = '<a id="'+value['id']+'"></a>'
-            md_lines.extend([anchor, '', '#'*level+' '+content, ''])
-            html_lines.append(anchor+f'<h{level}>{content}</h{level}>')
+            level, title = value['level'], value['title']
+            md_lines.extend(['#'*level+' '+title, ''])
+            html_lines.append(f'<a id="{value["id"]}"></a><h{level}>{esc(title)}</h{level}>')
             if level == 1:
                 # Abstract's validated evidence IDs remain in candidate/JSON only.
                 abstract_title = '摘要' if zh else 'Abstract'
-                abstract = CITE.sub('', candidate['abstract']) or ('本次未纳入有效证据，无法形成实质性综合摘要。' if zh else 'No evidence was included; a substantive abstract cannot be produced.')
-                abstract_html = literal(abstract)
-                md_lines.extend(['---', '', '**'+abstract_title+'**', '', ('\u3000\u3000' if zh else '')+abstract_html, '', '---', ''])
-                html_lines.append('<section class="abstract"><h2>'+abstract_title+'</h2><p>'+abstract_html+'</p></section>')
+                text = CITE.sub('', candidate['abstract']) or ('本次未纳入有效证据，无法形成实质性综合摘要。' if zh else 'No evidence was included; a substantive abstract cannot be produced.')
+                paragraphs = text.split('\n\n')
+                md_lines.extend(['**'+abstract_title+'**', ''])
+                for paragraph in paragraphs:
+                    md_lines.extend([indent + paragraph, ''])
+                html_lines.append('<section class="abstract"><h2>'+abstract_title+'</h2>'
+                                  + ''.join('<p>'+literal(p)+'</p>' for p in paragraphs)+'</section>')
                 diagram_md, diagram_html = render_logic_tree(tree, zh)
-                md_lines.extend(diagram_md + ['', '---', ''])
+                md_lines.extend(diagram_md + [''])
                 html_lines.append(diagram_html)
             continue
         current = value
         claim_cursor=iter(claim_ids[current])
         block = document['blocks'][current]
-        # Parse once, render each citation once, share rendered cells/items across formats.
-        md_lines.append(f'<!-- {current} -->')
         if block['kind'] == 'table':
             rows = [[inline(cell) for cell in row] for row in block['rows']]
             def cells(row, tag):
-                return '<tr>'+''.join(f'<{tag}>{v}</{tag}>' for v in row)+'</tr>'
+                return '<tr>'+''.join(f'<{tag}>{v[1]}</{tag}>' for v in row)+'</tr>'
             html_lines.append('<table><thead>'+cells(rows[0],'th')+'</thead><tbody>'+''.join(cells(row,'td') for row in rows[2:])+'</tbody></table>')
-            lines = ['| ' + ' | '.join(row) + ' |' for row in rows]
+            lines = ['| ' + ' | '.join(v[0] for v in row) + ' |' for row in rows]
         elif block['kind'] in {'ol', 'ul'}:
             tag = block['kind']
             items = [(mark, inline(text)) for mark, text in block['items']]
-            html_lines.append(f'<{tag}>'+''.join('<li>'+text+'</li>' for _,text in items)+f'</{tag}>')
-            lines = [mark + ' ' + text for mark,text in items]
+            html_lines.append(f'<{tag}>'+''.join('<li>'+text[1]+'</li>' for _,text in items)+f'</{tag}>')
+            lines = [mark + ' ' + text[0] for mark,text in items]
         else:
-            lines = [inline(line) for line in block['lines']]
-            lines[0] = lines[0].lstrip(' \t\u3000') if zh else lines[0]
-            html_lines.append('<p class="body-paragraph">'+'<br>'.join(lines)+'</p>')
-            if zh:
-                lines[0] = '\u3000\u3000' + lines[0]
+            rendered = [inline(line) for line in block['lines']]
+            first = rendered[0]
+            rendered[0] = (first[0].lstrip(' \t\u3000'), first[1].lstrip(' \t\u3000')) if zh else first
+            html_lines.append('<p class="body-paragraph">'+'<br>'.join(v[1] for v in rendered)+'</p>')
+            lines = [v[0] for v in rendered]
+            lines[0] = indent + lines[0]
         if block.get('note'):
             marker = inline(block['note'])
-            lines.extend(['', marker])
-            html_lines.append('<p class="block-note">'+marker+'</p>')
+            lines.extend(['', marker[0]])
+            html_lines.append('<p class="block-note">'+marker[1]+'</p>')
         md_lines.extend(lines + [''])
     note_heading='附注' if zh else 'Notes'
     ref_heading='参考文献' if zh else 'References'
-    md_lines.extend(['','## '+note_heading,''])
-    html_lines.append(f'<section class="notes"><h2>{note_heading}</h2>')
-    for n in note_order:
-        i=note_num[n]
-        line=f'<p id="note-{i}"><sup>[{note_label(i)}]</sup> {esc(notes[n])} <a href="#note-back-{i}" aria-label="Back">↩</a></p>'
-        md_lines.append(line); html_lines.append(line)
+    limits_heading='局限与说明' if zh else 'Limitations'
+    notes_heading='正文注释' if zh else 'Text notes'
+    md_lines.extend(['## '+note_heading, '', '**'+limits_heading+'**', ''])
+    html_lines.append(f'<section class="notes"><h2>{note_heading}</h2><h3>{limits_heading}</h3>')
+    for group in limitations:
+        md_lines.extend([group['topic'], ''] + ['- ' + item for item in group['items']] + [''])
+        html_lines.append('<p class="limitation-topic">'+esc(group['topic'])+'</p><ul class="limitations">'
+                          + ''.join('<li>'+esc(item)+'</li>' for item in group['items'])+'</ul>')
+    if note_order:
+        md_lines.extend(['**'+notes_heading+'**', ''])
+        html_lines.append(f'<h3>{notes_heading}</h3><ol class="text-notes">')
+        for n in note_order:
+            i = note_num[n]
+            md_lines.append(f'{i}. {notes[n]}')
+            html_lines.append(f'<li id="note-{i}">{esc(notes[n])} <a href="#note-back-{i}" aria-label="Back">↩</a></li>')
+        md_lines.append('')
+        html_lines.append('</ol>')
     html_lines.append('</section>')
-    md_lines.extend(['','## '+ref_heading,''])
+    md_lines.extend(['## '+ref_heading, ''])
     html_lines.append(f'<section class="references"><h2>{ref_heading}</h2>')
+    cited_label = '所引机构：' if zh else 'Cited institutions: '
     for r in published:
-        # APA-style report entries, known fields only. Missing title uses bracket description, not a fabricated title.
-        kind = r.get('type','report')
-        title = (esc(r['title']) if kind in {'journal_article','chapter'} else f'<i>{esc(r["title"])}</i>') if r['title'] else f'[{esc(r["description"])}]'
-        if r.get('edition') and kind != 'chapter': title+=' ('+esc(r['edition'])+')'
-        d=r['date']; year=r['citation_year']
-        when=year
-        if d and len(d)>4 and kind in {'report','webpage'}:
-            dt=date.fromisoformat(d+('-01' if len(d)==7 else ''))
-            when=year+', '+dt.strftime('%B')+(f' {dt.day}' if len(d)==10 else '')
-        if r['author']: entry=f'{esc(r["author"])}. ({esc(when)}). {title}.'
-        else: entry=f'{title}. ({esc(when)}).'
-        if kind == 'journal_article':
-            entry+=' <i>'+esc(r['container'])+'</i>'
-            if r.get('volume'): entry+=', <i>'+esc(r['volume'])+'</i>'
-            if r.get('issue'): entry+='('+esc(r['issue'])+')'
-            if r.get('pages'): entry+=', '+esc(r['pages'])
-            entry+='.'
-        elif kind == 'chapter':
-            entry+=' In '+esc(r['editors'])+', <i>'+esc(r['container'])+'</i>'
-            extras=([r['edition']] if r.get('edition') else [])+(['pp. '+r['pages']] if r.get('pages') else [])
-            if extras: entry+=' ('+esc(', '.join(extras))+')'
-            entry+='.'
-        if kind!='journal_article' and r.get('publisher') and r['publisher']!=r['author']: entry+=' '+esc(r['publisher'])+'.'
-        if r.get('url'): entry+=f' <a href="{esc(r["url"])}">{esc(r["url"])}</a>'
-        line=f'<p id="{r["anchor"]}" class="reference"><span class="refnum">[{r["number"]}]</span> {entry}</p>'
-        md_lines.append(line); html_lines.append(line)
-        # Provenance and exact quote/location remain available without cluttering the reference line.
-        detail='<details><summary>'+('来源定位与原始证据' if zh else 'Source locations and evidence')+'</summary><p>'+esc(r['provenance'])+'</p><ul>'
+        entry_md = reference_entry(r, str, lambda v: '*' + v + '*')
+        entry_html = reference_entry(r, esc, lambda v: '<i>' + v + '</i>')
+        institutions = cited_institutions(r, evidence, zh)
+        md_lines.append(f'{r["number"]}. {entry_md}' + (f' {r["url"]}' if r.get('url') else ''))
+        if institutions:
+            md_lines.append(f'   {cited_label}{institutions}')
+        if r.get('url'): entry_html+=f' <a href="{esc(r["url"])}">{esc(r["url"])}</a>'
+        html_lines.append(f'<p id="{r["anchor"]}" class="reference"><span class="refnum">[{r["number"]}]</span> {entry_html}</p>')
+        if institutions:
+            html_lines.append(f'<p class="reference-meta">{esc(cited_label + institutions)}</p>')
+        # Exact quote and position of every cited item, without cluttering the reference line.
+        detail='<details><summary>'+('原文位置与引文' if zh else 'Source positions and quotes')+'</summary><p>'+esc(r['provenance'])+'</p><ul>'
         for eid in r['evidence_ids']:
-            e=evidence[eid]; detail+=f'<li><code>{esc(eid)}</code> · {esc(e["source"])} · {esc(e["location"])}<br>{esc(e["quote"])}</li>'
+            e=evidence[eid]
+            meta = (' · '.join(filter(None, [place(eid), e.get('original_institution'), e.get('publication_date')])))
+            detail+=f'<li>{esc(meta)}<br>{esc(e["quote"])}</li>'
         detail+='</ul></details>'
         html_lines.append(detail)
     if not published:
@@ -1003,9 +1338,10 @@ def render_publication(candidate, document, evidence, task, snapshot):
         md_lines.append(line); html_lines.append('<p>'+line+'</p>')
     html_lines.append('</section>')
     css='''body{font:17px/1.85 system-ui,"Noto Sans CJK SC",sans-serif;color:#20252b;max-width:850px;margin:48px auto;padding:0 24px}h1{font-size:1.9em;line-height:1.4}h2{font-size:1.3em;margin-top:1.8em}h3{font-size:1.13em;margin-top:1.45em}h4{font-size:1.02em;margin-top:1.2em}h2,h3,h4{line-height:1.5;margin-bottom:.65em}p{margin:0 0 1.1em}html:lang(zh) p.body-paragraph{text-indent:2em}a{color:#245d88;text-decoration:none}a:hover{text-decoration:underline}sup{font-size:.72em}section.notes,section.references{border-top:1px solid #d4d9df;margin-top:2em;font-size:.88em}.reference{padding-left:2em;text-indent:-2em;overflow-wrap:anywhere}.refnum{color:#66717d}details{font-size:.85em;color:#52606b;margin:-.7em 0 1.2em 2em}summary{cursor:pointer}li{overflow-wrap:anywhere}:target{background:#fff1bf;scroll-margin-top:20px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px} @media print{body{margin:0;max-width:none}details{display:none}}'''
+    css += ' .limitation-topic{font-weight:600;margin:.9em 0 .3em}.limitations,.text-notes{margin:0 0 1em;padding-left:1.4em}.reference-meta{font-size:.85em;color:#52606b;margin:-.6em 0 .6em 2em}'
     css += ' .abstract{padding:1em 0 1.2em;border-top:1px solid #d4d9df;margin:1.5em 0 0}.abstract h2{font-size:1.05em;margin:0 0 .55em}.abstract p{margin:0}html:lang(zh) .abstract p{text-indent:2em}.logic-map{margin:0 0 2em;padding:1.2em 0;border-block:1px solid #d4d9df}.logic-map h2{margin:0 0 .3em}.logic-caption{color:#52606b;font-size:.82em}.logic-tree{font-size:.89em;line-height:1.55}.logic-root,.logic-node{border:1px solid #c4ced9;background:white;border-radius:6px;padding:.65em .8em;overflow-wrap:anywhere}.logic-root{background:#e5edf6;border-color:#97b0c8;font-weight:650;text-align:center}.logic-tree a{color:#223b54;display:block}.logic-tree ul{list-style:none;margin:0;padding:0 0 0 1.15em}.logic-tree li{position:relative;padding:.65em 0 0 1em;border-left:1.5px solid #95a9bd}.logic-tree li::before{content:"";position:absolute;left:0;top:1.65em;width:1em;border-top:1.5px solid #95a9bd}.logic-tree li:last-child{border-left:0}.logic-tree li:last-child::after{content:"";position:absolute;left:0;top:0;height:1.65em;border-left:1.5px solid #95a9bd}.logic-tree>ul>li>.logic-node{background:#edf2f7;font-weight:600}.logic-tree>ul>li>ul>li>.logic-node{font-weight:500}.logic-tree>ul>li>ul>li>ul>li>.logic-node{font-size:.94em}.logic-node:hover,.logic-root:hover{border-color:#245d88}.logic-tree li{overflow-wrap:break-word} @media print{.logic-node,.logic-root{break-inside:avoid}}'
     page=f'<!doctype html><html lang="{esc(task["language"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(task["objective"])}</title><style>{css}</style></head><body>'+ '\n'.join(html_lines)+'</body></html>\n'
-    return '\n'.join(md_lines)+'\n', page, {'references':published,'citation_groups':citation_groups,'notes':[{'number':note_num[n],'id':n,'text':notes[n]} for n in note_order], 'logic_tree':tree}
+    return '\n'.join(md_lines)+'\n', page, {'references':published,'citation_groups':citation_groups,'notes':[{'number':note_num[n],'id':n,'text':notes[n]} for n in note_order], 'limitations':limitations, 'logic_tree':tree}
 
 
 def finish(project, run):

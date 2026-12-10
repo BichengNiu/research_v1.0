@@ -1,5 +1,5 @@
 """Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
-import hashlib, json, math, os, tempfile, time, uuid
+import hashlib, json, math, os, re, tempfile, time, uuid
 from contextlib import contextmanager
 from io import TextIOWrapper
 from pathlib import Path
@@ -33,6 +33,34 @@ def key(value): return digest(canonical(value))[7:]
 
 def visual_location(location):
     return location.split("/chars ",1)[0]
+
+
+# Reader-facing position of each parser location format (ingest.py, local_sources.py).
+_READER_LOCATIONS = (
+    (r'.*/image (\d+)/.*', ('图片{0}', 'image {0}')),
+    (r'word/document\.xml/body/(\d+)(?:/\d+)*/row (\d+)', ('第{0}段表格第{1}行', 'para. {0}, table row {1}')),
+    (r'word/document\.xml/body/(\d+)(?:/.*)?', ('第{0}段', 'para. {0}')),
+    (r'word/footnotes\.xml/id (-?\d+)(?:/.*)?', ('脚注{0}', 'footnote {0}')),
+    (r'word/endnotes\.xml/id (-?\d+)(?:/.*)?', ('尾注{0}', 'endnote {0}')),
+    (r'word/comments\.xml/id (-?\d+)(?:/.*)?', ('批注{0}', 'comment {0}')),
+    (r'word/header\d*\.xml(?:/.*)?', ('页眉', 'header')),
+    (r'word/footer\d*\.xml(?:/.*)?', ('页脚', 'footer')),
+    (r'page (\d+)(?:/.*)?', ('第{0}页', 'p. {0}')),
+    (r'line (\d+)', ('第{0}行', 'line {0}')),
+    (r'lines (\d+)-(\d+)', ('第{0}–{1}行', 'lines {0}–{1}')),
+    (r'web/0*(\d+)/.*', ('网页第{0}段', 'web para. {0}')),
+    (r'HTML block (\d+) \(.*\)', ('网页第{0}段', 'web para. {0}')),
+    (r'(.+)!\$?[A-Z]+\$?(\d+)(?::.*)?', ('工作表「{0}」第{1}行', 'sheet "{0}" row {1}')),
+)
+
+
+def reader_location(location, zh=True):
+    """Short position a reader can find in the original file; unknown formats are shown as recorded."""
+    for pattern, labels in _READER_LOCATIONS:
+        match = re.fullmatch(pattern, location)
+        if match:
+            return labels[0 if zh else 1].format(*match.groups())
+    return location
 def decode(data):
     def pairs(items):
         result={}
@@ -199,7 +227,6 @@ def distinct_contexts(provenance):
     return nonempty(a) and nonempty(b) and a.strip()!=b.strip()
 
 def run_paths(project,run,stage):
-    import re
     if not isinstance(run,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',run): raise ValueError('invalid run ID')
     base=project_root(project)/'output'
     return safe_path(base/run),safe_path(base/('.'+stage+'-'+run))

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
+from synthesize import REVIEW_PREFIX
 from .host import ModelTransportError, OutputTruncated
 
 VERSION = 6
@@ -20,7 +21,7 @@ ROLES = {
 }
 MATERIAL = {"critical", "major"}
 # Model review is advisory for synthesis: program validators block, the researcher decides the rest.
-OPEN_PREFIX = "AI 复核未决，待研究者复核："
+OPEN_PREFIX = REVIEW_PREFIX  # publications group these disclosures by this prefix
 SYNTHESIS = (Path(__file__).resolve().parents[1] / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
 SYNTHESIS_BLOCK_RULE = SYNTHESIS.split("\n### 正文块契约\n", 1)[1].split("\n### 其他字段\n", 1)[0].strip()
 

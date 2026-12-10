@@ -6,8 +6,8 @@ import tempfile
 import re
 
 from common import (VERSION, atomic, cli_result, decode, digest, ensure_available,
-                    fields, key, load_record, nonempty, publication_files, read_json, record_payload, file_digest,
-                    run_paths, save_record, seal, write_json, write_jsonl)
+                    fields, key, load_record, nonempty, publication_files, read_json, reader_location, record_payload,
+                    file_digest, run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -70,17 +70,49 @@ def selected_atoms(atoms, decisions):
             for eid, atom in atoms.items() if decisions[eid]['role'] != 'exclude'}
 
 
+HAN = re.compile(r'[一-鿿]')
+
+
+def check_reason_language(decision, objective):
+    """A Chinese research question needs Chinese reasons; acronyms and names may stay in Latin script."""
+    reason = decision['reason']
+    if HAN.search(objective) and len(re.findall(r'[A-Za-z]+', reason)) >= max(1, len(HAN.findall(reason))):
+        raise ValueError('write the selection reason in Chinese, the language of the research question')
+
+
+ROLE_LABELS = {'direct': '直接相关', 'indirect': '间接相关', 'necessary_context': '必要背景'}
+REPORT_CSS = ('body{margin:0;background:#eef2f5;color:#172b3b;font:15px/1.7 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}'
+              'main{max-width:960px;margin:0 auto;background:white;padding:40px 48px 72px}'
+              'h1{font-size:28px;line-height:1.3;margin:0 0 12px}.question{font-size:16px;margin:0 0 6px}'
+              '.summary{color:#526777;margin:0 0 24px}ol{padding-left:1.6em}li{padding:14px 0;border-top:1px solid #dbe4e8}'
+              'li strong{font-size:16px}.meta{font-size:13px;color:#526777;margin:4px 0}'
+              '.role{display:inline-block;padding:0 6px;border-radius:4px;background:#e6f0fa;color:#1f4f75}'
+              'blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #c6d2db;background:#f7f9fb;white-space:pre-wrap}'
+              '.reason{margin:6px 0 0}.reason span{color:#526777}'
+              '@media(max-width:650px){main{padding:20px}}@media print{body{background:white}main{padding:0}}')
+
+
+def source_title(plan, source):
+    """The confirmed bibliographic title of a source; local project selections carry no bibliography."""
+    title = plan.get('books', {}).get(source, {}).get('fields', {}).get('title', {}).get('value')
+    return title if nonempty(title) else Path(source).name
+
+
 def render(plan, chosen):
     rows = []
     for atom in chosen.values():
-        values = [escape(atom[field]) for field in
-                  ('summary', 'source', 'location', 'quote', 'relevance_reason')]
-        rows.append('<li><strong>' + values[0] + '</strong><p>' + values[1] + ' · ' +
-                    values[2] + '</p><blockquote>' + values[3] + '</blockquote><p>' + values[4] + '</p></li>')
-    return ('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>研究选证</title>'
-            '<main><h1>研究选证</h1><p>' + escape(plan['objective']) + '</p><p>' +
-            f'逐项审查 {len(plan["decisions"])} 条，选入 {len(chosen)} 条。来源未独立核查。' +
-            '</p><ol>' + ''.join(rows) + '</ol></main></html>').encode('utf-8')
+        meta = ' · '.join(escape(part) for part in (
+            source_title(plan, atom['source']), reader_location(atom['location']), atom.get('original_institution')) if part)
+        rows.append('<li><strong>' + escape(atom['summary']) + '</strong><p class="meta"><span class="role">'
+                    + ROLE_LABELS[atom['relevance']] + '</span> ' + meta + '</p><blockquote>' + escape(atom['quote'])
+                    + '</blockquote><p class="reason"><span>选入理由：</span>' + escape(atom['relevance_reason']) + '</p></li>')
+    counts = {label: sum(atom['relevance'] == role for atom in chosen.values()) for role, label in ROLE_LABELS.items()}
+    summary = (f'逐项审查 {len(plan["decisions"])} 条，选入 {len(chosen)} 条（'
+               + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count) + '）。来源未独立核查。')
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>研究选证</title><style>'
+            + REPORT_CSS + '</style></head><body><main><h1>研究选证</h1><p class="question">' + escape(plan['objective'])
+            + '</p><p class="summary">' + summary + '</p><ol>' + ''.join(rows) + '</ol></main></body></html>').encode('utf-8')
 
 
 def selection_audit(plan, upstream, chosen, files):

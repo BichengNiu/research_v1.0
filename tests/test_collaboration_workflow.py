@@ -1199,6 +1199,26 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(app.synthesis_outline(evidence, payload,
                 lambda *_: self.fail("accepted outline must be reused"), path), outline)
 
+    def test_outline_keeps_one_stated_fact_in_one_topic(self):
+        """A value stated in text and again in a table belongs to one section, not two."""
+        def atom(summary, value=None, institution=None, period=None):
+            return dict(summary=summary, source="sources/a.txt", value_literal=value,
+                        original_institution=institution, reference_period=period)
+        evidence = {f"E{i:024x}": row for i, row in enumerate([
+            atom("世界银行预计2027年增长9.5%", "9.5%", "世界银行", "2027年"),
+            atom("世界银行表格：2027f 9.5", "9.5%", "世界银行", "2027f"),
+            atom("IMF预计2027年增长9.5%", "9.5%", "IMF", "2027年"),
+            atom("定性判断")])}
+        def model(prompt, data):
+            if prompt.startswith("Plan one coherent"):
+                return {"title": "研究材料", "topics": ["增长", "财政"]}
+            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2) else "T2") for row in data["atoms"]}}
+        with TemporaryDirectory() as temp:
+            outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+                                            Path(temp) / "outline.json")
+        self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
+                         [("增长", [0, 1, 2]), ("财政", [3])])
+
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep
