@@ -200,6 +200,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertTrue(any(panel.label == "AI 服务及模型设置" for panel in ui.expander))
+            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
             model = ui.selectbox(key="new-ai-deepseek-model")
             effort = ui.selectbox(key="new-ai-deepseek-effort")
@@ -1858,7 +1859,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(app.chatgpt.transcribe_image(raw), expected)
             self.assertEqual(app.chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
                                                          reasoning_effort="high"), expected)
-        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="medium"'),
+        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="low"'),
                                     ("gpt-6.1-terra", 'model_reasoning_effort="high"')])
 
     def test_chatgpt_image_drafts_are_prefilled_and_editable_before_saving(self):
@@ -1969,6 +1970,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key="nav-shared-intake").click().run()
             self.assertEqual({w.label for w in ui.checkbox}, {"确认仅发送上述公开搜索词", "确认获取该公开网页"})
             self.assertFalse(any(w.value for w in ui.checkbox))
+            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertEqual(ui.error[0].value, "请填写 DeepSeek API Key。")
@@ -2018,6 +2020,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
+            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.radio(key="project-upload-mode").set_value("文件夹").run()
             uploader = ui.file_uploader[0]
             self.assertEqual(uploader.label, "上传资料")
@@ -2126,16 +2129,31 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(state["error_detail"],
                          "ModelTransportError: 无法连接 [密钥已隐藏]\n← OSError: proxy rejected [密钥已隐藏]")
 
-    def test_chatgpt_cli_failure_keeps_stderr_reason(self):
-        failed = Mock(returncode=1, stdout="", stderr="Error: usage limit reached for this plan")
+    def test_chatgpt_cli_quota_failure_keeps_reason_and_guides_manual_selection(self):
+        stderr_message = "Error: usage limit reached for this plan"
+        event_message = "You’ve hit your usage limit. Try again tomorrow."
+        event = json.dumps({"type": "turn.failed", "error": {"message": event_message}})
+        for stdout, stderr, reason in (("", stderr_message, stderr_message),
+                                       (event + "\ninvalid line", "", event_message)):
+            with self.subTest(reason=reason):
+                failed = Mock(returncode=1, stdout=stdout, stderr=stderr)
+                with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
+                        patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
+                        self.assertRaises(app.host.ModelTransportError) as raised:
+                    app.chatgpt.generate("test", {})
+                state = {}
+                app.block_job(state, "synthesis_queued", raised.exception, None)
+                self.assertIn("订阅额度已用完", state["error"])
+                self.assertIn("手动选择「DeepSeek API · deepseek-flash · 关闭思考」", state["error"])
+                self.assertIn(reason, state["error_detail"])
+
+    def test_chatgpt_network_failure_does_not_show_quota_switch_guidance(self):
+        failed = Mock(returncode=1, stdout="", stderr="Error: connection reset")
         with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
                 patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
                 self.assertRaises(app.host.ModelTransportError) as raised:
             app.chatgpt.generate("test", {})
-        state = {}
-        app.block_job(state, "synthesis_queued", raised.exception, None)
-        self.assertIn("订阅额度", state["error"])
-        self.assertIn("usage limit reached", state["error_detail"])
+        self.assertNotIn("DeepSeek", str(raised.exception))
 
     def test_cassette_replays_auth_errors_as_auth_errors(self):
         with TemporaryDirectory() as scratch:

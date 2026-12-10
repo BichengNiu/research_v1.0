@@ -111,7 +111,7 @@ RUNNING = app.JOBS.keys() | {library_projects.SELECTION_JOB}
 AI_RUNNING = app.AI_JOBS | {library_projects.SELECTION_JOB}
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
-AI_LABELS = {"deepseek": "DeepSeek API", "chatgpt": "OpenAI · ChatGPT 订阅"}
+AI_LABELS = {"chatgpt": "OpenAI · ChatGPT 订阅", "deepseek": "DeepSeek API"}
 EFFORT_LABELS = {"none": "关闭", "low": "低", "medium": "中", "high": "高", "xhigh": "很高", "max": "最高"}
 
 
