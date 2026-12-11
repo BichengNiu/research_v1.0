@@ -327,6 +327,71 @@ class ExtractionQuality(unittest.TestCase):
         external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
         self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
 
+    def test_attribution_is_only_the_citing_section_issuer(self):
+        cases = (  # (section heading, original_institution, submitted attribution, expected), from live extractions
+            ("ICAEW：出口恢复将支撑2027年中东经济强劲增长", "ICAEW", "地区冲突冲击超过此前预期", None),
+            ("ICAEW：出口恢复将支撑2027年中东经济强劲增长", "ICAEW", "美国货币政策", None),
+            ("穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：", "穆迪", "油价上涨", None),
+            ("穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：", "穆迪", "霍尔木兹海峡贸易运输恢复", None),
+            ("惠誉评级：阿联酋经济展望", "惠誉", "惠 Fitch", None),
+            ("CaixaBank：海湾经济展望", "CaixaBank", "ADIA, MUBADALA", None),
+            ("CaixaBank：海湾经济展望", "CaixaBank", "CaixaBank材料", None),
+            ("Emirates NBD：", "Emirates NBD", "Emirates NBD认为", None),
+            ("IMF：2026年10月《世界经济展望》", "IMF", "IMF", None),
+            ("ISPI：《承压的海湾模式》", "摩根大通", "ISPI", "ISPI"),
+            ("Emirates NBD：", "摩根大通", "Emirates NBD认为", "Emirates NBD"),
+        )
+        text = "报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。"
+        body = dict(chunk_id="b", kind="paragraph", text=text, location="word/document.xml/body/2")
+        for heading_text, institution, attribution, expected in cases:
+            with self.subTest(attribution=attribution, institution=institution):
+                heading = dict(chunk_id="h", kind="heading", text=heading_text, location="word/document.xml/body/1")
+                atom = dict(chunk_id="b", quote=text, quote_start=0, original_institution=institution,
+                            attribution=attribution)
+                record = validate.host_context(atom, body, [heading, body])
+                self.assertEqual(record.get("attribution"), expected)
+                document = dict(chunks=[heading, body])
+                issues = validate.atom_issues(document, dict(record, attribution=attribution), body, {"h": heading})
+                rejected = "attribution must be the citing report institution named by the section heading"
+                self.assertEqual(rejected in issues, attribution != expected)
+                if expected:
+                    self.assertNotIn(rejected, validate.atom_issues(document, record, body, {"h": heading}))
+
+    def test_application_drops_attribution_removed_by_host(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/73")
+        text = "预计2027年通胀率降至2.5%。"
+        body = dict(chunk_id="CHb", kind="paragraph", text=text, location="word/document.xml/body/74")
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[heading, body])
+        visible = {"CHh": heading, "CHb": body}
+        raw = dict(chunk_id="CHb", quote=text, quote_start=0, summary="IMF预计2027年阿联酋通胀率降至2.5%",
+                   subjects=["通胀率"], information_type="预测/估计数据", information_subtype="预测数据",
+                   classification_reason="机构预测", reference_period="2027年", value="2.5", unit="%",
+                   value_literal="2.5%", value_start=text.index("2.5%"),
+                   original_institution="IMF", publication_date="2026年10月", attribution="IMF")
+        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        self.assertNotIn("attribution", atom)
+        self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
+
+    def test_batch_context_and_validator_share_paragraph_source_heading(self):
+        imf = dict(chunk_id="H", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/1")
+        ispi = dict(chunk_id="P", kind="paragraph", text="ISPI：《承压的海湾模式》", location="word/document.xml/body/2")
+        between = dict(chunk_id="X", kind="paragraph", text="海湾经济承压。", location="word/document.xml/body/3")
+        text = "报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。"
+        body = dict(chunk_id="Y", kind="paragraph", text=text, location="word/document.xml/body/4")
+        chunks = [imf, ispi, between, body]
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=chunks)
+        # The batch starts at Y; only its required context is visible besides Y itself.
+        visible = {c["chunk_id"]: c for c in [body, *(chunks[i] for i in app.required_context(chunks)[3])]}
+        self.assertIn("P", visible)
+        raw = dict(chunk_id="Y", quote=text, quote_start=0, summary="摩根大通预计2026年阿联酋经济收缩4%",
+                   subjects=["经济增长"], information_type="预测/估计数据", information_subtype="预测数据",
+                   classification_reason="机构预测", reference_period="2026年", value="4", unit="%",
+                   value_literal="4%", value_start=text.index("4%"), original_institution="摩根大通",
+                   attribution="ISPI")
+        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        self.assertEqual(atom["attribution"], "ISPI")
+        self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
+
     def test_latin_indicator_and_layout_labels_are_not_issuers(self):
         heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
         text = "PMI：8月非石油PMI为55.2"
