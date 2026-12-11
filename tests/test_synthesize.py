@@ -1137,6 +1137,11 @@ class Tests(unittest.TestCase):
         self.assertIn('单位为万元。', published)
         self.assertNotIn('未明示地域', published)
 
+    def test_internal_sentence_removal_keeps_english_spacing(self):
+        text = 'The unit is USD. See E0a1b2c3d4e5f6a7b8c9d0e1f2 for source. Growth slowed.'
+        self.assertEqual(s.without_internal(text), 'The unit is USD. Growth slowed.')
+        self.assertEqual(s.without_internal('See evidence_ids here. Growth slowed.'), 'Growth slowed.')
+
     def test_draft_review_findings_must_be_disclosed(self):
         draft = model_draft(self.c, self.md)
         finding = '预测性质不清楚'

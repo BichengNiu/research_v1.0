@@ -1514,7 +1514,8 @@ def without_internal(text):
     """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
     if not INTERNAL_PROSE.search(text):
         return text
-    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])\s+', text)
+    # Zero-width cuts keep each English sentence's leading space, so dropping one keeps the others spaced.
+    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])(?=\s)', text)
                    if sentence and not INTERNAL_PROSE.search(sentence)).strip()
 
 
