@@ -343,6 +343,14 @@ class CollaborationWorkflow(unittest.TestCase):
         refs = app.reference_rows({"units": [{"evidence_ids": list(editions)}]}, editions, {source: yearly})
         self.assertEqual(sorted((r["date"], tuple(r["evidence_ids"])) for r in refs),
                          [("2026", ("P",)), ("2026-10", ("O",)), ("2026-11", ("N",))])
+        # Two uploads quoting the same dated report share one entry; each atom keeps its own source.
+        other = "sources/another.docx"
+        quoted = {"W": rows["W"] | {"publication_date": "2026-10"},
+                  "X": dict(rows["W"], id="X", source=other, publication_date="2026-10")}
+        books = {source: book, other: {"fields": {"title": {"value": "另一份汇编", "source": "用户确认"}}}}
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(quoted)}]}, quoted, books)
+        self.assertEqual((reference["evidence_ids"], reference["title"]), (["W", "X"], "宏观经济与贫困展望"))
+        self.assertEqual(reference["provenance"].count("汇编内报告"), 1)
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):

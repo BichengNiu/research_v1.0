@@ -693,6 +693,10 @@ class Tests(unittest.TestCase):
         other_basis = 'E' + '5' * 24
         self.assertEqual(s.covered_evidence(units, {**evidence, other_basis: dict(table, basis='环比')}),
                          {cited, equivalent})
+        # Opposite bounds on the same figure (超过 vs 低于) are different facts.
+        other_bound = 'E' + '6' * 24
+        self.assertEqual(s.covered_evidence(units, {**evidence, other_bound: dict(table, qualifier='低于')}),
+                         {cited, equivalent})
         # Paragraph revisions measure coverage on the candidate body, not on the yearless summary.
         candidate = dict(units=units, review=self.c['review'], dispositions={
             cited: dict(status='included', important=True),
@@ -837,22 +841,26 @@ class Tests(unittest.TestCase):
                                    quote='央行尚未公布资本充足率数据')}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, unpublished)[0], [gap])
         figure = {'car': dict(relevance='direct', reference_period='2026', summary='银行业资本充足率为17.5%',
-                              quote='资本充足率为17.5%', value_literal='17.5%', quote_start=40, value_start=46)}
+                              quote='资本充足率为17.5%', value_literal='17.5%', value='17.5', quote_start=40, value_start=46)}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, figure)[0], [])
         # A figure for another indicator that merely mentions the topic does not supply it.
         liquidity = {'lcr': dict(relevance='direct', reference_period='2026', summary='流动性覆盖率为150%',
-                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%',
+                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%', value='150',
                                  quote_start=0, value_start=7)}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'}, liquidity)[0], [gap])
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'},
                                             {'lcr': dict(liquidity['lcr'], indicator='流动性覆盖率')})[0], [gap])
         # The atom's anchor decides which repeated figure it is: 2.1% here is the NPL ratio, not capital adequacy.
         repeated = dict(relevance='direct', reference_period='2026', summary='不良贷款率为2.1%', value_literal='2.1%',
-                        quote='资本充足率稳健，净息差为2.1%；不良贷款率为2.1%', quote_start=0)
+                        value='2.1', quote='资本充足率稳健，净息差为2.1%；不良贷款率为2.1%', quote_start=0)
         npl = {'npl': dict(repeated, value_start=repeated['quote'].rindex('2.1%'))}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, npl)[0], [gap])
         unanchored = {'npl': {k: v for k, v in repeated.items() if k != 'quote_start'}}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, unanchored)[0], [gap])
+        # A qualitative table cell keeps its literal but supplies no figure.
+        cell = {'car': dict(figure['car'], value=None, value_literal='小幅上升', quote='| 资本充足率 | 小幅上升 |',
+                            quote_start=0, value_start=10)}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, cell)[0], [gap])
 
     def test_publication_combines_adjacent_source_and_reference_labels(self):
         c, md = copy.deepcopy(self.c), self.md

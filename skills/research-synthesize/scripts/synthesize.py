@@ -951,8 +951,10 @@ def fact_key(row, statement=''):
                                 ('%' if '%' in literal or '%' in row.get('summary', '') else ''))
     # Retrieval records a verb-governed sign separately from the verbatim literal (e.g. 收缩3.9% → down).
     signed = tuple(-abs(n) if row.get('value_direction') == 'down' else n for n in numbers)
-    # A recorded statistical basis (year over year vs quarter over quarter) separates otherwise equal figures.
-    return agency, indicator, fact_text(period), fact_text(row.get('geography')), unit, signed, fact_text(row.get('basis'))
+    # A recorded statistical basis (year over year vs quarter over quarter) or bound qualifier (超过3% vs 低于3%)
+    # separates otherwise equal figures.
+    return (agency, indicator, fact_text(period), fact_text(row.get('geography')), unit, signed,
+            fact_text(row.get('basis')), fact_text(row.get('qualifier')))
 
 
 def covered_evidence(units, evidence):
@@ -1555,7 +1557,8 @@ def supplies(row, topic, kind):
     if kind != '数据':
         return topic in row['summary'] or topic in row['quote']
     literal = row.get('value_literal')
-    if not nonempty(literal):
+    # A qualitative cell (小幅增长) keeps its literal but has no validated number to supply.
+    if not nonempty(literal) or row.get('value') is None:
         return False
     if indicator := known(row.get('indicator')):
         return topic in indicator

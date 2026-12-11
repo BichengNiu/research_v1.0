@@ -2301,12 +2301,16 @@ def upload_work(book):
     return value.get("author"), value.get("title"), date[0] if date else None
 
 
+def identity_part(part):
+    """A bibliography author or title as publication validation compares it."""
+    return re.sub(r"\s+", "", part or "").strip("《》").casefold()
+
+
 def same_work(first, second):
     """Same author and title (normalized as publication validation does) and dates agreeing at their shared
     precision (2026-10 and 2026-10-15), or both undated."""
-    normalized = lambda part: re.sub(r"\s+", "", part or "").strip("《》").casefold()
     (*names, date), (*other_names, other_date) = first, second
-    if [normalized(part) for part in names] != [normalized(part) for part in other_names]:
+    if [identity_part(part) for part in names] != [identity_part(part) for part in other_names]:
         return False
     if not (date and other_date):
         return not (date or other_date)
@@ -2328,6 +2332,7 @@ def reference_rows(candidate, evidence, books):
             for work in matching:
                 groups.setdefault((source, None), []).extend(groups.pop((source, work)))
     references = []
+    embedded = {}  # one entry per identical embedded report, whichever uploads quote it
     for (source, work), ids in groups.items():
         book = books[source]
         fields = book["fields"]
@@ -2338,8 +2343,17 @@ def reference_rows(candidate, evidence, books):
         if work:
             # A report inside a compilation is its own work, identified from the source text itself.
             issuer, title, released = work
-            reference = dict(author=issuer, date=released, title=title, evidence_ids=ids, type="report",
-                             provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
+            identity = (identity_part(issuer), identity_part(title), released)
+            if identity in embedded:
+                reference = embedded[identity]
+                reference["evidence_ids"] = [*reference["evidence_ids"], *ids]
+                labels = reference["provenance"].split(" · ", 1)[0].split("；")
+                if label not in labels:
+                    reference["provenance"] = label + "；" + reference["provenance"]
+                continue
+            embedded[identity] = reference = dict(
+                author=issuer, date=released, title=title, evidence_ids=ids, type="report",
+                provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
             references.append(reference)
             continue
         reference = dict(author=value.get("author"), date=date,
