@@ -1448,7 +1448,10 @@ def attach_source_context(item, chunk, chunks, visible):
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
     ordered = [row for row in chunks if row["chunk_id"] in visible]
-    item.update(validate.host_context(item, chunk, ordered))
+    # host_context returns the complete record; fields it removes must not survive.
+    record = validate.host_context(item, chunk, ordered)
+    item.clear()
+    item.update(record)
     header = validate.table_header(chunk, item["quote_start"], ordered)
     start = item.get("value_start")
     if item.get("value") is not None and type(start) is int:

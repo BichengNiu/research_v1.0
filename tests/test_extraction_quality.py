@@ -357,6 +357,21 @@ class ExtractionQuality(unittest.TestCase):
                 if expected:
                     self.assertNotIn(rejected, validate.atom_issues(document, record, body, {"h": heading}))
 
+    def test_application_drops_attribution_removed_by_host(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/73")
+        text = "预计2027年通胀率降至2.5%。"
+        body = dict(chunk_id="CHb", kind="paragraph", text=text, location="word/document.xml/body/74")
+        document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[heading, body])
+        visible = {"CHh": heading, "CHb": body}
+        raw = dict(chunk_id="CHb", quote=text, quote_start=0, summary="IMF预计2027年阿联酋通胀率降至2.5%",
+                   subjects=["通胀率"], information_type="预测/估计数据", information_subtype="预测数据",
+                   classification_reason="机构预测", reference_period="2027年", value="2.5", unit="%",
+                   value_literal="2.5%", value_start=text.index("2.5%"),
+                   original_institution="IMF", publication_date="2026年10月", attribution="IMF")
+        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        self.assertNotIn("attribution", atom)
+        self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
+
     def test_latin_indicator_and_layout_labels_are_not_issuers(self):
         heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
         text = "PMI：8月非石油PMI为55.2"
