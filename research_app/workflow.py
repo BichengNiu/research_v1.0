@@ -2282,22 +2282,83 @@ def retrieve_job(folder, state, generate):
     finish_catalog(folder, state, run)
 
 
+def report_work(row):
+    """(issuer, report title, ISO release date) of a titled institutional report, else None.
+
+    The issuer of a relayed figure's report is the citing institution (ISPI's report citing 摩根大通).
+    """
+    title = synthesize.known(row.get("report_title"))
+    if not title:
+        return None
+    issuer = synthesize.relay(row) or synthesize.known(row.get("original_institution"))
+    return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
+
+
+def upload_work(book):
+    """(author, title, ISO date) the user confirmed for an uploaded source."""
+    value = {key: field["value"] for key, field in book["fields"].items()}
+    date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
+    return value.get("author"), value.get("title"), date[0] if date else None
+
+
+def identity_part(part):
+    """A bibliography author or title as publication validation compares it."""
+    return re.sub(r"\s+", "", part or "").strip("《》").casefold()
+
+
+def same_work(first, second):
+    """Same author and title (normalized as publication validation does) and dates agreeing at their shared
+    precision (2026-10 and 2026-10-15), or both undated."""
+    (*names, date), (*other_names, other_date) = first, second
+    if [identity_part(part) for part in names] != [identity_part(part) for part in other_names]:
+        return False
+    if not (date and other_date):
+        return not (date or other_date)
+    return date.startswith(other_date) or other_date.startswith(date)
+
+
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            groups.setdefault(row["source"], []).append(row["id"])
+            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
+    # Titled sections of a standalone report are the uploaded work itself, not separate entries, unless
+    # they are releases whose dates disagree (October and November editions under a year-only upload).
+    for source in dict.fromkeys(source for source, _ in groups):
+        matching = [work for origin, work in groups if origin == source and work
+                    and same_work(work, upload_work(books[source]))]
+        if matching and all(same_work(first, second) for first in matching for second in matching):
+            for work in matching:
+                groups.setdefault((source, None), []).extend(groups.pop((source, work)))
     references = []
-    for source, ids in groups.items():
+    embedded = {}  # one entry per identical embedded report, whichever uploads quote it
+    for (source, work), ids in groups.items():
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         origins = list(dict.fromkeys(field["source"] for field in fields.values()))
-        date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
-        reference = dict(author=value.get("author"), date=date[0] if date else None,
+        _, _, date = upload_work(book)
+        label = evidence[ids[0]].get("report_label") or Path(source).name
+        if work:
+            # A report inside a compilation is its own work, identified from the source text itself.
+            issuer, title, released = work
+            identity = (identity_part(issuer), identity_part(title), released)
+            if identity in embedded:
+                reference = embedded[identity]
+                reference["evidence_ids"] = [*reference["evidence_ids"], *ids]
+                labels = reference["provenance"].split(" · ", 1)[0].split("；")
+                if label not in labels:
+                    reference["provenance"] = label + "；" + reference["provenance"]
+                continue
+            embedded[identity] = reference = dict(
+                author=issuer, date=released, title=title, evidence_ids=ids, type="report",
+                provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
+            references.append(reference)
+            continue
+        reference = dict(author=value.get("author"), date=date,
                          title=value.get("title"), evidence_ids=ids,
-                         provenance=(evidence[ids[0]].get("report_label") or Path(source).name) + " · "
+                         provenance=label + " · "
                          + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))
         if evidence[ids[0]].get("web_source", {}).get("capture_kind") == "article_excerpt":
             reference["provenance"] += " · 网页正文摘录"
@@ -2921,8 +2982,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                     notes = [collaboration.OPEN_PREFIX + f"〔{section_title}〕" + note[len(collaboration.OPEN_PREFIX):]
                              for note in notes]
                 revision["limitations"] = list(dict.fromkeys([*revision["limitations"], *notes]))
-                candidate["limitations"] = synthesize.disclosed_limitations(
-                    revision["limitations"], candidate["dispositions"], evidence, zh)
+                candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                    revision["limitations"], candidate, evidence, zh)
             omitted = [eid for eid, decision in candidate["dispositions"].items()
                        if decision["status"] == "omitted" and decision["important"]]
             if omitted and attempt < 2:
@@ -3570,8 +3631,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
         candidate["references"] = reference_rows(candidate, evidence, books)
         # Omission notices follow the revised dispositions, not the frozen draft's.
-        candidate["limitations"] = synthesize.disclosed_limitations(
-            candidate["limitations"], candidate["dispositions"], evidence, zh)
+        candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+            candidate["limitations"], candidate, evidence, zh)
         synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
         validated = candidate, revised
 
@@ -3595,8 +3656,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
                 audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
-            candidate["limitations"] = synthesize.disclosed_limitations(
-                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate["dispositions"], evidence, zh)
+            candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate, evidence, zh)
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise
