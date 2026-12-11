@@ -413,6 +413,17 @@ class ExtractionQuality(unittest.TestCase):
         record = validate.host_context(raw, annotated, [heading, annotated])
         self.assertEqual(record["original_institution"], "迪拜数据与统计机构")
         self.assertTrue(validate.anchored_source_field(record, "original_institution"))
+        compiled = dict(chart, text=chart["text"] + "\n资料来源：Wind，作者整理")
+        record = validate.host_context(raw, compiled, [heading, compiled])
+        self.assertEqual(record["original_institution"], "Public Debt Management Office")
+
+    def test_filling_issuer_keeps_date_printed_in_the_quote(self):
+        heading = dict(chunk_id="h", kind="heading", text="穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：")
+        text = "穆迪2026年10月发布的报告预计2027年阿联酋经济增长4.5%。"
+        body = dict(chunk_id="b", kind="paragraph", text=text)
+        atom = dict(quote=text, quote_start=0, original_institution=None, publication_date="2026年10月")
+        record = validate.host_context(atom, body, [heading, body])
+        self.assertEqual((record["original_institution"], record["publication_date"]), ("穆迪", "2026年10月"))
 
     def test_figure_three_year_end_daily_oil_production_is_a_forecast(self):
         heading = dict(chunk_id="nbd", kind="heading", text="Emirates NBD:")

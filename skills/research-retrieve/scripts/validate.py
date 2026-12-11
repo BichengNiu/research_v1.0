@@ -755,10 +755,10 @@ def host_context(e, chunk, chunks):
                             or current.strip().casefold() in GENERIC_INSTITUTIONS
                             or anchored_text(e, current) and not anchored_text(local, current)):
             e['original_institution'] = institution
-        corrected = current != e.get('original_institution')
         current = e.get('original_institution')
-        if e.get('publication_date') is not None and (corrected or (
-                anchored_source_field(e, 'publication_date') and not anchored_source_field(local, 'publication_date'))):
+        # A date printed only in an earlier section heading dates another report.
+        if (e.get('publication_date') is not None and anchored_source_field(e, 'publication_date')
+                and not anchored_source_field(local, 'publication_date')):
             e['publication_date'] = None
         if institution and current == institution:
             if title:
@@ -779,7 +779,9 @@ def host_context(e, chunk, chunks):
         caption = re.search(r'(?:数据来源|图表来源|资料来源)[：:]\s*([^。；;\n]+)', chunk['text'])
         if caption:
             issuer = caption[1].strip()
-            if issuer.casefold() not in GENERIC_INSTITUTIONS:
+            # Only a single named source is an issuer; 「Wind，作者整理」 lists compilers.
+            if (issuer.casefold() not in GENERIC_INSTITUTIONS
+                    and not re.search(r'[，,、；;/]|整理|公开资料|公告', issuer)):
                 e['original_institution'] = issuer
                 anchor = dict(chunk_id=chunk['chunk_id'], quote=caption[0], quote_start=caption.start())
                 if anchor not in anchors:
