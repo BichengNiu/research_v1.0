@@ -2314,11 +2314,15 @@ def reference_rows(candidate, evidence, books):
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            work = report_work(row)
-            # A titled section of a standalone report is the uploaded work itself, not a separate entry.
-            if work and same_work(work, upload_work(books[row["source"]])):
-                work = None
-            groups.setdefault((row["source"], work), []).append(row["id"])
+            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
+    # Titled sections of a standalone report are the uploaded work itself, not separate entries, unless
+    # they are releases whose dates disagree (October and November editions under a year-only upload).
+    for source in dict.fromkeys(source for source, _ in groups):
+        matching = [work for origin, work in groups if origin == source and work
+                    and same_work(work, upload_work(books[source]))]
+        if matching and all(same_work(first, second) for first in matching for second in matching):
+            for work in matching:
+                groups.setdefault((source, None), []).extend(groups.pop((source, work)))
     references = []
     for (source, work), ids in groups.items():
         book = books[source]

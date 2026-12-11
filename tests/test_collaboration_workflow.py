@@ -335,6 +335,14 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(reference["date"], "2026-10")
         rows["W"] = dict(rows["W"], publication_date="2026-09")
         self.assertEqual(len(app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
+        # Releases of a recurring report keep their own entries under a year-only upload.
+        yearly = deepcopy(standalone)
+        yearly["fields"]["date"]["value"] = "2026"
+        editions = {"O": dict(rows["W"], id="O", publication_date="2026-10"),
+                    "N": dict(rows["W"], id="N", publication_date="2026-11"), "P": rows["P"]}
+        refs = app.reference_rows({"units": [{"evidence_ids": list(editions)}]}, editions, {source: yearly})
+        self.assertEqual(sorted((r["date"], tuple(r["evidence_ids"])) for r in refs),
+                         [("2026", ("P",)), ("2026-10", ("O",)), ("2026-11", ("N",))])
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):

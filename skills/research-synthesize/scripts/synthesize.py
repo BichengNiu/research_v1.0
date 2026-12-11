@@ -1085,8 +1085,10 @@ def validate_claim_support(text, refs, evidence, label):
     require(not flipped, label + ': value direction contradicts cited evidence: ' + ', '.join(flipped))
 
 
-RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow|grew|rise|rose|increas)', re.I)
-DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|declin|contract|fell|fall|shr[ai]nk', re.I)
+RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow(?:s|n|ing|th)?|grew|ris(?:e|es|en|ing)|rose|'
+                  r'increas(?:e|es|ed|ing)|expand(?:s|ed|ing)?|expansion|rebound(?:s|ed|ing)?)\b', re.I)
+DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|\b(?:declin(?:e|es|ed|ing)|contract(?:s|ed|ing|ion)?|fell|'
+                     r'fall(?:s|en|ing)?|shr(?:ink|inks|inking|ank|unk)|drop(?:s|ped|ping)?)\b', re.I)
 
 
 def direction_conflicts(text, rows):
@@ -1122,11 +1124,12 @@ def governing_direction(text, start, end):
     (3.9%的增长, 3.9%的负增长). A transition such as 由收缩转为3.9%的增长 is governed by the attached word;
     wording that attaches no direction leaves the amount to semantic review.
     """
-    lead = re.search(r'(?:' + RISE.pattern + '|' + DECLINE.pattern + r')(?:了|为|至|到|达)?\s*$',
-                     text[max(0, start - 12):start], re.I)
+    link = r'(?:了|为|至|到|达|\s+by)?\s*$'
+    lead = re.search(r'(?:' + DECLINE.pattern + '|' + RISE.pattern + ')' + link, text[max(0, start - 16):start], re.I)
     if lead:
-        return 'down' if DECLINE.fullmatch(re.sub(r'(?:了|为|至|到|达)?\s*$', '', lead[0])) else 'up'
-    trail = re.match(r'\s*(?:[%％‰]|个百分点)?\s*(?:的)?\s*(?:正)?', text[end:end + 12])
+        return 'down' if DECLINE.fullmatch(re.sub(link, '', lead[0])) else 'up'
+    trail = re.match(r'\s*(?:[%％‰]|个百分点|percent|per\s+cent|percentage\s+points?)?\s*(?:的)?\s*(?:正)?',
+                     text[end:end + 24], re.I)
     position = end + trail.end()
     if DECLINE.match(text, position):
         return 'down'
@@ -1556,8 +1559,13 @@ def supplies(row, topic, kind):
         return False
     if indicator := known(row.get('indicator')):
         return topic in indicator
-    at = row['quote'].find(literal)
-    return at >= 0 and topic in clause_around(row['quote'], at, at + len(literal))
+    # The atom's own anchor picks the occurrence; without a verifiable anchor the gap stays disclosed.
+    if not (isinstance(row.get('value_start'), int) and isinstance(row.get('quote_start'), int)):
+        return False
+    at = row['value_start'] - row['quote_start']
+    if row['quote'][at:at + len(literal)] != literal:
+        return False
+    return topic in clause_around(row['quote'], at, at + len(literal))
 
 
 def reconcile_review(limitations, review, covered, evidence):

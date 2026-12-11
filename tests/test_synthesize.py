@@ -776,6 +776,11 @@ class Tests(unittest.TestCase):
         s.validate_claim_support('IMF预计阿联酋经济2026年负增长3.9%', ['D'], evidence, 'claim')
         with self.assertRaisesRegex(ValueError, 'direction contradicts'):
             s.validate_claim_support('IMF预计阿联酋经济2026年将有3.9%的增长', ['D'], evidence, 'claim')
+        english = {'E': dict(row, quote='IMF expects GDP grew 3.9% in 2026.', value_direction='up')}
+        s.validate_claim_support('IMF said GDP grew by 3.9% in 2026', ['E'], english, 'claim')
+        for reversed_claim in ('IMF said GDP declined 3.9% in 2026', 'IMF expects a 3.9% contraction in 2026'):
+            with self.subTest(claim=reversed_claim), self.assertRaisesRegex(ValueError, 'direction contradicts'):
+                s.validate_claim_support(reversed_claim, ['E'], english, 'claim')
 
     def test_hyphenated_ranges_are_not_negative_values(self):
         upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
@@ -832,14 +837,22 @@ class Tests(unittest.TestCase):
                                    quote='央行尚未公布资本充足率数据')}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, unpublished)[0], [gap])
         figure = {'car': dict(relevance='direct', reference_period='2026', summary='银行业资本充足率为17.5%',
-                              quote='资本充足率为17.5%', value_literal='17.5%')}
+                              quote='资本充足率为17.5%', value_literal='17.5%', quote_start=40, value_start=46)}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, figure)[0], [])
         # A figure for another indicator that merely mentions the topic does not supply it.
         liquidity = {'lcr': dict(relevance='direct', reference_period='2026', summary='流动性覆盖率为150%',
-                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%')}
+                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%',
+                                 quote_start=0, value_start=7)}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'}, liquidity)[0], [gap])
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'},
                                             {'lcr': dict(liquidity['lcr'], indicator='流动性覆盖率')})[0], [gap])
+        # The atom's anchor decides which repeated figure it is: 2.1% here is the NPL ratio, not capital adequacy.
+        repeated = dict(relevance='direct', reference_period='2026', summary='不良贷款率为2.1%', value_literal='2.1%',
+                        quote='资本充足率稳健，净息差为2.1%；不良贷款率为2.1%', quote_start=0)
+        npl = {'npl': dict(repeated, value_start=repeated['quote'].rindex('2.1%'))}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, npl)[0], [gap])
+        unanchored = {'npl': {k: v for k, v in repeated.items() if k != 'quote_start'}}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, unanchored)[0], [gap])
 
     def test_publication_combines_adjacent_source_and_reference_labels(self):
         c, md = copy.deepcopy(self.c), self.md
