@@ -322,6 +322,13 @@ class CollaborationWorkflow(unittest.TestCase):
                          ("世界银行", "宏观经济与贫困展望", "2026-10"))
         self.assertEqual(by_ids[("M",)]["author"], "ISPI")
         self.assertEqual((by_ids[("P",)]["title"], by_ids[("P",)]["date"]), ("阿联酋经济材料", None))
+        # A titled section of a standalone upload matching its confirmed metadata stays in the upload's entry.
+        standalone = {"fields": {"author": {"value": "世界银行", "source": "用户确认"},
+                                 "title": {"value": "《宏观经济与贫困展望》", "source": "用户确认"},
+                                 "date": {"value": "2026-10", "source": "用户确认"}}}
+        rows = {eid: rows[eid] for eid in ("W", "P")}
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):

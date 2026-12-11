@@ -2286,19 +2286,36 @@ def report_work(row):
     return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
 
 
+def upload_work(book):
+    """(author, title, ISO date) the user confirmed for an uploaded source."""
+    value = {key: field["value"] for key, field in book["fields"].items()}
+    date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
+    return value.get("author"), value.get("title"), date[0] if date else None
+
+
+def same_work(first, second):
+    """Bibliography identity as publication validation compares it."""
+    normalized = lambda part: re.sub(r"\s+", "", part or "").strip("《》").casefold()
+    return [normalized(part) for part in first] == [normalized(part) for part in second]
+
+
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
+            work = report_work(row)
+            # A titled section of a standalone report is the uploaded work itself, not a separate entry.
+            if work and same_work(work, upload_work(books[row["source"]])):
+                work = None
+            groups.setdefault((row["source"], work), []).append(row["id"])
     references = []
     for (source, work), ids in groups.items():
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         origins = list(dict.fromkeys(field["source"] for field in fields.values()))
-        date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
+        _, _, date = upload_work(book)
         label = evidence[ids[0]].get("report_label") or Path(source).name
         if work:
             # A report inside a compilation is its own work, identified from the source text itself.
@@ -2307,7 +2324,7 @@ def reference_rows(candidate, evidence, books):
                              provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
             references.append(reference)
             continue
-        reference = dict(author=value.get("author"), date=date[0] if date else None,
+        reference = dict(author=value.get("author"), date=date,
                          title=value.get("title"), evidence_ids=ids,
                          provenance=label + " · "
                          + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))

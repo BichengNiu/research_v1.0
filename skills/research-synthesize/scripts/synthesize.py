@@ -1105,15 +1105,31 @@ def direction_conflicts(text, rows):
         recorded = directions.get(abs(number), set())
         if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
             continue
-        left = max((m.end() for m in CLAUSE.finditer(normalized, 0, match.start())), default=0)
-        lead = normalized[left:match.start()]
+        governing = governing_direction(normalized, match.start(), match.end())
         if direction == 'down':
-            wrong = number > 0 and RISE.search(lead) and not DECLINE.search(lead)
+            wrong = number > 0 and governing == 'up'
         else:
-            wrong = number < 0 or (DECLINE.search(lead) and not RISE.search(lead))
+            wrong = number < 0 or governing == 'down'
         if wrong:
             flipped.append(match[0])
     return flipped
+
+
+def governing_direction(text, start, end):
+    """'up' or 'down' from the direction verb nearest the amount in its clause (增长3.9%, 3.9%的增长), else None.
+
+    A verb before the amount wins a tie, so a prior 收缩 earlier in the clause does not govern 实现3.9%的增长.
+    """
+    left = max((m.end() for m in CLAUSE.finditer(text, 0, start)), default=0)
+    right = next((m.start() for m in CLAUSE.finditer(text, end)), len(text))
+    candidates = []
+    for pattern, direction in ((RISE, 'up'), (DECLINE, 'down')):
+        before = [m for m in pattern.finditer(text, left, start)]
+        if before:
+            candidates.append((start - before[-1].end(), 0, direction))
+        if after := pattern.search(text, end, right):
+            candidates.append((after.start() - end, 1, direction))
+    return min(candidates)[2] if candidates else None
 
 
 def validate_sections(document, paragraphs, units, evidence):
@@ -1512,7 +1528,9 @@ def validate_publication(candidate, markdown, evidence, included):
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
 # Publications marked with this format mirror their open review findings in review.unresolved.
 REVIEW_DISCLOSURE = 'reconciled'
-ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?:数据|证据)')
+ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?P<kind>数据|证据)')
+# Evidence that itself reports the gap (资本充足率数据尚未公布) does not supply what is missing.
+UNAVAILABLE = re.compile(r'未公布|尚未(?:公布|发布|披露)|未披露|未发布|没有(?:公布|数据)|缺乏数据|无法获得|不可得')
 MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
 
 
@@ -1545,9 +1563,12 @@ def reconcile_review(limitations, review, covered, evidence):
         elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
             subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
             topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
+            # Missing data is supplied only by a covered figure; missing evidence by any covered finding.
             relevant = [row for eid, row in evidence.items()
                         if eid in covered and row.get('relevance') in {'direct', 'necessary_context'}
-                        and not period_conflict(gap[1], row)]
+                        and not period_conflict(gap[1], row)
+                        and not UNAVAILABLE.search(row['summary'] + row['quote'])
+                        and (gap['kind'] != '数据' or nonempty(row.get('value_literal')))]
             if topics and all(any(topic in row['summary'] or topic in row['quote'] for row in relevant)
                               for topic in topics):
                 continue

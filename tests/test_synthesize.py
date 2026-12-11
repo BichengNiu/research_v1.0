@@ -769,6 +769,9 @@ class Tests(unittest.TestCase):
         up = {'U': dict(row, quote='IMF预计2027年增长7.7%。', value_literal='7.7%', value_direction='up')}
         with self.assertRaisesRegex(ValueError, 'direction contradicts'):
             s.validate_claim_support('IMF预计2027年经济收缩7.7%', ['U'], up, 'claim')
+        # The verb nearest the amount governs it; an earlier contraction in the clause does not.
+        growth = {'G': dict(row, quote='IMF预计，阿联酋经济在2026年收缩后，2027年将增长3.9%。', value_direction='up')}
+        s.validate_claim_support('IMF预计阿联酋经济在2026年收缩之后将于2027年实现3.9%的增长', ['G'], growth, 'claim')
 
     def test_hyphenated_ranges_are_not_negative_values(self):
         upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
@@ -819,6 +822,14 @@ class Tests(unittest.TestCase):
         valid = stale.replace('2026', '2028')
         limits, _ = s.reconcile_review([stale, valid], self.c['review'], covered, evidence)
         self.assertEqual(limits, [valid])
+        # Missing data is answered only by a cited figure, not by a source saying it is unpublished.
+        gap = '现有材料未提供2026年资本充足率的直接数据。'
+        unpublished = {'car': dict(relevance='direct', reference_period='2026', summary='资本充足率数据尚未公布',
+                                   quote='央行尚未公布资本充足率数据')}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, unpublished)[0], [gap])
+        figure = {'car': dict(relevance='direct', reference_period='2026', summary='银行业资本充足率为17.5%',
+                              quote='资本充足率为17.5%', value_literal='17.5%')}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, figure)[0], [])
 
     def test_publication_combines_adjacent_source_and_reference_labels(self):
         c, md = copy.deepcopy(self.c), self.md
