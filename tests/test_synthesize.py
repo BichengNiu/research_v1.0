@@ -1127,6 +1127,26 @@ class Tests(unittest.TestCase):
         self.invalid(lambda c,md:(dict(c,dispositions={**c['dispositions'],next(iter(self.es)):{**c['dispositions'][next(iter(self.es))],'unit_ids':['S001']}}),md))
         validate(self.c,self.md,self.es,TASK)
 
+    def test_note_keeps_reader_sentences_when_internal_wording_is_dropped(self):
+        c = copy.deepcopy(self.c)
+        c['notes'] = [{'id': 'N001', 'text': '单位为万元。该预测原句未明示地域。'},
+                      {'id': 'N002', 'text': '该预测原句未明示地域。'}]
+        published, _, _ = render(c, self.md.rstrip() + '[!N001][!N002]\n', self.es, TASK, self.snap)
+        self.assertIn('〔注1〕', published)
+        self.assertNotIn('〔注2〕', published)
+        self.assertIn('单位为万元。', published)
+        self.assertNotIn('未明示地域', published)
+
+    def test_draft_review_findings_must_be_disclosed(self):
+        draft = model_draft(self.c, self.md)
+        finding = '预测性质不清楚'
+        review = {**self.c['review'], 'unresolved': [finding]}
+        with self.assertRaisesRegex(ValueError, 'must be disclosed in limitations'):
+            s.compile_draft(draft, self.es, TASK, review)
+        draft['limitations'] = [*draft['limitations'], s.REVIEW_PREFIX + finding]
+        candidate, _ = s.compile_draft(draft, self.es, TASK, review)
+        self.assertEqual(candidate['review']['unresolved'], [finding])
+
     def test_published_metadata_stored_once(self):
         run,work,c,md=self.newrun()
         c['notes']=[{'id':'N001','text':'测试口径'}]

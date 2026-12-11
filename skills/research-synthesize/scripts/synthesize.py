@@ -1022,6 +1022,11 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
     zh = task['language'].lower().startswith('zh')
     abstract = render_abstract(draft['abstract'], evidence, zh, body['units'], body['paragraphs'], markdown)
     covered = covered_evidence(body['units'], evidence)
+    # The review page reads findings from limitations; a finding missing there would vanish silently.
+    recorded = {text.removeprefix(REVIEW_PREFIX) for text in strings(draft['limitations'], 'limitations', allow_empty=True)
+                if text.startswith(REVIEW_PREFIX)}
+    undisclosed = [text for text in strings(review['unresolved'], 'unresolved', allow_empty=True) if text not in recorded]
+    require(not undisclosed, 'unresolved semantic review must be disclosed in limitations: ' + '; '.join(undisclosed))
     limitations, review = reconcile_review(draft['limitations'], review, covered, evidence)
     candidate = dict(abstract=abstract, **body, dispositions=dispositions,
                      limitations=disclosed_limitations(limitations, dispositions, evidence, zh, covered),
@@ -1505,15 +1510,20 @@ ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:�
 MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
 
 
+def without_internal(text):
+    """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
+    if not INTERNAL_PROSE.search(text):
+        return text
+    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])\s+', text)
+                   if sentence and not INTERNAL_PROSE.search(sentence)).strip()
+
+
 def reconcile_review(limitations, review, covered, evidence):
     """Derive current advisory findings from the same disclosures the review page reads."""
     kept, unresolved = [], []
     for text in strings(limitations, 'limitations', allow_empty=True):
-        if INTERNAL_PROSE.search(text):
-            text = ''.join(sentence for sentence in re.split(r'(?<=[。！？])', text)
-                           if not INTERNAL_PROSE.search(sentence))
-            if not text.strip():
-                continue
+        if not (text := without_internal(text)):
+            continue
         if text.startswith(REVIEW_PREFIX):
             finding = text.removeprefix(REVIEW_PREFIX)
             if MISSING_ASSERTION.search(finding):
@@ -1836,8 +1846,8 @@ def render_publication(candidate, document, evidence, task, snapshot):
     def punctuate(text):
         text = text.rstrip()
         return text if text.endswith(('。', '！', '？', '.', '!', '?')) else text + ('。' if zh else '.')
-    notes = {n['id']: punctuate(located(n['text'], locate)) for n in candidate['notes']
-             if not INTERNAL_PROSE.search(n['text'])}
+    notes = {n['id']: punctuate(located(text, locate)) for n in candidate['notes']
+             if (text := without_internal(n['text']))}
     note_order = [n for n in NOTE.findall(document['text']) if n in notes]
     note_num = {n: i for i, n in enumerate(note_order, 1)}
     notices = []
