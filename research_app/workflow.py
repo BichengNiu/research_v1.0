@@ -1923,7 +1923,8 @@ def required_context(chunks):
     headings = {}
     heading = None
     for index, chunk in enumerate(chunks):
-        if chunk["kind"] == "heading":
+        # Same section rule as the validator, so batch context names the same issuer.
+        if validate.is_section_heading(chunk):
             heading = index
         if heading is not None:
             headings[index] = heading

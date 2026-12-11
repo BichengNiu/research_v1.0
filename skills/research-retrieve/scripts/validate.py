@@ -557,12 +557,16 @@ def web_source_text(atom):
     return [web[k] for k in ('title', 'publisher', 'publication_date') if isinstance(web, dict) and isinstance(web.get(k), str)]
 
 
+def is_section_heading(chunk):
+    """A structural heading, or a paragraph that names a report issuer (IMF：《…》)."""
+    return chunk['kind'] == 'heading' or (chunk['kind'] == 'paragraph' and bool(heading_provenance(chunk)[0]))
+
+
 def section_heading(chunks, chunk_id):
     """Nearest preceding heading of a block in document reading order."""
     heading = None
     for chunk in chunks:
-        if chunk['kind'] == 'heading' or (
-                chunk['kind'] == 'paragraph' and heading_provenance(chunk)[0]):
+        if is_section_heading(chunk):
             heading = chunk
         if chunk['chunk_id'] == chunk_id:
             return heading
