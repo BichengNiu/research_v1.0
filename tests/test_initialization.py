@@ -375,6 +375,37 @@ class Initialization(unittest.TestCase):
         pair.assert_called_once()
         self.assertEqual([row["draft"] for row in images], ["图表转录", "图表转录", "第三张图", "第四张图"])
 
+    def test_pair_fallback_retries_only_the_malformed_image(self):
+        raw = word_fixture()[1]
+        pictures = list(app.ingest.images(raw))
+        expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(pictures, 1)}
+        malformed = pictures[3][0]["media_hash"]
+        calls = []
+        lock = Lock()
+
+        def picture(image, **_):
+            digest = app.common.digest(image)
+            with lock:
+                calls.append(digest)
+                first = calls.count(digest) == 1
+            if digest == malformed and first:
+                raise app.host.InvalidModelOutput("GPT 返回的图片转录格式有误，请重试。")
+            return expected[digest]
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), \
+                patch.object(app.chatgpt, "transcribe_image_pair",
+                             side_effect=app.host.InvalidModelOutput("incomplete")) as pair, \
+                patch.object(app.chatgpt, "transcribe_image", side_effect=picture):
+            folder = app.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
+                                              provider="chatgpt", api_key=None, credential_secret=None)
+            images = app.read_project(folder)["books"]["sources/001.docx"]["images"]
+        pair.assert_called_once()
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(calls.count(malformed), 2)
+        self.assertEqual({row["media_hash"]: row["draft"] for row in images}, expected)
+
     def test_incomplete_image_pair_retries_each_original(self):
         raw = word_fixture()[1]
         expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(app.ingest.images(raw), 1)}
