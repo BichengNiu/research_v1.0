@@ -951,7 +951,8 @@ def fact_key(row, statement=''):
                                 ('%' if '%' in literal or '%' in row.get('summary', '') else ''))
     # Retrieval records a verb-governed sign separately from the verbatim literal (e.g. 收缩3.9% → down).
     signed = tuple(-abs(n) if row.get('value_direction') == 'down' else n for n in numbers)
-    return agency, indicator, fact_text(period), fact_text(row.get('geography')), unit, signed
+    # A recorded statistical basis (year over year vs quarter over quarter) separates otherwise equal figures.
+    return agency, indicator, fact_text(period), fact_text(row.get('geography')), unit, signed, fact_text(row.get('basis'))
 
 
 def covered_evidence(units, evidence):
@@ -992,18 +993,19 @@ def covered_evidence(units, evidence):
     return used
 
 
-def disclosed_limitations(limitations, dispositions, evidence, zh, covered=None):
-    """Replace every program omission notice with the notices of the current dispositions."""
-    if covered is None:
-        # Older host callers supply dispositions after appending advisory findings.
-        quoted = [dict(statement=evidence[eid]['summary'], evidence_ids=[eid])
-                  for eid, decision in dispositions.items() if decision['status'] == 'included']
-        covered = covered_evidence(quoted, evidence)
-        limitations, _ = reconcile_review(limitations, {}, covered, evidence)
+def disclosed_limitations(limitations, dispositions, evidence, zh, covered):
+    """Replace every program omission notice with the notices of the important facts the body does not cover."""
     kept = [text for text in limitations if not text.startswith(OMISSION_PREFIX[zh])]
     notices = [omission_notice(evidence[eid], d['reason'], zh) for eid, d in dispositions.items()
-               if d['status'] == 'omitted' and d['important'] and (covered is None or eid not in covered)]
+               if d['status'] == 'omitted' and d['important'] and eid not in covered]
     return list(dict.fromkeys([*kept, *notices]))
+
+
+def current_disclosures(limitations, candidate, evidence, zh):
+    """(limitations, review) of a candidate measured against its own body units, as validation computes them."""
+    covered = covered_evidence(candidate['units'], evidence)
+    limitations, review = reconcile_review(limitations, candidate['review'], covered, evidence)
+    return disclosed_limitations(limitations, candidate['dispositions'], evidence, zh, covered), review
 
 
 def complete_draft(draft, evidence, task, review, body, markdown, used):
@@ -1508,6 +1510,8 @@ def validate_publication(candidate, markdown, evidence, included):
 
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
+# Publications marked with this format mirror their open review findings in review.unresolved.
+REVIEW_DISCLOSURE = 'reconciled'
 ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?:数据|证据)')
 MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
 
@@ -2040,7 +2044,7 @@ def finish(project, run):
     output = md.encode('utf-8')
     page = page.encode('utf-8')
     result = {**request, **{k: candidate[k] for k in ('abstract','units','dispositions','paragraphs','review','limitations')},
-              'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
+              'review_disclosure': REVIEW_DISCLOSURE, 'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
               'structural_status': 'passed', 'semantic_review': 'host_reported', 'source_truth': 'unverified',
               **stats, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
     # Single writer. Publish all three files together by renaming a new directory on the same filesystem.
@@ -2080,7 +2084,7 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context','review_disclosure'), label='publication')
     information.validate_context(result.get('verification', {}), evidence)
     validate_source_context(result.get('source_context', {}), evidence)
     if result.get('increments') and result['increments'] != increments.context(project, original, evidence):
@@ -2088,9 +2092,14 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
-    require(result['review']['unresolved'] == [text.removeprefix(REVIEW_PREFIX) for text in result['limitations']
-                                               if text.startswith(REVIEW_PREFIX)],
-            'unresolved semantic review does not match current body disclosures')
+    if 'review_disclosure' in result:
+        require(result['review_disclosure'] == REVIEW_DISCLOSURE, 'unsupported review disclosure format')
+        require(result['review']['unresolved'] == [text.removeprefix(REVIEW_PREFIX) for text in result['limitations']
+                                                   if text.startswith(REVIEW_PREFIX)],
+                'unresolved semantic review does not match current body disclosures')
+    else:
+        # Earlier publications disclosed open findings only in limitations and kept review.unresolved empty.
+        require(result['review']['unresolved'] == [], 'legacy publication with unresolved semantic review')
     review = result['review']['method']
     stage = 'passed' if review == 'independent_context' else 'provisional'
     status = min((origin_snapshot['retrieval_status'], stage), key=('blocked','provisional','passed').index)

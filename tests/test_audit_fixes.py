@@ -170,7 +170,7 @@ class AuditFixes(unittest.TestCase):
         for eid in omit:c['dispositions'][eid]=dict(status='omitted',important=True,reason='test')
         md=re.sub(r'机构A预计2026年石油GDP增长6\.5%\[E[0-9a-f]{24}\]。','',md); c['abstract']=md.split('<!-- P001 -->\n')[1].split('\n')[0]
         for ref in c['references']:ref['evidence_ids']=[x for x in ref['evidence_ids'] if x not in omit]
-        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],es,True)
+        c['limitations'],c['review']=s.current_disclosures(c['limitations'],c,es,True)
         with self.assertRaisesRegex(ValueError,'all important evidence omitted'): validate_s(c,md,es,TASK)
     def test_P1_17_frozen_capture_receipts(self):
         f=self.host(); self.web(host=f); a=r.plan(self.root,'A'); self.web(host=f,refresh=True); b=r.plan(self.root,'B'); self.assertEqual(a['inventory'],b['inventory']); self.assertNotEqual(a['web_captures'],b['web_captures']); self.assertEqual(a['web_captures'][0]['source_hash'],b['web_captures'][0]['source_hash'])

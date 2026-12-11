@@ -2921,8 +2921,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                     notes = [collaboration.OPEN_PREFIX + f"〔{section_title}〕" + note[len(collaboration.OPEN_PREFIX):]
                              for note in notes]
                 revision["limitations"] = list(dict.fromkeys([*revision["limitations"], *notes]))
-                candidate["limitations"] = synthesize.disclosed_limitations(
-                    revision["limitations"], candidate["dispositions"], evidence, zh)
+                candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                    revision["limitations"], candidate, evidence, zh)
             omitted = [eid for eid, decision in candidate["dispositions"].items()
                        if decision["status"] == "omitted" and decision["important"]]
             if omitted and attempt < 2:
@@ -3570,8 +3570,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
         candidate["references"] = reference_rows(candidate, evidence, books)
         # Omission notices follow the revised dispositions, not the frozen draft's.
-        candidate["limitations"] = synthesize.disclosed_limitations(
-            candidate["limitations"], candidate["dispositions"], evidence, zh)
+        candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+            candidate["limitations"], candidate, evidence, zh)
         synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
         validated = candidate, revised
 
@@ -3595,8 +3595,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
                 audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
-            candidate["limitations"] = synthesize.disclosed_limitations(
-                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate["dispositions"], evidence, zh)
+            candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate, evidence, zh)
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise

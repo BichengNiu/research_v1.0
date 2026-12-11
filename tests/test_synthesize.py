@@ -402,6 +402,25 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): s.upstream(self.root,'R')
         finally: f.write_bytes(before)
 
+    def test_reuse_accepts_legacy_and_reconciled_review_disclosures(self):
+        run,work,c,md=self.newrun()
+        c['limitations']=[*c['limitations'],s.REVIEW_PREFIX+'预测性质不清楚']
+        c['review']=dict(c['review'],unresolved=['预测性质不清楚'])
+        self.write(work,c,md); s.finish(self.root,run)
+        path=self.root/'output'/run/'synthesis.json'
+        current=s.unseal(s.decode(path.read_bytes()))
+        self.assertEqual(current['review_disclosure'],s.REVIEW_DISCLOSURE)
+        s.reuse(self.root,'R',run,TASK)
+        def rewrite(**changes):
+            obj={k:v for k,v in current.items() if k!='review_disclosure'}
+            obj['review']=dict(obj['review'],**changes)
+            s.write_json(path,s.sealed(obj),overwrite=True)
+        # Before the marker, open findings lived only in limitations with an empty review.unresolved.
+        rewrite(unresolved=[])
+        s.reuse(self.root,'R',run,TASK)
+        rewrite(unresolved=['预测性质不清楚'])
+        with self.assertRaisesRegex(ValueError,'legacy publication with unresolved'): s.reuse(self.root,'R',run,TASK)
+
     def test_reuse_missing_disposition_rejected(self):
         run,_,_,_=self.newrun(); s.finish(self.root,run)
         path=self.root/'output'/run/'synthesis.json'
@@ -670,6 +689,28 @@ class Tests(unittest.TestCase):
         limits, review = s.reconcile_review([stale, still_open], self.c['review'], covered, evidence)
         self.assertEqual(limits, [still_open])
         self.assertEqual(review['unresolved'], [still_open.removeprefix(s.REVIEW_PREFIX)])
+        # A different recorded basis (环比 vs unrecorded) is a different fact, not covered by the cited one.
+        other_basis = 'E' + '5' * 24
+        self.assertEqual(s.covered_evidence(units, {**evidence, other_basis: dict(table, basis='环比')}),
+                         {cited, equivalent})
+        # Paragraph revisions measure coverage on the candidate body, not on the yearless summary.
+        candidate = dict(units=units, review=self.c['review'], dispositions={
+            cited: dict(status='included', important=True),
+            equivalent: dict(status='omitted', important=True, reason='表格重复'),
+            other_period: dict(status='omitted', important=True, reason='不在范围')})
+        limits, _ = s.current_disclosures([], candidate, evidence, True)
+        self.assertEqual(limits, [s.omission_notice(table | dict(reference_period='2027'), '不在范围', True)])
+
+    def test_basis_keeps_equal_figures_in_separate_sections(self):
+        yoy = dict(original_institution='机构A', indicator='GDP增速', reference_period='2026年第一季度',
+                   geography='阿联酋', unit='%', value_literal='3%', basis='同比', quote='同比增长3%', summary='同比增长3%')
+        qoq = dict(yoy, basis='环比', quote='环比增长3%', summary='环比增长3%')
+        evidence = {'Y': yoy, 'Q': qoq}
+        paragraphs = [dict(id='P001', unit_ids=['S001']), dict(id='P002', unit_ids=['S002'])]
+        units = {'S001': ('机构A称一季度同比增长3%', ['Y']), 'S002': ('机构A称一季度环比增长3%', ['Q'])}
+        order = [('heading', dict(level=2, title='一、增长')), ('block', 'P001'),
+                 ('heading', dict(level=2, title='二、季度动能')), ('block', 'P002')]
+        s.validate_sections(dict(order=order), paragraphs, units, evidence)
 
     def test_quantitative_claim_rejects_unsupported_number_and_wrong_cited_material(self):
         eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')
@@ -795,7 +836,7 @@ class Tests(unittest.TestCase):
         run,work,c,md=self.newrun()
         removed=set(c['paragraphs'].pop()['unit_ids']); omitted_ids=[eid for u in c['units'] if u['id'] in removed for eid in u['evidence_ids']]; c['units']=[u for u in c['units'] if u['id'] not in removed]
         for eid in omitted_ids: c['dispositions'][eid]={'status':'omitted','important':True,'reason':'合成测试：模拟用户明确要求仅保留预测段落'}
-        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
+        c['limitations'],c['review']=s.current_disclosures(c['limitations'],c,self.es,True)
         md=md.split('<!-- P002 -->')[0];
         for ref in c['references']: ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted_ids]
         self.write(work,c,md)
@@ -1005,7 +1046,7 @@ class Tests(unittest.TestCase):
         removed=set(c['paragraphs'].pop()['unit_ids']); omitted_ids=[eid for u in c['units'] if u['id'] in removed for eid in u['evidence_ids']]; c['units']=[u for u in c['units'] if u['id'] not in removed]
         for eid in omitted_ids:
             c['dispositions'][eid]={'status':'omitted','important':True,'reason':'test omission'}
-        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
+        c['limitations'],c['review']=s.current_disclosures(c['limitations'],c,self.es,True)
         for ref in c['references']:
             ref['evidence_ids']=[e for e in ref['evidence_ids'] if e not in omitted_ids]
         c['abstract']+='驱动力['+omitted_ids[0]+']。'
@@ -1270,7 +1311,7 @@ class OmissionAndAttribution(unittest.TestCase):
         for eid in omitted: c['dispositions'][eid]['important']=True
         with self.assertRaisesRegex(ValueError,'disclose exactly the current important omissions'):
             validate(c,md,self.es,TASK)
-        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],self.es,True)
+        c['limitations'],c['review']=s.current_disclosures(c['limitations'],c,self.es,True)
         stats=validate(c,md,self.es,TASK)
         # The audit counts the omitted forecasts in its denominator.
         self.assertLess(stats['important_inclusion_rate'],1)
