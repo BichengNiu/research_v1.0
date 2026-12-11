@@ -3,6 +3,7 @@
 The evidence ID and the actual review stay unchanged. Identity fields are
 assigned by the host after semantic acceptance; no AI call or fuzzy merge.
 """
+from collections import defaultdict
 from datetime import datetime, timezone
 from common import (key, load_record, save_record, safe_path, nonempty, atomic,
                     canonical, decode, seal, unseal, read_bytes, project_root)
@@ -29,6 +30,59 @@ def initial_claim_id(atom):
     return "C" + key(["claim-1", semantic_content(atom)])[:24]
 
 
+def collapse_numeric_copies(bundle, protected=()):
+    """Keep one reviewed claim per otherwise identical numeric occurrence."""
+    from validate import review_record_hash
+
+    by_chunk = defaultdict(list)
+    for atom in bundle["evidence"]:
+        by_chunk[atom["chunk_id"]].append(atom)
+    if not bundle.get("reviews"):
+        return bundle
+    removed = set()
+    reviews = []
+    protected = set(protected)
+    for original in bundle["reviews"]:
+        rows = by_chunk[original["chunk_id"]]
+        # Keep independently checked review receipts intact if the input is invalid.
+        if original.get("review_receipt") != review_record_hash(original, rows):
+            reviews.append(original)
+            continue
+        groups = defaultdict(list)
+        for atom in rows:
+            if atom.get("value") is not None:
+                fields = {k: v for k, v in atom.items()
+                          if k not in IDENTITY_FIELDS | {"id", "summary", "classification_reason"}}
+                groups[key(fields)].append(atom)
+        replacements = {}
+        for group in groups.values():
+            if len(group) < 2 or any(a["id"] in protected for a in group):
+                continue
+            kept = min(group, key=lambda a: (len(a["summary"]), a["id"]))
+            replacements.update({a["id"]: kept["id"] for a in group if a is not kept})
+        if not replacements:
+            reviews.append(original)
+            continue
+        note = "程序合并同块同一数值位置且字段一致的重复记录"
+        rejected = []
+        for row in original.get("rejected_candidates", []):
+            if "replacement_ids" in row:
+                ids = list(dict.fromkeys(replacements.get(eid, eid) for eid in row["replacement_ids"]))
+                row = dict(row, replacement_ids=ids)
+            rejected.append(row)
+        for atom in rows:
+            if atom["id"] in replacements:
+                rejected.append(dict({k: atom[k] for k in ("id", "summary", "quote", "quote_start")},
+                                     decision="replace", reason=note, replacement_ids=[replacements[atom["id"]]]))
+        review = dict(original, final_ids=[eid for eid in original["final_ids"] if eid not in replacements],
+                      rejected_candidates=rejected,
+                      resolution="\n".join(filter(None, [original.get("resolution"), note])))
+        review["review_receipt"] = review_record_hash(review, [a for a in rows if a["id"] not in replacements])
+        reviews.append(review)
+        removed.update(replacements)
+    return dict(bundle, reviews=reviews, evidence=[a for a in bundle["evidence"] if a["id"] not in removed])
+
+
 def identify(bundle, previous=None, links=None):
     """Attach IDs; inherit an explicitly approved, one-to-one wording correction."""
     old = {e["id"]: e for e in (previous or {}).get("evidence", [])}
@@ -41,6 +95,8 @@ def identify(bundle, previous=None, links=None):
             or len(set(links.values())) != len(links)
             or any(k == v or v in new for k, v in links.items())):
         raise ValueError("invalid or nonexclusive claim continuation links")
+    bundle = collapse_numeric_copies(bundle, links)
+    rows = bundle["evidence"]
     result = []
     seen = set()
     for atom in rows:
