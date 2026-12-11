@@ -1929,9 +1929,10 @@ class StreamlitWorkflow(unittest.TestCase):
         pasted = "GDP占比GDP总量\t-2.3%\t0.2%\t4730\t100% 批发与零售业\t-6.0%"
         header_paste = f"| 行业 | 实际增速 | {pasted} |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |"
         issue, = transcription.problems(header_paste)
-        self.assertIn("第 3 列表头含换行或多列内容", issue)
-        self.assertIn("表头含换行", transcription.problems(
-            "| 行业 | 实际<br>增速 |\n| --- | --- |\n| GDP | 1% |")[0])
+        self.assertIn("第 3 列表头含多列内容", issue)
+        # A two-line header cell is legitimate: Table.markdown itself writes in-cell line breaks as <br>.
+        self.assertEqual(transcription.problems(
+            "| 年份 | 2023年<br>（亿元） |\n| --- | --- |\n| GDP | 1 |"), [])
         self.assertIn("第 1 行有单元格含多列内容", transcription.problems(
             "| 行业 | 增速 |\n| --- | --- |\n| GDP\t1% | 1% |")[0])
         self.assertIn("未并入表格", transcription.problems(
@@ -2000,7 +2001,7 @@ class StreamlitWorkflow(unittest.TestCase):
             next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
             self.assertFalse(ui.exception)
             error, = [item.value for item in ui.error]
-            self.assertIn("图片 1 的转录有误，未保存：表格 1 第 2 列表头含换行或多列内容", error)
+            self.assertIn("图片 1 的转录有误，未保存：表格 1 第 2 列表头含多列内容", error)
             self.assertEqual(app.read_project(folder)["adapters"], {})
             self.assertNotIn("图片已全部核对", [caption.value for caption in ui.caption])
 

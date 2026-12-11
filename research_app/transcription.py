@@ -83,8 +83,8 @@ def problems(text):
         if isinstance(part, Table):
             tables += 1
             for column, cell in enumerate(part.header, 1):
-                if "\t" in cell or "<br>" in cell.lower():
-                    issues.append(f"表格 {tables} 第 {column} 列表头含换行或多列内容「{_excerpt(cell)}」，"
+                if "\t" in cell:
+                    issues.append(f"表格 {tables} 第 {column} 列表头含多列内容「{_excerpt(cell)}」，"
                                   "像是把表格数据粘进了表头")
             for row, cells in enumerate(part.rows, 1):
                 if any("\t" in cell for cell in cells):
