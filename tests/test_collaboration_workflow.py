@@ -592,6 +592,48 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertIn(first, importance)
             self.assertNotIn(unknown, importance)
 
+    def test_targeted_repair_inserts_several_added_blocks_at_their_stated_positions(self):
+        para = lambda text: {"kind": "paragraph", "claims": [{"text": text, "evidence_ids": []}]}
+        draft = {"blocks": [para("甲"), para("乙")]}
+        defect = app.SynthesisDefect("fix", blocks={0: ["fix"]})
+        response = {"replacements": [{"index": 0, "block": para("甲")}],
+                    "additions": [{"after": 1, "block": para("丙")}, {"after": 0, "block": para("丁")},
+                                  {"after": 0, "block": para("戊")}]}
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(lambda prompt, payload: response, Path(temp), draft, defect, {},
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual([block["claims"][0]["text"] for block in repaired["blocks"]],
+                         ["甲", "丁", "戊", "乙", "丙"])
+
+    def test_repeated_or_empty_limitations_are_normalized_and_a_non_list_is_a_located_defect(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            draft["limitations"] = ["资料范围有限", "资料范围有限", ""]
+            *_, limitations = app.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
+            self.assertEqual(limitations.count("资料范围有限"), 1)
+            self.assertNotIn("", limitations)
+            draft["limitations"] = "资料范围有限"
+            with self.assertRaises(app.SynthesisDefect):
+                app.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
+
+    def test_stored_draft_regenerates_with_feedback_when_limitations_is_not_a_list(self):
+        replies = [{"blocks": [], "limitations": "不是列表"}, {"blocks": [], "limitations": []}]
+        feedback = []
+
+        def generate(prompt, payload):
+            feedback.append(payload["validation_feedback"])
+            return replies.pop(0)
+
+        with TemporaryDirectory() as temp:
+            response = app.stored_draft(generate, Path(temp), "x", {}, {"blocks": "list"})
+        self.assertEqual(response["limitations"], [])
+        self.assertIn("limitations must be a list", feedback[1])
+
     def test_heading_without_content_is_located_to_its_heading_block(self):
         draft = {"blocks": [{"kind": "heading", "level": 2, "text": "石油增产"}]}
         defect = app.locate_defect(ValueError("heading without content: 一、石油增产"),
@@ -1462,7 +1504,7 @@ class CollaborationWorkflow(unittest.TestCase):
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
-    def run_merged_repeat(self, *, always):
+    def run_merged_repeat(self, *, always, same_title=False):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
                     quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
@@ -1475,7 +1517,8 @@ class CollaborationWorkflow(unittest.TestCase):
         def validate(document, paragraphs, units, rows, *, body_only=False):
             if not body_only and (always or not raised):
                 raised.append(True)
-                raise ValueError(f"repeated quantitative fact across sections: 一、第一组判断 / 二、第二组判断 (S003, {ids[2]})")
+                raise ValueError("repeated quantitative fact across sections: 一、早先主题 / "
+                                 + ("一、同一主题" if same_title else "二、第二组判断") + f" (S003, {ids[2]})")
             return real_validate(document, paragraphs, units, rows, body_only=body_only)
 
         def model(prompt, data):
@@ -1500,7 +1543,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 blocks += part["blocks"]
             return {k: v for k, v in dict(part, blocks=blocks).items() if k not in ("title", "abstract")}
 
-        with TemporaryDirectory() as temp, patch.object(app.synthesize, "validate_sections", validate):
+        outlines = patch.object(app, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
+            dict(title="同一主题", items=[0, 1]), dict(title="同一主题", items=[2, 3])])) if same_title             else patch.dict(os.environ)
+        with TemporaryDirectory() as temp, outlines, patch.object(app.synthesize, "validate_sections", validate):
             result = app.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
@@ -1513,6 +1558,12 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(set(candidate["dispositions"]), set(ids))
         self.assertNotIn(ids[2], {eid for unit in candidate["units"] for eid in unit["evidence_ids"]})
         self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
+
+    def test_merged_repeat_in_a_later_capacity_split_section_of_the_same_title_is_removed(self):
+        (candidate, markdown), calls, ids = self.run_merged_repeat(always=False, same_title=True)
+        self.assertEqual(calls, {"section": 2})
+        self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
+        self.assertNotIn(ids[2], {eid for unit in candidate["units"] for eid in unit["evidence_ids"]})
 
     def test_merged_repeated_fact_that_survives_the_single_repair_stays_blocked(self):
         with self.assertRaisesRegex(ValueError, "repeated quantitative fact across sections"):

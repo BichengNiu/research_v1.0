@@ -2760,6 +2760,12 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
                                 ("important_evidence", "omissions", "limitations"), label="synthesis draft")
     except (ValueError, KeyError, TypeError) as exc:
         raise SynthesisDefect(str(exc), documents=["document"]) from exc
+    if "limitations" in revision:
+        if not isinstance(revision["limitations"], list) or not all(
+                isinstance(item, str) for item in revision["limitations"]):
+            raise SynthesisDefect("invalid string list: limitations", documents=["document"])
+        # A repeated or empty entry is a serialization artifact, like a repeated important-evidence ID.
+        revision["limitations"] = list(dict.fromkeys(item for item in revision["limitations"] if item.strip()))
     declared_limitations = ([text for text in
                              synthesize.strings(revision["limitations"], "limitations", allow_empty=True)
                              if not text.startswith((collaboration.OPEN_PREFIX, synthesize.OMISSION_PREFIX[True],
@@ -2831,6 +2837,8 @@ def stored_draft(generate, checkpoint, instructions, payload, expected):
         for field, kind in expected.items():
             if not isinstance(response.get(field), kinds[kind]):
                 raise ValueError("draft is missing a valid field: " + field)
+        if "limitations" in response and not isinstance(response["limitations"], list):
+            raise ValueError("draft limitations must be a list")
         return response
 
     error = ""
@@ -2965,7 +2973,8 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     repaired = deepcopy(draft)
     replaced = {row["index"]: row["block"] for row in replacements}
     blocks = [replaced.get(index, block) for index, block in enumerate(repaired["blocks"])]
-    for row in sorted(additions, key=lambda row: row["after"]):
+    # Insert from the end so earlier insertions never shift later positions; equal positions keep model order.
+    for row in sorted(reversed(additions), key=lambda row: row["after"], reverse=True):
         blocks.insert(row["after"] + 1, row["block"])
     repaired["blocks"] = blocks
     return repaired
@@ -3804,55 +3813,57 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             return repeated_heading_repair(candidate_sections, str(exc), attempt)
         updated = list(candidate_sections)
         for later in dict.fromkeys(strip(row[1]) for row in found):
-            index = next((i for i, row in enumerate(candidate_sections)
-                          if outline["sections"][i]["title"] == later), None)
-            if index is None:
-                return None
-            section = candidate_sections[index]
-            blocks = section["draft"]["blocks"]
-            dropped = set()
-            for earlier, title, eid in found:
-                if strip(title) != later:
-                    continue
-                for b, block in enumerate(blocks):
-                    claims = block.get("claims") if isinstance(block, dict) else None
-                    if not isinstance(claims, list):
-                        if eid in block_evidence(block):
-                            return None  # a table row cannot be removed claim by claim
-                        continue
-                    for c, claim in enumerate(claims):
-                        grown = deepcopy(claim)
-                        try:
-                            synthesize.cite_quoted_values(grown, claim["text"], evidence)
-                        except (KeyError, TypeError, ValueError):
+            # A capacity split gives one title several sections; the repeat may sit in any of them.
+            indices = [i for i in range(len(candidate_sections)) if outline["sections"][i]["title"] == later]
+            pending = {eid for _, title, eid in found if strip(title) == later}
+            for index in indices:
+                section = candidate_sections[index]
+                blocks = section["draft"]["blocks"]
+                dropped, located = set(), set()
+                for eid in pending:
+                    for b, block in enumerate(blocks):
+                        claims = block.get("claims") if isinstance(block, dict) else None
+                        if not isinstance(claims, list):
+                            if eid in block_evidence(block):
+                                return None  # a table row cannot be removed claim by claim
                             continue
-                        if eid in grown["evidence_ids"]:
-                            dropped.add((b, c))
-            if not dropped:
+                        for c, claim in enumerate(claims):
+                            grown = deepcopy(claim)
+                            try:
+                                synthesize.cite_quoted_values(grown, claim["text"], evidence)
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            if eid in grown["evidence_ids"]:
+                                dropped.add((b, c))
+                                located.add(eid)
+                pending -= located
+                if not dropped:
+                    continue
+                # Program-only dedupe: the later section drops the sentence that restates the earlier
+                # section's fact; the evidence stays disclosed as omitted, and the merged draft is revalidated.
+                kept = []
+                for b, block in enumerate(blocks):
+                    if isinstance(block, dict) and isinstance(block.get("claims"), list):
+                        claims = [claim for c, claim in enumerate(block["claims"]) if (b, c) not in dropped]
+                        if not claims:
+                            continue
+                        block = dict(block, claims=claims)
+                    kept.append(block)
+                pruned = [block for n, block in enumerate(kept)
+                          if not (block.get("kind") == "heading"
+                                  and (n + 1 == len(kept) or (kept[n + 1].get("kind") == "heading"
+                                                              and kept[n + 1]["level"] <= block["level"])))]
+                if not any(block.get("kind") != "heading" for block in pruned):
+                    return None
+                subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+                part = section["draft"]
+                candidate, markdown, normalized, _, _ = validate_draft(
+                    dict(part, blocks=pruned), subset, task, books, section_title=later,
+                    importance=part.get("important_evidence"), limitations=part.get("limitations", []),
+                    allow_open_omissions=True)
+                updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
+            if pending:
                 return None
-            # Program-only dedupe: the later section drops the sentence that restates the earlier section's
-            # fact; the evidence stays disclosed as omitted, and the merged draft is revalidated in full.
-            kept = []
-            for b, block in enumerate(blocks):
-                if isinstance(block, dict) and isinstance(block.get("claims"), list):
-                    claims = [claim for c, claim in enumerate(block["claims"]) if (b, c) not in dropped]
-                    if not claims:
-                        continue
-                    block = dict(block, claims=claims)
-                kept.append(block)
-            pruned = [block for n, block in enumerate(kept)
-                      if not (block.get("kind") == "heading"
-                              and (n + 1 == len(kept) or (kept[n + 1].get("kind") == "heading"
-                                                          and kept[n + 1]["level"] <= block["level"])))]
-            if not any(block.get("kind") != "heading" for block in pruned):
-                return None
-            subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-            part = section["draft"]
-            candidate, markdown, normalized, _, _ = validate_draft(
-                dict(part, blocks=pruned), subset, task, books, section_title=later,
-                importance=part.get("important_evidence"), limitations=part.get("limitations", []),
-                allow_open_omissions=True)
-            updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
         return updated
 
     def merge_with_repairs(candidate_sections):
