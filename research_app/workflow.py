@@ -1460,7 +1460,10 @@ def attach_source_context(item, chunk, chunks, visible):
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
     ordered = [row for row in chunks if row["chunk_id"] in visible]
-    item.update(validate.host_context(item, chunk, ordered))
+    # host_context returns the complete record; fields it removes must not survive.
+    record = validate.host_context(item, chunk, ordered)
+    item.clear()
+    item.update(record)
     header = validate.table_header(chunk, item["quote_start"], ordered)
     start = item.get("value_start")
     if item.get("value") is not None and type(start) is int:
@@ -1920,7 +1923,8 @@ def required_context(chunks):
     headings = {}
     heading = None
     for index, chunk in enumerate(chunks):
-        if chunk["kind"] == "heading":
+        # Same section rule as the validator, so batch context names the same issuer.
+        if validate.is_section_heading(chunk):
             heading = index
         if heading is not None:
             headings[index] = heading
