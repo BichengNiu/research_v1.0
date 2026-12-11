@@ -550,12 +550,20 @@ def project_materials(folder, state, *, select=False):
     return source
 
 
+def table_frame(table):
+    """Positional columns keep duplicate or empty headers editable; labels come from the header."""
+    import pandas as pd
+
+    columns = [f"column_{n}" for n in range(len(table.header))]
+    config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
+              for n, (column, label) in enumerate(zip(columns, table.header, strict=True), 1)}
+    return pd.DataFrame(table.rows, columns=columns, dtype="string"), config
+
+
 def edit_transcription(text, key):
     parts = transcription.split_transcription(text)
     if not any(isinstance(part, transcription.Table) for part in parts):
         return st.text_area("转录（保留表头、行列及单位）", value=text, key=key).strip()
-
-    import pandas as pd
 
     edited = []
     for index, part in enumerate(parts):
@@ -563,10 +571,7 @@ def edit_transcription(text, key):
         if not isinstance(part, transcription.Table):
             edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
             continue
-        columns = [f"column_{n}" for n in range(len(part.header))]
-        config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
-                  for n, (column, label) in enumerate(zip(columns, part.header, strict=True), 1)}
-        frame = pd.DataFrame(part.rows, columns=columns, dtype="string")
+        frame, config = table_frame(part)
         result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch",
                                 column_config=config, key=part_key)
         with st.expander("编辑表头"):
@@ -575,6 +580,52 @@ def edit_transcription(text, key):
         rows = tuple(result.fillna("").itertuples(index=False, name=None))
         edited.append(part.markdown(header, rows))
     return "\n\n".join(part for part in edited if part)
+
+
+def paste_table(text, key):
+    """Preview a pasted table; return the transcription with it written in only once the user confirms."""
+    preview_key = f"paste-preview-{key}"
+    with st.expander("粘贴整张表格", expanded=preview_key in st.session_state):
+        st.caption("从 Excel 或网页整表复制（含表头行）后粘贴到这里，也可粘贴 Markdown 表格。"
+                   "先预览按行列解析的结果，确认无误再写入转录。")
+        pasted = st.text_area("粘贴的表格内容", key=f"paste-{key}")
+        if st.form_submit_button("预览粘贴表格", key=f"paste-preview-button-{key}"):
+            st.session_state[preview_key] = pasted
+        previewed = st.session_state.get(preview_key)
+        if previewed is None:
+            return None
+        try:
+            table = transcription.parse_paste(previewed)
+        except ValueError as exc:
+            st.error(f"无法解析粘贴内容：{exc}")
+            return None
+        parts = transcription.split_transcription(text)
+        tables = [index for index, part in enumerate(parts) if isinstance(part, transcription.Table)]
+        st.caption(f"解析为 {len(table.header)} 列 × {len(table.rows)} 行数据。表头：{' / '.join(table.header)}")
+        frame, config = table_frame(table)
+        st.dataframe(frame, hide_index=True, column_config=config)
+        targets = [f"替换表格 {number}（{len(parts[index].header)} 列 × {len(parts[index].rows)} 行）"
+                   for number, index in enumerate(tables, 1)] + ["添加为新表格"]
+        target = st.selectbox("写入位置", range(len(targets)), format_func=targets.__getitem__,
+                              key=f"paste-target-{key}")
+        if target < len(tables):
+            original = parts[tables[target]]
+            if (len(original.header), len(original.rows)) != (len(table.header), len(table.rows)):
+                st.warning(f"行列数与原表不符：原表 {len(original.header)} 列 × {len(original.rows)} 行，"
+                           f"粘贴的表 {len(table.header)} 列 × {len(table.rows)} 行。请确认是同一张表且没有漏行。")
+        if not st.form_submit_button("确认写入转录", type="primary", key=f"paste-confirm-{key}"):
+            return None
+        if pasted != previewed:
+            st.warning("粘贴内容在预览后有改动，请先重新预览。")
+            return None
+    rendered = [part.markdown(part.header, part.rows) if isinstance(part, transcription.Table) else part
+                for part in parts]
+    written = table.markdown(table.header, table.rows)
+    if target < len(tables):
+        rendered[tables[target]] = written
+    else:
+        rendered.append(written)
+    return "\n\n".join(rendered)
 
 
 def source_images(folder, state, source):
@@ -613,6 +664,7 @@ def visuals(folder, state, source, *, inline=False, items=None):
         drafts = {row["location"]: row for row in state["books"][source]["images"]}
         with st.form("visual-" + key, border=not inline):
             entries = []
+            issues = {}
             if state["provider"] == "deepseek":
                 st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
             pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
@@ -627,17 +679,28 @@ def visuals(folder, state, source, *, inline=False, items=None):
                         st.divider(gap="xxsmall")
                     draft = drafts.get(meta["location"], {})
                     draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                    # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
+                    written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
+                    version = st.session_state.get(version_key, 0)
+                    initial = st.session_state.get(written_key, earlier.get(
+                        "text", "" if state["provider"] == "deepseek" else draft_text))
+                    text = edit_transcription(initial, f"{key}-text-{index}-{version}")
+                    written = paste_table(text, f"{key}-{index}-{version}")
+                    if written is not None:
+                        st.session_state[written_key] = written
+                        st.session_state[version_key] = version + 1
+                        st.rerun()
                     if state["provider"] == "deepseek":
-                        text = edit_transcription(earlier.get("text", ""), f"{key}-text-{index}")
                         skipped = not text
                     else:
-                        text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
                         skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
                                               value=earlier.get("status") == "no_research_text" and not draft_text)
                         if skipped:
                             text = ""
                         elif not text:
                             continue
+                    if text:
+                        issues[index + 1] = transcription.problems(text)
                     status = "no_research_text" if skipped else "transcribed"
                     if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
                             and earlier.get("text", "") == text):
@@ -653,6 +716,11 @@ def visuals(folder, state, source, *, inline=False, items=None):
             if st.form_submit_button("保存图片核对结果", type="primary", width="stretch"):
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
+                    return
+                if any(issues.values()):
+                    for number, found in issues.items():
+                        if found:
+                            st.error(f"图片 {number} 的转录有误，未保存：" + "；".join(found))
                     return
                 digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
                 adapters = state["adapters"] | {source: {"source_hash": digest, "images": entries}}
