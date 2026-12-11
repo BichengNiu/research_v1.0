@@ -1462,7 +1462,7 @@ class CollaborationWorkflow(unittest.TestCase):
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
-    def test_merged_repeated_fact_gets_one_targeted_repair_of_the_later_section(self):
+    def run_merged_repeat(self, *, always):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
                     quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
@@ -1473,7 +1473,7 @@ class CollaborationWorkflow(unittest.TestCase):
         raised = []
 
         def validate(document, paragraphs, units, rows, *, body_only=False):
-            if not body_only and not raised:
+            if not body_only and (always or not raised):
                 raised.append(True)
                 raise ValueError(f"repeated quantitative fact across sections: 一、第一组判断 / 二、第二组判断 (S003, {ids[2]})")
             return real_validate(document, paragraphs, units, rows, body_only=body_only)
@@ -1492,25 +1492,31 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items()
                                       if k in {"text", "evidence_ids"}}]}
-            if prompt.startswith("Repair only the supplied failing blocks"):
-                calls["repair"] += 1
-                self.assertEqual(data["section"], "第二组判断")
-                (failing,) = data["failing_blocks"]
-                self.assertIn("第一组判断", failing["errors"][0])
-                return {"replacements": [{"index": failing["index"], "block": failing["block"]}]}
             calls["section"] += 1
-            candidate, markdown = synthesis_fixture.candidate(data["evidence"])
-            draft = synthesis_fixture.model_draft(candidate, markdown)
-            del draft["title"], draft["abstract"]
-            return draft
+            blocks = []
+            for eid, row in data["evidence"].items():
+                candidate, markdown = synthesis_fixture.candidate({eid: row})
+                part = synthesis_fixture.model_draft(candidate, markdown)
+                blocks += part["blocks"]
+            return {k: v for k, v in dict(part, blocks=blocks).items() if k not in ("title", "abstract")}
 
         with TemporaryDirectory() as temp, patch.object(app.synthesize, "validate_sections", validate):
-            candidate, _ = app.large_synthesis(synthesis_fixture.TASK, evidence,
+            result = app.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 app.collaboration.bounded(model), Path(temp))
-        self.assertEqual(calls, {"section": 2, "repair": 1})
-        self.assertEqual(set(candidate["dispositions"]), set(evidence))
+        return result, calls, ids
+
+    def test_merged_repeated_fact_is_removed_once_by_program_from_the_later_section(self):
+        (candidate, markdown), calls, ids = self.run_merged_repeat(always=False)
+        self.assertEqual(calls, {"section": 2})  # no model call repairs the repeat
+        self.assertEqual(set(candidate["dispositions"]), set(ids))
+        self.assertNotIn(ids[2], {eid for unit in candidate["units"] for eid in unit["evidence_ids"]})
+        self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
+
+    def test_merged_repeated_fact_that_survives_the_single_repair_stays_blocked(self):
+        with self.assertRaisesRegex(ValueError, "repeated quantitative fact across sections"):
+            self.run_merged_repeat(always=True)
 
     def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
         ids = [f"E{i:024x}" for i in range(4)]

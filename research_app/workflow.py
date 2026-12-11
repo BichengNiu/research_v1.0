@@ -3797,7 +3797,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         return None
 
     def repeated_fact_repair(candidate_sections, exc, attempt):
-        """Repair only the later sections' blocks that repeat a fact an earlier section already states."""
+        """Drop, by program, the later sections' sentences that repeat a fact an earlier section states."""
         strip = lambda text: re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
         found = re.findall(r"repeated quantitative fact across sections: ([^;]+?) / ([^;]+?) \(S\d+, (E\w+)\)", str(exc))
         if not found:
@@ -3810,46 +3810,48 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 return None
             section = candidate_sections[index]
             blocks = section["draft"]["blocks"]
-            failing, sentences = {}, {}
+            dropped = set()
             for earlier, title, eid in found:
                 if strip(title) != later:
                     continue
-
-                def states(block):
-                    # The merged citation completion may add this evidence to a claim that does not cite it.
-                    if eid in block_evidence(block):
-                        return block.get("text") or ""
-                    for claim in block.get("claims", []) if isinstance(block, dict) else []:
+                for b, block in enumerate(blocks):
+                    claims = block.get("claims") if isinstance(block, dict) else None
+                    if not isinstance(claims, list):
+                        if eid in block_evidence(block):
+                            return None  # a table row cannot be removed claim by claim
+                        continue
+                    for c, claim in enumerate(claims):
                         grown = deepcopy(claim)
                         try:
                             synthesize.cite_quoted_values(grown, claim["text"], evidence)
                         except (KeyError, TypeError, ValueError):
                             continue
                         if eid in grown["evidence_ids"]:
-                            return claim["text"]
-                    return None
-
-                hit, sentence = next(((i, text) for i, block in enumerate(blocks)
-                                      if (text := states(block)) is not None), (None, None))
-                if hit is None:
-                    continue
-                failing.setdefault(hit, []).append(
-                    f"This sentence restates a quantitative fact that the earlier section「{strip(earlier)}」already "
-                    "states. Remove the repeated fact or rewrite the sentence around a different supported fact; "
-                    "do not repeat the earlier section's amount.")
-                sentences.setdefault(hit, []).append(dict(
-                    statement=sentence, evidence_ids=sorted(block_evidence(blocks[hit]))))
-            if not failing:
+                            dropped.add((b, c))
+            if not dropped:
+                return None
+            # Program-only dedupe: the later section drops the sentence that restates the earlier section's
+            # fact; the evidence stays disclosed as omitted, and the merged draft is revalidated in full.
+            kept = []
+            for b, block in enumerate(blocks):
+                if isinstance(block, dict) and isinstance(block.get("claims"), list):
+                    claims = [claim for c, claim in enumerate(block["claims"]) if (b, c) not in dropped]
+                    if not claims:
+                        continue
+                    block = dict(block, claims=claims)
+                kept.append(block)
+            pruned = [block for n, block in enumerate(kept)
+                      if not (block.get("kind") == "heading"
+                              and (n + 1 == len(kept) or (kept[n + 1].get("kind") == "heading"
+                                                          and kept[n + 1]["level"] <= block["level"])))]
+            if not any(block.get("kind") != "heading" for block in pruned):
                 return None
             subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-            defect = SynthesisDefect("; ".join(m for ms in failing.values() for m in ms),
-                                     blocks=failing, sentences=sentences)
-            repaired = targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
-                                       task, section_title=later, attempt=attempt)
             part = section["draft"]
             candidate, markdown, normalized, _, _ = validate_draft(
-                repaired, subset, task, books, section_title=later, importance=part.get("important_evidence"),
-                limitations=part.get("limitations", []), allow_open_omissions=True)
+                dict(part, blocks=pruned), subset, task, books, section_title=later,
+                importance=part.get("important_evidence"), limitations=part.get("limitations", []),
+                allow_open_omissions=True)
             updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
         return updated
 
