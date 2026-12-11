@@ -67,7 +67,8 @@ def select(root, project_id, scope, confirmation, generate):
         return _select(db,root,folder,project_id,scope,confirmation,generate)
 
 
-def _select(db, root, folder, project_id, scope, confirmation, generate, run_head=None):
+def _select(db, root, folder, project_id, scope, confirmation, generate, run_head=None,
+            frozen_versions=None, progress=None):
     """Run one selection while the caller holds the project lock.
 
     A queued selection passes the head recorded when it was queued, so a retry after its own
@@ -76,7 +77,13 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
     db.execute("BEGIN")
     head = library_changes.head(db)
     info = project(db,project_id)
-    candidates = search.query_library(db,**scope)
+    if frozen_versions is None:
+        candidates = search.query_library(db,**scope)
+    else:
+        rows = db.execute(
+            "SELECT j.value,v.payload FROM json_each(?) j LEFT JOIN atom_versions v ON v.hash=j.value "
+            "ORDER BY j.key", (json.dumps(frozen_versions),))
+        candidates = [(version, json.loads(payload)) for version, payload in rows]
     db.commit()
     if not candidates:
         raise ValueError("no accepted evidence in the confirmed scope")
@@ -178,6 +185,11 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                              sources=[dict(source=source,label=book["fields"].get("title",{}).get("value",source))
                                       for source,book in books.items()])
             state.pop("selection_request",None)
+            if progress:
+                state["model_calls"] = state.get("model_calls", 0) + progress.calls
+                state["reused_steps"] = progress.reused
+            state["selection_execution"] = dict(run=run, service_changes=state.get("service_changes", []),
+                                                model_calls=state.get("model_calls", 0))
             state["revision"] += 1
             save_state(db,project_id,state)
     except BaseException:
@@ -251,6 +263,7 @@ def queue_job(root,project_id,revision,phase,**updates):
             raise ValueError("unsupported shared research phase")
         if phase in RESEARCH_JOBS and not state.get("catalog_run"):
             raise ValueError("select evidence before starting research")
+        workflow.reset_execution(state, phase, updates)
         state.update(updates)
         for field in workflow.ERROR_FIELDS:
             state.pop(field,None)
@@ -263,10 +276,12 @@ def queue_job(root,project_id,revision,phase,**updates):
 def queue_selection(root,project_id,state,scope,confirmation):
     _check_scope(scope,confirmation)
     with closing(storage.open_library(Path(root)/"research.db")) as db:
+        db.execute("BEGIN")
         head = list(library_changes.head(db))
+        versions = [version for version, _ in search.query_library(db, **scope)]
     return queue_job(root,project_id,state["revision"],SELECTION_JOB,
                      selection_request=dict(scope=scope,confirmation=confirmation,return_phase=state["phase"],
-                                            head=head))
+                                            head=head, versions=versions))
 
 
 def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=None):
@@ -285,7 +300,7 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
             if phase == SELECTION_JOB:
                 request = state["selection_request"]
                 _select(db,root,folder,project_id,request["scope"],request["confirmation"],generate,
-                        run_head=request["head"])
+                        run_head=request["head"], frozen_versions=request.get("versions"), progress=progress)
                 return read_state(db,project_id)
             # Restore the selected run and previous drafts/results only as needed.
             if not (folder/"output").is_dir():
@@ -300,6 +315,9 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
             workflow.JOBS[phase](folder,state,generate)
         except Exception as exc:
             workflow.block_job(state,phase,exc,api_key)
+        if progress:
+            state["model_calls"] = state.get("model_calls", 0) + progress.calls
+            state["reused_steps"] = progress.reused
         state["revision"] = revision+1
         with storage.transaction(db):
             if read_state(db,project_id)["revision"] != revision:

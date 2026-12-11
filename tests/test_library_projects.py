@@ -166,12 +166,15 @@ class SharedProjects(unittest.TestCase):
             return self.model(prompt, payload)
         blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=review_offline)
         self.assertEqual(blocked["phase"], "blocked")
+        source_id, = self.db.execute("SELECT id FROM sources LIMIT 1").fetchone()
+        library_admin.set_source_active(self.db, source_id, None)
         calls = []
         def model(prompt, payload):
             calls.append("first" in payload)
             return self.model(prompt, payload)
         resumed = projects.run_job(self.root, self.project, blocked["revision"], projects.SELECTION_JOB, generate=model)
         self.assertEqual(resumed["phase"], "evidence_review", resumed.get("error"))
+        self.assertEqual(len(storage.selected_atoms(self.db, self.project, resumed["catalog_run"])), 2)
         # The saved first-pass decisions are reused; only the failed review pass runs again.
         self.assertEqual(calls, [True])
 
