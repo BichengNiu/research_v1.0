@@ -1116,20 +1116,23 @@ def direction_conflicts(text, rows):
 
 
 def governing_direction(text, start, end):
-    """'up' or 'down' from the direction verb nearest the amount in its clause (增长3.9%, 3.9%的增长), else None.
+    """'up' or 'down' from a direction word grammatically attached to the amount, else None.
 
-    A verb before the amount wins a tie, so a prior 收缩 earlier in the clause does not govern 实现3.9%的增长.
+    Attached means directly before it (增长3.9%, 收缩了3.9%, 下降至3.9%) or directly after its unit
+    (3.9%的增长, 3.9%的负增长). A transition such as 由收缩转为3.9%的增长 is governed by the attached word;
+    wording that attaches no direction leaves the amount to semantic review.
     """
-    left = max((m.end() for m in CLAUSE.finditer(text, 0, start)), default=0)
-    right = next((m.start() for m in CLAUSE.finditer(text, end)), len(text))
-    candidates = []
-    for pattern, direction in ((RISE, 'up'), (DECLINE, 'down')):
-        before = [m for m in pattern.finditer(text, left, start)]
-        if before:
-            candidates.append((start - before[-1].end(), 0, direction))
-        if after := pattern.search(text, end, right):
-            candidates.append((after.start() - end, 1, direction))
-    return min(candidates)[2] if candidates else None
+    lead = re.search(r'(?:' + RISE.pattern + '|' + DECLINE.pattern + r')(?:了|为|至|到|达)?\s*$',
+                     text[max(0, start - 12):start], re.I)
+    if lead:
+        return 'down' if DECLINE.fullmatch(re.sub(r'(?:了|为|至|到|达)?\s*$', '', lead[0])) else 'up'
+    trail = re.match(r'\s*(?:[%％‰]|个百分点)?\s*(?:的)?\s*(?:正)?', text[end:end + 12])
+    position = end + trail.end()
+    if DECLINE.match(text, position):
+        return 'down'
+    if RISE.match(text, position):
+        return 'up'
+    return None
 
 
 def validate_sections(document, paragraphs, units, evidence):
@@ -1543,6 +1546,20 @@ def without_internal(text):
                    if sentence and not INTERNAL_PROSE.search(sentence)).strip()
 
 
+def supplies(row, topic, kind):
+    """The covered row answers a disclosed gap: any finding on the topic for missing evidence, but for
+    missing data a figure bound to that topic, by its indicator or by the quote clause stating the value."""
+    if kind != '数据':
+        return topic in row['summary'] or topic in row['quote']
+    literal = row.get('value_literal')
+    if not nonempty(literal):
+        return False
+    if indicator := known(row.get('indicator')):
+        return topic in indicator
+    at = row['quote'].find(literal)
+    return at >= 0 and topic in clause_around(row['quote'], at, at + len(literal))
+
+
 def reconcile_review(limitations, review, covered, evidence):
     """Derive current advisory findings from the same disclosures the review page reads."""
     kept, unresolved = [], []
@@ -1563,14 +1580,11 @@ def reconcile_review(limitations, review, covered, evidence):
         elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
             subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
             topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
-            # Missing data is supplied only by a covered figure; missing evidence by any covered finding.
             relevant = [row for eid, row in evidence.items()
                         if eid in covered and row.get('relevance') in {'direct', 'necessary_context'}
                         and not period_conflict(gap[1], row)
-                        and not UNAVAILABLE.search(row['summary'] + row['quote'])
-                        and (gap['kind'] != '数据' or nonempty(row.get('value_literal')))]
-            if topics and all(any(topic in row['summary'] or topic in row['quote'] for row in relevant)
-                              for topic in topics):
+                        and not UNAVAILABLE.search(row['summary'] + row['quote'])]
+            if topics and all(any(supplies(row, topic, gap['kind']) for row in relevant) for topic in topics):
                 continue
         kept.append(text)
     return list(dict.fromkeys(kept)), {**review, 'unresolved': list(dict.fromkeys(unresolved))}

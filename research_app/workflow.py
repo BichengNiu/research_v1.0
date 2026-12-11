@@ -2298,9 +2298,15 @@ def upload_work(book):
 
 
 def same_work(first, second):
-    """Bibliography identity as publication validation compares it."""
+    """Same author and title (normalized as publication validation does) and dates agreeing at their shared
+    precision (2026-10 and 2026-10-15), or both undated."""
     normalized = lambda part: re.sub(r"\s+", "", part or "").strip("《》").casefold()
-    return [normalized(part) for part in first] == [normalized(part) for part in second]
+    (*names, date), (*other_names, other_date) = first, second
+    if [normalized(part) for part in names] != [normalized(part) for part in other_names]:
+        return False
+    if not (date and other_date):
+        return not (date or other_date)
+    return date.startswith(other_date) or other_date.startswith(date)
 
 
 def reference_rows(candidate, evidence, books):

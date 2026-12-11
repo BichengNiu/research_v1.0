@@ -329,6 +329,12 @@ class CollaborationWorkflow(unittest.TestCase):
         rows = {eid: rows[eid] for eid in ("W", "P")}
         reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
         self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
+        # Dates agreeing at their shared precision identify the same work.
+        rows["W"] = dict(rows["W"], publication_date="2026-10-15")
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(reference["date"], "2026-10")
+        rows["W"] = dict(rows["W"], publication_date="2026-09")
+        self.assertEqual(len(app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):

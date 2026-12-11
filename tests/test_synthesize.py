@@ -772,6 +772,10 @@ class Tests(unittest.TestCase):
         # The verb nearest the amount governs it; an earlier contraction in the clause does not.
         growth = {'G': dict(row, quote='IMF预计，阿联酋经济在2026年收缩后，2027年将增长3.9%。', value_direction='up')}
         s.validate_claim_support('IMF预计阿联酋经济在2026年收缩之后将于2027年实现3.9%的增长', ['G'], growth, 'claim')
+        s.validate_claim_support('IMF预计阿联酋经济2027年由收缩转为3.9%的正增长', ['G'], growth, 'claim')
+        s.validate_claim_support('IMF预计阿联酋经济2026年负增长3.9%', ['D'], evidence, 'claim')
+        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
+            s.validate_claim_support('IMF预计阿联酋经济2026年将有3.9%的增长', ['D'], evidence, 'claim')
 
     def test_hyphenated_ranges_are_not_negative_values(self):
         upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
@@ -830,6 +834,12 @@ class Tests(unittest.TestCase):
         figure = {'car': dict(relevance='direct', reference_period='2026', summary='银行业资本充足率为17.5%',
                               quote='资本充足率为17.5%', value_literal='17.5%')}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, figure)[0], [])
+        # A figure for another indicator that merely mentions the topic does not supply it.
+        liquidity = {'lcr': dict(relevance='direct', reference_period='2026', summary='流动性覆盖率为150%',
+                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%')}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'}, liquidity)[0], [gap])
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'},
+                                            {'lcr': dict(liquidity['lcr'], indicator='流动性覆盖率')})[0], [gap])
 
     def test_publication_combines_adjacent_source_and_reference_labels(self):
         c, md = copy.deepcopy(self.c), self.md
