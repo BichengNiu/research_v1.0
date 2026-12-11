@@ -729,6 +729,14 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'direction contradicts'):
             s.validate_claim_support('IMF预计2027年经济收缩7.7%', ['U'], up, 'claim')
 
+    def test_hyphenated_ranges_are_not_negative_values(self):
+        upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
+                      unit='%', reference_period='2027', value_direction='up')
+        s.validate_claim_support('IMF预计2027年增长3%-4%', ['R'], {'R': upward}, 'claim')
+        low, high = (dict(upward, quote=f'IMF预计2027年增长{n}%。', value_literal=f'{n}%') for n in (3, 4))
+        s.validate_claim_support('IMF预计2027年增长3%-4%', ['L', 'H'], {'L': low, 'H': high}, 'claim')
+        self.assertEqual(s.amount_tokens('2026-2027年增速为-3.9%'), [2026, 2027, s.Decimal('-3.9')])
+
     def test_release_dates_are_normalized_or_rejected(self):
         self.assertEqual([s.release_date(v) for v in ('2026年10月', '2026年3月5日', '2026-10', None, 'unknown')],
                          ['2026-10', '2026-03-05', '2026-10', None, None])

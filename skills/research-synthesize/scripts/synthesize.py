@@ -1035,7 +1035,8 @@ def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
 
 
 REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强调|警告|提示|判断|测算|称)')
-AMOUNT = re.compile(r'(?<![A-Za-z\d.])[-+−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?')
+# A hyphen after a number or percent sign joins a range (3%-4%, 2026-2027); it is not a minus sign.
+AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?:(?<![\d.%％])[-+−])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?')
 CITED_MATERIAL = re.compile(r'[（(](?:所引资料[：:]|cited material:)\s*([^）)]+)[）)]', re.I)
 INTERNAL_PROSE = re.compile(r'短证据\s*ID|\bevidence_ids\b|(?:原句|原文)未明示(?:地域|范围)|按正文归属为'
                             r'|@E\d+\b|\bE[0-9a-f]{6,23}\b', re.I)
