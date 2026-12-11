@@ -2198,6 +2198,15 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         self.assertEqual(progress.calls, 2)
 
+    def test_resumed_extraction_counts_reused_batches(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="retrieve_queued")
+        progress = app.JobProgress()
+        generate = app.job_generator(state, "test-key", progress=progress)
+        self.assertTrue(app.uses_compact_atom_protocol(generate))
+        app.note_reused(generate)
+        app.note_reused(generate)
+        self.assertEqual(progress.reused, 2)
+
     def test_balance_probe_and_terminal_failure_stop_new_calls(self):
         with patch.object(app.host.requests, "get", return_value=Mock(
                 status_code=200, json=Mock(return_value={"is_available": False}))) as request:

@@ -4103,14 +4103,14 @@ def job_generator(state, api_key, *, compact=True, progress=None):
             options["timeout"] = int(limit)
     checkpoint = state.get("checkpoint_service") or state
     identity = [checkpoint["provider"], checkpoint["ai_settings"]]
-    if compact and state.get("phase") == "retrieve_queued":
-        return collaboration.bounded(partial(progress.counted(compact_atom_call, phase=phase), **options, **settings),
-                                     identity=[*identity, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
-                                               COMPACT_ATOM_PROTOCOL])
-    generate = partial(progress.counted(transport, phase=phase), **options, **settings)
-    if state.get("phase") == "synthesis_queued":
-        generate = partial(compact_synthesis_call, generate=generate)
-        identity.append("synthesis-wire-3")
+    if compact and phase == "retrieve_queued":
+        generate = partial(progress.counted(compact_atom_call, phase=phase), **options, **settings)
+        identity += [COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT, COMPACT_ATOM_PROTOCOL]
+    else:
+        generate = partial(progress.counted(transport, phase=phase), **options, **settings)
+        if phase == "synthesis_queued":
+            generate = partial(compact_synthesis_call, generate=generate)
+            identity.append("synthesis-wire-3")
     call = collaboration.bounded(generate, identity=identity)
     call.run_progress = progress
     return call
