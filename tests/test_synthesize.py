@@ -1306,6 +1306,75 @@ class Readability(unittest.TestCase):
         self.assertEqual(s.attributed('两家机构分别预计增长3%和3%',targets,True),
                          '两家机构分别预计增长3%和3%（所引资料：机构A、机构B）')
 
+    def test_sibling_atom_is_cited_only_when_the_statement_states_its_period_place_and_unit(self):
+        quote='机构A数据显示，1月和2月CPI同比均为3%，迪拜为3%，Q1和Q2均增长3%，上半年和下半年均为3%，另有3家银行'
+        base=dict(source='S',location='L',quote_start=0,quote=quote,original_institution='机构A',indicator='CPI同比',
+                  value_literal='3%',unit='%',geography='阿联酋')
+        cited=dict(base,reference_period='2026年1月')
+        siblings={
+            'feb':dict(base,reference_period='2026年2月'),
+            'dubai':dict(base,reference_period='2026年1月',geography='迪拜'),
+            'q2':dict(base,reference_period='2026年第二季度'),
+            'h2':dict(base,reference_period='2026年下半年'),
+            'count':dict(base,reference_period='2026年1月',value_literal='3',unit='家'),
+        }
+        cases=[
+            ('2026年1月CPI同比为3%',[]),                      # reviewer: February's 3% is not stated
+            ('2026年1月和2月CPI同比均为3%',['feb']),
+            ('2026年一月、二月CPI同比均为3%',['feb']),
+            ('2026年1月阿联酋CPI同比为3%，迪拜亦为3%',['dubai']),
+            ('2026年1月CPI同比为3%，第二季度亦为3%',['q2']),
+            ('2026年1月CPI同比为3%，下半年亦为3%',['h2']),
+        ]
+        for statement,expected in cases:
+            with self.subTest(statement=statement):
+                evidence={'cited':cited,**siblings}
+                claim=dict(evidence_ids=['cited'])
+                s.cite_quoted_values(claim,statement,evidence)
+                self.assertEqual(claim['evidence_ids'],['cited',*expected])
+
+    def test_value_is_attributed_only_where_no_other_period_is_named(self):
+        def row(year): return dict(value_literal='3%',unit='%',reference_period=year,quote=f'预计{year}增长3%')
+        cases=[
+            # reviewer: the only 3% belongs to the 2026 forecast, not to B's 2027 one
+            ('2026年增长3%',{'机构A':[row('2026年')],'机构B':[row('2027年')]},'2026年增长3%（机构A）（所引资料：机构B）'),
+            ('2026年增长3%',{'机构B':[row('2027年')]},'2026年增长3%（所引资料：机构B）'),
+            ('2026年第一季度增长3%',{'机构B':[row('2026年第二季度')]},'2026年第一季度增长3%（所引资料：机构B）'),
+            ('2026年1月通胀为3%',{'机构B':[row('2026年2月')]},'2026年1月通胀为3%（所引资料：机构B）'),
+            ('上半年增长3%',{'机构B':[row('2026年下半年')]},'上半年增长3%（所引资料：机构B）'),
+            # no period named: the unique value is the row's
+            ('经济增长3%',{'机构B':[row('2027年')]},'经济增长3%（机构B）'),
+            # 2026亿元 is an amount, not a year
+            ('规模达2026亿元，增长3%',{'机构B':[row('2027年')]},'规模达2026亿元，增长3%（机构B）'),
+            # the clause names the row's own period even though the claim names another
+            ('2026年增长2%，2027年增长3%',{'机构B':[row('2027年')]},'2026年增长2%，2027年增长3%（机构B）'),
+        ]
+        for text,targets,expected in cases:
+            with self.subTest(text=text,targets=list(targets)):
+                self.assertEqual(s.attributed(text,targets,True),expected)
+
+    def test_attributed_judgment_stays_in_the_claim_and_author_narration_moves(self):
+        institutions=[('机构A','机构A预计2026年石油GDP增长6.5%'),('IMF','IMF预计增长放缓')]
+        lead='机构A预计2026年石油GDP增长6.5%'
+        cases=[
+            # reviewer: a cited institution's policy judgment is a finding, not method narration
+            (lead+'；机构A认为两项预测口径不同，不宜直接比较',[]),
+            (lead+'；该机构强调资料未说明增长来源',[]),
+            ('IMF预计增长放缓；IMF认为该预测不宜作为加息依据',[]),
+            ('Oil GDP grows 6.5%; the bank argues the figures cannot be compared',[]),
+            (lead+'；两项预测口径不同，不宜合并为单一数值',['两项预测口径不同，不宜合并为单一数值']),
+            (lead+'（本文未作平均）',['本文未作平均']),
+        ]
+        for text,moved in cases:
+            with self.subTest(text=text):
+                kept,actual=s.split_meta(text,institutions)
+                self.assertEqual(actual,moved)
+                if not moved:
+                    self.assertEqual(kept,text)
+        # The abstract renders the same claim and keeps the judgment too.
+        claim=dict(text=lead+'；机构A认为两项预测口径不同，不宜直接比较',evidence_ids=[self.ids[0]])
+        self.assertIn('机构A认为两项预测口径不同，不宜直接比较',s.render_claims([claim],self.es,True))
+
     def test_unnamed_institution_is_named_after_the_clause_restating_its_quote(self):
         a_view=self.ids[1]
         text='该机构认为石油增产是增长动力，但机构B另有判断'

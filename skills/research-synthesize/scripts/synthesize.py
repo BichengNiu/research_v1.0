@@ -425,11 +425,69 @@ def value_pattern(row):
     return re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
 
 
+def known(value):
+    """A recorded field value, or None when missing or unknown."""
+    return value.strip() if nonempty(value) and value.strip().casefold() != 'unknown' else None
+
+
+CN_NUMBER = '〇一二三四五六七八九十'
+MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+          'september', 'october', 'november', 'december')
+
+
+def cn_number(n):
+    return CN_NUMBER[n] if n <= 10 else '十' + CN_NUMBER[n - 10]
+
+
+# Any period of one kind: a year (not 4730亿 or 2010%), a month, a quarter or a half-year.
+PERIOD_KINDS = {
+    'year': r'(?<![\d.])(?:19|20)\d{2}(?![\d.]|\s*(?:亿|万|千|百|%|％))',
+    'month': r'(?<!\d)(?:1[0-2]|0?[1-9])\s*月(?!度)|(?<![一二三四五六七八九十])(?:十[一二]?|[一二三四五六七八九])月(?!度)'
+             r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b',
+    'quarter': r'[Qq][1-4]\b|(?:第)?[1-4一二三四]\s*季度',
+    'half': r'上半年|下半年|\b[Hh][12]\b|(?:first|second) half',
+}
+
+
+def period_marks(period):
+    """(own pattern, kind pattern) for each year, quarter, month and half of a reference period."""
+    period = period or ''
+    marks = [(r'(?<![\d.])' + y + r'(?![\d.])', 'year') for y in re.findall(PERIOD_KINDS['year'], period)]
+    months = {int(m) for m in re.findall(r'(?<!\d)(1[0-2]|0?[1-9])\s*月', period)}
+    months |= {i for i, name in enumerate(MONTHS, 1) if re.search(r'\b' + name[:3], period, re.I)}
+    for m in sorted(months):
+        name = MONTHS[m - 1]
+        marks.append((rf'(?<!\d)0?{m}\s*月|(?<![一二三四五六七八九十]){cn_number(m)}月|\b{name[:3]}(?:{name[3:]})?\b', 'month'))
+    quarters = {int(digit) for pair in re.findall(r'[Qq]([1-4])|(?<!\d)([1-4])\s*季度', period)
+                for digit in pair if digit}
+    quarters |= {CN_NUMBER.index(q) for q in re.findall(r'([一二三四])季度', period)}
+    for q in sorted(quarters):
+        marks.append((rf'[Qq]{q}\b|(?:第)?(?:{q}|{CN_NUMBER[q]})\s*季度', 'quarter'))
+    for half in (r'上半年|\b[Hh]1\b|first half', r'下半年|\b[Hh]2\b|second half'):
+        if re.search(half, period, re.I):
+            marks.append((half, 'half'))
+    return [(re.compile(own, re.I), re.compile(PERIOD_KINDS[kind], re.I)) for own, kind in marks]
+
+
+def states_period(text, row):
+    """The text names every year, quarter, month and half of the row's reference period."""
+    return all(own.search(text) for own, _ in period_marks(row.get('reference_period')))
+
+
+def period_conflict(text, row):
+    """The text names another period of a kind the row specifies (2026 for a 2027 row) but not the row's own."""
+    return any(not own.search(text) and kind.search(text) for own, kind in period_marks(row.get('reference_period')))
+
+
+def stated_values(text, row):
+    """Occurrences of the row's complete value whose following unit suffix fits the row's unit."""
+    return [match for match in value_pattern(row).finditer(text)
+            if unit_compatible(VALUE_UNIT.match(text, match.end()), row)]
+
+
 def states_value(statement, row):
-    """The statement names the atom's complete value literal and every year of its period."""
-    years = YEAR.findall(row.get('reference_period') or '')
-    return bool(value_pattern(row).search(statement)) and all(
-        re.search(r'(?<!\d)' + y + r'(?!\d)', statement) for y in years)
+    """The statement names the atom's value with a compatible unit and its whole reference period."""
+    return bool(stated_values(statement, row)) and states_period(statement, row)
 
 
 def cite_quoted_values(claim, statement, evidence):
@@ -445,9 +503,13 @@ def cite_quoted_values(claim, statement, evidence):
     cited = {sibling(evidence[eid]) for eid in claim['evidence_ids']}
     measures = {(*sibling(evidence[eid]), evidence[eid].get('indicator')) for eid in claim['evidence_ids']}
     values = {evidence[eid].get('value_literal') for eid in claim['evidence_ids']}
+    places = {known(evidence[eid].get('geography')) for eid in claim['evidence_ids']}
     for eid, row in evidence.items():
         if (eid in claim['evidence_ids'] or not nonempty(row.get('value_literal'))
                 or sibling(row) not in cited or not states_value(statement, row)):
+            continue
+        # Another geography of the same quote (UAE vs Dubai) must be named, not inferred from a shared number.
+        if (place := known(row.get('geography'))) and place not in places and place not in statement:
             continue
         if ((*sibling(row), row.get('indicator')) in measures
                 or (row['value_literal'] not in values and len(value_pattern(row).findall(row['quote'])) == 1)):
@@ -476,20 +538,43 @@ META_COMPARISON = re.compile(
 COMPARISON_CONTEXT = re.compile(r'口径|数据|数值|预测|来源|两者|二者')
 
 
-def is_method_narration(text):
-    return not re.search(r'\d', text) and (
+# A cited source's own judgment: its name or a reference back to it, with a reporting or judging verb.
+JUDGMENT_VERB = re.compile(r'认为|指出|强调|表示|建议|呼吁|警告|主张|提出|判断|预计|预期|担忧|提醒|argues?|notes?|warns?|'
+                           r'recommends?|expects?|considers?|states?|says?', re.I)
+SOURCE_REFERENCE = re.compile(r'该(?:机构|行|组织|银行|报告|公司|部门)|其(?:认为|指出|强调|建议|预计)|'
+                              r'\b(?:it|the (?:bank|fund|agency|institution|report))\b', re.I)
+
+
+def cited_institutions_of(claim, evidence):
+    """(institution, quote) of each recorded institution the claim's evidence is attributed to."""
+    refs = claim.get('evidence_ids') if isinstance(claim.get('evidence_ids'), list) else []
+    return [(part.strip(), evidence[eid]['quote']) for eid in refs if isinstance(eid, str) and eid in evidence
+            and nonempty(evidence[eid].get('original_institution'))
+            for part in evidence[eid]['original_institution'].split('、') if part.strip()]
+
+
+def attributes_judgment(text, institutions):
+    """The clause reports a cited institution's judgment rather than the author's method narration."""
+    names = (any(names_institution(text, name, quote) for name, quote in institutions)
+             or SOURCE_REFERENCE.search(text))
+    return bool(names and JUDGMENT_VERB.search(text))
+
+
+def is_method_narration(text, institutions=()):
+    return not re.search(r'\d', text) and not attributes_judgment(text, institutions) and bool(
         META.search(text) or (META_COMPARISON.search(text) and COMPARISON_CONTEXT.search(text)))
 
 
-def split_meta(text):
+def split_meta(text, institutions=()):
     """Separate digit-free method narration from a claim: whole clauses and parenthetical asides.
 
     The first clause always stays, so the claim keeps its subject; a clause stating a number stays
-    in the body because its value may be what the citation supports.
+    in the body because its value may be what the citation supports, and a clause reporting a
+    cited institution's judgment stays because it is a finding, not the author's narration.
     """
     moved = []
     def aside(match):
-        if is_method_narration(match[1]):
+        if is_method_narration(match[1], institutions):
             moved.append(match[1].strip())
             return ''
         return match[0]
@@ -497,7 +582,7 @@ def split_meta(text):
     segments = META_SEGMENT.split(text)
     kept = [segments[0]]
     for segment in segments[1:]:
-        if is_method_narration(segment):
+        if is_method_narration(segment, institutions):
             moved.append(segment.strip().rstrip('。！？；;!?.，,：:'))
         else:
             kept.append(segment)
@@ -511,7 +596,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         draft_fields(claim, ('text','evidence_ids'),
                () if add_unit is None else ('note',), label='claim')
         statement = draft_text(claim['text'], 'claim')
-        statement, moved = split_meta(statement)
+        statement, moved = split_meta(statement, cited_institutions_of(claim, evidence))
         # Method narration moves to the claim's note (never into the draft itself); the abstract omits it.
         note = ('；' if zh else '; ').join([*filter(None, [claim.get('note')]), *moved]) or None
         text = statement.rstrip('。！？；;!?.，,：:').rstrip()
@@ -888,14 +973,19 @@ def value_position(segments, row):
 
     Returns None when the value is not stated and False when its occurrence remains ambiguous.
     """
-    spots = [(index, match) for index, segment in enumerate(segments) for match in value_pattern(row).finditer(segment)
-             if unit_compatible(VALUE_UNIT.match(segment, match.end()), row)]
+    text = ''.join(segments)
+    def fits(index, match):
+        # Even a single occurrence is the row's only if its clause, or else the claim, does not name another
+        # period instead: a 2027 forecast is not credited beside the only 3% of a claim about 2026.
+        clause = clause_around(segments[index], match.start(), match.end())
+        return states_period(clause, row) or not (period_conflict(clause, row) or period_conflict(text, row))
+    spots = [(index, match) for index, segment in enumerate(segments) for match in stated_values(segment, row)
+             if fits(index, match)]
     if not spots:
         return None
     if len(spots) > 1:
-        years = re.findall(r'\d{4}', row.get('reference_period') or '')
         spots = [(index, match) for index, match in spots
-                 if all(year in clause_around(segments[index], match.start(), match.end()) for year in years)]
+                 if states_period(clause_around(segments[index], match.start(), match.end()), row)]
     if len(spots) != 1:
         return False
     index, match = spots[0]
