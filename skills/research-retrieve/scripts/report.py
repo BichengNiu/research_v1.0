@@ -3,7 +3,8 @@ import base64, html, mimetypes, re, zipfile, shutil, json
 from collections import defaultdict, Counter
 from pathlib import Path
 from html.parser import HTMLParser
-from common import TAXONOMY_VERSION, atomic, digest, file_digest, visual_location
+from common import (TAXONOMY_VERSION, atomic, digest, figure_value, file_digest, institution_label, period_key,
+                    visual_location)
 from validate import locate, TAXONOMY
 
 def esc(v): return html.escape('未注明' if v is None else str(v), quote=True).replace('\r','&#13;')
@@ -101,20 +102,11 @@ def search_text(e):
     return ' '.join(str(x) for x in [*(e.get(k) for k in SEARCH_FIELDS),*e.get('subjects',[])] if x is not None)
 
 
-def institution_label(e):
-    institution, via = e.get('original_institution'), e.get('attribution')
-    return f'{institution}（经 {via} 转引）' if institution and via else institution
-
-
 def figure(e):
     """Value, unit and period of a numeric record, or empty for qualitative records."""
     if e.get('value') is None: return ''
-    unit='' if e.get('unit') in (None,'unknown') else e['unit']
     period='' if e.get('reference_period') in (None,'unknown') else e['reference_period']
-    value = str(e['value'])
-    if e.get('value_direction') == 'down' and value[:1] not in ('-', '−'):
-        value = '下降 ' + value
-    return ' '.join(x for x in (str(e.get('qualifier') or '')+value+unit,period) if x)
+    return ' '.join(x for x in (figure_value(e),period) if x)
 
 CSS += """[hidden]{display:none!important}.structural-heading{margin:24px 0 0;padding:0;color:#233f52;font-size:17px;font-weight:650}.structural-heading .source-text{margin:0 0 4px}.compact-block{padding:10px 0 12px!important}.block-meta{font-size:12px;color:#617585}.appendix-return{margin:4px 0 0;text-align:right;line-height:1.4}.appendix-return a{font-size:12px;font-weight:400}.empty-source{color:#617585;font-size:13px}details.source-doc>summary{cursor:pointer;font-size:18px;font-weight:650;margin:26px 0 10px}details.source-doc>summary h3{display:inline;font-size:inherit;margin:0}.compact-block>summary{cursor:pointer}.table-wrap tbody tr{content-visibility:auto;contain-intrinsic-size:auto 45px}"""
 
@@ -129,7 +121,7 @@ def parallel_occurrences(rows, chunks):
             continue
         # A chart label such as 2027e and prose 2027年 name the same year; an
         # approximate qualifier and an unsigned level do not distinguish the fact.
-        values['reference_period'] = re.sub(r'^(\d{4})(?:年|[ef])$', r'\1', values['reference_period'])
+        values['reference_period'] = period_key(values['reference_period'])
         if values['value_direction'] == 'level':
             values['value_direction'] = None
         qualifier = row.get('qualifier')

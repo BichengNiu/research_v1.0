@@ -1212,6 +1212,53 @@ def service_caption(state):
         show_service_changes(state.get("service_changes", []))
 
 
+def selection_service(service):
+    if not service:
+        return "AI 服务未记录"
+    settings = service["ai_settings"]
+    return (f"{AI_LABELS[service['provider']]} / {settings['model_name']} / "
+            f"{effort_label(settings['reasoning_effort'])}")
+
+
+def selection_explanation(root, pid, state, plan, titles):
+    """Why evidence was left out, which forecasts the selection covers, and how it differs from other selections."""
+    run = state["catalog_run"]
+    candidates = library_projects.reviewed_candidates(root, plan)
+    decisions = plan["decisions"]
+    excluded = [eid for eid in candidates if decisions[eid]["role"] == "exclude"]
+    with st.expander(f"未选入的信息及排除理由（{len(excluded)} 条）"):
+        st.dataframe([{"信息": candidates[eid]["summary"], "排除理由": decisions[eid]["reason"],
+                       "来源": titles.get(candidates[eid]["source"], candidates[eid]["source"])}
+                      for eid in excluded], hide_index=True, width="stretch")
+    with st.expander("核心预测覆盖表"):
+        st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
+        st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
+                       "取值": "；".join(row["values"]), "状态": app.selection.coverage_status(row),
+                       "条数": len(row["evidence_ids"])}
+                      for row in app.selection.forecast_coverage(candidates, decisions)],
+                     hide_index=True, width="stretch")
+    with st.expander("与其他选证比较"):
+        choices = library_projects.selection_choices(root, pid)
+        if not choices:
+            st.caption("资料库中还没有可比较的其他选证。重新选证或换 AI 服务选证后，可在这里查看证据差异。")
+            return
+        choice = st.selectbox("比较对象", choices, key="selection-compare-" + run, format_func=lambda item: (
+            f"{item['name']} · 第 {item['number']} 次选证{'（当前）' if item['current'] else ''} · "
+            + selection_service(item["service"])))
+        base_label = f"{choice['name']} 第 {choice['number']} 次选证（{selection_service(choice['service'])}）"
+        current_label = f"本项目当前选证（{selection_service(state.get('selection_services', {}).get(run))}）"
+        diff, atoms, books = library_projects.compare_selections(root, (choice["project_id"], choice["run"]), (pid, run))
+        st.caption(f"比较对象选入 {diff['base_included']} 条，本项目选入 {diff['current_included']} 条，"
+                   f"共有 {diff['shared']} 条。本项目新增 {diff['added']} 条、减少 {diff['removed']} 条、"
+                   f"相关性改变 {diff['role']} 条。")
+        st.dataframe([{"变化": app.selection.CHANGE_LABELS[row["change"]], "信息": atoms[row["id"]]["summary"],
+                       "比较对象处置": app.selection.decision_text(row["base"]),
+                       "本项目处置": app.selection.decision_text(row["current"])} for row in diff["rows"]],
+                     hide_index=True, width="stretch")
+        st.download_button("下载差异报告", app.selection.render_diff(base_label, current_label, diff, atoms, books),
+                           "selection-diff.html", mime="text/html", key="selection-diff-" + run)
+
+
 def show_service_changes(changes):
     for change in changes:
         before, after = (change[key] for key in ("previous", "current"))
@@ -1768,7 +1815,8 @@ def shared_project_page(pid):
                         elif state["provider"] != "deepseek" or deepseek_preflight(key):
                             queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
             if run := state.get("catalog_run"):
-                _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
+                frozen = library_projects.read_selection(root, pid, run)
+                _, audit, atoms, _ = frozen
                 st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
                 execution = state.get("selection_execution") or {}
                 if execution.get("run") == run:
@@ -1780,6 +1828,7 @@ def shared_project_page(pid):
                         for a in atoms.values()
                         if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
                 st.dataframe(rows, hide_index=True, width="stretch")
+                selection_explanation(root, pid, state, frozen[0]["selection"], titles)
                 download, synthesis, analysis = st.columns(3)
                 download.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
                                          "selection.zip", mime="application/zip", type="primary")
