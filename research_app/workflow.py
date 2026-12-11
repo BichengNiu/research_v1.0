@@ -467,7 +467,7 @@ def extract_bibliography(blocks, generate):
         "it occurs verbatim in a single excerpt.",
         {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": blocks})
     if not isinstance(result, dict) or not isinstance(result.get("fields"), dict):
-        raise ValueError("AI 返回的书目字段格式错误，请重试。")
+        raise host.InvalidModelOutput("AI 返回的书目字段格式错误，请重试。")
     by_id = {row["chunk_id"]: row for row in blocks}
     fields = {}
     for key, entry in result["fields"].items():
@@ -530,6 +530,17 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
     transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if local_vision else None
     transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if local_vision else None
 
+    def retried(label, function, *args, **kwargs):
+        """Retry one malformed model result once; truncation would repeat on the same input."""
+        try:
+            return function(*args, **kwargs)
+        except host.InvalidModelOutput as exc:
+            if isinstance(exc, host.OutputTruncated):
+                raise
+            check_stop()
+            with stage(f"重试{label}（AI 返回结构不合规）"):
+                return function(*args, **kwargs)
+
     def transcribe_with_fallback(source, first, second):
         first_index, _, first_raw = first
         second_index, _, second_raw = second
@@ -537,8 +548,8 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             return transcribe_pair(first_raw, second_raw, **state["ai_settings"])
         except host.InvalidModelOutput:
             with stage(f"双图输出不完整，改为逐图转录 {source} #{first_index}、#{second_index}"):
-                return (transcribe(first_raw, **state["ai_settings"]),
-                        transcribe(second_raw, **state["ai_settings"]))
+                return (retried(f"转录图片 {source} #{first_index}", transcribe, first_raw, **state["ai_settings"]),
+                        retried(f"转录图片 {source} #{second_index}", transcribe, second_raw, **state["ai_settings"]))
 
     pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
     tasks = {}
@@ -555,7 +566,7 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):
                 book_stage = "识别书目" if blocks else "跳过书目识别（无线索）"
                 future = pool.submit(guarded, f"{book_stage} {source}", monotonic(),
-                                     extract_bibliography, blocks, generate)
+                                     retried, f"{book_stage} {source}", extract_bibliography, blocks, generate)
                 tasks[future] = ("book", source)
                 if local_vision:
                     unique = []
@@ -569,8 +580,9 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                     pairs = min(len(unique) // 2, max(0, len(unique) - available))
                     singles = len(unique) - 2 * pairs
                     for index, digest, raw in unique[:singles]:
-                        future = pool.submit(guarded, f"转录图片 {source} #{index}", monotonic(),
-                                             transcribe, raw, **state["ai_settings"])
+                        label = f"转录图片 {source} #{index}"
+                        future = pool.submit(guarded, label, monotonic(),
+                                             retried, label, transcribe, raw, **state["ai_settings"])
                         tasks[future] = ("image", digest)
                     for offset in range(singles, len(unique), 2):
                         first, second = unique[offset:offset + 2]
