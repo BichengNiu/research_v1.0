@@ -429,6 +429,22 @@ def known(value):
     return value.strip() if nonempty(value) and value.strip().casefold() != 'unknown' else None
 
 
+def release_date(value, label='publication_date'):
+    """ISO form of a recorded release date (2026年10月 → 2026-10); anything but a real calendar date is rejected."""
+    text = known(value)
+    if not text:
+        return None
+    if written := re.fullmatch(r'(\d{4})年(?:(\d{1,2})月(?:(\d{1,2})日)?)?', text):
+        text = '-'.join([written[1], *(f'{int(part):02}' for part in written.groups()[1:] if part)])
+    valid = re.fullmatch(r'\d{4}(?:-\d{2}(?:-\d{2})?)?', text)
+    try:
+        valid = valid and date.fromisoformat(text + {4: '-01-01', 7: '-01', 10: ''}[len(text)])
+    except ValueError:
+        valid = None
+    require(valid, 'invalid cited publication date: ' + label)
+    return text
+
+
 CN_DIGITS = '一二三四五六七八九'
 MONTH_NAMES = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
 # One grammar for claims and reference periods: a year (not 4730亿 or 2010%), a month (1月, 二月, 十二月,
@@ -604,7 +620,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
-        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence)):
+        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence, zh)):
             # Body claims carry the attribution of every cited institution; the program supplies omissions.
             statement = text = attributed(text, targets, zh)
         marker = add_unit(claim, statement, note) if add_unit is not None else ''
@@ -669,7 +685,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
             # A header row may name each column's institution; otherwise the last cell carries attribution.
-            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence)
+            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence, zh)
             if targets:
                 cells = attributed(cells, targets, zh)
                 statement = ' '.join(cells)
@@ -1038,7 +1054,7 @@ def valid_source_name(text):
 def validate_claim_support(text, refs, evidence, label):
     require(not INTERNAL_PROSE.search(text) and not ID_RUN.search(text), label + ': internal wording in claim')
     rows = [evidence[eid] for eid in refs]
-    names = {fact_text(name) for row in rows for name in (row.get('original_institution') or '').split('、') if name}
+    names = credit_labels(rows)
     for match in CITED_MATERIAL.finditer(text):
         claimed = {fact_text(name) for name in re.split(r'[、;；]', match[1])}
         require(claimed <= names, label + ': cited material institution does not match cited evidence')
@@ -1048,10 +1064,46 @@ def validate_claim_support(text, refs, evidence, label):
                                 row.get('report_title'), *(a['quote'] for a in row.get('relation_anchors', ())))
                  for number in amount_tokens(source or '')}
     supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
-    decline = re.search(r'收缩|下降|下滑|减少|declin|contract|fell|fall', text, re.I)
+    # A recorded downward value (收缩3.9% → 3.9, down) may be written with its sign.
+    supported |= {-abs(number) for row in rows if row.get('value_direction') == 'down'
+                  for number in amount_tokens(row.get('value_literal') or '')}
+    decline = DECLINE.search(text)
     unsupported = [number for number in amount_tokens(text)
                    if number not in supported and not (decline and number >= 0 and -number in supported)]
     require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
+    flipped = direction_conflicts(text, rows)
+    require(not flipped, label + ': value direction contradicts cited evidence: ' + ', '.join(flipped))
+
+
+RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow|grew|rise|rose|increas)', re.I)
+DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|declin|contract|fell|fall|shr[ai]nk', re.I)
+
+
+def direction_conflicts(text, rows):
+    """Stated values whose sign or governing verb reverses the recorded value_direction (收缩3.9% as 增长3.9%).
+
+    Only magnitudes on which every cited row with that magnitude records the same direction are checked.
+    """
+    directions = {}
+    for row in rows:
+        for number in amount_tokens(row.get('value_literal') or ''):
+            directions.setdefault(abs(number), set()).add(row.get('value_direction'))
+    normalized = unicodedata.normalize('NFKC', text)
+    flipped = []
+    for match in AMOUNT.finditer(normalized):
+        number = Decimal(match[0].replace(',', '').replace('−', '-'))
+        recorded = directions.get(abs(number), set())
+        if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
+            continue
+        left = max((m.end() for m in CLAUSE.finditer(normalized, 0, match.start())), default=0)
+        lead = normalized[left:match.start()]
+        if direction == 'down':
+            wrong = number > 0 and RISE.search(lead) and not DECLINE.search(lead)
+        else:
+            wrong = number < 0 or (DECLINE.search(lead) and not RISE.search(lead))
+        if wrong:
+            flipped.append(match[0])
+    return flipped
 
 
 def validate_sections(document, paragraphs, units, evidence):
@@ -1109,21 +1161,55 @@ def names_institution(statement, institution, quote=''):
     return all(named(part.strip()) for part in institution.split('、') if part.strip())
 
 
-def missing_institutions(statement, refs, evidence):
-    """Recorded institutions of the cited evidence that the statement does not name, in citation order."""
-    return list(attribution_targets(statement, refs, evidence))
+def relay(row):
+    """The citing report's institution of a relayed record (ISPI citing 摩根大通), else None."""
+    citing = known(row.get('attribution'))
+    return citing if citing and citing != known(row.get('original_institution')) else None
 
 
-def attribution_targets(statement, refs, evidence):
-    """Each unnamed recorded institution with the cited evidence rows it is recorded for."""
+def relay_label(citing, original, zh):
+    """Reader label of a citation chain; without an original it credits only the citing report."""
+    if zh:
+        return citing + '转引' + original
+    return f'{original}, cited by {citing}' if original else 'cited by ' + citing
+
+
+def credit_labels(rows):
+    """Normalized source labels a claim may give its cited rows: original institutions and their citation chains."""
+    labels = set()
+    for row in rows:
+        citing = relay(row)
+        for part in (known(row.get('original_institution')) or '').split('、'):
+            if part.strip():
+                labels.add(fact_text(part))
+                if citing:
+                    labels.update(fact_text(relay_label(citing, part.strip(), zh)) for zh in (True, False))
+        if citing:
+            labels.update(fact_text(relay_label(citing, '', zh)) for zh in (True, False))
+    return labels
+
+
+def attribution_targets(statement, refs, evidence, zh):
+    """Each unnamed source label with the cited evidence rows it is recorded for.
+
+    A relayed figure keeps its chain: an unnamed original is credited as 「ISPI转引摩根大通」, and a named
+    original whose citing report is unnamed gets 「ISPI转引」, so the figure is never left to the citing report.
+    """
     targets = {}
     for eid in refs:
-        institution = evidence[eid].get('original_institution')
+        row = evidence[eid]
+        institution = row.get('original_institution')
         if nonempty(institution):
+            citing = relay(row)
+            relayed = citing and names_institution(statement, citing, row['quote'])
             for part in institution.split('、'):
                 part = part.strip()
-                if part and not names_institution(statement, part, evidence[eid]['quote']):
-                    targets.setdefault(part, []).append(evidence[eid])
+                if not part:
+                    continue
+                if not names_institution(statement, part, row['quote']):
+                    targets.setdefault(relay_label(citing, part, zh) if citing else part, []).append(row)
+                elif citing and not relayed:
+                    targets.setdefault(relay_label(citing, '', zh), []).append(row)
     return targets
 
 
@@ -1297,11 +1383,15 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             header = ' '.join(blocks[p['id']]['rows'][0])
             naming.update({uid: header + ' ' + statements[uid] for uid in p['unit_ids']})
     unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
+               + (f' relayed by {relay(evidence[eid])}' if relay(evidence[eid]) else '')
                for uid, refs in units.items() for eid in sorted(refs)
                if nonempty(evidence[eid].get('original_institution'))
-               and not names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])]
-    require(not unnamed, 'each claim must name the original institution of its cited evidence; '
-            'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
+               and not (names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])
+                        and (not relay(evidence[eid])
+                             or names_institution(naming[uid], relay(evidence[eid]), evidence[eid]['quote'])))]
+    require(not unnamed, 'each claim must name the original institution of its cited evidence and the citing '
+            'report of a relayed figure; keep different institutions in separately attributed claims: '
+            + '; '.join(unnamed))
     for uid, refs in units.items():
         validate_claim_support(statements[uid], refs, evidence, uid)
     validate_sections(document, candidate['paragraphs'],
@@ -1385,13 +1475,11 @@ def validate_publication(candidate, markdown, evidence, included):
         mapped.update(refs)
         for eid in refs:
             row = evidence[eid]
-            institution = known(row.get('original_institution'))
-            require(not institution or all(valid_source_name(name) for name in institution.split('、')),
-                    'invalid cited institution in evidence: ' + eid)
-            release = known(row.get('publication_date'))
-            if release:
-                require(re.fullmatch(r'\d{4}(?:-\d{2}(?:-\d{2})?)?', release), 'invalid cited publication date: ' + eid)
-                date.fromisoformat(release + {4: '-01-01', 7: '-01', 10: ''}[len(release)])
+            for key in ('original_institution', 'attribution'):
+                institution = known(row.get(key))
+                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
+                        'invalid cited institution in evidence: ' + eid)
+            if release := release_date(row.get('publication_date'), eid):
                 require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
         normalized=lambda v: re.sub(r'\s+','',v or '').strip('《》').casefold()
         ident = (normalized(r.get('author')),normalized(r.get('title') or r.get('description')),r.get('date'),normalized(r.get('container')),r.get('volume'),r.get('issue'),r.get('pages'),r.get('edition'))
@@ -1570,10 +1658,11 @@ def cited_institutions(r, evidence, zh):
     seen = {}
     for eid in r['evidence_ids']:
         row = evidence[eid]
+        citing = relay(row)
         for name in (known(row.get('original_institution')) or '').split('、'):
             if name.strip():
-                dates = seen.setdefault(name.strip(), set())
-                if release := known(row.get('publication_date')):
+                dates = seen.setdefault(relay_label(citing, name.strip(), zh) if citing else name.strip(), set())
+                if release := release_date(row.get('publication_date'), eid):
                     dates.add(release)
     opening, closing, join = ('（', '）', '、') if zh else (' (', ')', ', ')
     return (join if zh else '; ').join(name + (opening + join.join(sorted(dates)) + closing if dates else '')
@@ -1689,9 +1778,7 @@ def adjoining_attribution(text, eids, evidence, zh):
     if not match:
         return text, ''
     label = match[1].removeprefix('所引资料：' if zh else 'cited material: ')
-    names = {fact_text(name) for eid in eids
-             for name in (evidence[eid].get('original_institution') or '').split('、') if name.strip()}
-    if {fact_text(name) for name in re.split(r'[、;；]', label)} <= names:
+    if {fact_text(name) for name in re.split(r'[、;；]', label)} <= credit_labels(evidence[eid] for eid in eids):
         return text[:match.start()], match[1] + ('；' if zh else '; ')
     return text, ''
 

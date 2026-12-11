@@ -2259,22 +2259,42 @@ def retrieve_job(folder, state, generate):
     finish_catalog(folder, state, run)
 
 
+def report_work(row):
+    """(issuer, report title, ISO release date) of a titled institutional report, else None.
+
+    The issuer of a relayed figure's report is the citing institution (ISPI's report citing 摩根大通).
+    """
+    title = synthesize.known(row.get("report_title"))
+    if not title:
+        return None
+    issuer = synthesize.relay(row) or synthesize.known(row.get("original_institution"))
+    return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
+
+
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            groups.setdefault(row["source"], []).append(row["id"])
+            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
     references = []
-    for source, ids in groups.items():
+    for (source, work), ids in groups.items():
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         origins = list(dict.fromkeys(field["source"] for field in fields.values()))
         date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
+        label = evidence[ids[0]].get("report_label") or Path(source).name
+        if work:
+            # A report inside a compilation is its own work, identified from the source text itself.
+            issuer, title, released = work
+            reference = dict(author=issuer, date=released, title=title, evidence_ids=ids, type="report",
+                             provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
+            references.append(reference)
+            continue
         reference = dict(author=value.get("author"), date=date[0] if date else None,
                          title=value.get("title"), evidence_ids=ids,
-                         provenance=(evidence[ids[0]].get("report_label") or Path(source).name) + " · "
+                         provenance=label + " · "
                          + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))
         if evidence[ids[0]].get("web_source", {}).get("capture_kind") == "article_excerpt":
             reference["provenance"] += " · 网页正文摘录"

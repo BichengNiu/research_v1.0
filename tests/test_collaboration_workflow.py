@@ -305,6 +305,24 @@ class CollaborationWorkflow(unittest.TestCase):
             published = app.read(folder / "output/disputed/synthesis.json")
             self.assertEqual(published["review"]["unresolved"], ["draft：预测性质不清楚"])
 
+    def test_compilation_reports_are_separate_references(self):
+        source = "sources/compilation.docx"
+        rows = {
+            "W": dict(id="W", source=source, original_institution="世界银行", publication_date="2026年10月",
+                      report_title="宏观经济与贫困展望"),
+            "M": dict(id="M", source=source, original_institution="摩根大通", attribution="ISPI",
+                      publication_date="2026-09", report_title="海湾经济观察"),
+            "P": dict(id="P", source=source, original_institution="惠誉评级"),
+        }
+        book = {"fields": {"title": {"value": "阿联酋经济材料", "source": "用户确认"}}}
+        refs = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: book})
+        by_ids = {tuple(r["evidence_ids"]): r for r in refs}
+        self.assertEqual(set(by_ids), {("W",), ("M",), ("P",)})
+        self.assertEqual((by_ids[("W",)]["author"], by_ids[("W",)]["title"], by_ids[("W",)]["date"]),
+                         ("世界银行", "宏观经济与贫困展望", "2026-10"))
+        self.assertEqual(by_ids[("M",)]["author"], "ISPI")
+        self.assertEqual((by_ids[("P",)]["title"], by_ids[("P",)]["date"]), ("阿联酋经济材料", None))
+
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)

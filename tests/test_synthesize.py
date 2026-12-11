@@ -701,6 +701,41 @@ class Tests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, error):
                 s.validate_sections(dict(order=order), paragraphs, units, evidence)
 
+    def test_relayed_figure_keeps_its_citation_chain(self):
+        row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',
+                   value_literal='9.5%', unit='%', reference_period='2027')
+        evidence = {'R': row}
+        self.assertEqual(list(s.attribution_targets('预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引摩根大通'])
+        self.assertEqual(list(s.attribution_targets('摩根大通预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引'])
+        self.assertEqual(s.attributed('摩根大通预计2027年增长9.5%', s.attribution_targets(
+            '摩根大通预计2027年增长9.5%', ['R'], evidence, True), True), '摩根大通预计2027年增长9.5%（ISPI转引）')
+        self.assertFalse(s.attribution_targets('ISPI援引摩根大通预计2027年增长9.5%', ['R'], evidence, True))
+        s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI转引摩根大通）', ['R'], evidence, 'claim')
+        with self.assertRaisesRegex(ValueError, 'cited material institution'):
+            s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI）', ['R'], evidence, 'claim')
+        reference = dict(evidence_ids=['R'])
+        self.assertEqual(s.cited_institutions(reference, {'R': dict(row, publication_date='2026年10月')}, True),
+                         'ISPI转引摩根大通（2026-10）')
+
+    def test_value_direction_rejects_sign_flips(self):
+        row = dict(original_institution='IMF', quote='IMF预计，阿联酋经济将在2026年收缩3.9%。', value_literal='3.9%',
+                   unit='%', reference_period='2026', value_direction='down')
+        evidence = {'D': row}
+        for statement in ('IMF预计2026年经济收缩3.9%', 'IMF预计2026年经济增速为-3.9%'):
+            s.validate_claim_support(statement, ['D'], evidence, 'claim')
+        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
+            s.validate_claim_support('IMF预计2026年经济增长3.9%', ['D'], evidence, 'claim')
+        up = {'U': dict(row, quote='IMF预计2027年增长7.7%。', value_literal='7.7%', value_direction='up')}
+        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
+            s.validate_claim_support('IMF预计2027年经济收缩7.7%', ['U'], up, 'claim')
+
+    def test_release_dates_are_normalized_or_rejected(self):
+        self.assertEqual([s.release_date(v) for v in ('2026年10月', '2026年3月5日', '2026-10', None, 'unknown')],
+                         ['2026-10', '2026-03-05', '2026-10', None, None])
+        for value in ('2026年13月', '2026-02-30', '春季报告'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'invalid cited publication date'):
+                s.release_date(value)
+
     def test_malformed_abstract_ids_raise_contract_error(self):
         with self.assertRaisesRegex(ValueError, 'abstract claim'):
             s.render_abstract([dict(text='预测增长', evidence_ids=[{}])], self.es, True,
