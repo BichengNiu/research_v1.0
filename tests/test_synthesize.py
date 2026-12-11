@@ -1253,13 +1253,44 @@ class Readability(unittest.TestCase):
         self.assertEqual(c['units'][0]['statement'],'一家机构预计2026年石油GDP增长6.5%（机构A），另一家机构预计7.2%（机构B），两者均高于上年')
 
     def test_attribution_follows_a_per_unit_suffix_of_the_value(self):
-        row=dict(self.es[self.ids[0]],value_literal='190万桶')
+        row=dict(self.es[self.ids[0]],value_literal='190万桶',unit='万桶/日')
         self.assertEqual(s.attributed('石油日产量为190万桶/日（产量）',{'机构A':[row]},True),'石油日产量为190万桶/日（机构A）（产量）')
 
     def test_attribution_follows_a_percent_suffix_outside_the_literal(self):
         row=dict(self.es[self.ids[0]],value_literal='25.0')
         self.assertEqual(s.attributed('财政收入占GDP的25.0%',{'机构A':[row]},True),
                          '财政收入占GDP的25.0%（机构A）')
+
+    def test_markdown_escapes_source_metadata_and_external_text(self):
+        a=self.ids[0]
+        row=dict(cells=['预测',self.es[a]['quote']],evidence_ids=[a])
+        _,c,md=self.compile([dict(kind='table',headers=['类别','内容'],rows=[row])],
+                            limitations=['口径以<b>原表</b>为准 | 未换算。'])
+        # An authorless report's title becomes the citation author inside a table cell.
+        c['references']=[dict(r,author=None,title='Trade | Outlook <b>') for r in c['references']]
+        m,h,_=render(c,md,self.es,TASK,self.snap)
+        unescaped_pipe=re.compile(r'(?<!\\)\|')
+        line=next(l for l in m.splitlines() if l.startswith('| 预测'))
+        self.assertEqual(len(unescaped_pipe.findall(line)),3,line)
+        self.assertIn(r'Trade \| Outlook \<b\>',line)
+        self.assertNotRegex(m,r'(?<!\\)<b>')
+        self.assertIn(r'- 口径以\<b\>原表\</b\>为准 \| 未换算。',m)
+        self.assertIn(r'*Trade \| Outlook \<b\>*',m)
+        # HTML keeps entity escaping, and the JSON label keeps the literal title.
+        self.assertIn('Trade | Outlook &lt;b&gt;',h)
+        self.assertNotIn('<b>',h)
+
+    def test_count_evidence_is_not_attributed_beside_a_percentage(self):
+        # A "5 家" count shares the literal 5 with another institution's 5% forecast; the % suffix is not its unit.
+        count=dict(value_literal='5',unit='家',quote='机构A统计有5家银行参与',reference_period='2026年')
+        forecast=dict(value_literal='5%',unit='%',quote='机构B预计2026年增长5%',reference_period='2026年')
+        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[count],'机构B':[forecast]},True),
+                         '2026年经济增长5%（机构B）（所引资料：机构A）')
+        # A compatible unit, or none recorded, still places the name after the suffix.
+        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='%')]},True),'2026年经济增长5%（机构A）')
+        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='unknown')]},True),'2026年经济增长5%（机构A）')
+        self.assertEqual(s.attributed('日产量为190万桶/日',{'机构A':[dict(count,value_literal='190万桶',unit='万桶/日')]},True),
+                         '日产量为190万桶/日（机构A）')
 
     def test_unstated_forecast_does_not_inherit_a_clause_with_shared_wording(self):
         row=dict(self.es[self.ids[0]],value_literal='0.5%',quote='2026年阿联酋经济将增长0.5%')

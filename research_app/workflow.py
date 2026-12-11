@@ -3267,12 +3267,14 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         identity = common.key(["structured-section-1", collaboration.execution_key(generate), section_instructions,
                                section_payload, books])
         cached = section_path.is_file()
+        # An unaffected section of a revised draft comes from the previous run's receipt.
+        inherited = not cached and not repair_round and affected is not None and affected != index
         if cached:
             record = common.load_record(section_path)
             if record["identity"] != identity:
                 raise ValueError("分节检查点与当前任务或执行身份不一致")
             result = record["result"]
-        elif not repair_round and affected is not None and affected != index:
+        elif inherited:
             result = previous_section(index)
         else:
             candidate, markdown, draft = reviewed_synthesis(task, subset, books, section_instructions,
@@ -3280,14 +3282,19 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 section_title=section["title"],
                 retained=retained_evidence(previous["candidate"]) if repair_round else None)
             result = dict(candidate=candidate, draft=draft)
-        if cached or (not repair_round and affected is not None and affected != index):
+        if cached or inherited:
             candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,
                                                             result["candidate"]["review"], max_heading_level=3)
             candidate["references"] = reference_rows(candidate, subset, books)
-            if candidate != result["candidate"]:
+            # A same-run checkpoint must recompile exactly. A previous run's section is already verified
+            # by its receipt hash and may predate the current format, so it is migrated by recompiling
+            # its accepted draft and must pass the current validation instead.
+            if cached and candidate != result["candidate"]:
                 raise ValueError("分节结构化内容与已验收证据映射不一致")
             synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
                 zh=task["language"].lower().startswith("zh")), subset, task, body_only=True)
+            if inherited:
+                result = dict(result, candidate=candidate)
         if not cached:
             common.save_record(section_path, dict(identity=identity, result=result))
         return result

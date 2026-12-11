@@ -405,6 +405,14 @@ def markdown_text(text):
     return text.replace('|', r'\|')
 
 
+MARKDOWN_LITERAL = re.compile(r'([\\`*_\[\]<>|])')
+
+
+def md_literal(text):
+    """External text (titles, authors, limitations, notes) as literal Markdown, safe inside table cells."""
+    return MARKDOWN_LITERAL.sub(r'\\\1', str(text))
+
+
 def quote_span(row):
     return row['source'], row['location'], row.get('quote_start'), row['quote']
 
@@ -862,12 +870,26 @@ def clause_around(segment, start, end):
     return segment[left:right]
 
 
+def unit_compatible(suffix, row):
+    """A unit suffix after a stated number can belong to the row only if the row's unit allows it (5% is not 5 家)."""
+    measure = row.get('unit')
+    if not suffix or not nonempty(measure) or measure.strip().casefold() == 'unknown':
+        return True
+    text = suffix.group()
+    if text in '%％':
+        return any(mark in measure for mark in ('%', '％', '百分'))
+    if text == '‰':
+        return '‰' in measure or '千分' in measure
+    return text in measure
+
+
 def value_position(segments, row):
     """Offset after the one occurrence of the row's value, narrowed by its reference years when repeated.
 
     Returns None when the value is not stated and False when its occurrence remains ambiguous.
     """
-    spots = [(index, match) for index, segment in enumerate(segments) for match in value_pattern(row).finditer(segment)]
+    spots = [(index, match) for index, segment in enumerate(segments) for match in value_pattern(row).finditer(segment)
+             if unit_compatible(VALUE_UNIT.match(segment, match.end()), row)]
     if not spots:
         return None
     if len(spots) > 1:
@@ -1360,11 +1382,12 @@ def render_publication(candidate, document, evidence, task, snapshot):
             fields_ = [r['citation_author']] + ([] if r['citation_year'] == 'n.d.' and zh else [r['citation_year']])
             return ('，' if zh else ', ').join([*fields_, place_join.join(spots)])
         label = opening + part_join.join(part(r, spots) for r, spots in rows) + closing
+        md_label = opening + part_join.join(md_literal(part(r, spots)) for r, spots in rows) + closing
         j = len(citation_groups)+1
         citation_groups.append({'id':f'C{j:03}', 'paragraph_id':current, 'unit_id':next(claim_cursor), 'evidence_ids':eids,
                                 'reference_numbers':[r['number'] for r, _ in rows], 'label': label})
         links = part_join.join(f'<a href="#{r["anchor"]}">{esc(part(r, spots))}</a>' for r, spots in rows)
-        return label, f'<span class="citation" id="cite-{j}">{opening}{links}{closing}</span>'
+        return md_label, f'<span class="citation" id="cite-{j}">{opening}{links}{closing}</span>'
     current = None
     tree = document['tree']
     md_lines, html_lines = [], []
@@ -1443,7 +1466,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
     md_lines.extend(['## '+note_heading, '', '**'+limits_heading+'**', ''])
     html_lines.append(f'<section class="notes"><h2>{note_heading}</h2><h3>{limits_heading}</h3>')
     for group in limitations:
-        md_lines.extend([group['topic'], ''] + ['- ' + item for item in group['items']] + [''])
+        md_lines.extend([group['topic'], ''] + ['- ' + md_literal(item) for item in group['items']] + [''])
         html_lines.append('<p class="limitation-topic">'+esc(group['topic'])+'</p><ul class="limitations">'
                           + ''.join('<li>'+esc(item)+'</li>' for item in group['items'])+'</ul>')
     if note_order:
@@ -1451,7 +1474,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
         html_lines.append(f'<h3>{notes_heading}</h3><ol class="text-notes">')
         for n in note_order:
             i = note_num[n]
-            md_lines.append(f'{i}. {notes[n]}')
+            md_lines.append(f'{i}. {md_literal(notes[n])}')
             html_lines.append(f'<li id="note-{i}">{esc(notes[n])} <a href="#note-back-{i}" aria-label="Back">↩</a></li>')
         md_lines.append('')
         html_lines.append('</ol>')
@@ -1460,12 +1483,12 @@ def render_publication(candidate, document, evidence, task, snapshot):
     html_lines.append(f'<section class="references"><h2>{ref_heading}</h2>')
     cited_label = '所引机构：' if zh else 'Cited institutions: '
     for r in published:
-        entry_md = reference_entry(r, str, lambda v: '*' + v + '*')
+        entry_md = reference_entry(r, md_literal, lambda v: '*' + v + '*')
         entry_html = reference_entry(r, esc, lambda v: '<i>' + v + '</i>')
         institutions = cited_institutions(r, evidence, zh)
         md_lines.append(f'{r["number"]}. {entry_md}' + (f' {r["url"]}' if r.get('url') else ''))
         if institutions:
-            md_lines.append(f'   {cited_label}{institutions}')
+            md_lines.append(f'   {cited_label}{md_literal(institutions)}')
         if r.get('url'): entry_html+=f' <a href="{esc(r["url"])}">{esc(r["url"])}</a>'
         html_lines.append(f'<p id="{r["anchor"]}" class="reference"><span class="refnum">[{r["number"]}]</span> {entry_html}</p>')
         if institutions:

@@ -1569,6 +1569,28 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
             self.assertIn(app.collaboration.OPEN_PREFIX + "第一组与第二组重复陈述，应删除重复", candidate["limitations"])
 
+    def test_revision_migrates_unaffected_sections_from_an_older_format(self):
+        # A draft accepted before an upgrade cites references in its old format; returning one paragraph
+        # must recompile its verified unaffected sections in the current format instead of aborting.
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+            folder, evidence, state = self.large_synthesis_state(temp)
+            calls = Counter()
+            model = self.large_synthesis_model(calls, write=lambda section, payload: payload["evidence"])
+            current = app.reference_rows
+            legacy = lambda *args: [dict(row, provenance="旧版来源路径/" + row["provenance"]) for row in current(*args)]
+            with patch.object(app, "reference_rows", legacy):
+                app.synthesis_job(folder, state, model)
+            self.assertEqual(state["phase"], "draft_review")
+            first = app.read(folder / "output/.synthesize-s/candidate.json")
+            state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
+                         note="修订第一组", source_run="s")])
+            app.synthesis_job(folder, state, model)
+            self.assertEqual(state["phase"], "draft_review", state.get("error"))
+            revised = app.read(folder / "output/.synthesize-rev/candidate.json")
+            self.assertTrue(revised["references"])
+            self.assertFalse(any(row["provenance"].startswith("旧版来源路径/") for row in revised["references"]))
+            self.assertEqual(calls["第二组"], 1)
+
     def test_required_but_unwritten_evidence_is_an_unresolved_omission(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
