@@ -246,7 +246,7 @@ def transcribe_image(image, *, model_name=MODEL, reasoning_effort=DEFAULT_REASON
     )
     text = result.get("text")
     if not isinstance(text, str):
-        raise ValueError("GPT 返回的图片转录格式有误，请重试。")
+        raise InvalidModelOutput("GPT 返回的图片转录格式有误，请重试。")
     if not text.strip():
         raise ValueError("GPT 未识别出可转录文字。请查看原图并手动核对。")
     return text.strip()
