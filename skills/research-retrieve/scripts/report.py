@@ -123,11 +123,20 @@ def parallel_occurrences(rows, chunks):
     groups = defaultdict(list)
     for row in rows:
         fields = ('source', 'original_institution', 'geography', 'indicator', 'reference_period',
-                  'value', 'unit', 'basis', 'qualifier', 'value_direction', 'information_type', 'information_subtype')
-        values = tuple(row.get(field) for field in fields)
-        if any(value in (None, '', 'unknown') for value in values[:7]):
+                  'value', 'unit', 'basis', 'value_direction', 'information_type', 'information_subtype')
+        values = {field: row.get(field) for field in fields}
+        if any(values[field] in (None, '', 'unknown') for field in fields[:7]):
             continue
-        groups[(values, row.get('report_title'), row.get('publication_date'), row.get('attribution'))].append(row)
+        # A chart label such as 2027e and prose 2027年 name the same year; an
+        # approximate qualifier and an unsigned level do not distinguish the fact.
+        values['reference_period'] = re.sub(r'^(\d{4})(?:年|[ef])$', r'\1', values['reference_period'])
+        if values['value_direction'] == 'level':
+            values['value_direction'] = None
+        qualifier = row.get('qualifier')
+        if qualifier not in (None, '约', '大约'):
+            values['qualifier'] = qualifier
+        groups[(tuple(values.items()), row.get('report_title'), row.get('publication_date'),
+                row.get('attribution'))].append(row)
     matches = {}
     visual_kinds = {'visual_transcription', 'table_row'}
     for group in groups.values():

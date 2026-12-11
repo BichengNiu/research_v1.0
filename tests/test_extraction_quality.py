@@ -327,13 +327,32 @@ class ExtractionQuality(unittest.TestCase):
         external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
         self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
 
+    def test_submit_rebinds_receipt_after_whole_document_context(self):
+        # The heading block is outside the submitter's batch; only the whole document names the report.
+        heading = dict(chunk_id="CHh", kind="paragraph", text="IMF：2026年10月《世界经济展望》")
+        text = "预计2027年通胀率降至2.5%。"
+        body = dict(chunk_id="CHb", kind="paragraph", text=text)
+        row = dict(id="E1", chunk_id="CHb", quote=text, quote_start=0, value="2.5", unit="%",
+                   value_literal="2.5%", value_start=text.index("2.5%"), original_institution="IMF")
+        review = dict(chunk_id="CHb", final_ids=["E1"])
+        review["review_receipt"] = validate.review_record_hash(review, [row])
+        forged = dict(review, review_receipt="0" * 64)
+        result = app.retrieve.host_bundle(dict(evidence=[row], reviews=[review, forged]),
+                                          dict(chunks=[heading, body]))
+        completed, = result["evidence"]
+        self.assertEqual(completed["report_title"], "2026年10月《世界经济展望》")
+        self.assertEqual(result["reviews"][0]["review_receipt"], validate.review_record_hash(review, [completed]))
+        self.assertEqual(result["reviews"][1], forged)
+
     def test_wrong_heading_issuer_cannot_overwrite_moody_rating(self):
-        old = dict(chunk_id="old", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
+        old = dict(chunk_id="old", kind="heading", text="ICAEW：2026年10月中东经济展望")
         rating = dict(chunk_id="new", kind="heading", text="穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：")
         atom = dict(quote=rating["text"], quote_start=0, original_institution="ICAEW",
+                    publication_date="2026年10月",
                     relation_anchors=[dict(chunk_id="old", quote=old["text"], quote_start=0)])
         record = validate.host_context(atom, rating, [old, rating])
         self.assertEqual(record["original_institution"], "穆迪")
+        self.assertIsNone(record["publication_date"])
         self.assertEqual(record["quote"], atom["quote"])
 
     def test_report_date_requires_valid_calendar_date_and_report_title_is_anchored(self):
@@ -353,6 +372,9 @@ class ExtractionQuality(unittest.TestCase):
         for wrong in (world_bank["text"], "2026-02-29", "2026年13月"):
             self.assertFalse(validate.valid_publication_date(wrong))
         self.assertTrue(validate.valid_publication_date("2024-02-29"))
+        legacy = dict(quote=world_bank["text"], publication_date=world_bank["text"])
+        self.assertFalse(validate.anchored_source_field(legacy, "publication_date"))
+        self.assertTrue(validate.anchored_source_field(legacy, "publication_date", strict_source_fields=False))
 
     def test_ispi_reference_to_jpmorgan_keeps_both_institutions(self):
         heading = dict(chunk_id="ispi", kind="heading", text="ISPI：《承压的海湾模式》")
@@ -388,6 +410,10 @@ class ExtractionQuality(unittest.TestCase):
         record = validate.host_context(atom, chart, [heading, chart, body])
         self.assertEqual((record["value"], record["unit"], record["information_subtype"]), ("870", "万桶/日", "预测数据"))
         self.assertIn(dict(chunk_id="body", quote=text, quote_start=0), record["relation_anchors"])
+        errors = []
+        validate.check_numeric(record, chart["text"], atom["quote_start"], len(chart["text"]),
+                               errors.append, chart["kind"])
+        self.assertEqual(errors, [])
 
     def test_comparison_of_forecasts_is_a_qualitative_judgment(self):
         text = "IMF对阿联酋2026年经济增长的判断较同期世界银行预测悲观，对2027年经济复苏的判断也更为谨慎。"
@@ -423,6 +449,11 @@ class ExtractionQuality(unittest.TestCase):
         chunks = {"c": {"kind": "visual_transcription"}, "p": {"kind": "paragraph"}}
         self.assertEqual(parallel_occurrences([chart, prose], chunks), {"chart": "prose", "prose": "chart"})
         self.assertEqual(parallel_occurrences([chart, dict(prose, geography="沙特")], chunks), {})
+        labelled = dict(chart, reference_period="2027e", value_direction="level")
+        approximate = dict(prose, qualifier="约")
+        self.assertEqual(parallel_occurrences([labelled, approximate], chunks), {"chart": "prose", "prose": "chart"})
+        self.assertEqual(parallel_occurrences([labelled, dict(prose, qualifier="超过")], chunks), {})
+        self.assertEqual(parallel_occurrences([chart, dict(prose, value_direction="down")], chunks), {})
 
     def test_numeric_context_anchors_reference_period_for_p15_and_p32(self):
         for text, literal, expected in (
@@ -435,6 +466,9 @@ class ExtractionQuality(unittest.TestCase):
                                                     value_start=text.index(literal), value_literal=literal,
                                                     reference_period="unknown"), chunk, [chunk])
                 self.assertEqual(record["reference_period"], expected)
+        disconnected = "9月17日美联储加息25基点后，阿联酋在17日将基准利率提高到3.9%。此后通胀率持平于3.2%。"
+        self.assertIsNone(validate.numeric_reference_period(
+            dict(quote=disconnected, quote_start=0, value_start=disconnected.index("3.2%"))))
 
     def test_macro_chart_uses_single_country_from_adjacent_text(self):
         title = dict(chunk_id="title", kind="heading", text="世界银行-宏观经济与贫困展望：")

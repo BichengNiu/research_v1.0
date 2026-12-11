@@ -383,7 +383,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     context=text[max(a,lo):min(b,hi)]
     # A quoted row/header anchor can establish a compound unit, not a numeric token.
     anchors=[x['quote'] for x in e.get('relation_anchors',[]) if isinstance(x,dict) and isinstance(x.get('quote'),str)]
-    unit_context=' '.join([context,*anchors])
+    row = _display_cells(e.get('quote', '')) if kind in ('table_row', 'visual_transcription') else None
+    # The row label supplies a measurement applying to every data column.
+    unit_context=' '.join([context, row[0] if row else '', *anchors])
     # Compound rate unit may be explicit in the same quote or row header.
     permitted={base} if base else set()
     # Exact nonstandard units are allowed only when the full suffix literally matches.
@@ -505,9 +507,6 @@ def heading_provenance(text):
 
 
 def numeric_direction(atom):
-    meaning = numeric_meaning(atom)
-    if meaning:
-        return meaning[0]
     literal = atom.get("value_literal")
     if isinstance(literal, str):
         number, _ = printed_value(literal)
@@ -515,7 +514,8 @@ def numeric_direction(atom):
             return "down"
         if number and normalize_number(number).startswith("+"):
             return "up"
-    return None
+    meaning = numeric_meaning(atom)
+    return meaning[0] if meaning else None
 
 
 def printed_date(value):
@@ -526,11 +526,12 @@ def printed_date(value):
     return f'{match[1]}年{int(match[2])}月' + (f'{int(match[3])}日' if match[3] else '')
 
 
-def anchored_source_field(atom, field):
+def anchored_source_field(atom, field, *, strict_source_fields=True):
     value = atom.get(field)
-    if field == 'publication_date' and not valid_publication_date(value):
+    if strict_source_fields and field == 'publication_date' and not valid_publication_date(value):
         return False
-    if field == 'original_institution' and isinstance(value, str) and value.strip().casefold() in GENERIC_INSTITUTIONS:
+    if (strict_source_fields and field == 'original_institution' and isinstance(value, str)
+            and value.strip().casefold() in GENERIC_INSTITUTIONS):
         return False
     extra = web_source_text(atom)
     return anchored_text(atom, value, extra) or (field == 'publication_date' and anchored_text(atom, printed_date(value), extra))
@@ -706,16 +707,20 @@ def chart_geography(chunk, chunks):
 def numeric_reference_period(atom):
     """Extract a uniquely scoped period from a dated event or a fiscal contrast."""
     quote = atom.get('quote') or ''
-    if match := re.search(r'(\d{1,2})月(\d{1,2})日[^。；;]*?[，,]([^。；;，,]+)在(\d{1,2})日', quote):
+    start, offset = atom.get('value_start'), atom.get('quote_start')
+    if type(start) is not int or type(offset) is not int or not 0 <= start-offset < len(quote):
+        return None
+    boundary = re.compile(r'[。；;！？!?\n]|(?<!\d)\.(?!\d)')
+    position = start - offset
+    left = max((m.end() for m in boundary.finditer(quote, 0, position)), default=0)
+    right = boundary.search(quote, position)
+    sentence = quote[left:right.start() if right else len(quote)]
+    if match := re.search(r'(\d{1,2})月(\d{1,2})日[^，,]*[，,]([^，,]+)在(\d{1,2})日', sentence):
         if match[2] == match[4]:
-            start = atom.get('value_start')
-            offset = atom.get('quote_start')
-            if type(start) is int and type(offset) is int and 0 <= start-offset < len(quote):
-                return match[1] + '月' + match[2] + '日'
-    if match := re.match(r'尽管(\d{4}年)财政支出[^。；;]+，政府合并', quote):
-        start = atom.get('value_start')
-        offset = atom.get('quote_start')
-        if type(start) is int and type(offset) is int and start-offset < quote.find('，远低于'):
+            return match[1] + '月' + match[2] + '日'
+    if match := re.match(r'尽管(\d{4}年)财政支出.+，政府合并', sentence.strip()):
+        comparator = sentence.find('，远低于')
+        if comparator >= 0 and position-left < comparator:
             return match[1]
     return None
 
@@ -743,7 +748,11 @@ def host_context(e, chunk, chunks):
                             or current.strip().casefold() in GENERIC_INSTITUTIONS
                             or anchored_text(e, current) and not anchored_text(local, current)):
             e['original_institution'] = institution
+        corrected = current != e.get('original_institution')
         current = e.get('original_institution')
+        if e.get('publication_date') is not None and (corrected or (
+                anchored_source_field(e, 'publication_date') and not anchored_source_field(local, 'publication_date'))):
+            e['publication_date'] = None
         if institution and current == institution:
             if title:
                 e['report_title'] = title
@@ -877,7 +886,7 @@ def value_bounds(value):
     return dict(value_min=min(low, high), value_max=max(low, high))
 
 
-def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
+def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
     bad=problems.append
@@ -885,7 +894,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
     if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
-    if e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
+    if strict_source_fields and e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
         bad('invalid publication date')
     if 'report_title' in e and not anchored_text(e, e['report_title']):
         bad('report title must be supported by an exact source quote')
@@ -898,7 +907,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
         elif not anchored_event_time(e):
             bad('event time must be supported by an exact source quote')
     for k in SOURCE_TEXT_FIELDS:
-        if nonempty(e.get(k)) and not anchored_source_field(e, k):
+        if nonempty(e.get(k)) and not anchored_source_field(e, k, strict_source_fields=strict_source_fields):
             bad(k+' must be printed in the quote or a relation anchor such as the section heading')
     if IDENTITY_FIELDS & e.keys():
         if not IDENTITY_FIELDS <= e.keys(): bad('incomplete information identity')
@@ -1003,7 +1012,10 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
         ch=chunks.get(cid)
         if ch is not None and e.get('value') is not None and cid not in cells_by_chunk:
             cells_by_chunk[cid]=numeric_cells(ch['text'],ch['kind'])
-        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid))
+        # Accepted historical bundles retain their original source-field contract.
+        # New candidates are checked strictly before sealing; host_context clears invalid
+        # source fields supplied by external submitters.
+        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False)
         if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
         if problems: errs.extend(f'{eid}: {x}' for x in problems)
