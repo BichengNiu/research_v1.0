@@ -2747,6 +2747,14 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
     if section_title is not None:
         revision["title"] = section_title
         revision["abstract"] = []
+    if isinstance(revision.get("important_evidence"), list):
+        # A repeated or out-of-section ID is a serialization artifact, not a different evidence claim.
+        seen, clean = set(), []
+        for eid in revision["important_evidence"]:
+            if isinstance(eid, str) and eid in evidence and eid not in seen:
+                seen.add(eid)
+                clean.append(eid)
+        revision["important_evidence"] = clean
     try:
         synthesize.draft_fields(revision, ("title", "blocks", "abstract"),
                                 ("important_evidence", "omissions", "limitations"), label="synthesis draft")
@@ -3405,21 +3413,24 @@ def assemble_sections(outline, sections):
     previous_title = None
     for index, section in enumerate(sections):
         candidate, part = section["candidate"], section["draft"]
+        # The host supplies the section title; a model or review revision cannot rename it.
+        title = (outline["sections"][index]["title"]
+                 if index < len(outline["sections"]) else part["title"])
         if dispositions.keys() & candidate["dispositions"].keys():
             raise ValueError("分节证据重复")
         dispositions.update(candidate["dispositions"])
         draft["important_evidence"].extend(part["important_evidence"])
         draft["omissions"].update(part["omissions"])
-        draft["limitations"].extend(text.replace("本节", f"「{part['title']}」一节") for text in part["limitations"])
-        summaries.append(dict(title=part["title"], blocks=part["blocks"], section_index=index))
+        draft["limitations"].extend(text.replace("本节", f"「{title}」一节") for text in part["limitations"])
+        summaries.append(dict(title=title, blocks=part["blocks"], section_index=index))
         if not candidate["paragraphs"]:
             continue
-        if part["title"] != previous_title:
-            draft["blocks"].append(dict(kind="heading", level=2, text=part["title"]))
-            previous_title = part["title"]
+        if title != previous_title:
+            draft["blocks"].append(dict(kind="heading", level=2, text=title))
+            previous_title = title
         blocks = part["blocks"]
         # Live models may repeat the host-supplied section title as their first heading.
-        if blocks and blocks[0]["kind"] == "heading" and blocks[0]["text"].strip() == part["title"].strip():
+        if blocks and blocks[0]["kind"] == "heading" and blocks[0]["text"].strip() == title.strip():
             blocks = blocks[1:]
         for block in blocks:
             draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)
@@ -3625,13 +3636,16 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             raise ValueError("原分节断点与已验收候选稿不一致")
         return prior
 
-    def build_section(item, generate):
+    def build_section(item, generate, prior=None):
         index, section = item
         subset = {ids[i]: evidence[ids[i]] for i in section["items"]}
         section_path = root / f"section-{index}.json"
         section_payload = {key: payload[key] for key in ("task", "scope")}
         section_payload.update(evidence=subset, feedback=[], section=section["title"],
                                outline=list(dict.fromkeys(row["title"] for row in outline["sections"])))
+        if prior:
+            section_payload.update(prior_headings=prior["headings"],
+                                   prior_statements=prior["statements"])
         if paragraphs := source_paragraphs(evidence, {row["source"] + "#" + row["location"]
                                                       for row in subset.values()}):
             section_payload["paragraphs"] = paragraphs
@@ -3648,6 +3662,11 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             "Use brief topic phrases for headings and put the main finding in the first cited body sentence. "
             "Start a paragraph for each distinct argument. Write each evidence-backed claim as one concise sentence. "
             "Account for all and only the supplied section evidence.")
+        if prior:
+            section_instructions += (
+                "\nEarlier parts of the same section already used the supplied prior_headings and stated the supplied "
+                "prior_statements. Write a distinct subtheme: do not repeat or paraphrase those headings, and do not "
+                "restate those facts.")
         if affected == index:
             section_payload["previous_candidate"] = previous_section(index)["draft"]
             section_payload["feedback"] = [dict(payload["feedback"][-1],
@@ -3659,7 +3678,11 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if cached:
             record = common.load_record(section_path)
             if record["identity"] != identity:
-                raise ValueError("分节检查点与当前任务或执行身份不一致")
+                # The section context (for example the prior headings of a capacity split) changed;
+                # rebuild this section instead of reusing a checkpoint from different input.
+                cached = False
+                inherited = affected is not None and affected != index
+        if cached:
             result = record["result"]
         elif inherited:
             result = previous_section(index)
@@ -3684,21 +3707,69 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         return result
 
     section_paths = [f"section-{index}.json" for index in range(len(outline["sections"]))]
-    sections = ordered_model_tasks(enumerate(outline["sections"]), build_section, generate)
+    groups = []
+    for item in enumerate(outline["sections"]):
+        if groups and groups[-1][-1][1]["title"] == item[1]["title"]:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+
+    def build_group(group, generate):
+        built, prior = [], {"headings": [], "statements": []}
+        for item in group:
+            result = build_section(item, generate, prior)
+            built.append(result)
+            prior["headings"].extend(block["text"] for block in result["draft"]["blocks"]
+                                     if block.get("kind") == "heading")
+            prior["statements"].extend(unit["statement"] for unit in result["candidate"]["units"])
+        return built
+
+    sections = [section for group in ordered_model_tasks(groups, build_group, generate) for section in group]
+    before_review = deepcopy(sections)
     sections, review_notes = review_sections(sections, task, evidence, books, payload, generate, root)
+    reverted = []
+    for index, section in enumerate(sections):
+        allowed = set(section["candidate"]["dispositions"])
+        cited = {eid for block in section["draft"]["blocks"] for eid in block_evidence(block)}
+        if cited - allowed:
+            original = before_review[index]
+            original_allowed = set(original["candidate"]["dispositions"])
+            original_cited = {eid for block in original["draft"]["blocks"] for eid in block_evidence(block)}
+            if original_cited - original_allowed:
+                raise ValueError("分节草稿引用了本节证据集之外的证据："
+                                 + ", ".join(sorted(original_cited - original_allowed)[:5]))
+            sections[index] = original
+            reverted.append(index)
+    if reverted:
+        review_notes.append("复核修订引用了本节证据集之外的证据，已保留复核前原稿："
+                            + ", ".join(map(str, reverted)))
+    zh = task["language"].lower().startswith("zh")
+
+    def merged_validation(candidate_sections):
+        draft, dispositions, mapping, summaries = assemble_sections(outline, candidate_sections)
+        # The program validator, not the advisory review, blocks cross-section defects.
+        body, markdown, _ = synthesize.compile_body(draft, evidence, task)
+        synthesize.validate_sections(synthesize.parse_document(markdown, zh=zh), body["paragraphs"],
+            {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
+        return draft, dispositions, mapping, summaries, body, markdown
+
+    try:
+        merged = merged_validation(sections)
+    except ValueError as exc:
+        if sections == before_review:
+            raise
+        # Advisory review revisions must not break final program validation. Keep the
+        # pre-review sections that already passed their own program checks and revalidate.
+        sections = before_review
+        review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + str(exc)[:300])
+        merged = merged_validation(sections)
+    draft, dispositions, mapping, summaries, body, markdown = merged
     for index, section in enumerate(sections):
         path = root / f"section-{index}.json"
         if path.is_file():
             record = common.load_record(path)
             if record["result"] != section:
                 common.save_record(path, dict(record, result=section), overwrite=True)
-
-    draft, dispositions, mapping, summaries = assemble_sections(outline, sections)
-    zh = task["language"].lower().startswith("zh")
-    # The program validator, not the advisory review, blocks cross-section defects.
-    body, markdown, _ = synthesize.compile_body(draft, evidence, task)
-    synthesize.validate_sections(synthesize.parse_document(markdown, zh=zh), body["paragraphs"],
-        {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
 
     global_notes = []  # open findings about the final merged body; never stale against it
     global_prompt = (

@@ -575,6 +575,23 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(repaired, draft)
         self.assertIn("replacement must name a supplied failing block", calls[1])
 
+    def test_duplicate_important_evidence_is_normalized_before_validation(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            first = next(iter(evidence))
+            unknown = "E" + "a" * 24
+            draft["important_evidence"] = [first, first, unknown, *draft["important_evidence"]]
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            _, _, _, importance, _ = app.validate_draft(
+                draft, evidence, synthesis_fixture.TASK, books)
+            self.assertEqual(len(importance), len(set(importance)))
+            self.assertIn(first, importance)
+            self.assertNotIn(unknown, importance)
+
     def test_heading_without_content_is_located_to_its_heading_block(self):
         draft = {"blocks": [{"kind": "heading", "level": 2, "text": "石油增产"}]}
         defect = app.locate_defect(ValueError("heading without content: 一、石油增产"),
