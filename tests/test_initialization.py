@@ -329,6 +329,52 @@ class Initialization(unittest.TestCase):
                                api_key=None, credential_secret=None)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
+    def test_malformed_bibliography_retries_once_then_succeeds(self):
+        malformed = {"title": {"value": "Report"}}
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(app.host, "model", side_effect=[malformed, {"fields": {}, "source_type": "report"}]) as model:
+            folder = app.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
+                                              provider="deepseek", api_key="test-key", credential_secret="test")
+            state = app.read_project(folder)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(state["phase"], "bibliography_review")
+        self.assertEqual(state["books"]["sources/001.txt"]["source_type"], "report")
+
+    def test_malformed_bibliography_blocks_after_bounded_retry(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(app.host, "model", return_value={"title": "Report"}) as model:
+            with self.assertRaisesRegex(app.host.InvalidModelOutput, "书目字段格式错误"):
+                app.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
+                                         provider="deepseek", api_key="test-key", credential_secret="test")
+            self.assertFalse(list((Path(scratch) / "intake").iterdir()))
+        self.assertEqual(model.call_count, 2)
+
+    def test_malformed_image_transcription_retries_without_voiding_siblings(self):
+        raw = word_fixture()[1]
+        original = app.chatgpt.transcribe_image
+        calls = []
+        lock = Lock()
+
+        def picture(image, **_):
+            with lock:
+                calls.append(app.common.digest(image))
+                first = len(calls) == 1
+            # The real parser rejects the generator's fields-only JSON as a malformed transcription.
+            return original(image) if first else "图表转录"
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), \
+                patch.object(app.chatgpt, "transcribe_image_pair", return_value=("第三张图", "第四张图")) as pair, \
+                patch.object(app.chatgpt, "transcribe_image", side_effect=picture):
+            folder = app.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
+                                              provider="chatgpt", api_key=None, credential_secret=None)
+            images = app.read_project(folder)["books"]["sources/001.docx"]["images"]
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls.count(calls[0]), 2)
+        pair.assert_called_once()
+        self.assertEqual([row["draft"] for row in images], ["图表转录", "图表转录", "第三张图", "第四张图"])
+
     def test_incomplete_image_pair_retries_each_original(self):
         raw = word_fixture()[1]
         expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(app.ingest.images(raw), 1)}

@@ -467,7 +467,7 @@ def extract_bibliography(blocks, generate):
         "it occurs verbatim in a single excerpt.",
         {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": blocks})
     if not isinstance(result, dict) or not isinstance(result.get("fields"), dict):
-        raise ValueError("AI 返回的书目字段格式错误，请重试。")
+        raise host.InvalidModelOutput("AI 返回的书目字段格式错误，请重试。")
     by_id = {row["chunk_id"]: row for row in blocks}
     fields = {}
     for key, entry in result["fields"].items():
@@ -517,8 +517,16 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
     def guarded(label, queued_at, function, *args, **kwargs):
         try:
             check_stop()
-            with stage(f"{label} (线程排队 {monotonic() - queued_at:.3f}s)"):
-                return function(*args, **kwargs)
+            try:
+                with stage(f"{label} (线程排队 {monotonic() - queued_at:.3f}s)"):
+                    return function(*args, **kwargs)
+            except host.InvalidModelOutput as exc:
+                # One bounded retry for malformed structure; truncation would repeat on the same input.
+                if isinstance(exc, host.OutputTruncated):
+                    raise
+                check_stop()
+                with stage(f"重试{label}（AI 返回结构不合规）"):
+                    return function(*args, **kwargs)
         except Exception as exc:
             with failure_lock:
                 if not stopped.is_set():
