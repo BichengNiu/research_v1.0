@@ -585,7 +585,8 @@ def edit_transcription(text, key):
 def paste_table(text, key):
     """Preview a pasted table; return the transcription with it written in only once the user confirms."""
     preview_key = f"paste-preview-{key}"
-    with st.expander("粘贴整张表格", expanded=preview_key in st.session_state):
+    # A stable key keeps the panel the user opened from being rebuilt (and collapsed) by the preview rerun.
+    with st.expander("粘贴整张表格", key=f"paste-panel-{key}"):
         st.caption("从 Excel 或网页整表复制（含表头行）后粘贴到这里，也可粘贴 Markdown 表格。"
                    "先预览按行列解析的结果，确认无误再写入转录。")
         pasted = st.text_area("粘贴的表格内容", key=f"paste-{key}")
