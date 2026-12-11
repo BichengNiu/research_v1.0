@@ -3,15 +3,18 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, Thread
 
 from PIL import Image, ImageOps
-from research_app.host import InvalidModelOutput, ModelTimeoutError, ModelTransportError
+from research_app.host import (
+    InvalidModelOutput, ModelNetworkError, ModelQuotaError, ModelTimeoutError, ModelTransportError,
+)
 
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
 MODEL = "gpt-6-luna"
@@ -57,6 +60,55 @@ def check_login():
     ).casefold():
         raise ValueError("请点击「打开 ChatGPT 登录」，并在浏览器中完成登录。")
     return executable, env
+
+
+def quota_available():
+    """Check the Codex subscription windows without spending a model call."""
+    try:
+        executable, env = codex_process()
+        with TemporaryDirectory() as directory, subprocess.Popen(
+            [executable, "app-server", "--listen", "stdio://"], cwd=directory, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+        ) as process:
+            replies = Queue()
+
+            def read_reply():
+                for line in process.stdout:
+                    try:
+                        reply = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(reply, dict) and reply.get("id") == 1:
+                        replies.put(reply)
+                        return
+                replies.put({})
+
+            reader = Thread(target=read_reply, daemon=True)
+            reader.start()
+            try:
+                messages = [
+                    dict(id=0, method="initialize", params={"clientInfo": {"name": "research_app", "version": "1"}}),
+                    dict(method="initialized"),
+                    dict(id=1, method="account/rateLimits/read"),
+                ]
+                process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
+                process.stdin.flush()
+                limits = replies.get(timeout=10)["result"]["rateLimits"]
+            finally:
+                process.terminate()
+                reader.join(timeout=1)
+    except (OSError, ValueError, TypeError, KeyError, Empty):
+        return None
+    if not isinstance(limits, dict):
+        return None
+    if limits.get("rateLimitReachedType"):
+        return False
+    windows = [limits.get(name) for name in ("primary", "secondary")]
+    usage = [window.get("usedPercent") for window in windows if isinstance(window, dict)]
+    if usage and all(type(value) in (int, float) for value in usage):
+        return all(value < 100 for value in usage)
+    return None
 
 
 def start_browser_login():
@@ -139,10 +191,10 @@ def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
         reason = detail.casefold().replace("’", "'")
         if any(marker in reason for marker in ("usage limit reached", "you've hit your usage limit",
                                                 "usage_limit_reached")):
-            raise ModelTransportError(
-                "ChatGPT 订阅额度已用完。额度恢复后可继续此任务。"
-                "若要改用其他服务，可在新建项目或添加资料时手动选择「DeepSeek API · deepseek-flash · 关闭思考」。"
-            ) from cause
+            raise ModelQuotaError("ChatGPT 订阅额度已用完。等待额度恢复后续跑，或切换 AI 服务。") from cause
+        if any(marker in reason for marker in ("connection reset", "stream disconnected",
+                                               "connection refused", "network unreachable")):
+            raise ModelNetworkError("ChatGPT 网络连接中断，请检查网络后续跑。") from cause
         raise ModelTransportError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
                          "请检查账号是否支持该模型、订阅额度和网络后重试。") from cause
 

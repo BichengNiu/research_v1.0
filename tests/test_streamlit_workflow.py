@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, get_ident
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from openpyxl import Workbook
 
@@ -2129,7 +2129,7 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(state["error_detail"],
                          "ModelTransportError: 无法连接 [密钥已隐藏]\n← OSError: proxy rejected [密钥已隐藏]")
 
-    def test_chatgpt_cli_quota_failure_keeps_reason_and_guides_manual_selection(self):
+    def test_chatgpt_cli_quota_failure_keeps_reason_and_guides_resume(self):
         stderr_message = "Error: usage limit reached for this plan"
         event_message = "You’ve hit your usage limit. Try again tomorrow."
         event = json.dumps({"type": "turn.failed", "error": {"message": event_message}})
@@ -2144,7 +2144,8 @@ class ModelTransportRobustness(unittest.TestCase):
                 state = {}
                 app.block_job(state, "synthesis_queued", raised.exception, None)
                 self.assertIn("订阅额度已用完", state["error"])
-                self.assertIn("手动选择「DeepSeek API · deepseek-flash · 关闭思考」", state["error"])
+                self.assertIn("等待额度恢复后续跑，或切换 AI 服务", state["error"])
+                self.assertEqual(state["error_type"], "ModelQuotaError")
                 self.assertIn(reason, state["error_detail"])
 
     def test_chatgpt_network_failure_does_not_show_quota_switch_guidance(self):
@@ -2154,6 +2155,21 @@ class ModelTransportRobustness(unittest.TestCase):
                 self.assertRaises(app.host.ModelTransportError) as raised:
             app.chatgpt.generate("test", {})
         self.assertNotIn("DeepSeek", str(raised.exception))
+
+    def test_chatgpt_quota_probe_reads_subscription_windows(self):
+        for usage, expected in ((100, False), (58, True), (None, None)):
+            with self.subTest(usage=usage):
+                process = MagicMock()
+                process.__enter__.return_value = process
+                process.stdout = iter([json.dumps({"id": 1, "result": {"rateLimits": {
+                    "primary": {"usedPercent": 12}, "secondary": {"usedPercent": usage},
+                }}})])
+                with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
+                        patch.object(app.chatgpt.subprocess, "Popen", return_value=process):
+                    self.assertIs(app.chatgpt.quota_available(), expected)
+                messages = process.stdin.write.call_args.args[0].splitlines()
+                self.assertEqual(json.loads(messages[-1])["method"], "account/rateLimits/read")
+                process.terminate.assert_called_once()
 
     def test_cassette_replays_auth_errors_as_auth_errors(self):
         with TemporaryDirectory() as scratch:
@@ -2178,6 +2194,71 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(counted.execution_identity, plain.execution_identity)
         self.assertEqual(model.call_count, 2)
         self.assertEqual(progress.calls, 2)
+
+    def test_balance_probe_and_terminal_failure_stop_new_calls(self):
+        with patch.object(app.host.requests, "get", return_value=Mock(
+                status_code=200, json=Mock(return_value={"is_available": False}))) as request:
+            self.assertIs(app.host.balance_available("test-key"), False)
+            self.assertFalse(request.call_args.kwargs["allow_redirects"])
+        progress = app.JobProgress()
+        generate = progress.counted(Mock(side_effect=app.host.ModelBalanceError("余额不足")),
+                                    phase="selection_queued")
+        for _ in range(4):
+            with self.assertRaises(app.host.ModelBalanceError):
+                generate("选证", {})
+        self.assertEqual(progress.calls, 1)
+        self.assertEqual(generate.__wrapped__.call_count, 1)
+
+    def test_balance_failure_cancels_another_request_during_transport_backoff(self):
+        progress = app.JobProgress()
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+                     phase="synthesis_queued")
+        generate = app.job_generator(state, "test-key", progress=progress)
+        post, _ = self.post(app.host.requests.ConnectionError("reset"))
+
+        def other_request_reports_empty_balance(_seconds):
+            progress.resource_error = app.host.ModelBalanceError("余额不足")
+
+        with post as sent, patch.object(app.host.time, "sleep", other_request_reports_empty_balance), \
+                self.assertRaisesRegex(app.host.ModelBalanceError, "余额不足"):
+            generate("test", {})
+        sent.assert_called_once()
+
+    def test_step_timeout_is_applied_to_the_configured_transport(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+                     phase="synthesis_queued")
+        with patch.dict(os.environ, {"RESEARCH_DEEPSEEK_SYNTHESIS_TIMEOUT": "240"}), \
+                patch.object(app.host, "model", return_value={}) as transport:
+            app.job_generator(state, "test-key")("test", {})
+        self.assertEqual(transport.call_args.kwargs["timeout"], 240)
+
+    def test_timeout_and_network_backoff_are_bounded_and_locate_section(self):
+        for error in (app.host.ModelTimeoutError, app.host.ModelNetworkError):
+            transport = Mock(side_effect=error("连接中断"))
+            progress = app.JobProgress()
+            generate = progress.counted(transport, phase="synthesis_queued")
+            with patch.object(app, "sleep") as wait, self.assertRaisesRegex(error, "分节复核 · 财政"):
+                generate("COLLABORATION independent review.", {"input": {"section": "财政"}})
+            wait.assert_called_once_with(2)
+            self.assertEqual(progress.calls, 2)
+
+    def test_switch_preserves_checkpoint_identity_and_uses_new_transport(self):
+        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+                     phase="blocked", retry="synthesis_queued", synth_run="saved", model_calls=12)
+        old = app.job_generator(dict(state, phase=state["retry"]), "test-key")
+        changes = app.resume_settings(state, "chatgpt", app.resolve_ai_settings("chatgpt"))
+        app.reset_execution(state, state["retry"], changes)
+        resumed = dict(state, **changes)
+        resumed["phase"] = state["retry"]
+        with patch.object(app.chatgpt, "local_mode", return_value=True), \
+                patch.object(app.chatgpt, "check_login"), \
+                patch.object(app.chatgpt, "generate", return_value={"ok": True}) as transport:
+            generate = app.job_generator(resumed, None)
+            self.assertEqual(generate("continue", {}), {"ok": True})
+            self.assertEqual(transport.call_args.kwargs["model_name"], "gpt-6-luna")
+        self.assertEqual(generate.execution_identity, old.execution_identity)
+        self.assertEqual((resumed["synth_run"], resumed["model_calls"]), ("saved", 12))
+        self.assertEqual(resumed["service_changes"][0]["previous"]["provider"], "deepseek")
 
     def test_empty_responses_share_the_bounded_attempt_budget(self):
         requests = app.host.requests
