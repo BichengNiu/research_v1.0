@@ -2889,7 +2889,10 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     cited |= set(defect.missing)
     messages = [message for index in indices for message in defect.blocks[index]]
     support = repair_support(evidence, messages, cited)
-    rows = {eid: synthesis_evidence_view(evidence[eid]) for eid in sorted(cited) if eid in evidence}
+    # A malformed ID cites nothing the model can be shown; supply the section's evidence so it can re-cite.
+    malformed = any("invalid ID" in message or "unknown claim evidence" in message for message in messages)
+    rows = {eid: synthesis_evidence_view(evidence[eid]) for eid in sorted(evidence if malformed else cited)
+            if eid in evidence}
     rows.update(support)
     prompt = (
         "Repair only the supplied failing blocks of the assigned section. Return only "
@@ -3004,6 +3007,7 @@ def repair_abstract(generate, checkpoint, draft, defect, evidence, task, attempt
 
 
 SYNTHESIS_MAX_REPAIRS = 3
+MERGE_REPEAT_REPAIRS = 2
 
 
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title=None,
@@ -3394,10 +3398,17 @@ def synthesis_outline(evidence, payload, generate, path):
             assigned.update(batch)
         # One stated fact (value, institution, years) extracted from both text and a table belongs to
         # the topic of its first atom, so a single section states it instead of two sections repeating it.
-        home = {}
+        # Atoms split from one quoted sentence share its span: merged citation completion cites a sibling
+        # of the same quote and institution, so those atoms must also stay in one section.
+        home, quoted = {}, {}
         for i in sorted(assigned):
-            if fact := stated_fact(evidence[ids[i]]):
+            row = evidence[ids[i]]
+            if fact := stated_fact(row):
                 assigned[i] = home.setdefault(fact, assigned[i])
+            if row.get("quote") and row.get("original_institution"):
+                span = (row.get("source"), row.get("location"), row.get("quote_start"), row["quote"],
+                        row["original_institution"])
+                assigned[i] = quoted.setdefault(span, assigned[i])
             groups[assigned[i]].append(i)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
         dict(title=topic, items=groups[key]) for key, topic in topic_ids.items() if groups[key]])))
@@ -3432,7 +3443,8 @@ def assemble_sections(outline, sections):
         # Live models may repeat the host-supplied section title as their first heading.
         if blocks and blocks[0]["kind"] == "heading" and blocks[0]["text"].strip() == title.strip():
             blocks = blocks[1:]
-        for block in blocks:
+        # Merged compilation completes claim citations in place; it must never rewrite the section drafts.
+        for block in deepcopy(blocks):
             draft["blocks"].append(dict(block, level=block["level"]+1) if block["kind"] == "heading" else block)
         offset = len(mapping)
         mapping.update({f"P{offset+i:03}": dict(section=index, paragraph=row["id"])
@@ -3753,8 +3765,107 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
         return draft, dispositions, mapping, summaries, body, markdown
 
+    def repeated_heading_repair(candidate_sections, message, attempt):
+        """Rename only the later subheading that duplicates an earlier section's heading."""
+        match = re.fullmatch(r"duplicate section headings: (.+) / (.+)", message)
+        if not match:
+            return None
+        strip = lambda text: re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
+        earlier, later = strip(match[1]), strip(match[2])
+        for index in reversed(range(len(candidate_sections))):
+            section = candidate_sections[index]
+            blocks = section["draft"]["blocks"]
+            hit = next((i for i, block in enumerate(blocks) if block.get("kind") == "heading"
+                        and strip(str(block.get("text", ""))) == later), None)
+            if hit is None:
+                continue
+            subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+            text = (f"This heading duplicates or nearly duplicates the earlier heading「{earlier}」of another part "
+                    "of the article. Replace it with a distinct, more specific topic phrase; keep the heading's "
+                    "level and do not change its meaning.")
+            defect = SynthesisDefect(text, blocks={hit: [text]})
+            title = outline["sections"][index]["title"]
+            repaired = targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
+                                       task, section_title=title, attempt=attempt)
+            part = section["draft"]
+            candidate, markdown, normalized, _, _ = validate_draft(
+                repaired, subset, task, books, section_title=title, importance=part.get("important_evidence"),
+                limitations=part.get("limitations", []), allow_open_omissions=True)
+            updated = list(candidate_sections)
+            updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
+            return updated
+        return None
+
+    def repeated_fact_repair(candidate_sections, exc, attempt):
+        """Repair only the later sections' blocks that repeat a fact an earlier section already states."""
+        strip = lambda text: re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
+        found = re.findall(r"repeated quantitative fact across sections: ([^;]+?) / ([^;]+?) \(S\d+, (E\w+)\)", str(exc))
+        if not found:
+            return repeated_heading_repair(candidate_sections, str(exc), attempt)
+        updated = list(candidate_sections)
+        for later in dict.fromkeys(strip(row[1]) for row in found):
+            index = next((i for i, row in enumerate(candidate_sections)
+                          if outline["sections"][i]["title"] == later), None)
+            if index is None:
+                return None
+            section = candidate_sections[index]
+            blocks = section["draft"]["blocks"]
+            failing, sentences = {}, {}
+            for earlier, title, eid in found:
+                if strip(title) != later:
+                    continue
+
+                def states(block):
+                    # The merged citation completion may add this evidence to a claim that does not cite it.
+                    if eid in block_evidence(block):
+                        return block.get("text") or ""
+                    for claim in block.get("claims", []) if isinstance(block, dict) else []:
+                        grown = deepcopy(claim)
+                        try:
+                            synthesize.cite_quoted_values(grown, claim["text"], evidence)
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if eid in grown["evidence_ids"]:
+                            return claim["text"]
+                    return None
+
+                hit, sentence = next(((i, text) for i, block in enumerate(blocks)
+                                      if (text := states(block)) is not None), (None, None))
+                if hit is None:
+                    continue
+                failing.setdefault(hit, []).append(
+                    f"This sentence restates a quantitative fact that the earlier section「{strip(earlier)}」already "
+                    "states. Remove the repeated fact or rewrite the sentence around a different supported fact; "
+                    "do not repeat the earlier section's amount.")
+                sentences.setdefault(hit, []).append(dict(
+                    statement=sentence, evidence_ids=sorted(block_evidence(blocks[hit]))))
+            if not failing:
+                return None
+            subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+            defect = SynthesisDefect("; ".join(m for ms in failing.values() for m in ms),
+                                     blocks=failing, sentences=sentences)
+            repaired = targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
+                                       task, section_title=later, attempt=attempt)
+            part = section["draft"]
+            candidate, markdown, normalized, _, _ = validate_draft(
+                repaired, subset, task, books, section_title=later, importance=part.get("important_evidence"),
+                limitations=part.get("limitations", []), allow_open_omissions=True)
+            updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
+        return updated
+
+    def merge_with_repairs(candidate_sections):
+        for attempt in range(MERGE_REPEAT_REPAIRS + 1):
+            try:
+                return candidate_sections, merged_validation(candidate_sections)
+            except ValueError as exc:
+                repaired = repeated_fact_repair(candidate_sections, exc, attempt) if attempt < MERGE_REPEAT_REPAIRS else None
+                if repaired is None:
+                    raise
+                candidate_sections = repaired
+                review_notes.append("终稿跨节重复事实已定向修复：" + str(exc)[:200])
+
     try:
-        merged = merged_validation(sections)
+        sections, merged = merge_with_repairs(sections)
     except ValueError as exc:
         if sections == before_review:
             raise
@@ -3762,7 +3873,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         # pre-review sections that already passed their own program checks and revalidate.
         sections = before_review
         review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + str(exc)[:300])
-        merged = merged_validation(sections)
+        sections, merged = merge_with_repairs(sections)
     draft, dispositions, mapping, summaries, body, markdown = merged
     for index, section in enumerate(sections):
         path = root / f"section-{index}.json"

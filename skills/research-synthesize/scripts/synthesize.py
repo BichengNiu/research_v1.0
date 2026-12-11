@@ -1158,7 +1158,7 @@ def validate_sections(document, paragraphs, units, evidence, *, body_only=False)
     A section body has no host-supplied top-level boundary, so two of its subheadings are not
     two sections; the merged document is the only place cross-section facts can be judged.
     """
-    titles = []
+    titles, repeated = [], []
     by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
     section = None
     first_section = {}
@@ -1189,7 +1189,10 @@ def validate_sections(document, paragraphs, units, evidence, *, body_only=False)
                     key = fact_key(row, statement)
                     if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
                         prior = first_section.setdefault(key, section)
-                        require(prior == section, f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
+                        if prior != section:
+                            repeated.append(f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
+    # Every repeat is reported together so one bounded repair round can address them all.
+    require(not repeated, '; '.join(dict.fromkeys(repeated)))
 
 
 def names_institution(statement, institution, quote=''):

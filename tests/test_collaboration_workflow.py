@@ -1381,6 +1381,24 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2, 8]), ("财政", [3, 4, 5, 6, 7])])
 
+    def test_outline_keeps_atoms_of_one_quote_and_institution_in_one_topic(self):
+        evidence = {f"E{i:024x}": dict(summary=f"摘要{i}", source="sources/a.txt", location="line 1", quote_start=0,
+                                       quote=quote, original_institution=institution)
+                    for i, (quote, institution) in enumerate([
+            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "世界银行"),
+            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "世界银行"),
+            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "IMF"),
+            ("另一句。", "世界银行")])}
+        def model(prompt, data):
+            if prompt.startswith("Plan one coherent"):
+                return {"title": "研究材料", "topics": ["增长", "财政"]}
+            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 3) else "T2") for row in data["atoms"]}}
+        with TemporaryDirectory() as temp:
+            outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+                                            Path(temp) / "outline.json")
+        self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
+                         [("增长", [0, 1, 3]), ("财政", [2])])
+
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
         from time import sleep
@@ -1433,6 +1451,115 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
             self.assertEqual(peak, 3)
             self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
+
+    def test_assembled_body_never_aliases_section_drafts(self):
+        block = {"kind": "paragraph", "claims": [{"text": "机构A陈述。", "evidence_ids": ["E" + "0" * 24]}]}
+        section = dict(candidate=dict(paragraphs=[{"id": "P001"}], dispositions={}),
+                       draft=dict(title="第一组", blocks=[block], important_evidence=[], omissions={},
+                                  limitations=[]))
+        outline = dict(title="研究材料", sections=[dict(title="第一组")])
+        draft, *_ = app.assemble_sections(outline, [section])
+        draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
+        self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
+
+    def test_merged_repeated_fact_gets_one_targeted_repair_of_the_later_section(self):
+        ids = [f"E{i:024x}" for i in range(4)]
+        evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
+                    quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
+                    original_institution="机构A", value=None, information_type="分析解释")
+                    for i, eid in enumerate(ids)}
+        calls = Counter()
+        real_validate = app.synthesize.validate_sections
+        raised = []
+
+        def validate(document, paragraphs, units, rows, *, body_only=False):
+            if not body_only and not raised:
+                raised.append(True)
+                raise ValueError(f"repeated quantitative fact across sections: 一、第一组判断 / 二、第二组判断 (S003, {ids[2]})")
+            return real_validate(document, paragraphs, units, rows, body_only=body_only)
+
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("Plan one coherent"):
+                return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
+            if prompt.startswith("Assign each supplied atom"):
+                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+            if prompt.startswith("Audit reviewed sections"):
+                return {"issues": []}
+            if prompt.startswith("Each limitation was written"):
+                return {"stale": {}}
+            if prompt.startswith("Synthesize global abstract"):
+                return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items()
+                                      if k in {"text", "evidence_ids"}}]}
+            if prompt.startswith("Repair only the supplied failing blocks"):
+                calls["repair"] += 1
+                self.assertEqual(data["section"], "第二组判断")
+                (failing,) = data["failing_blocks"]
+                self.assertIn("第一组判断", failing["errors"][0])
+                return {"replacements": [{"index": failing["index"], "block": failing["block"]}]}
+            calls["section"] += 1
+            candidate, markdown = synthesis_fixture.candidate(data["evidence"])
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            del draft["title"], draft["abstract"]
+            return draft
+
+        with TemporaryDirectory() as temp, patch.object(app.synthesize, "validate_sections", validate):
+            candidate, _ = app.large_synthesis(synthesis_fixture.TASK, evidence,
+                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                app.collaboration.bounded(model), Path(temp))
+        self.assertEqual(calls, {"section": 2, "repair": 1})
+        self.assertEqual(set(candidate["dispositions"]), set(evidence))
+
+    def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
+        ids = [f"E{i:024x}" for i in range(4)]
+        evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
+                    quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
+                    original_institution="机构A", value=None, information_type="分析解释")
+                    for i, eid in enumerate(ids)}
+        calls = Counter()
+
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("Plan one coherent"):
+                return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
+            if prompt.startswith("Assign each supplied atom"):
+                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+            if prompt.startswith("Audit reviewed sections"):
+                return {"issues": []}
+            if prompt.startswith("Each limitation was written"):
+                return {"stale": {}}
+            if prompt.startswith("Synthesize global abstract"):
+                claim = next(block for block in data["sections"][0]["blocks"] if block["kind"] == "paragraph")["claims"][0]
+                return {"abstract": [{k: v for k, v in claim.items() if k in {"text", "evidence_ids"}}]}
+            if prompt.startswith("Repair only the supplied failing blocks"):
+                calls["repair"] += 1
+                self.assertEqual(data["section"], "第二组判断")
+                (failing,) = data["failing_blocks"]
+                self.assertEqual(failing["block"]["kind"], "heading")
+                return {"replacements": [{"index": failing["index"],
+                                          "block": dict(failing["block"], text="石油出口通道的具体约束")}]}
+            calls["section"] += 1
+            blocks, extra = [], []
+            for n, (eid, row) in enumerate(data["evidence"].items()):
+                candidate, markdown = synthesis_fixture.candidate({eid: row})
+                part = synthesis_fixture.model_draft(candidate, markdown)
+                heading = "财政收支与外部缓冲的传导路径" if n == 0 else {
+                    "第一组判断": "油气产量与出口通道约束", "第二组判断": "银行体系资本与流动性状况"}[data["section"]]
+                blocks += [dict(kind="heading", level=2, text=heading), *part["blocks"]]
+                extra = part
+            return {k: v for k, v in dict(extra, blocks=blocks).items() if k not in ("title", "abstract")}
+
+        with TemporaryDirectory() as temp:
+            candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
+                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                app.collaboration.bounded(model), Path(temp))
+        self.assertEqual(calls, {"section": 2, "repair": 1})
+        self.assertIn("石油出口通道的具体约束", markdown)
+        self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 1)
 
     def test_partitioned_synthesis_and_targeted_revision(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
