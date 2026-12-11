@@ -327,6 +327,36 @@ class ExtractionQuality(unittest.TestCase):
         external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
         self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
 
+    def test_attribution_is_only_the_citing_section_issuer(self):
+        cases = (  # (section heading, original_institution, submitted attribution, expected), from live extractions
+            ("ICAEW：出口恢复将支撑2027年中东经济强劲增长", "ICAEW", "地区冲突冲击超过此前预期", None),
+            ("ICAEW：出口恢复将支撑2027年中东经济强劲增长", "ICAEW", "美国货币政策", None),
+            ("穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：", "穆迪", "油价上涨", None),
+            ("穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：", "穆迪", "霍尔木兹海峡贸易运输恢复", None),
+            ("惠誉评级：阿联酋经济展望", "惠誉", "惠 Fitch", None),
+            ("CaixaBank：海湾经济展望", "CaixaBank", "ADIA, MUBADALA", None),
+            ("CaixaBank：海湾经济展望", "CaixaBank", "CaixaBank材料", None),
+            ("Emirates NBD：", "Emirates NBD", "Emirates NBD认为", None),
+            ("IMF：2026年10月《世界经济展望》", "IMF", "IMF", None),
+            ("ISPI：《承压的海湾模式》", "摩根大通", "ISPI", "ISPI"),
+            ("Emirates NBD：", "摩根大通", "Emirates NBD认为", "Emirates NBD"),
+        )
+        text = "报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。"
+        body = dict(chunk_id="b", kind="paragraph", text=text, location="word/document.xml/body/2")
+        for heading_text, institution, attribution, expected in cases:
+            with self.subTest(attribution=attribution, institution=institution):
+                heading = dict(chunk_id="h", kind="heading", text=heading_text, location="word/document.xml/body/1")
+                atom = dict(chunk_id="b", quote=text, quote_start=0, original_institution=institution,
+                            attribution=attribution)
+                record = validate.host_context(atom, body, [heading, body])
+                self.assertEqual(record.get("attribution"), expected)
+                document = dict(chunks=[heading, body])
+                issues = validate.atom_issues(document, dict(record, attribution=attribution), body, {"h": heading})
+                rejected = "attribution must be the citing report institution named by the section heading"
+                self.assertEqual(rejected in issues, attribution != expected)
+                if expected:
+                    self.assertNotIn(rejected, validate.atom_issues(document, record, body, {"h": heading}))
+
     def test_latin_indicator_and_layout_labels_are_not_issuers(self):
         heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
         text = "PMI：8月非石油PMI为55.2"
