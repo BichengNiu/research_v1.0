@@ -1,7 +1,7 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
 import csv
 from collections import defaultdict, deque, Counter
-from time import monotonic
+from time import monotonic, sleep
 from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
@@ -294,6 +294,7 @@ def mutate(folder, revision, expected, **changes):
             for source, adapter in changes["adapters"].items():
                 if state["adapters"].get(source) != adapter:
                     validate_visual_confirmation(folder, state, source, adapter)
+        reset_execution(state, changes.get("phase"), changes)
         updated = dict(state, **changes) | {"revision": revision + 1}
         if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
             books, images = extraction_readiness(updated)
@@ -2032,6 +2033,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 task["number"] = index + 1
                 if len(task["record"]["accepted"]) != len(task["group"]):
                     waiting.append((work, task))
+                else:
+                    note_reused(generate)
     if uses_compact_atom_protocol(generate):
         # Start the longest estimated remaining requests early; publish in source order.
         waiting = deque(sorted(waiting, key=lambda pair: -sum(
@@ -2380,6 +2383,7 @@ def ordered_model_tasks(items, worker, generate):
             raise
 
     guarded_model.execution_identity = call.execution_identity
+    guarded_model.run_progress = getattr(generate, "run_progress", None)
 
     def guarded(item):
         try:
@@ -2425,15 +2429,19 @@ def selection_policy(execution_identity):
                        execution_identity, ATOM_INPUT_BYTES, ATOM_OUTPUT_TOKENS])
 
 
+def selection_input_rows(atoms):
+    return [dict({key: value for key, value in atom.items()
+                  if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
+                                 "value_start", "report_label"} and (value is not None or key == "value")},
+                 id=str(index)) for index, atom in enumerate(atoms)]
+
+
 def review_selection(folder, request, generate, atoms, prior, policy):
     """Shared two-pass review of an explicitly frozen candidate set."""
     run = request["run"]
     # Keep semantic fields (including qualitative value=null) and original source locations.
     original_ids = list(atoms)
-    rows = [dict({key: value for key, value in atoms[eid].items()
-                  if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
-                                 "value_start", "report_label"} and (value is not None or key == "value")}, id=str(index))
-            for index, eid in enumerate(original_ids)]
+    rows = selection_input_rows(atoms.values())
     identity = common.key([policy, request, prior])
     checkpoint = folder / "checkpoints" / run / identity
 
@@ -2462,7 +2470,10 @@ def review_selection(folder, request, generate, atoms, prior, policy):
             result, receipt = previous["decisions"], previous["receipt"]
             selection.validate_decisions(result, actual)
             selection.validate_receipts([receipt], result)
+            note_reused(generate)
             return [(result, receipt)]
+        if first_path.is_file():
+            note_reused(generate)
 
         payload = {"objective": request["objective"], "atoms": batch}
 
@@ -2954,6 +2965,20 @@ def synthesis_request_fits(instructions, payload):
                           overhead=size)
 
 
+def synthesis_call_estimate(evidence):
+    if synthesis_request_fits(SYNTHESIS, {"evidence": evidence}):
+        return 2, 1
+    sections = 1
+    current = []
+    for row in evidence.values():
+        cost = synthesis_atom_cost(row)
+        if current and not synthesis_fits([*current, cost], overhead=16000):
+            sections += 1
+            current = []
+        current.append(cost)
+    return 2 * sections + 3, sections
+
+
 def stated_fact(row):
     """Identity of an attributed numeric statement across its text and table extractions."""
     fields = ("value_literal", "original_institution", "indicator", "geography", "reference_period")
@@ -3024,10 +3049,13 @@ def synthesis_outline(evidence, payload, generate, path):
         outline = validate_outline(common.load_record(path))
         if fit_sections(outline) != outline:
             raise ValueError("已保存综合分节超出容量")
+        note_reused(generate)
         return outline
     def checked(checkpoint, prompt, data, validate, call=generate):
         if checkpoint.is_file():
-            return validate(common.load_record(checkpoint))
+            result = validate(common.load_record(checkpoint))
+            note_reused(call)
+            return result
         error = ""
         for _ in range(3):
             try:
@@ -3293,6 +3321,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 raise ValueError("分节结构化内容与已验收证据映射不一致")
             synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
                 zh=task["language"].lower().startswith("zh")), subset, task, body_only=True)
+            note_reused(generate)
             if inherited:
                 result = dict(result, candidate=candidate)
         if not cached:
@@ -3360,6 +3389,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 raise ValueError("全局修订断点与当前分节不一致")
             issues = record["issues"]
             repairs = group_issues(issues)
+            note_reused(generate)
         else:
             error = ""
             for _ in range(3):
@@ -3659,7 +3689,9 @@ def publish(folder, state, _generate):
     previous = [row for row in state["history"] if row["synth_run"] != state["synth_run"]]
     state["history"] = previous + [dict(retrieve_run=state["retrieve_run"],
                                        synth_run=state["synth_run"], task=state["task"],
-                                       audit=result["audit"], books_hash=common.key(state["frozen_books"]))]
+                                       audit=result["audit"], books_hash=common.key(state["frozen_books"]),
+                                       service_changes=state.get("service_changes", []),
+                                       model_calls=state.get("model_calls", 0))]
     clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
 
@@ -3956,19 +3988,98 @@ class JobProgress:
     def __init__(self):
         self.started = monotonic()
         self.calls = 0
+        self.step = ""
+        self.reused = 0
+        self.resource_error = None
         self._lock = Lock()
 
-    def record(self):
+    def record(self, step=""):
         with self._lock:
+            self.check_resources()
             self.calls += 1
+            self.step = step
 
-    def counted(self, transport):
+    def check_resources(self):
+        error = self.resource_error
+        if error is not None:
+            raise type(error)(str(error))
+
+    def record_reuse(self):
+        with self._lock:
+            self.reused += 1
+
+    def counted(self, transport, *, phase):
         @wraps(transport)
-        def call(*args, **kwargs):
-            result = transport(*args, **kwargs)
-            self.record()
-            return result
+        def call(instructions, payload, **kwargs):
+            step = model_step(phase, instructions, payload)
+            for attempt in range(2):
+                self.record(step)
+                try:
+                    with host.guard_requests(self.check_resources):
+                        return transport(instructions, payload, **kwargs)
+                except (host.ModelBalanceError, host.ModelQuotaError) as exc:
+                    with self._lock:
+                        if self.resource_error is None:
+                            self.resource_error = exc
+                    raise
+                except (host.ModelTimeoutError, host.ModelNetworkError) as exc:
+                    if attempt or (phase == "retrieve_queued" and isinstance(exc, host.ModelTimeoutError)):
+                        raise type(exc)(f"{step}：{exc}") from exc
+                    sleep(2)
         return call
+
+
+def note_reused(generate):
+    progress = getattr(generate, "run_progress", None)
+    if isinstance(progress, JobProgress):
+        progress.record_reuse()
+
+
+def model_step(phase, instructions, payload):
+    if phase == "synthesis_queued":
+        source = payload.get("input", payload)
+        if not isinstance(source, dict):
+            source = payload
+        section = source.get("section") or source.get("section_title")
+        if instructions.startswith("COLLABORATION independent review"):
+            step = "分节复核" if section else "综合复核"
+        elif "verdict" in payload or "issues" in payload:
+            step = "修订与验收"
+        elif "sections" in payload:
+            step = "通篇审查或汇总"
+        else:
+            step = "生成稿件"
+        if section:
+            return f"{step} · {section}"
+        return f"综合 · {step}"
+    if phase == "selection_queued":
+        return "选证 · 复核" if "first" in payload else "选证 · 初审"
+    if phase == "retrieve_queued":
+        return "提取 · 批次审查" if instructions == REVIEW_PROMPT else "提取 · 批次提取"
+    return {"bibliography_queued": "识别书目"}.get(phase, "研究分析")
+
+
+def resume_settings(state, provider, settings):
+    """Preserve the original checkpoint namespace and record the actual service change."""
+    settings = resolve_ai_settings(provider, settings)
+    before = dict(provider=state["provider"], ai_settings=state["ai_settings"])
+    after = dict(provider=provider, ai_settings=settings)
+    if before == after:
+        return {}
+    changes = state.get("service_changes", [])
+    return dict(after, checkpoint_service=state.get("checkpoint_service") or before,
+                service_changes=[*changes, dict(phase=state["retry"], previous=before, current=after)])
+
+
+def reset_execution(state, phase, updates):
+    if phase not in AI_JOBS and phase != "selection_queued":
+        return
+    if state["phase"] == "blocked" and phase == state.get("retry") and not (
+        {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
+    ):
+        return
+    for field in ("checkpoint_service", "service_changes", "model_calls", "reused_steps"):
+        state.pop(field, None)
 
 
 def job_generator(state, api_key, *, compact=True, progress=None):
@@ -3982,17 +4093,27 @@ def job_generator(state, api_key, *, compact=True, progress=None):
         transport = host.model
     else:
         raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
-    if progress is not None:
-        transport = progress.counted(transport)
-    if compact and state.get("phase") == "retrieve_queued":
-        return collaboration.bounded(partial(compact_atom_call, **options, **settings, progress=progress),
-                                     identity=[provider, settings, COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT,
-                                               COMPACT_ATOM_PROTOCOL])
-    generate = partial(transport, **options, **settings)
-    if state.get("phase") == "synthesis_queued":
-        return collaboration.bounded(partial(compact_synthesis_call, generate=generate),
-                                     identity=[provider, settings, "synthesis-wire-3"])
-    return collaboration.bounded(generate, identity=[provider, settings])
+    progress = progress or JobProgress()
+    phase = state.get("phase")
+    if phase:
+        limit = os.environ.get(f"RESEARCH_{provider.upper()}_{phase.removesuffix('_queued').upper()}_TIMEOUT")
+        if limit:
+            if not limit.isdecimal() or not 1 <= int(limit) <= 1800:
+                raise ValueError("模型步骤超时配置必须在 1 到 1800 秒之间。")
+            options["timeout"] = int(limit)
+    checkpoint = state.get("checkpoint_service") or state
+    identity = [checkpoint["provider"], checkpoint["ai_settings"]]
+    if compact and phase == "retrieve_queued":
+        generate = partial(progress.counted(compact_atom_call, phase=phase), **options, **settings)
+        identity += [COMPACT_ATOM_FIELDS, COMPACT_ATOM_OUTPUT_LIMIT, COMPACT_ATOM_PROTOCOL]
+    else:
+        generate = partial(progress.counted(transport, phase=phase), **options, **settings)
+        if phase == "synthesis_queued":
+            generate = partial(compact_synthesis_call, generate=generate)
+            identity.append("synthesis-wire-3")
+    call = collaboration.bounded(generate, identity=identity)
+    call.run_progress = progress
+    return call
 
 
 ERROR_FIELDS = ("error", "error_detail", "error_type")
@@ -4040,6 +4161,9 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 JOBS[phase](folder, state, generate)
             except Exception as exc:
                 block_job(state, phase, exc, api_key)
+            if progress:
+                state["model_calls"] = state.get("model_calls", 0) + progress.calls
+                state["reused_steps"] = progress.reused
             state["revision"] += 1
             save(path, state)
     except Timeout:
