@@ -2013,12 +2013,19 @@ class StreamlitWorkflow(unittest.TestCase):
             folder, ui = self.chatgpt_draft_review(scratch, first)
             paste = next(field for field in ui.text_area if field.label == "粘贴的表格内容")
             paste.set_value("指标\t2026e\t2027f\nGDP\t-1.8\t5.0\n非石油\t4.5\t4.8")
-            panels = [panel.key for panel in ui.expander if panel.label == "粘贴整张表格"]
+            def keyed(node):
+                found = [node.key] if str(getattr(node, "key", None) or "").startswith(("image-tabs-", "paste-panel-")) else []
+                children = getattr(node, "children", {})
+                return found + [key for child in (children.values() if isinstance(children, dict) else children)
+                                for key in keyed(child)]
+
+            stable = keyed(ui._tree)
             next(button for button in ui.button if button.label == "预览粘贴表格").click().run()
             self.assertFalse(ui.exception)
-            # The panel keeps its identity across the preview rerun, so the browser does not collapse it.
-            self.assertTrue(all(panels))
-            self.assertEqual([panel.key for panel in ui.expander if panel.label == "粘贴整张表格"], panels)
+            # The image tabs and paste panels keep their identity across the preview rerun, so the browser
+            # neither jumps back to 图片 1 nor collapses the panel that shows the preview.
+            self.assertEqual([key.split("-")[0] for key in stable], ["image", "paste", "paste"])
+            self.assertEqual(keyed(ui._tree), stable)
             self.assertIn("解析为 3 列 × 2 行数据。表头：指标 / 2026e / 2027f", [item.value for item in ui.caption])
             self.assertEqual(ui.dataframe[1].value.values.tolist(), [["GDP", "-1.8", "5.0"], ["非石油", "4.5", "4.8"]])
             self.assertTrue(any("行列数与原表不符：原表 2 列 × 1 行，粘贴的表 3 列 × 2 行" in item.value

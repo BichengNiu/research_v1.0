@@ -668,7 +668,8 @@ def visuals(folder, state, source, *, inline=False, items=None):
             issues = {}
             if state["provider"] == "deepseek":
                 st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
-            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
+            # A stable key keeps the selected image when a preview or save submit reruns the form.
+            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))], key="image-tabs-" + key)
             for index, (meta, raw) in enumerate(items):
                 with pages[index]:
                     earlier = saved.get(meta["location"], {})
