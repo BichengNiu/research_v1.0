@@ -693,9 +693,10 @@ class CollaborationWorkflow(unittest.TestCase):
         # Two bounded corrections, then the open omission is disclosed rather than hidden.
         self.assertEqual(calls.count("repair"), 2)
         for eid in omitted:
-            self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True,
-                                                           "reason": "应纳入：直接回应增长动力"})
-            self.assertIn(app.synthesize.omission_notice(evidence[eid], "应纳入：直接回应增长动力", True),
+            # The assessed inclusion reason is labelled unresolved, never recorded as an exclusion reason.
+            reason = app.UNRESOLVED_OMISSION[True] + "应纳入：直接回应增长动力"
+            self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True, "reason": reason})
+            self.assertIn(app.synthesize.omission_notice(evidence[eid], reason, True),
                           result["limitations"])
 
     def test_failed_omission_correction_keeps_reviewed_draft_with_disclosure(self):
@@ -704,7 +705,8 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(calls, ["draft", "omissions", "review", "repair", "repair"])
         for eid in omitted:
             self.assertEqual(result["dispositions"][eid]["status"], "omitted")
-            self.assertIn(app.synthesize.omission_notice(evidence[eid], "应纳入：直接回应增长动力", True),
+            self.assertIn(app.synthesize.omission_notice(
+                evidence[eid], app.UNRESOLVED_OMISSION[True] + "应纳入：直接回应增长动力", True),
                           result["limitations"])
 
     def test_model_cannot_carry_forward_program_disclosures(self):
@@ -1512,6 +1514,72 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"outline": 1, "第一组判断": 3, "第二组判断": 1, "global": 3, "abstract": 2})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
+
+    def large_synthesis_model(self, calls, *, write):
+        """Two-topic large synthesis; write(section, payload) returns the evidence a draft cites."""
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            if prompt.startswith("Plan one coherent"):
+                return {"title": "研究材料", "topics": ["第一组", "第二组"]}
+            if prompt.startswith("Assign each supplied atom"):
+                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+            if prompt.startswith("Assess only the supplied unused"):
+                return {key: {"include": True, "reason": "直接回应研究问题，正文未包含该预测"}
+                        for key in payload["evidence"]}
+            if prompt.startswith("Audit reviewed sections"):
+                calls["global"] += 1
+                return {"issues": [{"sections": [0], "problem": "第一组与第二组重复陈述，应删除重复"}]
+                        if calls["global"] == 1 else []}
+            if prompt.startswith("Each limitation was written"):
+                return {"stale": {}}
+            if prompt.startswith("Synthesize global abstract"):
+                return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items()
+                                      if k in {"text", "evidence_ids"}}]}
+            section = payload["section"]
+            calls[section] += 1
+            candidate, markdown = synthesis_fixture.candidate(write(section, payload))
+            return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
+        return model
+
+    def large_synthesis_state(self, temp):
+        folder = synthesis_fixture.project(Path(temp) / "project")
+        synthesis_fixture.retrieval(folder, "r")
+        _, evidence = app.synthesize.upstream(folder, "r")
+        books = {row["source"]: {"fields": {}} for row in evidence.values()}
+        return folder, evidence, dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                                      feedback=[], frozen_books=books, history=[])
+
+    def test_cross_section_repair_cannot_drop_included_important_evidence(self):
+        # DeepSeek round 2: a de-duplication repair deleted body evidence and the omission correction
+        # could not restore it. A repair that drops accepted important evidence is rejected instead.
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+            folder, evidence, state = self.large_synthesis_state(temp)
+            dropped = []
+            def write(section, payload):
+                if "peer_sections" not in payload:
+                    return payload["evidence"]
+                dropped[:] = [next(iter(payload["evidence"]))]
+                return {eid: row for eid, row in payload["evidence"].items() if eid not in dropped}
+            calls = Counter()
+            app.synthesis_job(folder, state, self.large_synthesis_model(calls, write=write))
+            self.assertEqual(state["phase"], "draft_review")
+            self.assertTrue(dropped)
+            candidate = app.read(folder / "output/.synthesize-s/candidate.json")
+            self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
+            self.assertIn(app.collaboration.OPEN_PREFIX + "第一组与第二组重复陈述，应删除重复", candidate["limitations"])
+
+    def test_required_but_unwritten_evidence_is_an_unresolved_omission(self):
+        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+            folder, evidence, state = self.large_synthesis_state(temp)
+            skipped = sorted(evidence)[0]
+            write = lambda section, payload: {eid: row for eid, row in payload["evidence"].items() if eid != skipped}
+            app.synthesis_job(folder, state, self.large_synthesis_model(Counter(), write=write))
+            self.assertEqual(state["phase"], "draft_review")
+            decision = app.read(folder / "output/.synthesize-s/candidate.json")["dispositions"][skipped]
+            self.assertEqual(decision["status"], "omitted")
+            self.assertTrue(decision["important"])
+            self.assertEqual(decision["reason"], app.UNRESOLVED_OMISSION[True] + "直接回应研究问题，正文未包含该预测")
 
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
