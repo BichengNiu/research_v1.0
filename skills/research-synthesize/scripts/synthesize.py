@@ -417,9 +417,6 @@ def quote_span(row):
     return row['source'], row['location'], row.get('quote_start'), row['quote']
 
 
-YEAR = re.compile(r'(?<!\d)\d{4}(?!\d)')
-
-
 def value_pattern(row):
     """The atom's complete value literal, not a substring of a longer number (5% inside 15%)."""
     return re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
@@ -430,53 +427,51 @@ def known(value):
     return value.strip() if nonempty(value) and value.strip().casefold() != 'unknown' else None
 
 
-CN_NUMBER = '〇一二三四五六七八九十'
-MONTHS = ('january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
-          'september', 'october', 'november', 'december')
+CN_DIGITS = '一二三四五六七八九'
+MONTH_NAMES = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
+# One grammar for claims and reference periods: a year (not 4730亿 or 2010%), a month (1月, 二月, 十二月,
+# Feb or February, not 月度), a quarter (Q1, 1季度, 第一季度) and a half-year (上半年, H2, first half).
+PERIOD = re.compile(
+    r'(?P<year>(?<![\d.])(?:19|20)\d{2})(?![\d.]|\s*(?:亿|万|千|百|%|％))'
+    r'|(?:(?<!\d)(?P<month>1[0-2]|0?[1-9])|(?<![一二三四五六七八九十])(?P<cn_month>十[一二]?|[一二三四五六七八九]))\s*月(?!度)'
+    r'|\b(?P<en_month>jan|feb|mar|apr|may(?=\s+\d)|jun|jul|aug|sep|oct|nov|dec)(?:[a-z]*)\b'
+    r'|[Qq](?P<q>[1-4])\b|(?:第)?(?P<quarter>[1-4一二三四])\s*季度'
+    r'|(?P<h1>上半年|\b[Hh]1\b|first half)|(?P<h2>下半年|\b[Hh]2\b|second half)', re.I)
 
 
-def cn_number(n):
-    return CN_NUMBER[n] if n <= 10 else '十' + CN_NUMBER[n - 10]
+def cn_value(digits):
+    """Value of a Chinese numeral up to 十二 (一, 十, 十二)."""
+    return sum((CN_DIGITS.index(d) + 1) if d in CN_DIGITS else 10 for d in digits)
 
 
-# Any period of one kind: a year (not 4730亿 or 2010%), a month, a quarter or a half-year.
-PERIOD_KINDS = {
-    'year': r'(?<![\d.])(?:19|20)\d{2}(?![\d.]|\s*(?:亿|万|千|百|%|％))',
-    'month': r'(?<!\d)(?:1[0-2]|0?[1-9])\s*月(?!度)|(?<![一二三四五六七八九十])(?:十[一二]?|[一二三四五六七八九])月(?!度)'
-             r'|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b',
-    'quarter': r'[Qq][1-4]\b|(?:第)?[1-4一二三四]\s*季度',
-    'half': r'上半年|下半年|\b[Hh][12]\b|(?:first|second) half',
-}
-
-
-def period_marks(period):
-    """(own pattern, kind pattern) for each year, quarter, month and half of a reference period."""
-    period = period or ''
-    marks = [(r'(?<![\d.])' + y + r'(?![\d.])', 'year') for y in re.findall(PERIOD_KINDS['year'], period)]
-    months = {int(m) for m in re.findall(r'(?<!\d)(1[0-2]|0?[1-9])\s*月', period)}
-    months |= {i for i, name in enumerate(MONTHS, 1) if re.search(r'\b' + name[:3], period, re.I)}
-    for m in sorted(months):
-        name = MONTHS[m - 1]
-        marks.append((rf'(?<!\d)0?{m}\s*月|(?<![一二三四五六七八九十]){cn_number(m)}月|\b{name[:3]}(?:{name[3:]})?\b', 'month'))
-    quarters = {int(digit) for pair in re.findall(r'[Qq]([1-4])|(?<!\d)([1-4])\s*季度', period)
-                for digit in pair if digit}
-    quarters |= {CN_NUMBER.index(q) for q in re.findall(r'([一二三四])季度', period)}
-    for q in sorted(quarters):
-        marks.append((rf'[Qq]{q}\b|(?:第)?(?:{q}|{CN_NUMBER[q]})\s*季度', 'quarter'))
-    for half in (r'上半年|\b[Hh]1\b|first half', r'下半年|\b[Hh]2\b|second half'):
-        if re.search(half, period, re.I):
-            marks.append((half, 'half'))
-    return [(re.compile(own, re.I), re.compile(PERIOD_KINDS[kind], re.I)) for own, kind in marks]
+def periods(text):
+    """Every (kind, value) period the text names: ('year', 2026), ('month', 2), ('quarter', 1), ('half', 2)."""
+    found = set()
+    for match in PERIOD.finditer(text or ''):
+        if match['year']:
+            found.add(('year', int(match['year'])))
+        elif match['month'] or match['cn_month']:
+            found.add(('month', int(match['month']) if match['month'] else cn_value(match['cn_month'])))
+        elif match['en_month']:
+            found.add(('month', MONTH_NAMES.index(match['en_month'].lower()) + 1))
+        elif match['q'] or match['quarter']:
+            digit = match['q'] or match['quarter']
+            found.add(('quarter', int(digit) if digit.isdigit() else cn_value(digit)))
+        else:
+            found.add(('half', 1 if match['h1'] else 2))
+    return found
 
 
 def states_period(text, row):
     """The text names every year, quarter, month and half of the row's reference period."""
-    return all(own.search(text) for own, _ in period_marks(row.get('reference_period')))
+    return periods(row.get('reference_period')) <= periods(text)
 
 
 def period_conflict(text, row):
     """The text names another period of a kind the row specifies (2026 for a 2027 row) but not the row's own."""
-    return any(not own.search(text) and kind.search(text) for own, kind in period_marks(row.get('reference_period')))
+    named = periods(text)
+    kinds = {kind for kind, _ in named}
+    return any(mark not in named and mark[0] in kinds for mark in periods(row.get('reference_period')))
 
 
 def stated_values(text, row):
@@ -683,14 +678,29 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
 PARAGRAPH_LIMIT = {'han_characters': 400, 'words': 250}
 
 
+def outside_inline(text, positions):
+    """The break positions not inside a citation group, note marker or bold span of the text."""
+    spans = [(match.start(), match.end()) for match in INLINE.finditer(text)]
+    return [position for position in positions if not any(start < position < end for start, end in spans)]
+
+
+def claim_breaks(claims):
+    """Indexes of the claims that may start a new paragraph: no bold span runs across their boundary."""
+    texts = [claim['text'] for claim in claims]
+    ends = [sum(map(len, texts[:index])) for index in range(1, len(texts))]
+    allowed = set(outside_inline(''.join(texts), ends))
+    return {index for index, end in enumerate(ends, 1) if end in allowed}
+
+
 def prose_parts(text, zh):
-    """Reflow long prose at sentence or clause breaks without changing its citations."""
+    """Reflow long prose at sentence or clause breaks outside inline spans, without changing its citations."""
     metric = 'han_characters' if zh else 'words'
     limit = PARAGRAPH_LIMIT[metric]
     if count_length(text, metric) <= limit:
         return [text]
-    boundary = r'(?<=[。！？；])' if zh else r'(?<=[.!?;])\s+'
-    clauses = [part.strip() for part in re.split(boundary, text) if part.strip()]
+    boundary = re.compile(r'[。！？；]' if zh else r'[.!?;]\s+')
+    cuts = outside_inline(text, [match.end() for match in boundary.finditer(text)])
+    clauses = [text[start:end].strip() for start, end in zip([0, *cuts], [*cuts, len(text)]) if text[start:end].strip()]
     groups, group, size = [], [], 0
     joiner = '' if zh else ' '
     for part in clauses:
@@ -745,8 +755,9 @@ def balanced_groups(claims, metric):
     if parts <= 1:
         return [claims]
     limit, target, groups, size = PARAGRAPH_LIMIT[metric], sum(sizes) / parts, [[]], 0
-    for claim, length in zip(claims, sizes):
-        if groups[-1] and (size + length > limit or (size + length / 2 > target and len(groups) < parts)):
+    breaks = claim_breaks(claims)
+    for index, (claim, length) in enumerate(zip(claims, sizes)):
+        if index in breaks and (size + length > limit or (size + length / 2 > target and len(groups) < parts)):
             groups.append([])
             size = 0
         groups[-1].append(claim)
@@ -772,6 +783,14 @@ def balanced_paragraphs(block, metric):
     return blocks
 
 
+def draft_heading(block):
+    """Validate a draft heading; dropping a lone subheading must not skip its check."""
+    if isinstance(block, dict) and block.get('kind') == 'heading':
+        draft_fields(block, ('kind','level','text'), label='heading')
+        require(type(block['level']) is int and 2 <= block['level'] <= 4, 'invalid heading level')
+        draft_text(block['text'], 'heading')
+
+
 def compile_body(draft, evidence, task, *, max_heading_level=4):
     """Compile body blocks once and derive the actual used evidence."""
     zh = task['language'].lower().startswith('zh')
@@ -781,14 +800,22 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     heading_stack = []
     errors = []
     metric = 'han_characters' if zh else 'words'
+    drafted = list(enumerate(sequence(draft['blocks'],'blocks')))
+    # Headings are validated on the draft's own structure, before a lone subheading is dropped;
+    # paragraphs split for length are validated after the split, as each part is compiled.
+    for block_index, block in drafted:
+        try:
+            draft_heading(block)
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f'block:{block_index}: {exc}')
+    if errors:
+        raise ValueError('; '.join(errors))
     # Readable structure is derived here, never written back into the model draft.
-    blocks = without_lone_subheadings(list(enumerate(sequence(draft['blocks'],'blocks'))))
+    blocks = without_lone_subheadings(drafted)
     for block_index, block in [(index, part) for index, block in blocks for part in balanced_paragraphs(block, metric)]:
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
-                draft_fields(block, ('kind','level','text'), label='heading')
                 requested = block['level']
-                require(type(requested) is int and 2<=requested<=4, 'invalid heading level')
                 # Preserve relative nesting; assign consecutive levels before review.
                 while heading_stack and heading_stack[-1] >= requested:
                     heading_stack.pop()
@@ -842,10 +869,11 @@ def render_abstract(claims, evidence, zh, units, paragraphs, markdown):
         return render_claims(claims, evidence, zh)
     sections = evidence_sections(units, paragraphs, markdown)
     groups, last = [], None
-    for claim in claims:
+    breaks = claim_breaks(claims)
+    for index, claim in enumerate(claims):
         cited = [sections[eid] for eid in claim.get('evidence_ids') or () if eid in sections]
         section = min(cited) if cited else last
-        if not groups or section != last:
+        if not groups or (section != last and index in breaks):
             groups.append([])
         groups[-1].append(claim)
         last = section

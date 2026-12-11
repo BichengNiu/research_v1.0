@@ -1375,6 +1375,79 @@ class Readability(unittest.TestCase):
         claim=dict(text=lead+'；机构A认为两项预测口径不同，不宜直接比较',evidence_ids=[self.ids[0]])
         self.assertIn('机构A认为两项预测口径不同，不宜直接比较',s.render_claims([claim],self.es,True))
 
+    def test_periods_share_one_grammar_for_claims_and_reference_periods(self):
+        cases=[
+            ('2026年二月',{('year',2026),('month',2)}),
+            ('2026年2月',{('year',2026),('month',2)}),
+            ('2026年十二月',{('year',2026),('month',12)}),
+            ('February 2026',{('year',2026),('month',2)}),
+            ('May 2026',{('year',2026),('month',5)}),
+            ('growth may slow',set()),
+            ('2026年第一季度',{('year',2026),('quarter',1)}),
+            ('2026年3季度',{('year',2026),('quarter',3)}),
+            ('2026Q4',{('year',2026),('quarter',4)}),
+            ('2026年上半年',{('year',2026),('half',1)}),
+            ('H2 2026',{('year',2026),('half',2)}),
+            ('规模达2026亿元',set()),
+            ('月度数据',set()),
+            ('一个月内',set()),
+        ]
+        for text,expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(s.periods(text),expected)
+
+    def test_chinese_month_in_a_reference_period_is_checked(self):
+        # reviewer: 「2026年二月」 yielded only a year, so February matched a January claim
+        quote='机构A数据显示，1月和2月CPI同比均为3%'
+        base=dict(source='S',location='L',quote_start=0,quote=quote,original_institution='机构A',indicator='CPI同比',
+                  value_literal='3%',unit='%',geography='阿联酋')
+        evidence={'jan':dict(base,reference_period='2026年一月'),'feb':dict(base,reference_period='2026年二月')}
+        for statement,expected in [('2026年一月CPI同比为3%',['jan']),('2026年1月CPI同比为3%',['jan']),
+                                   ('2026年一月、二月CPI同比均为3%',['jan','feb'])]:
+            with self.subTest(statement=statement):
+                claim=dict(evidence_ids=['jan'])
+                s.cite_quoted_values(claim,statement,evidence)
+                self.assertEqual(claim['evidence_ids'],expected)
+        feb=dict(value_literal='3%',unit='%',reference_period='2026年二月',quote='机构B称2月CPI为3%')
+        self.assertEqual(s.attributed('2026年一月CPI同比为3%',{'机构B':[feb]},True),'2026年一月CPI同比为3%（所引资料：机构B）')
+        self.assertEqual(s.attributed('2026年二月CPI同比为3%',{'机构B':[feb]},True),'2026年二月CPI同比为3%（机构B）')
+
+    def test_reflow_breaks_only_outside_inline_spans(self):
+        a=self.ids[0]
+        bold='**'+'石油产量回升'*40+'；'+'替代出口通道提供支持'*20+'**'
+        cases=[
+            ('bold across a semicolon',bold+'。'+'非石油部门稳步扩张'*20+'。'),
+            ('bold then citation','前文'+'。'+bold+'['+a+']。'+'非石油部门稳步扩张'*30+'。'),
+        ]
+        for label,text in cases:
+            with self.subTest(label):
+                parts=s.prose_parts(text,True)
+                self.assertEqual(''.join(parts),text)
+                self.assertGreater(len(parts),1)
+                for part in parts:
+                    self.assertEqual(part.count('**')%2,0,part)
+        # Claim groups and abstract paragraphs do not split a bold span written across claims.
+        claims=[dict(text='**'+'石油产量回升'*45,evidence_ids=[a]),dict(text='替代出口通道提供支持'*20+'**',evidence_ids=[a]),
+                dict(text='非石油部门稳步扩张'*45,evidence_ids=[a])]
+        groups=s.balanced_groups(claims,'han_characters')
+        self.assertEqual([len(g) for g in groups],[2,1])
+        self.assertEqual(s.claim_breaks(claims),{2})
+
+    def test_draft_structure_is_validated_before_lone_subheadings_are_dropped(self):
+        a=self.ids[0]
+        para=dict(kind='paragraph',claims=[dict(text=self.es[a]['quote'],evidence_ids=[a])])
+        cases=[
+            ('level 99 lone child',dict(kind='heading',level=99,text='子标题'),'invalid heading level'),
+            ('lone child without text',dict(kind='heading',level=3),'heading'),
+            ('lone child with blank text',dict(kind='heading',level=3,text='  '),'heading'),
+            ('lone child with a string level',dict(kind='heading',level='3',text='子标题'),'invalid heading level'),
+        ]
+        for label,child,message in cases:
+            with self.subTest(label):
+                blocks=[dict(kind='heading',level=2,text='石油增长'),child,copy.deepcopy(para)]
+                with self.assertRaisesRegex(ValueError,'block:1: .*'+message):
+                    self.compile(blocks)
+
     def test_unnamed_institution_is_named_after_the_clause_restating_its_quote(self):
         a_view=self.ids[1]
         text='该机构认为石油增产是增长动力，但机构B另有判断'
