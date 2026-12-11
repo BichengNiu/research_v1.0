@@ -272,6 +272,10 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(compare.dataframe[0].value.values.tolist(),
                              [["相关性改变", "机构A预计2026年石油GDP增长6.5%。", "间接相关：对照服务视为背景", "直接相关：测试"]])
             self.assertTrue(any(button.label == "下载差异报告" for button in compare.get("download_button")))
+            # Keyed panels stay open when choosing a comparison target reruns the page.
+            run = state["catalog_run"]
+            self.assertEqual({panel.key for panel in ui.expander if str(panel.key or "").startswith("selection-")},
+                             {f"selection-{name}-{run}" for name in ("excluded", "coverage", "compare-panel")})
             self.assertTrue(any(b.label == "信息综合" for b in ui.button))
             self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())

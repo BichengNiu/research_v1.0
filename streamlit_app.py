@@ -1226,18 +1226,18 @@ def selection_explanation(root, pid, state, plan, titles):
     candidates = library_projects.reviewed_candidates(root, plan)
     decisions = plan["decisions"]
     excluded = [eid for eid in candidates if decisions[eid]["role"] == "exclude"]
-    with st.expander(f"未选入的信息及排除理由（{len(excluded)} 条）"):
+    with st.expander(f"未选入的信息及排除理由（{len(excluded)} 条）", key="selection-excluded-" + run):
         st.dataframe([{"信息": candidates[eid]["summary"], "排除理由": decisions[eid]["reason"],
                        "来源": titles.get(candidates[eid]["source"], candidates[eid]["source"])}
                       for eid in excluded], hide_index=True, width="stretch")
-    with st.expander("核心预测覆盖表"):
+    with st.expander("核心预测覆盖表", key="selection-coverage-" + run):
         st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
         st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
                        "取值": "；".join(row["values"]), "状态": app.selection.coverage_status(row),
                        "条数": len(row["evidence_ids"])}
                       for row in app.selection.forecast_coverage(candidates, decisions)],
                      hide_index=True, width="stretch")
-    with st.expander("与其他选证比较"):
+    with st.expander("与其他选证比较", key="selection-compare-panel-" + run):
         choices = library_projects.selection_choices(root, pid)
         if not choices:
             st.caption("资料库中还没有可比较的其他选证。重新选证或换 AI 服务选证后，可在这里查看证据差异。")
