@@ -93,7 +93,7 @@ CSS='''*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;backgro
 CSS += """.filters{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:12px 0}.filters label{display:grid;gap:4px;font-size:13px;color:#526777}.filters input,.filters select{padding:7px 9px;border:1px solid #c6d2db;border-radius:5px;background:white;color:#172b3b;font:inherit}.table-wrap{overflow-x:auto}#knowledge-table{min-width:640px}#knowledge-table th:nth-child(2){width:46%}#knowledge-table td:nth-child(3){white-space:nowrap}#knowledge-table td:not(:nth-child(2)){font-size:13px}#knowledge-table td:last-child{white-space:nowrap}#knowledge-table tr:target{background:#e6f0fa}.source-anchor{scroll-margin-top:24px}mark.focus-hit{outline:2px solid #2878b3;outline-offset:1px}"""
 FILTER_JS = """<script>(()=>{const q=document.getElementById('search'),k=document.getElementById('kind'),o=document.getElementById('institution'),rows=[...document.querySelectorAll('#knowledge-table tbody tr')],c=document.getElementById('row-count');function filter(){let count=0;for(const r of rows){r.hidden=!(r.dataset.search.toLowerCase().includes(q.value.trim().toLowerCase())&&(!k.value||r.dataset.kind===k.value)&&(!o.value||r.dataset.institution===o.value));if(!r.hidden)count++}c.textContent=count+' 条'}q.addEventListener('input',filter);k.addEventListener('change',filter);o.addEventListener('change',filter);function reveal(){const hash=location.hash.slice(1),r=document.getElementById(hash);document.querySelectorAll('mark.focus-hit').forEach(m=>m.classList.remove('focus-hit'));if(r){for(let d=r.closest('details');d;d=d.parentElement.closest('details'))d.open=true}if(hash.startsWith('src-')&&r){const id=hash.slice(4),block=r.closest('[data-chunk]');if(block)block.querySelectorAll('mark').forEach(m=>{if(m.dataset.ids.split(' ').includes(id))m.classList.add('focus-hit')});r.scrollIntoView()}if(r&&r.closest('#knowledge-table')&&r.hidden){q.value=k.value=o.value='';filter();r.scrollIntoView()}}window.addEventListener('hashchange',reveal);window.addEventListener('beforeprint',()=>document.querySelectorAll('details').forEach(d=>d.open=true));reveal()})();</script>"""
 
-SEARCH_FIELDS=('summary','quote','indicator','geography','reference_period','value','unit','original_institution','attribution','publication_date','information_subtype')
+SEARCH_FIELDS=('summary','quote','indicator','geography','reference_period','value','unit','original_institution','attribution','report_title','publication_date','information_subtype')
 
 
 def search_text(e):
@@ -101,14 +101,46 @@ def search_text(e):
     return ' '.join(str(x) for x in [*(e.get(k) for k in SEARCH_FIELDS),*e.get('subjects',[])] if x is not None)
 
 
+def institution_label(e):
+    institution, via = e.get('original_institution'), e.get('attribution')
+    return f'{institution}（经 {via} 转引）' if institution and via else institution
+
+
 def figure(e):
     """Value, unit and period of a numeric record, or empty for qualitative records."""
     if e.get('value') is None: return ''
     unit='' if e.get('unit') in (None,'unknown') else e['unit']
     period='' if e.get('reference_period') in (None,'unknown') else e['reference_period']
-    return ' '.join(x for x in (str(e.get('qualifier') or '')+str(e['value'])+unit,period) if x)
+    value = str(e['value'])
+    if e.get('value_direction') == 'down' and value[:1] not in ('-', '−'):
+        value = '下降 ' + value
+    return ' '.join(x for x in (str(e.get('qualifier') or '')+value+unit,period) if x)
 
-CSS += """[hidden]{display:none!important}.structural-heading{margin:24px 0 0;padding:0;color:#233f52;font-size:17px;font-weight:650}.structural-heading .source-text{margin:0 0 4px}.compact-block{padding:10px 0 12px!important}.block-meta{font-size:12px;color:#617585}.appendix-return{margin:4px 0 0;text-align:right;line-height:1.4}.appendix-return a{font-size:12px;font-weight:400}.empty-source{color:#617585;font-size:13px}details.source-doc>summary{cursor:pointer;font-size:18px;font-weight:650;margin:26px 0 10px}details.source-doc>summary h3{display:inline;font-size:inherit;margin:0}"""
+CSS += """[hidden]{display:none!important}.structural-heading{margin:24px 0 0;padding:0;color:#233f52;font-size:17px;font-weight:650}.structural-heading .source-text{margin:0 0 4px}.compact-block{padding:10px 0 12px!important}.block-meta{font-size:12px;color:#617585}.appendix-return{margin:4px 0 0;text-align:right;line-height:1.4}.appendix-return a{font-size:12px;font-weight:400}.empty-source{color:#617585;font-size:13px}details.source-doc>summary{cursor:pointer;font-size:18px;font-weight:650;margin:26px 0 10px}details.source-doc>summary h3{display:inline;font-size:inherit;margin:0}.compact-block>summary{cursor:pointer}.table-wrap tbody tr{content-visibility:auto;contain-intrinsic-size:auto 45px}"""
+
+def parallel_occurrences(rows, chunks):
+    """Link a tabular and prose occurrence only when their checked fields agree."""
+    groups = defaultdict(list)
+    for row in rows:
+        fields = ('source', 'original_institution', 'geography', 'indicator', 'reference_period',
+                  'value', 'unit', 'basis', 'qualifier', 'value_direction', 'information_type', 'information_subtype')
+        values = tuple(row.get(field) for field in fields)
+        if any(value in (None, '', 'unknown') for value in values[:7]):
+            continue
+        groups[(values, row.get('report_title'), row.get('publication_date'), row.get('attribution'))].append(row)
+    matches = {}
+    visual_kinds = {'visual_transcription', 'table_row'}
+    for group in groups.values():
+        by_kind = defaultdict(list)
+        for row in group:
+            if row['chunk_id'] in chunks:
+                by_kind[chunks[row['chunk_id']]['kind'] in visual_kinds].append(row['id'])
+        if len(by_kind[True]) == len(by_kind[False]) == 1:
+            table, = by_kind[True]
+            prose, = by_kind[False]
+            matches.update({table: prose, prose: table})
+    return matches
+
 
 def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_hashes):
     issues=[]
@@ -209,6 +241,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     title = '原子信息提取与原文核验报告'
     H=['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+esc(title)+'</title><style>'+CSS+'</style><main>','<h1>'+esc(title)+'</h1>','<!--blocked-warning-->','<h2 id="knowledge">1. 全部信息点和标签</h2>']
     labels={eid:f'K{i:03}' for i,eid in enumerate(evidence,1)}
+    parallel = parallel_occurrences(rows, chunks)
     counts=Counter(e['information_type'] for e in evidence.values())
     subtype_counts=Counter(e['information_subtype'] for e in evidence.values())
     institutions=Counter(esc(e.get('original_institution')) for e in evidence.values())
@@ -216,7 +249,10 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     H.append('<div class="table-wrap"><table id="knowledge-table"><thead><tr><th>编号</th><th>信息点</th><th>数值与时期</th><th>信息类型</th><th>原始机构</th><th>原文定位</th></tr></thead><tbody>')
     for eid,e in evidence.items():
         link=f'<a href="#src-{esc(eid)}">查看原文 →</a>' if eid in valid else '待核验'
-        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-institution="{esc(e.get("original_institution"))}" data-search="{esc(labels[eid]+" "+search_text(e))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{html.escape(figure(e))}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(e.get("original_institution"))}</td><td>{link}</td></tr>')
+        other = parallel.get(eid)
+        if other:
+            link += f'<br><a href="#{esc(other)}">同一取值 · {labels[other]}</a>'
+        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-institution="{esc(e.get("original_institution"))}" data-search="{esc(labels[eid]+" "+search_text(e))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{html.escape(figure(e))}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(institution_label(e))}</td><td>{link}</td></tr>')
     H.append('</tbody></table></div>')
     H.append('<h2 id="appendix">2. 原文核验</h2>')
     if external: H.append('<p class="muted">移动报告时请同时保留 attachments/ 目录。</p>')
@@ -249,9 +285,10 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
             ids=sorted({x[3] for x in spanmap[cid]},key=lambda x:labels[x])
             is_heading=cid in headings and not ids
             klass='structural-heading' if is_heading else 'block compact-block'
-            H.append(f'<section class="{klass}" id="{esc(cid)}" data-appendix-block="1">')
+            tag = 'section' if is_heading else 'details'
+            H.append(f'<{tag} class="{klass}" id="{esc(cid)}" data-appendix-block="1">')
             if not is_heading:
-                H.append(f'<small class="block-meta">原文段落 {i:03} · {len(ids)} 条关联记录'+(' · PDF 第'+str(ch['page'])+'页' if 'page' in ch else '')+'</small>')
+                H.append(f'<summary class="block-meta">原文段落 {i:03} · {len(ids)} 条关联记录'+(' · PDF 第'+str(ch['page'])+'页' if 'page' in ch else '')+'</summary>')
             if ch['kind']=='visual_transcription':
                 loc=visual_location(ch['location'])
                 meta=visuals.get((src,loc))
@@ -264,14 +301,14 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
                         anchor='visual-'+digest(key.encode())[7:27]
                         visual_links[key]=anchor
                         mime=mimetypes.guess_type(meta['media'])[0]
-                        if mime in ('image/png','image/jpeg','image/gif','image/webp'):H.append(f'<p id="{anchor}"><img data-asset="{esc(key)}" alt="原始嵌入图表" src="{asset_url(key,mime)}"></p>')
+                        if mime in ('image/png','image/jpeg','image/gif','image/webp'):H.append(f'<p id="{anchor}"><img data-asset="{esc(key)}" loading="lazy" alt="原始嵌入图表" src="{asset_url(key,mime)}"></p>')
                         else:H.append(f'<p id="{anchor}"><a data-asset="{esc(key)}" download="{esc(Path(meta["media"]).name)}" href="{asset_url(key,"application/octet-stream")}">下载原图（不支持预览）</a></p>')
                 else:issues.append('缺少图表原图：'+cid)
                 H.append('<p class="muted">以下为视觉转录文本，需与上方原图核对。</p>')
             H.append(f'<div class="source-text" data-chunk="{esc(cid)}">'+paint(ch['text'],spanmap[cid],targets[cid])+'</div>')
             if ids:H.append('<div class="links">'+''.join(f'<a href="#{esc(eid)}">{labels[eid]} ↗</a>' for eid in ids)+'</div>')
             H.append('<div class="appendix-return"><a href="#knowledge" data-return-index="1">↑ 返回 1. 全部信息点和标签</a></div>')
-            H.append('</section>')
+            H.append(f'</{tag}>')
         H.append('</details>')
     # Validate actual emitted HTML rather than only inputs.
     parser=Inspect()

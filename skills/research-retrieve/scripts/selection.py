@@ -102,7 +102,9 @@ def render(plan, chosen):
     rows = []
     for atom in chosen.values():
         meta = ' · '.join(escape(part) for part in (
-            source_title(plan, atom['source']), reader_location(atom['location']), atom.get('original_institution')) if part)
+            source_title(plan, atom['source']), reader_location(atom['location']), atom.get('original_institution'),
+            ('转引自 ' + atom['attribution']) if atom.get('attribution') else None,
+            atom.get('report_title'), atom.get('publication_date')) if part)
         rows.append('<li><strong>' + escape(atom['summary']) + '</strong><p class="meta"><span class="role">'
                     + ROLE_LABELS[atom['relevance']] + '</span> ' + meta + '</p><blockquote>' + escape(atom['quote'])
                     + '</blockquote><p class="reason"><span>选入理由：</span>' + escape(atom['relevance_reason']) + '</p></li>')

@@ -180,7 +180,8 @@ class ExtractionQuality(unittest.TestCase):
         atom, = app.attach_candidates([record], dict(document, chunks=[heading, body, cited]),
                                       dict(visible, CHc=cited), "Report").values()
         self.assertEqual(atom["original_institution"], "摩根大通")
-        self.assertEqual(atom["relation_anchors"], [])
+        self.assertEqual(atom["attribution"], "IMF")
+        self.assertEqual(atom["relation_anchors"], [dict(chunk_id="CHh", quote=heading["text"], quote_start=0)])
 
     def test_duplicate_summary_in_one_block_is_flagged_for_review(self):
         text = "阿联酋将基准利率从3.65%提高到3.9%。"
@@ -325,6 +326,133 @@ class ExtractionQuality(unittest.TestCase):
                       validate.atom_issues(document, dict(atom, value=None), chunk, {"CHo": chunk}))
         external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
         self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
+
+    def test_wrong_heading_issuer_cannot_overwrite_moody_rating(self):
+        old = dict(chunk_id="old", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
+        rating = dict(chunk_id="new", kind="heading", text="穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：")
+        atom = dict(quote=rating["text"], quote_start=0, original_institution="ICAEW",
+                    relation_anchors=[dict(chunk_id="old", quote=old["text"], quote_start=0)])
+        record = validate.host_context(atom, rating, [old, rating])
+        self.assertEqual(record["original_institution"], "穆迪")
+        self.assertEqual(record["quote"], atom["quote"])
+
+    def test_report_date_requires_valid_calendar_date_and_report_title_is_anchored(self):
+        world_bank = dict(chunk_id="wb", kind="heading", text="世界银行-宏观经济与贫困展望：")
+        imf = dict(chunk_id="imf", kind="heading", text="IMF：2026年10月《世界经济展望》")
+        body = dict(chunk_id="body", kind="paragraph", text="预计阿联酋经济收缩3.9%。")
+        atom = dict(quote=body["text"], quote_start=0, publication_date=world_bank["text"],
+                    original_institution=None, value="3.9", value_literal="3.9%",
+                    value_start=body["text"].index("3.9%"))
+        record = validate.host_context(atom, body, [world_bank, body])
+        self.assertIsNone(record["publication_date"])
+        self.assertEqual(record["report_title"], "宏观经济与贫困展望")
+        record = validate.host_context(atom, body, [world_bank, imf, body])
+        self.assertEqual((record["publication_date"], record["report_title"]), ("2026年10月", "2026年10月《世界经济展望》"))
+        self.assertTrue(validate.anchored_source_field(record, "publication_date"))
+        self.assertEqual((record["value"], record["value_literal"], record["value_direction"]), ("3.9", "3.9%", "down"))
+        for wrong in (world_bank["text"], "2026-02-29", "2026年13月"):
+            self.assertFalse(validate.valid_publication_date(wrong))
+        self.assertTrue(validate.valid_publication_date("2024-02-29"))
+
+    def test_ispi_reference_to_jpmorgan_keeps_both_institutions(self):
+        heading = dict(chunk_id="ispi", kind="heading", text="ISPI：《承压的海湾模式》")
+        chunk = dict(chunk_id="growth", kind="paragraph",
+                     text="报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。")
+        raw = dict(quote=chunk["text"], quote_start=0, original_institution="摩根大通")
+        record = validate.host_context(raw, chunk, [heading, chunk])
+        self.assertEqual((record["original_institution"], record["attribution"]), ("摩根大通", "ISPI"))
+        self.assertEqual(record["relation_anchors"], [dict(chunk_id="ispi", quote=heading["text"], quote_start=0)])
+
+    def test_figure_one_inherits_issuer_and_explicit_caption_takes_precedence(self):
+        heading = dict(chunk_id="pdmo", kind="heading", text="Public Debt Management Office：")
+        chart = dict(chunk_id="chart", kind="visual_transcription", location=IMAGE, text="| GDP总量 | -2.3% |")
+        raw = dict(quote=chart["text"], quote_start=0, original_institution=None,
+                   value="-2.3", value_literal="-2.3%", value_start=chart["text"].index("-2.3%"))
+        record = validate.host_context(raw, chart, [heading, chart])
+        self.assertEqual((record["original_institution"], record["value"], record["value_direction"]),
+                         ("Public Debt Management Office", "-2.3", "down"))
+        annotated = dict(chart, text=chart["text"] + "\n数据来源：迪拜数据与统计机构。")
+        record = validate.host_context(raw, annotated, [heading, annotated])
+        self.assertEqual(record["original_institution"], "迪拜数据与统计机构")
+        self.assertTrue(validate.anchored_source_field(record, "original_institution"))
+
+    def test_figure_three_year_end_daily_oil_production_is_a_forecast(self):
+        heading = dict(chunk_id="nbd", kind="heading", text="Emirates NBD:")
+        text = "阿联酋日产量由2026年5月的210万桶回升至6月的380万桶，预计年底达到430万桶。"
+        body = dict(chunk_id="body", kind="paragraph", text=text)
+        row = "| 2026年底石油日产量 | 430万桶 | 870万桶 |"
+        chart = dict(chunk_id="chart", kind="visual_transcription", location=IMAGE,
+                     text="| 指标 | 阿联酋 | 沙特 |\n| --- | --- | --- |\n" + row)
+        atom = dict(quote=row, quote_start=chart["text"].index(row), value="870", value_literal="870万桶",
+                    value_start=chart["text"].index("870万桶"), unit="万桶", information_type="事实数据")
+        record = validate.host_context(atom, chart, [heading, chart, body])
+        self.assertEqual((record["value"], record["unit"], record["information_subtype"]), ("870", "万桶/日", "预测数据"))
+        self.assertIn(dict(chunk_id="body", quote=text, quote_start=0), record["relation_anchors"])
+
+    def test_comparison_of_forecasts_is_a_qualitative_judgment(self):
+        text = "IMF对阿联酋2026年经济增长的判断较同期世界银行预测悲观，对2027年经济复苏的判断也更为谨慎。"
+        chunk = dict(chunk_id="comparison", kind="paragraph", text=text)
+        record = validate.host_context(dict(quote=text, quote_start=0, value=None,
+                                            information_type="预测/估计数据"), chunk, [chunk])
+        self.assertEqual((record["information_type"], record["information_subtype"]), ("观点判断", "评价判断"))
+
+    def test_duplicate_numeric_occurrence_preserves_review_and_distinct_values(self):
+        import information
+
+        first = dict(id="E1", chunk_id="C", quote="基准利率从3.65%提高到3.9%", quote_start=0,
+                     value="3.65", value_start=5, summary="基准利率从3.65%提高到3.9%")
+        duplicate = dict(first, id="E2", summary="调整前基准利率为3.65%")
+        second = dict(first, id="E3", value="3.9", value_start=13)
+        evidence = [first, duplicate, second]
+        review = dict(chunk_id="C", final_ids=["E1", "E2", "E3"])
+        review["review_receipt"] = validate.review_record_hash(review, evidence)
+        result = information.collapse_numeric_copies(dict(evidence=evidence, reviews=[review]))
+        self.assertEqual([r["id"] for r in result["evidence"]], ["E2", "E3"])
+        row, = result["reviews"]
+        self.assertEqual(row["rejected_candidates"][0]["replacement_ids"], ["E2"])
+        self.assertEqual(row["review_receipt"], validate.review_record_hash(row, result["evidence"]))
+
+    def test_report_links_matching_chart_and_prose_occurrences(self):
+        from report import parallel_occurrences
+
+        row = dict(source="sources/uae.docx", original_institution="Emirates NBD", geography="阿联酋",
+                   indicator="石油GDP增速", reference_period="2027年", value="25.1", unit="%",
+                   information_type="预测/估计数据", information_subtype="预测数据")
+        chart = dict(row, id="chart", chunk_id="c")
+        prose = dict(row, id="prose", chunk_id="p")
+        chunks = {"c": {"kind": "visual_transcription"}, "p": {"kind": "paragraph"}}
+        self.assertEqual(parallel_occurrences([chart, prose], chunks), {"chart": "prose", "prose": "chart"})
+        self.assertEqual(parallel_occurrences([chart, dict(prose, geography="沙特")], chunks), {})
+
+    def test_numeric_context_anchors_reference_period_for_p15_and_p32(self):
+        for text, literal, expected in (
+            ("9月17日美联储加息25基点后，阿联酋在17日将基准利率从3.65%提高到3.9%。", "3.9%", "9月17日"),
+            ("尽管2026年财政支出预计增加近20%，政府合并财政盈余仍将达到GDP的4%，政府合并债务率仅为22.8%，远低于中位数。", "22.8%", "2026年"),
+        ):
+            with self.subTest(literal=literal):
+                chunk = dict(chunk_id="P", kind="paragraph", text=text)
+                record = validate.host_context(dict(quote=text, quote_start=0, value=literal[:-1],
+                                                    value_start=text.index(literal), value_literal=literal,
+                                                    reference_period="unknown"), chunk, [chunk])
+                self.assertEqual(record["reference_period"], expected)
+
+    def test_macro_chart_uses_single_country_from_adjacent_text(self):
+        title = dict(chunk_id="title", kind="heading", text="世界银行-宏观经济与贫困展望：")
+        body = dict(chunk_id="body", kind="paragraph", text="世界银行预计，阿联酋经济收缩1.6%。")
+        text = "宏观经济历史数据及预测（单位：%）\n\n| 指标 | 2026e |\n| --- | --- |\n| 实际GDP | -1.6 |"
+        chart = dict(chunk_id="chart", kind="visual_transcription", location=IMAGE, text=text)
+        row = "| 实际GDP | -1.6 |"
+        atom = dict(quote=row, quote_start=text.index(row), value="-1.6", value_literal="-1.6",
+                    value_start=text.index("-1.6"), geography="unknown", indicator="unknown")
+        result = validate.host_context(atom, chart, [title, body, chart])
+        self.assertEqual((result["geography"], result["indicator"], result["reference_period"]),
+                         ("阿联酋", "实际GDP", "2026e"))
+        self.assertEqual(result["value_direction"], "down")
+        self.assertIn(dict(chunk_id="body", quote="阿联酋", quote_start=body["text"].index("阿联酋")),
+                      result["relation_anchors"])
+        ambiguous = dict(body, text=body["text"] + "沙特也出现经济收缩。")
+        result = validate.host_context(atom, chart, [title, ambiguous, chart])
+        self.assertEqual(result["geography"], "unknown")
 
     def test_report_filters_by_institution_without_embedding_records(self):
         from report import figure, search_text
