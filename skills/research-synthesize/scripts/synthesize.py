@@ -1107,6 +1107,8 @@ READER_TERMS = (
 # Quoted source text is reproduced verbatim, never rewritten.
 QUOTED = re.compile(r'(“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*")')
 PRESCRIPTION = re.compile(r'^(?:应当?|建议|需要|需|须|宜|请|可改为|改为|Should|Recommend)')
+# A trailing repair clause: "…，属口径矛盾，应统一为…" keeps the defect and drops the instruction.
+PRESCRIPTION_CLAUSE = re.compile(r'[，；,;]\s*(?:应当?|建议|需要|需|须|宜|请|可改为|改为)')
 # Reader-facing limitation topics, matched in order; unmatched limitations are data gaps.
 LIMITATION_TOPICS = (
     (re.compile(r'^(?:本节|本稿|本文|本报告|本综合|「[^」]+」一节)(?:仅|只)|仅依据|冻结(?:的)?(?:资料|材料)|only the supplied|frozen', re.I),
@@ -1136,8 +1138,20 @@ def reader_terms(text):
 def finding_text(text):
     """The defect a review finding describes, without the reviewer's repair instructions."""
     sentences = [s for s in re.split(r'(?<=[。！？])', text) if s.strip()]
-    kept = [s for s in sentences if not PRESCRIPTION.match(s.strip())]
+    kept = [defect_clauses(s) for s in sentences if not PRESCRIPTION.match(s.strip())]
     return ''.join(kept or sentences).strip()
+
+
+def defect_clauses(sentence):
+    """The sentence up to its first repair clause outside quoted source text."""
+    pieces = QUOTED.split(sentence)
+    offset = 0
+    for index, piece in enumerate(pieces):
+        if index % 2 == 0 and (match := PRESCRIPTION_CLAUSE.search(piece)):
+            end = re.search(r'[。！？]\s*$', sentence)
+            return sentence[:offset + match.start()] + (end[0].strip() if end else '')
+        offset += len(piece)
+    return sentence
 
 
 ID_RUN = re.compile(EID + r'(?:\s*[、,/]\s*' + EID + r')*')

@@ -1392,6 +1392,17 @@ class Readability(unittest.TestCase):
         self.assertNotRegex(m,s.EID)
         self.assertIn('综合过程说明\n\n- ',m)
 
+    def test_review_finding_drops_trailing_repair_clause(self):
+        # DeepSeek round-2 wording: the repair instruction is a trailing clause, not its own sentence.
+        finding = ('同一数据在两节中一处直接归属阿联酋、一处标为归属不确定，属实质性口径矛盾，'
+                   '应统一为“惠誉该段落未明确标注地理口径，应谨慎”的谨慎表述。')
+        self.assertEqual(s.finding_text(finding), '同一数据在两节中一处直接归属阿联酋、一处标为归属不确定，属实质性口径矛盾。')
+        finding = '来源描述不一致（正文句 vs 图片条目）；应统一来源表述，避免读者误判证据强度。另见第4段。'
+        self.assertEqual(s.finding_text(finding), '来源描述不一致（正文句 vs 图片条目）。另见第4段。')
+        # A quoted source clause that starts with a repair word is source text, not an instruction.
+        quoted = '正文引用“产量恢复，应视油价而定”，但未给出年份。'
+        self.assertEqual(s.finding_text(quoted), quoted)
+
     def test_evidence_id_run_becomes_its_distinct_positions(self):
         a,b,c='E'+'a'*24,'E'+'b'*24,'E'+'c'*24
         spots={a:'材料图片4',b:'材料图片4',c:'材料第42段'}
