@@ -8,6 +8,8 @@ import re
 import socket
 import sys
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Lock, local
@@ -30,14 +32,55 @@ RETRY_DELAY = 2
 MAX_RETRY_DELAY = 30
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _sessions = local()
+_request_guard = ContextVar("deepseek_request_guard", default=None)
+
+
+@contextmanager
+def guard_requests(check):
+    token = _request_guard.set(check)
+    try:
+        yield
+    finally:
+        _request_guard.reset(token)
 
 
 class ModelTransportError(ValueError):
     """Provider/network failure: preserve completed work and stop automatic semantic retries."""
 
 
+class ModelBalanceError(ModelTransportError):
+    """The account cannot fund more calls."""
+
+
+class ModelQuotaError(ModelTransportError):
+    """The subscription usage limit has been reached."""
+
+
+def balance_available(api_key):
+    """Return True/False for a verified balance, or None if it could not be checked."""
+    if os.environ.get("RESEARCH_MODEL_CASSETTE", "").startswith("replay:"):
+        return None
+    try:
+        response = requests.get(
+            "https://api.deepseek.com/user/balance",
+            headers={"Authorization": "Bearer " + api_key},
+            timeout=(3, 5), allow_redirects=False,
+        )
+        if response.status_code == 200:
+            available = response.json()["is_available"]
+            if isinstance(available, bool):
+                return available
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 class ModelTimeoutError(ModelTransportError):
     """A model request reached its deadline without a complete response."""
+
+
+class ModelNetworkError(ModelTransportError):
+    """A transient network failure in a transport without its own retry loop."""
 
 
 class ModelAuthError(ModelTransportError):
@@ -155,7 +198,10 @@ def _cassette_replay(path, request):
         row = queue.pop(0) if len(queue) > 1 else queue[0]
     if "error" in row:
         name, message = row["error"]
-        errors = (ModelTransportError, ModelTimeoutError, ModelAuthError, InvalidModelOutput, OutputTruncated)
+        if name == "ModelTransportError" and "余额不足" in message:
+            raise ModelBalanceError(message)
+        errors = (ModelTransportError, ModelTimeoutError, ModelAuthError, ModelBalanceError,
+                  ModelQuotaError, InvalidModelOutput, OutputTruncated)
         raise {error.__name__: error for error in errors}[name](message)
     return deepcopy(row["result"])
 
@@ -238,8 +284,11 @@ def _transient_failure(attempt, cause, response=None):
 
 def _post(request, api_key, timeout):
     empty = 0
+    check = _request_guard.get()
     # Every attempt, including an empty response, spends the same bounded budget.
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        if check:
+            check()
         try:
             session = _session()
             session.cookies.clear()
@@ -263,10 +312,10 @@ def _post(request, api_key, timeout):
             raise ModelTransportError(f"{message}（HTTP {response.status_code}，已尝试 {attempt} 次），请稍后继续")
         if response.status_code == 401:
             raise ModelAuthError("DeepSeek API Key 无效，请更新后重试")
+        if response.status_code == 402:
+            raise ModelBalanceError("DeepSeek 账户余额不足。余额恢复后可续跑，也可切换 AI 服务。")
         if response.status_code != 200:
-            message = {402: "DeepSeek 账户余额不足，请充值后重试"}.get(
-                response.status_code, f"DeepSeek 请求失败（HTTP {response.status_code}）")
-            raise ModelTransportError(message)
+            raise ModelTransportError(f"DeepSeek 请求失败（HTTP {response.status_code}）")
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") == "length":

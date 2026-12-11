@@ -346,7 +346,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             notice = " ".join(row.value for row in ui.warning)
             self.assertIn("任务已暂停：无法连接 DeepSeek（已尝试 3 次），请检查网络后继续。", notice)
-            self.assertIn("点击「继续此运行」从中断处继续", notice)
+            self.assertIn("恢复服务后可点击「继续此运行」", notice)
             self.assertNotIn("ConnectionError", notice)
             self.assertEqual([row.label for row in ui.expander if row.label == "技术细节"], ["技术细节"])
             self.assertIn(detail, [row.value for row in ui.code])
@@ -360,16 +360,33 @@ class SharedCatalogUI(unittest.TestCase):
                 error_detail="ModelAuthError: DeepSeek API Key 无效，请更新后重试"))
             self.assertIn("更新 DeepSeek API Key", [row.label for row in ui.button])
 
+    def test_chatgpt_resume_stays_disabled_until_quota_probe_confirms_recovery(self):
+        blocked = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture",
+                       provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"),
+                       error="ChatGPT 订阅额度已用完", error_type="ModelQuotaError")
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(app.chatgpt, "quota_available", side_effect=[False, None, True]):
+            ui, _ = self.shared_project(scratch, **blocked)
+            for available in (False, False, True):
+                self.assertTrue(next(button for button in ui.button if button.label == "继续此运行").proto.disabled)
+                next(button for button in ui.button if button.label == "重新查询 ChatGPT 额度").click().run()
+                self.assertFalse(ui.exception)
+                self.assertEqual(
+                    next(button for button in ui.button if button.label == "继续此运行").proto.disabled, not available)
+
     def test_running_shared_job_shows_progress_instead_of_stale_block(self):
         progress = app.JobProgress()
         progress.calls = 4
+        progress.step = "分节复核 · 财政"
+        progress.reused = 2
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
                 patch.object(app.BackgroundWorker, "submit") as submit, \
                 patch.object(app.BackgroundWorker, "progress", return_value=progress):
             root = Path(scratch) / "unified"
             ui, folder = self.shared_project(scratch, phase="synthesis_queued", catalog_run="fixture",
-                                             retry="synthesis_queued")
+                                             retry="synthesis_queued", model_calls=10)
             self.assertFalse(ui.exception)
             self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
             submit.assert_not_called()
@@ -378,8 +395,10 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("正在生成并校验综合稿", [row.value for row in ui.info])
-            self.assertTrue(any("已完成 4 次 AI 调用" in row.value and "关闭页面不会中断任务" in row.value
+            self.assertTrue(any("本次 4 次 AI 调用 · 累计 14 次" in row.value and "关闭页面不会中断任务" in row.value
                                 for row in ui.caption))
+            self.assertIn("当前步骤 · 分节复核 · 财政", [row.value for row in ui.caption])
+            self.assertIn("已复用 2 个已保存步骤", [row.value for row in ui.caption])
             self.assertFalse(ui.warning)
             self.assertNotIn("继续此运行", [row.label for row in ui.button])
             submitted_folder, work = submit.call_args.args
@@ -410,7 +429,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-shared-intake").click().run()
             self.assertTrue(any("只用于本批资料的书目识别和信息提取" in row.value for row in ui.caption))
             ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
-            self.assertTrue(any("订阅额度" in row.value and "无法查询剩余额度" in row.value for row in ui.info))
+            self.assertTrue(any("订阅额度" in row.value and "与该账号的其他 Codex 用量共用" in row.value
+                                and "切换 AI 服务" in row.value for row in ui.info))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")

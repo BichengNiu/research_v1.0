@@ -11,9 +11,15 @@
 AI 设置分两处：「添加资料」页的设置只用于该入库批次的书目识别和信息提取；「新建研究项目」页的设置用于该研究项目的选证、综合和分析。两处各自记住初始化时选择的服务和模型。调用 AI 提取、选证和综合需要联网。
 
 - **OpenAI · ChatGPT 订阅**可在本地版使用。选择此服务并点击「打开 ChatGPT 登录」。在浏览器完成登录后，点击「检查 ChatGPT 登录」。已有的本机 ChatGPT 登录可直接使用，多个项目共享本机当前登录的账号和 Codex 额度。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
-- **DeepSeek API** 可在本地版和云端版使用。本地版只需填写一次 API Key：入库成功或在项目页填写后，Key 按现有机制加密保存在本机资料库的 `.credentials/` 目录，此后入库和所有研究项目共用；项目页更新 Key 时同时更新共用 Key。云端版共用服务器配置的 `RESEARCH_DEEPSEEK_API_KEY`，研究员自行输入的 Key 只保存在对应项目。密钥不进入共享数据日志。DeepSeek 连接中断、连接超时、HTTP 429 和 5xx 会自动重试，每次请求最多 3 次、退避 2 秒和 4 秒（服务端 Retry-After 最多等 30 秒）；读超时、Key 无效、余额不足等不重试。只有 Key 被拒绝（HTTP 401）时才提示更新 Key。
+- **DeepSeek API** 可在本地版和云端版使用。本地版只需填写一次 API Key：入库成功或在项目页填写后，Key 按现有机制加密保存在本机资料库的 `.credentials/` 目录，此后入库和所有研究项目共用；项目页更新 Key 时同时更新共用 Key。云端版共用服务器配置的 `RESEARCH_DEEPSEEK_API_KEY`，研究员自行输入的 Key 只保存在对应项目。密钥不进入共享数据日志。DeepSeek 连接中断、连接超时、HTTP 429 和 5xx 会自动重试，每次请求最多 3 次、退避 2 秒和 4 秒（服务端 Retry-After 最多等 30 秒）；Key 无效和余额不足会暂停运行。只有 Key 被拒绝（HTTP 401）时才提示更新 Key。
 
-在「新建研究项目」或「添加资料」页的「AI 服务及模型设置」中选择服务、模型和推理强度，并完成登录或填写 API Key。推理强度在两页统一显示为中文档位并附原值，例如「关闭（none）」「中（medium）」「最高（max）」。本地版两处表单默认选中「OpenAI · ChatGPT 订阅」，使用 `gpt-6-luna` 和低（`low`）。联网共享版仅提供 DeepSeek。DeepSeek 默认使用 `deepseek-flash` 和关闭（`none`）。ChatGPT 订阅额度用完时，可等待额度恢复后继续，或在 AI 服务及模型设置中手动选择「DeepSeek API · deepseek-flash · 关闭思考」。初始化时保存的设置会用于该项目的 AI 调用；已创建项目不会被静默改写。每个本地 ChatGPT 后台任务仅在开始时检查一次订阅登录状态，不按模型请求重复检查。OpenAI 模型是否可用取决于当前账号和工作区。 [Codex 模型](https://learn.chatgpt.com/docs/models?surface=cli) [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+在「新建研究项目」或「添加资料」页的「AI 服务及模型设置」中选择服务、模型和推理强度，并完成登录或填写 API Key。推理强度在两页统一显示为中文档位并附原值，例如「关闭（none）」「中（medium）」「最高（max）」。本地版两处表单默认选中「OpenAI · ChatGPT 订阅」，使用 `gpt-6-luna` 和低（`low`）。联网共享版仅提供 DeepSeek。DeepSeek 默认使用 `deepseek-flash` 和关闭（`none`）。选证和综合在开始前显示预计调用量。使用 DeepSeek 时，应用调用余额查询接口，确认余额不足时暂停提交。查询结果反映当前能否调用，整个任务的花费取决于实际用量。初始化时保存的设置会用于该项目的 AI 调用；已创建项目不会被静默改写。每个本地 ChatGPT 后台任务仅在开始时检查一次订阅登录状态，不按模型请求重复检查。OpenAI 模型是否可用取决于当前账号和工作区。 [Codex 模型](https://learn.chatgpt.com/docs/models?surface=cli) [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)
+
+受阻后可在原项目展开「切换 AI 服务或模型」，选择服务、模型或推理强度后点击「继续此运行」。系统沿用该运行的冻结输入和已保存断点，并记录切换前后的设置。DeepSeek 余额不足时可充值后重新查询余额。ChatGPT 与 Codex 共用额度，同一订阅受阻后，点击「重新查询 ChatGPT 额度」，应用通过 Codex 确认额度恢复后开放续跑。运行页面显示本次和累计应用层 AI 调用次数、最近派发步骤和已复用的完整步骤数。
+
+运行状态新增可选字段 `checkpoint_service`、`service_changes`、`model_calls` 和 `reused_steps`。旧状态可直接读取。选证排队时记录候选证据版本，完成后把调用和切换记录保存在 `selection_execution`。综合交付将调用和切换记录复制到项目交付历史。
+
+后台调用默认沿用 ChatGPT 300 秒、DeepSeek 180 秒的超时设置。部署者可用 `RESEARCH_CHATGPT_SYNTHESIS_TIMEOUT` 等环境变量按服务和阶段设置 1–1800 秒的单次超时，命名形式为 `RESEARCH_<服务>_<阶段>_TIMEOUT`，如 `RESEARCH_DEEPSEEK_SELECTION_TIMEOUT`。选证和综合超时或 ChatGPT 明确的网络中断时，后台等待 2 秒后最多重试一次。信息提取沿用原有超时拆批策略。
 
 本地 ChatGPT 订阅模式共用四路全局模型预算并行识别书目及 DOCX 内嵌图片，相同图片按内容哈希只识别一次。识别失败会阻断初始化。识别出的表格可编辑，核对后保存。DeepSeek 不识别图片，初始化只登记图片位置和哈希，默认不提取图片；需要纳入时在「图表转录」手动输入并保存，留空的图片在保存或开始提取时跳过，并在核对记录中标明未识别，不宣称图片无研究内容。提取阶段仅使用已确认的转录文本，不再次识别图片。
 
