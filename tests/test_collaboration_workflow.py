@@ -15,48 +15,28 @@ import test_analyze as analysis_fixture
 
 
 class CollaborationWorkflow(unittest.TestCase):
-    def test_synthesis_resume_revalidates_original_model_responses_after_timeout(self):
+    def test_successful_model_response_is_cached_before_validation_and_reused(self):
         with TemporaryDirectory() as temp:
-            folder = synthesis_fixture.project(Path(temp) / "project")
-            synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
-            books = {row["source"]: {"fields": {}} for row in evidence.values()}
-            candidate, markdown = synthesis_fixture.candidate(evidence)
-            full = synthesis_fixture.model_draft(candidate, markdown)
-            partial = deepcopy(full)
-            partial["blocks"] = [block for block in full["blocks"] if block["kind"] == "paragraph"][:1]
-            partial["important_evidence"] = sorted({eid for claim in partial["blocks"][0]["claims"]
-                                                   for eid in claim["evidence_ids"]})
-            assessment_calls = []
-            interrupted = True
-
-            def model(prompt, data):
-                if prompt.startswith("Assess only"):
-                    assessment_calls.append([row["important"] for row in data["evidence"].values()])
-                    return {key: {"include": True, "reason": "Already important" if row["important"]
-                                  else "Found important by assessment"} for key, row in data["evidence"].items()}
-                if prompt.startswith("COLLABORATION independent"):
-                    return {"issues": []}
-                if prompt.startswith("Repair the reported"):
-                    if interrupted:
-                        raise app.host.ModelTimeoutError("timeout after the first review receipt")
-                    return deepcopy(full)
-                return deepcopy(partial)
-
-            def run():
-                return app.reviewed_synthesis(synthesis_fixture.TASK, evidence, books, "Draft section",
-                    {"scope": {}}, model, folder / "checkpoints", section_title="Growth")
-
-            with self.assertRaises(app.host.ModelTimeoutError):
-                run()
-            receipts = list((folder / "checkpoints").rglob("receipt.json"))
-            self.assertEqual(len(receipts), 1)
-            first_receipt = receipts[0].read_bytes()
-            interrupted = False
-            result, _, _ = run()
-            self.assertEqual(assessment_calls, [[False, False]])
-            self.assertEqual(receipts[0].read_bytes(), first_receipt)
-            self.assertTrue(all(row["status"] == "included" for row in result["dispositions"].values()))
+            progress = app.JobProgress()
+            progress.response_dir = Path(temp) / "responses"
+            progress.response_namespace = "test-namespace"
+            calls = []
+            def transport(instructions, payload):
+                calls.append(instructions)
+                return {"draft": "ok"}
+            generate = progress.counted(transport, phase="synthesis_queued")
+            first = generate("Synthesize all evidence under this task.", {"evidence": {}})
+            second = generate("Synthesize all evidence under this task.", {"evidence": {}})
+            self.assertEqual((first, second), ({"draft": "ok"}, {"draft": "ok"}))
+            self.assertEqual(calls, ["Synthesize all evidence under this task."])
+            self.assertEqual(progress.reused, 1)
+            # An invalid response is not a paid success and must be requested again next time.
+            def invalid(instructions, payload):
+                raise app.host.InvalidModelOutput("bad JSON")
+            failing = progress.counted(invalid, phase="synthesis_queued")
+            with self.assertRaises(app.host.InvalidModelOutput):
+                failing("Synthesize all evidence under this task.", {"evidence": {"other": {}}})
+            self.assertEqual(len(list((Path(temp) / "responses").glob("*.json"))), 1)
 
     def test_metadata_catalog_selection_and_cache_reuse(self):
         seen = []
@@ -395,6 +375,27 @@ class CollaborationWorkflow(unittest.TestCase):
                 app.retrieve_job(folder, state, model)
             self.assertFalse((folder / "output" / "catalog").exists())
 
+    def test_synthesis_audit_records_actual_call_counts_by_category(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis_fixture.project(Path(temp) / "project")
+            synthesis_fixture.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            draft = synthesis_fixture.model_draft(candidate, markdown)
+            def model(prompt, data):
+                return {"issues": []} if prompt.startswith("COLLABORATION independent") else draft
+            progress = app.JobProgress()
+            generate = progress.counted(model, phase="synthesis_queued")
+            state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
+                         feedback=[], frozen_books=books, history=[])
+            app.synthesis_job(folder, state, generate)
+            app.synthesize.finish(folder, "s")
+            audit = app.common.unseal(app.read(folder / "output/s/synthesis.json"))["audit"]
+            self.assertEqual(audit["model_calls"], 2)
+            self.assertEqual(audit["model_call_counts"], {"draft": 1, "review": 1})
+            self.assertEqual(audit["reused_steps"], 0)
+
     def test_structural_synthesis_error_is_repaired_before_agent_review(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
@@ -404,23 +405,25 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books)
             calls = []
+            candidate, markdown = synthesis_fixture.candidate(evidence)
+            valid = synthesis_fixture.model_draft(candidate, markdown)
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     return {"issues": []}
-                candidate, markdown = synthesis_fixture.candidate(evidence)
-                if "previous_draft" not in data:
-                    calls.append("bad")
-                    draft = synthesis_fixture.model_draft(candidate, markdown)
-                    draft["blocks"] = [{"kind": "invalid"}]
-                    return draft
-                calls.append("repair")
-                self.assertTrue(data["validation_feedback"])
-                return synthesis_fixture.model_draft(candidate, markdown)
+                if prompt.startswith("Repair only the supplied failing blocks"):
+                    calls.append("repair")
+                    self.assertEqual([row["index"] for row in data["failing_blocks"]], [0])
+                    self.assertIn("invalid draft block kind", data["failing_blocks"][0]["errors"][0])
+                    return {"replacements": [{"index": 0, "block": valid["blocks"][0]}],
+                            "additions": [{"after": 0, "block": valid["blocks"][1]}]}
+                calls.append("bad")
+                draft = dict(valid)
+                draft["blocks"] = [{"kind": "invalid"}]
+                return draft
             with patch.object(app.synthesize, "render_publication", side_effect=AssertionError("premature rendering")):
                 app.synthesis_job(folder, state, model)
-            self.assertEqual(calls[:2], ["bad", "repair"])
-            self.assertEqual(calls[2:], ["review"])
+            self.assertEqual(calls, ["bad", "repair", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
     def test_table_repair_keeps_evidence_out_of_data_columns(self):
@@ -444,14 +447,15 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertEqual(data["draft"]["blocks"][0], table)
                     self.assertEqual(data["draft"]["blocks"][1:], valid["blocks"][1:])
                     return {"issues": []}
-                if "previous_draft" not in data:
-                    calls.append("draft")
-                    return dict(valid, blocks=[invalid, *valid["blocks"][1:]])
-                calls.append("repair")
-                self.assertIn("block:0: invalid table row", data["validation_feedback"])
-                self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
-                self.assertIn('"cells":["机构A","6.5%"]', prompt)
-                return dict(valid, blocks=[table, *valid["blocks"][1:]])
+                if prompt.startswith("Repair only the supplied failing blocks"):
+                    calls.append("repair")
+                    self.assertEqual([row["index"] for row in data["failing_blocks"]], [0])
+                    self.assertIn("invalid table row", data["failing_blocks"][0]["errors"][0])
+                    self.assertIn(app.collaboration.SYNTHESIS_BLOCK_RULE, prompt)
+                    self.assertIn('"cells":["机构A","6.5%"]', prompt)
+                    return {"replacements": [{"index": 0, "block": table}]}
+                calls.append("draft")
+                return dict(valid, blocks=[invalid, *valid["blocks"][1:]])
 
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, ["draft", "repair", "review"])
@@ -489,7 +493,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_invalid_synthesis_repair_is_not_cached(self):
+    def test_invalid_targeted_repair_is_not_cached(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -505,36 +509,26 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls["review"] += 1
-                    if calls["review"] == 1:
-                        raise app.host.ModelTransportError("interrupted after valid repair")
                     return {"issues": []}
-                if "previous_draft" not in data:
-                    calls["draft"] += 1
-                    return dict(valid, blocks=[{"kind": "invalid"}])
-                calls["repair"] += 1
-                self.assertEqual(data["previous_draft"]["blocks"], [{"kind": "invalid"}])
-                self.assertNotIn("patch_targets", data)
-                self.assertIn("block:0: invalid draft block kind", data["validation_feedback"])
-                if calls["repair"] == 2:
-                    self.assertTrue(data["rejected_repair"])
-                    self.assertIn("complete valid JSON", prompt)
-                else:
-                    self.assertNotIn("rejected_repair", data)
-                blocks = valid["blocks"] if allow_repair else [{"kind": "still-invalid"}]
-                return dict(valid, blocks=blocks)
+                if prompt.startswith("Repair only the supplied failing blocks"):
+                    calls["repair"] += 1
+                    self.assertEqual([row["index"] for row in data["failing_blocks"]], [0])
+                    if not allow_repair:
+                        return {"replacements": []}
+                    return {"replacements": [{"index": 0, "block": valid["blocks"][0]}],
+                            "additions": [{"after": 0, "block": valid["blocks"][1]}]}
+                calls["draft"] += 1
+                return dict(valid, blocks=[{"kind": "invalid"}])
 
-            with self.assertRaisesRegex(ValueError, "定向修复失败"):
+            with self.assertRaisesRegex(ValueError, "定向修复响应无效"):
                 app.synthesis_job(folder, state, model)
             repairs = folder / "checkpoints" / "s" / "repairs"
             self.assertEqual(list(repairs.glob("*.json")), [])
             self.assertEqual(calls, {"draft": 1, "repair": 2})
             allow_repair = True
-            with self.assertRaises(app.host.ModelTransportError):
-                app.synthesis_job(folder, state, model)
-            self.assertEqual(len(list(repairs.glob("*.json"))), 1)
-            self.assertEqual(calls, {"draft": 2, "repair": 3, "review": 1})
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"draft": 3, "repair": 3, "review": 2})
+            self.assertEqual(len(list(repairs.glob("*.json"))), 1)
+            self.assertEqual(calls, {"draft": 1, "repair": 3, "review": 1})
             self.assertEqual(state["phase"], "draft_review")
 
     def test_joint_comparison_preserved_in_body_and_abstract(self):
@@ -652,7 +646,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, ["draft", "review"])
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_missing_omission_reasons_are_assessed_against_actual_body(self):
+    def test_missing_omission_reasons_are_program_generated_against_actual_body(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -668,18 +662,12 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertTrue(omitted)
             calls = []
             def model(prompt, data):
-                if prompt.startswith("Assess only the supplied unused evidence"):
-                    calls.append("omissions")
-                    self.assertEqual(list(data["evidence"]), [str(i+1) for i in range(len(omitted))])
-                    self.assertEqual({row["summary"] for row in data["evidence"].values()},
-                                     {evidence[eid]["summary"] for eid in omitted})
-                    self.assertTrue(all("id" not in row for row in data["evidence"].values()))
-                    self.assertTrue(all(isinstance(statement, str) for statement in data["body"]))
-                    return ({key: {"include": False, "reason": "测试范围内的未采用证据"} for key in data["evidence"]}
-                            | {"unknown": {"include": False, "reason": "不属于输入"}})
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     self.assertEqual(set(data["draft"]["omissions"]), omitted)
+                    self.assertTrue(all(reason in {
+                        app.OMISSION_UNWRITTEN[True], app.OMISSION_COVERED[True]}
+                        for reason in data["draft"]["omissions"].values()))
                     return {"issues": []}
                 self.assertNotIn("previous_draft", data)
                 calls.append("draft")
@@ -687,13 +675,16 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "omissions", "review"])
+            self.assertEqual(calls, ["draft", "review"])
             result = app.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual({eid for eid, row in result["dispositions"].items()
                               if row["status"] == "omitted"}, omitted)
+            self.assertTrue(all(row["reason"] in {app.OMISSION_UNWRITTEN[True], app.OMISSION_COVERED[True]}
+                                for row in result["dispositions"].values()
+                                if row["status"] == "omitted"))
 
-    def omission_assessment_run(self, repaired):
-        """The first draft omits the explanation paragraph; the assessment says it must be included."""
+    def required_omission_run(self, repaired):
+        """The first draft omits a declared important paragraph."""
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -703,20 +694,17 @@ class CollaborationWorkflow(unittest.TestCase):
             full = synthesis_fixture.model_draft(candidate, markdown)
             partial = dict(full, blocks=full["blocks"][:1], omissions={})
             _, _, used = app.synthesize.compile_body(partial, evidence, synthesis_fixture.TASK)
-            partial["important_evidence"] = sorted(used)
+            partial["important_evidence"] = sorted(evidence)
             omitted = set(evidence) - set(used)
             calls, feedback = [], []
             def model(prompt, data):
-                if prompt.startswith("Assess only the supplied unused evidence"):
-                    calls.append("omissions")
-                    return {key: {"include": True, "reason": "应纳入：直接回应增长动力"} for key in data["evidence"]}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
                     return {"issues": []}
-                if prompt.startswith("Repair the reported defects"):
+                if prompt.startswith("Repair only the supplied failing blocks"):
                     calls.append("repair")
-                    feedback.append(data["validation_feedback"])
-                    return repaired(full, partial)
+                    feedback.append(set(data.get("missing_important_evidence", {})))
+                    return repaired(full, partial, data)
                 calls.append("draft")
                 return partial
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -724,32 +712,34 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             return app.read(folder / "output/.synthesize-s/candidate.json"), evidence, omitted, calls, feedback
 
-    def test_omission_assessed_as_required_is_important_and_corrected_into_body(self):
-        result, _, omitted, calls, feedback = self.omission_assessment_run(lambda full, partial: full)
-        self.assertEqual(calls, ["draft", "omissions", "review", "repair", "review"])
+    def test_declared_important_omission_is_corrected_into_body(self):
+        def repaired(full, partial, data):
+            return {"additions": [{"after": len(partial["blocks"]) - 1, "block": block}
+                                  for block in full["blocks"][len(partial["blocks"]):]]}
+        result, _, omitted, calls, feedback = self.required_omission_run(repaired)
+        self.assertEqual(calls, ["draft", "repair", "review"])
         self.assertTrue(all(eid in feedback[0] for eid in omitted))
         self.assertTrue(all(row["status"] == "included" for row in result["dispositions"].values()))
-        self.assertTrue(all(result["dispositions"][eid]["important"] for eid in omitted))
 
     def test_uncorrected_required_omission_is_disclosed_and_counted(self):
-        result, evidence, omitted, calls, _ = self.omission_assessment_run(lambda full, partial: partial)
-        # Two bounded corrections, then the open omission is disclosed rather than hidden.
-        self.assertEqual(calls.count("repair"), 2)
+        result, evidence, omitted, calls, _ = self.required_omission_run(
+            lambda full, partial, data: {"additions": []})
+        # The bounded repair cannot add the item; the omission is disclosed rather than hidden.
+        self.assertEqual(calls, ["draft", "repair", "repair", "review"])
         for eid in omitted:
-            # The assessed inclusion reason is labelled unresolved, never recorded as an exclusion reason.
-            reason = app.UNRESOLVED_OMISSION[True] + "应纳入：直接回应增长动力"
+            reason = app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True]
             self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True, "reason": reason})
             self.assertIn(app.synthesize.omission_notice(evidence[eid], reason, True),
                           result["limitations"])
 
-    def test_failed_omission_correction_keeps_reviewed_draft_with_disclosure(self):
-        # Both correction repairs are invalid; the reviewed draft stands with its omissions disclosed.
-        result, evidence, omitted, calls, _ = self.omission_assessment_run(lambda full, partial: {})
-        self.assertEqual(calls, ["draft", "omissions", "review", "repair", "repair"])
+    def test_failed_omission_repair_keeps_draft_with_disclosure(self):
+        # A repair response with no usable blocks is disclosed after the bounded attempt.
+        result, evidence, omitted, calls, _ = self.required_omission_run(lambda full, partial, data: {})
+        self.assertEqual(calls, ["draft", "repair", "repair", "review"])
         for eid in omitted:
             self.assertEqual(result["dispositions"][eid]["status"], "omitted")
             self.assertIn(app.synthesize.omission_notice(
-                evidence[eid], app.UNRESOLVED_OMISSION[True] + "应纳入：直接回应增长动力", True),
+                evidence[eid], app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True], True),
                           result["limitations"])
 
     def test_model_cannot_carry_forward_program_disclosures(self):
@@ -867,7 +857,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                  if key not in {"important_evidence", "limitations"}}, type="revision")
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
-                    self.assertEqual(data["verdict"]["result"], draft)
+                    self.assertEqual(data["verdict"]["result"]["blocks"], draft["blocks"])
                     return {"checks": {"A1": {"status": "resolved", "reason": "Checked"}}, "regressions": []}
                 calls["draft"] += 1
                 return draft
@@ -1501,7 +1491,7 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
-    def test_global_synthesis_repairs_only_implicated_sections_and_resumes(self):
+    def test_global_audit_is_one_disclosure_not_a_rebuild(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1523,38 +1513,28 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
-                    self.assertTrue(all("quote" not in row for row in payload["evidence"].values()))
-                    return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}] if calls["global"] == 1 else []}
+                    return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
                 if prompt.startswith("Each limitation was written"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
-                    self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
-                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items()
+                                          if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
-                if payload.get("feedback"):
-                    self.assertEqual(section, "第一组判断")
-                    self.assertIn("previous_candidate", payload)
-                    if "peer_sections" in payload:
-                        self.assertEqual(payload["feedback"][0]["sections"], [0])
-                        candidate["limitations"].append("全局修订标记")
-                    else:
-                        self.assertIn("全局修订标记", payload["previous_candidate"]["limitations"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
 
             app.synthesis_job(folder, state, model)
-            work = folder / "output/.synthesize-s"
-            first = app.read(work / "candidate.json")
-            self.assertIn("全局修订标记", first["limitations"])
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 1})
+            first = app.read(folder / "output/.synthesize-s/candidate.json")
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
+            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组跨节逻辑", first["limitations"])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                          note="再次修订第一组", source_run="s")])
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, {"outline": 1, "第一组判断": 3, "第二组判断": 1, "global": 3, "abstract": 2})
+            self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 2})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
@@ -1567,9 +1547,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"title": "研究材料", "topics": ["第一组", "第二组"]}
             if prompt.startswith("Assign each supplied atom"):
                 return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
-            if prompt.startswith("Assess only the supplied unused"):
-                return {key: {"include": True, "reason": "直接回应研究问题，正文未包含该预测"}
-                        for key in payload["evidence"]}
+            if prompt.startswith("Repair only the supplied failing blocks"):
+                additions = [{"after": -1, "block": {"kind": "paragraph", "claims": [
+                    {"text": payload["evidence"][eid]["summary"], "evidence_ids": [eid]}]}}
+                    for eid in payload["missing_important_evidence"] if eid in payload["evidence"]]
+                replacements = [{"index": row["index"], "block": row["block"]}
+                                for row in payload["failing_blocks"]]
+                return {"replacements": replacements, "additions": additions}
             if prompt.startswith("Audit reviewed sections"):
                 calls["global"] += 1
                 return {"issues": [{"sections": [0], "problem": "第一组与第二组重复陈述，应删除重复"}]
@@ -1593,24 +1577,44 @@ class CollaborationWorkflow(unittest.TestCase):
         return folder, evidence, dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                                       feedback=[], frozen_books=books, history=[])
 
-    def test_cross_section_repair_cannot_drop_included_important_evidence(self):
-        # DeepSeek round 2: a de-duplication repair deleted body evidence and the omission correction
-        # could not restore it. A repair that drops accepted important evidence is rejected instead.
+    def test_review_revision_that_drops_important_evidence_is_rejected(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
-            dropped = []
-            def write(section, payload):
-                if "peer_sections" not in payload:
-                    return payload["evidence"]
-                dropped[:] = [next(iter(payload["evidence"]))]
-                return {eid: row for eid, row in payload["evidence"].items() if eid not in dropped}
-            calls = Counter()
-            app.synthesis_job(folder, state, self.large_synthesis_model(calls, write=write))
+
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    if "sections" not in payload["draft"]:
+                        return {"issues": []}
+                    return {"issues": [dict(severity="major", target="第一组", problem="删除重复表述",
+                                            evidence="来源原句", suggestion="删除该主张")]}
+                if prompt.startswith("COLLABORATION main"):
+                    if "sections" not in payload["draft"]:
+                        return dict(payload["draft"])
+                    return {"sections": [dict(row, blocks=[]) if row["index"] == 0 else row
+                                         for row in payload["draft"]["sections"]]}
+                if prompt.startswith("COLLABORATION targeted"):
+                    return {"checks": {"A1": {"status": "resolved", "reason": "已删除"}}, "regressions": []}
+                if prompt.startswith("Plan one coherent"):
+                    return {"title": "研究材料", "topics": ["第一组", "第二组"]}
+                if prompt.startswith("Assign each supplied atom"):
+                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                if prompt.startswith("Audit reviewed sections"):
+                    return {"issues": []}
+                if prompt.startswith("Each limitation was written"):
+                    return {"stale": {}}
+                if prompt.startswith("Synthesize global abstract"):
+                    return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items()
+                                          if k in {"text", "evidence_ids"}}]}
+                section = payload["section"]
+                candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
+                return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
+
+            app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            self.assertTrue(dropped)
             candidate = app.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
-            self.assertIn(app.collaboration.OPEN_PREFIX + "第一组与第二组重复陈述，应删除重复", candidate["limitations"])
+            self.assertTrue(any(text.startswith(app.collaboration.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
+                                for text in candidate["limitations"]))
 
     def test_revision_migrates_unaffected_sections_from_an_older_format(self):
         # A draft accepted before an upgrade cites references in its old format; returning one paragraph
@@ -1639,12 +1643,18 @@ class CollaborationWorkflow(unittest.TestCase):
             folder, evidence, state = self.large_synthesis_state(temp)
             skipped = sorted(evidence)[0]
             write = lambda section, payload: {eid: row for eid, row in payload["evidence"].items() if eid != skipped}
-            app.synthesis_job(folder, state, self.large_synthesis_model(Counter(), write=write))
+            model = self.large_synthesis_model(Counter(), write=write)
+            def without_repair(prompt, payload):
+                if prompt.startswith("Repair only the supplied failing blocks"):
+                    return {"additions": []}
+                return model(prompt, payload)
+            app.synthesis_job(folder, state, without_repair)
             self.assertEqual(state["phase"], "draft_review")
             decision = app.read(folder / "output/.synthesize-s/candidate.json")["dispositions"][skipped]
             self.assertEqual(decision["status"], "omitted")
             self.assertTrue(decision["important"])
-            self.assertEqual(decision["reason"], app.UNRESOLVED_OMISSION[True] + "直接回应研究问题，正文未包含该预测")
+            self.assertEqual(decision["reason"],
+                             app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True])
 
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
@@ -1687,7 +1697,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
             app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            self.assertEqual(calls, {"outline": 1, "第一组": 3, "第二组": 1, "global": 3, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
             report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))

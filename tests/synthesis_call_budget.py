@@ -23,6 +23,7 @@ CATEGORIES = (
     ("COLLABORATION cross examination", "debate"),
     ("COLLABORATION main adjudication", "verdict"),
     ("COLLABORATION targeted verification", "verify"),
+    ("Repair only the supplied failing blocks", "repair"),
     ("Repair only the abstract", "repair"),
     ("Repair the reported defects", "repair"),
     ("Audit reviewed sections", "global_audit"),
@@ -53,8 +54,9 @@ PER_SECTION = 6
 
 
 def profile_evidence():
+    summary = "机构A关于研究事项 {i} 的来源陈述。该陈述用于检验分节综合的容量预算与调用计数。" * 5
     return {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt", location=f"line {i}",
-                               quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
+                               quote=summary.format(i=i), summary=summary.format(i=i),
                                original_institution="机构A", value=None, information_type="分析解释")
             for i in range(TOPICS * PER_SECTION)}
 

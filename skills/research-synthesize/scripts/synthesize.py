@@ -815,6 +815,19 @@ def draft_heading(block):
         draft_text(block['text'], 'heading')
 
 
+def body_parts(drafted, metric):
+    """(draft block index, compiled part) in compile order; a long paragraph yields several parts."""
+    return [(index, part) for index, block in without_lone_subheadings(drafted)
+            for part in balanced_paragraphs(block, metric)]
+
+
+def paragraph_blocks(draft, task):
+    """Draft block index of each compiled paragraph P001.., so a validation error can name its draft block."""
+    metric = 'han_characters' if task['language'].lower().startswith('zh') else 'words'
+    return [index for index, part in body_parts(list(enumerate(sequence(draft['blocks'], 'blocks'))), metric)
+            if not (isinstance(part, dict) and part.get('kind') == 'heading')]
+
+
 def compile_body(draft, evidence, task, *, max_heading_level=4):
     """Compile body blocks once and derive the actual used evidence."""
     zh = task['language'].lower().startswith('zh')
@@ -835,8 +848,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     if errors:
         raise ValueError('; '.join(errors))
     # Readable structure is derived here, never written back into the model draft.
-    blocks = without_lone_subheadings(drafted)
-    for block_index, block in [(index, part) for index, block in blocks for part in balanced_paragraphs(block, metric)]:
+    for block_index, block in body_parts(drafted, metric):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
                 requested = block['level']
@@ -2089,10 +2101,12 @@ def finish(project, run):
     md, page, publication = render_publication(candidate, document, evidence, task, snapshot)
     output = md.encode('utf-8')
     page = page.encode('utf-8')
+    usage_path = work / 'usage.json'
+    usage = load_record(usage_path) if usage_path.is_file() else {}
     result = {**request, **{k: candidate[k] for k in ('abstract','units','dispositions','paragraphs','review','limitations')},
               'review_disclosure': REVIEW_DISCLOSURE, 'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
               'structural_status': 'passed', 'semantic_review': 'host_reported', 'source_truth': 'unverified',
-              **stats, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
+              **stats, **usage, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
     # Single writer. Publish all three files together by renaming a new directory on the same filesystem.
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=final.parent) as tmp:
         publish = Path(tmp) / 'result'
@@ -2104,7 +2118,7 @@ def finish(project, run):
         publish.rename(final)
     # Keep non-final working records only on failure. Never delete arbitrary user files.
     cleanup_errors = []
-    for name in ('request.json','candidate.json','candidate.md'):
+    for name in ('request.json','candidate.json','candidate.md','usage.json'):
         try:
             (work / name).unlink()
         except OSError as exc:
