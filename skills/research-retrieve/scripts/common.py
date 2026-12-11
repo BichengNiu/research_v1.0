@@ -54,6 +54,25 @@ _READER_LOCATIONS = (
 )
 
 
+def period_key(period):
+    """A chart label such as 2027e and prose 2027年 name the same year."""
+    return re.sub(r'^(\d{4})(?:年|[ef])$', r'\1', period)
+
+
+def figure_value(e):
+    """Qualifier, value and unit of a numeric record; an unsigned decline is marked 下降."""
+    unit = '' if e.get('unit') in (None, 'unknown') else e['unit']
+    value = str(e['value'])
+    if e.get('value_direction') == 'down' and value[:1] not in ('-', '−'):
+        value = '下降 ' + value
+    return str(e.get('qualifier') or '') + value + unit
+
+
+def institution_label(e):
+    institution, via = e.get('original_institution'), e.get('attribution')
+    return f'{institution}（经 {via} 转引）' if institution and via else institution
+
+
 def reader_location(location, zh=True):
     """Short position a reader can find in the original file; unknown formats are shown as recorded."""
     for pattern, labels in _READER_LOCATIONS:

@@ -68,3 +68,60 @@ def split_transcription(text):
     if tail:
         parts.append(tail)
     return parts
+
+
+def _excerpt(text):
+    text = " ".join(text.split())
+    return text if len(text) <= 24 else text[:24] + "…"
+
+
+def problems(text):
+    """Reasons a transcription must not be saved as reviewed, e.g. a whole table pasted into one cell."""
+    issues = []
+    tables = 0
+    for part in split_transcription(text):
+        if isinstance(part, Table):
+            tables += 1
+            for column, cell in enumerate(part.header, 1):
+                if "\t" in cell:
+                    issues.append(f"表格 {tables} 第 {column} 列表头含多列内容「{_excerpt(cell)}」，"
+                                  "像是把表格数据粘进了表头")
+            for row, cells in enumerate(part.rows, 1):
+                if any("\t" in cell for cell in cells):
+                    issues.append(f"表格 {tables} 第 {row} 行有单元格含多列内容（制表符分隔），像是把整行粘进了一个单元格")
+            continue
+        for line in part.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("|") and stripped.endswith("|") and len(split_row(stripped)) >= 2:
+                issues.append(f"「{_excerpt(stripped)}」未并入表格：列数与表头不符，或缺少表头分隔行")
+            elif "\t" in stripped:
+                issues.append(f"「{_excerpt(stripped)}」是制表符分隔的表格内容，请用「粘贴整张表格」预览后写入")
+    return issues
+
+
+def parse_paste(text):
+    """Parse a pasted table (tab-separated from Excel/web pages, or Markdown) into one Table."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("粘贴内容为空。")
+    if any("|" in line for line in lines) and "\t" not in text:
+        parts = split_transcription("\n".join(lines))
+        if len(parts) != 1 or not isinstance(parts[0], Table):
+            table = next((part for part in parts if isinstance(part, Table)), None)
+            if table is None:
+                raise ValueError("未识别到 Markdown 表格：需要表头行和分隔行（如 | --- | --- |）。")
+            raise ValueError(f"表格之外还有内容，或有行的列数与表头（{len(table.header)} 列）不符："
+                             f"「{_excerpt(next(part for part in parts if not isinstance(part, Table)))}」")
+        table = parts[0]
+    else:
+        cells = [tuple(cell.strip() for cell in line.split("\t")) for line in lines]
+        header, *rows = cells
+        if len(header) < 2:
+            raise ValueError("未识别到多列：请从 Excel 或网页表格整表复制（制表符分隔），或粘贴 Markdown 表格。")
+        mismatched = [str(number) for number, row in enumerate(rows, 2) if len(row) != len(header)]
+        if mismatched:
+            raise ValueError(f"第 {'、'.join(mismatched)} 行的列数与表头（{len(header)} 列）不符，请检查是否漏复制或多复制了单元格。")
+        table = Table(header, ("---",) * len(header), tuple(rows))
+    if not table.rows:
+        raise ValueError("只识别到表头，没有数据行。")
+    return table

@@ -89,6 +89,102 @@ class SharedProjects(unittest.TestCase):
         titles = {workflow.selection.source_title(plan, row["source"]) for row in evidence.values()}
         self.assertTrue(titles and all(title in report for title in titles))
 
+    @staticmethod
+    def reviewer(decide):
+        """A selection model whose final decision for each atom row comes from decide(row)."""
+        def model(prompt, payload):
+            ids = [row["id"] for row in payload["atoms"]]
+            if "first" in payload:
+                return {"decisions": dict.fromkeys(ids)}
+            return {"decisions": {row["id"]: decide(row) for row in payload["atoms"]}}
+        return model
+
+    def test_selection_report_explains_exclusions_and_forecast_coverage(self):
+        def decide(row):
+            if "机构B" in row["summary"]:
+                return dict(role="exclude", reason="机构B的判断不在本研究范围")
+            return dict(role="direct", reason="直接给出机构A的判断")
+        run, _ = projects.select(self.root, self.project, {}, "确认全部资料", self.reviewer(decide))
+        report = (projects.folder_for(self.root, self.project) / "output" / run / "report.html").read_text(encoding="utf-8")
+        self.assertIn("逐项审查 4 条，选入 2 条（直接相关 2 条），未选入 2 条。", report)
+        self.assertIn("未选入的信息及排除理由（2 条）", report)
+        self.assertEqual(report.count("排除理由：</span>机构B的判断不在本研究范围"), 2)
+        self.assertIn("机构B预计2026年石油GDP增长7.2%。", report)
+        self.assertIn("候选中的预测/估计数据共 2 组（机构 × 指标 × 期间），冻结 1 组，整组排除 1 组。", report)
+        self.assertIn('<tr class="frozen"><td>机构A</td><td>石油GDP增速</td><td>2026</td><td>6.5%</td>'
+                      '<td>冻结（直接相关）</td><td>1</td></tr>', report)
+        self.assertIn('<tr class="excluded"><td>机构B</td><td>石油GDP增速</td><td>2026</td><td>7.2%</td>'
+                      '<td>排除</td><td>1</td></tr>', report)
+        # The exclusions come from the reviewed candidates; only selected evidence is exported.
+        _, _, evidence, _ = projects.read_selection(self.root, self.project, run)
+        self.assertEqual(len(evidence), 2)
+
+    def test_compare_selections_names_gained_dropped_and_reclassified_evidence(self):
+        run_a, _ = projects.select(self.root, self.project, {}, "确认全部资料", self.model)
+        other = projects.create(self.root, "石油（对照）", "石油GDP预测", provider="chatgpt")
+        def decide(row):
+            if "机构B" in row["summary"]:
+                return dict(role="exclude", reason="只保留机构A")
+            if "动力" in row["summary"]:
+                return dict(role="indirect", reason="增长动力只是背景")
+            return dict(role="direct", reason="直接预测")
+        run_b, _ = projects.select(self.root, other, {}, "确认全部资料", self.reviewer(decide))
+        state = projects.read_state(self.db, other)
+        self.assertEqual(state["selection_services"], {run_b: dict(provider="chatgpt", ai_settings=state["ai_settings"])})
+        choices = projects.selection_choices(self.root, other)
+        self.assertEqual([(row["project_id"], row["run"], row["number"], row["current"], row["service"]["provider"])
+                          for row in choices], [(self.project, run_a, 1, True, "deepseek")])
+        diff, atoms, books = projects.compare_selections(self.root, (self.project, run_a), (other, run_b))
+        self.assertEqual({key: value for key, value in diff.items() if key != "rows"},
+                         dict(base_included=4, current_included=2, shared=2, added=0, removed=2, role=1))
+        changes = {atoms[row["id"]]["summary"]: (row["change"], row["base"]["reason"], row["current"]["reason"])
+                   for row in diff["rows"]}
+        self.assertEqual(changes, {
+            "机构B预计2026年石油GDP增长7.2%。": ("removed", "测试选证", "只保留机构A"),
+            "机构B认为生产配额放宽促进产出增长。": ("removed", "测试选证", "只保留机构A"),
+            "机构A认为石油增产是增长动力。": ("role", "测试选证", "增长动力只是背景")})
+        html = workflow.selection.render_diff("DeepSeek", "ChatGPT", diff, atoms, books).decode("utf-8")
+        self.assertIn("DeepSeek 选入 4 条，ChatGPT 选入 2 条，共有 2 条。相对前者，后者新增 0 条、减少 2 条、相关性改变 1 条。", html)
+        self.assertIn("<h2>减少（2 条）</h2>", html)
+        self.assertIn("ChatGPT：</span>排除：只保留机构A", html)
+        self.assertIn("DeepSeek：</span>直接相关：测试选证", html)
+        self.assertNotIn("<h2>新增", html)
+
+    def test_forecast_coverage_groups_years_and_marks_wholly_excluded_cells(self):
+        def atom(eid, **fields):
+            return dict(dict(information_type="预测/估计数据", original_institution="IMF", indicator="实际GDP增速",
+                             reference_period="2027年", value="5", unit="%"), id=eid, **fields)
+        candidates = {"E1": atom("E1"), "E2": atom("E2", reference_period="2027e", value="5"),
+                      "E3": atom("E3", reference_period="unknown", attribution="ISPI", value="3.9",
+                                 value_direction="down"),
+                      "E4": atom("E4", value=None), "E5": atom("E5", information_type="事实数据"),
+                      "E6": atom("E6", indicator="unknown", reference_period="2028f", value="4.1")}
+        decisions = {"E1": dict(role="exclude", reason="重复"), "E2": dict(role="indirect", reason="图表"),
+                     "E3": dict(role="exclude", reason="转引"), "E4": dict(role="direct", reason="无值"),
+                     "E5": dict(role="direct", reason="事实"), "E6": dict(role="exclude", reason="缺指标")}
+        rows = workflow.selection.forecast_coverage(candidates, decisions)
+        self.assertEqual([(row["institution"], row["indicator"], row["period"], row["values"], row["status"],
+                           row["evidence_ids"]) for row in rows], [
+            ("IMF", "实际GDP增速", "2027", ["5%"], "frozen", ["E1", "E2"]),
+            ("IMF", "未注明指标", "2028", ["4.1%"], "excluded", ["E6"]),
+            ("IMF（经 ISPI 转引）", "实际GDP增速", "未注明期间", ["下降 3.9%"], "excluded", ["E3"])])
+        self.assertEqual(workflow.selection.coverage_status(rows[0]), "冻结（间接相关）")
+
+    def test_selection_diff_marks_new_candidates_and_changed_versions(self):
+        base = dict(decisions={"E1": dict(role="direct", reason="旧"), "E2": dict(role="exclude", reason="旧排除")},
+                    candidate_versions={"E1": "a" * 64, "E2": "b" * 64})
+        current = dict(decisions={"E1": dict(role="direct", reason="新"), "E2": dict(role="exclude", reason="新排除"),
+                                  "E3": dict(role="indirect", reason="新资料")},
+                       candidate_versions={"E1": "c" * 64, "E2": "b" * 64, "E3": "d" * 64})
+        diff = workflow.selection.selection_diff(base, current, dict.fromkeys(["E1", "E2", "E3"], {}))
+        self.assertEqual(diff["rows"], [dict(id="E3", change="added", base=None, current=current["decisions"]["E3"],
+                                             version_changed=False)])
+        self.assertEqual((diff["base_included"], diff["current_included"], diff["shared"]), (1, 2, 1))
+        self.assertEqual(workflow.selection.decision_text(None), "不在候选范围")
+        reclassified = dict(current, decisions=dict(current["decisions"], E1=dict(role="indirect", reason="降级")))
+        row, _ = workflow.selection.selection_diff(base, reclassified, dict.fromkeys(["E1", "E2", "E3"], {}))["rows"]
+        self.assertEqual((row["id"], row["change"], row["version_changed"]), ("E1", "role", True))
+
     def test_reason_language_check_allows_names_but_not_english_sentences(self):
         check = workflow.selection.check_reason_language
         check({"reason": "IMF 与 Emirates NBD 的直接预测"}, "阿联酋增长前景如何？")
