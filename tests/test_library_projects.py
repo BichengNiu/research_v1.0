@@ -66,6 +66,39 @@ class SharedProjects(unittest.TestCase):
         _,_,analysis_evidence = workflow.analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
 
+    def test_selection_reasons_follow_the_question_language_and_report_is_readable(self):
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload.get("validation_feedback", ""))
+            ids = [row["id"] for row in payload["atoms"]]
+            if "first" in payload:
+                return {"decisions": dict.fromkeys(ids)}
+            english = not any("Chinese" in feedback for feedback in calls)
+            reason = "Direct forecast for the outlook." if english else "直接给出石油GDP预测"
+            return {"decisions": {eid: dict(role="direct", reason=reason) for eid in ids}}
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认预测范围", model)
+        self.assertTrue(any("write the selection reason in Chinese" in feedback for feedback in calls))
+        plan, _, evidence, _ = projects.read_selection(self.root, self.project, run)
+        self.assertTrue(all(row["reason"] == "直接给出石油GDP预测" for row in plan["decisions"].values()))
+        report = (projects.folder_for(self.root, self.project) / "output" / run / "report.html").read_text(encoding="utf-8")
+        self.assertIn("<style>", report)
+        self.assertIn("选入理由：</span>直接给出石油GDP预测", report)
+        self.assertIn("直接相关", report)
+        self.assertIn("第1行", report)
+        self.assertNotIn("sources/", report)
+        titles = {workflow.selection.source_title(plan, row["source"]) for row in evidence.values()}
+        self.assertTrue(titles and all(title in report for title in titles))
+
+    def test_reason_language_check_allows_names_but_not_english_sentences(self):
+        check = workflow.selection.check_reason_language
+        check({"reason": "IMF 与 Emirates NBD 的直接预测"}, "阿联酋增长前景如何？")
+        check({"reason": "仅有数值"}, "阿联酋增长前景如何？")
+        check({"reason": "Direct forecast."}, "What is the outlook?")
+        with self.assertRaisesRegex(ValueError, "in Chinese"):
+            check({"reason": "Direct forecast for the outlook."}, "阿联酋增长前景如何？")
+        with self.assertRaisesRegex(ValueError, "in Chinese"):
+            check({"reason": "IMF对UAE resilience factors的explanation"}, "阿联酋增长前景如何？")
+
     def test_shared_job_redacts_before_truncation(self):
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
         state = projects.read_state(self.db, self.project)

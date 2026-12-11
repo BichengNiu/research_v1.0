@@ -931,17 +931,6 @@ def synthesis_setup_form(folder, state):
 
 EVIDENCE_ID = re.compile(r"E[0-9a-f]{24}")
 CITATION_GROUP = re.compile(r"(?:\[E[0-9a-f]{24}\])+")
-# Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
-REVIEW_TERMS = (
-    (re.compile(r"peer_sections"), "同主题段落"),
-    (re.compile(r"(?<![A-Za-z_])claims?(?![A-Za-z_])"), "论断"),
-    (re.compile(r"(?<![A-Za-z_])notes?(?![A-Za-z_])"), "附注"),
-    (re.compile(r"(?<![A-Za-z0-9_])A(\d+)(?![A-Za-z0-9_])"), r"原文核对意见\1"),
-    (re.compile(r"(?<![A-Za-z0-9_])B(\d+)(?![A-Za-z0-9_])"), r"推理审查意见\1"),
-    (re.compile(r"(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])"), r"第\1段"),
-)
-# Quoted source text inside a review note is reproduced verbatim, never rewritten.
-QUOTED = re.compile(r"(“[^”]*”|「[^」]*」|‘[^’]*’|\"[^\"]*\")")
 AUDIT_STATUS = {"passed": "通过", "provisional": "暂定通过", "blocked": "未通过"}
 LENGTH_UNITS = {"han_characters": "字", "words": "词"}
 
@@ -974,11 +963,7 @@ def readable_review(text, numbers, by_id, language):
     text = readable_text(text, numbers, by_id)
     if not language.lower().startswith("zh"):
         return text
-    pieces = QUOTED.split(text)
-    for index in range(0, len(pieces), 2):
-        for pattern, replacement in REVIEW_TERMS:
-            pieces[index] = pattern.sub(replacement, pieces[index])
-    return "".join(pieces)
+    return app.synthesize.reader_terms(text)
 
 
 def paragraph_label(pid):

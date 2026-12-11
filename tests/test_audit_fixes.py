@@ -98,7 +98,7 @@ class AuditFixes(unittest.TestCase):
         self.assertEqual((self.root/'library/web/snapshots'/(first['source_hash'][7:]+'.json')).read_bytes(), original)
         self.assertEqual(common.file_digest(target)[0], changed['source_hash'])
     def test_P0_08_claim_group(self):
-        _,es=self.baseline(); c,md=candidate(es); md=md.replace(']；机构B预计2026年石油GDP增长7.2%[','][')
+        _,es=self.baseline(); c,md=candidate(es); md=md.replace(']。机构B预计2026年石油GDP增长7.2%[','][')
         with self.assertRaises(ValueError): validate_s(c,md,es,TASK)
     def test_P0_09_docx(self):
         buf=io.BytesIO(); w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'; m='http://schemas.openxmlformats.org/officeDocument/2006/math'; xml=f'<w:document xmlns:w="{w}" xmlns:m="{m}"><w:body><w:p><m:oMath><m:r><m:t>GDP=C+I+G+NX</m:t></m:r></m:oMath></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>2026</w:t></w:r></w:p><w:p><w:r><w:t>2027</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
@@ -165,9 +165,12 @@ class AuditFixes(unittest.TestCase):
     def test_P1_16_all_important_omitted(self):
         _,es=self.baseline(); c,md=candidate(es); omit=set(c['units'][0]['evidence_ids']); uid=c['units'][0]['id']; c['units']=c['units'][1:]; c['paragraphs'][0]['unit_ids'].remove(uid)
         for eid,d in c['dispositions'].items(): d.update(important=eid in omit)
+        # Only the omitted claims are important here, so the remaining direct forecast is reclassified as indirect.
+        es={eid:dict(row,relevance='direct' if eid in omit else 'indirect') for eid,row in es.items()}
         for eid in omit:c['dispositions'][eid]=dict(status='omitted',important=True,reason='test')
-        md=re.sub(r'机构A预计2026年石油GDP增长6\.5%\[E[0-9a-f]{24}\]；','',md); c['abstract']=md.split('<!-- P001 -->\n')[1].split('\n')[0]
+        md=re.sub(r'机构A预计2026年石油GDP增长6\.5%\[E[0-9a-f]{24}\]。','',md); c['abstract']=md.split('<!-- P001 -->\n')[1].split('\n')[0]
         for ref in c['references']:ref['evidence_ids']=[x for x in ref['evidence_ids'] if x not in omit]
+        c['limitations']=s.disclosed_limitations(c['limitations'],c['dispositions'],es,True)
         with self.assertRaisesRegex(ValueError,'all important evidence omitted'): validate_s(c,md,es,TASK)
     def test_P1_17_frozen_capture_receipts(self):
         f=self.host(); self.web(host=f); a=r.plan(self.root,'A'); self.web(host=f,refresh=True); b=r.plan(self.root,'B'); self.assertEqual(a['inventory'],b['inventory']); self.assertNotEqual(a['web_captures'],b['web_captures']); self.assertEqual(a['web_captures'][0]['source_hash'],b['web_captures'][0]['source_hash'])
@@ -189,7 +192,7 @@ class AuditFixes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'invalid chunk fields'): v.validate_parse(doc)
     def test_second_audit_naked_citation(self):
         _,es=self.baseline(); c,md=candidate(es)
-        md=md.replace('；机构B预计2026年石油GDP增长7.2%','；')
+        md=md.replace('。机构B预计2026年石油GDP增长7.2%','。')
         with self.assertRaisesRegex(ValueError,'preceding claim'): validate_s(c,md,es,TASK)
     def test_second_audit_alias_archive_checked_once(self):
         f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>', encoding='utf-8'); result=self.web(html=f)
