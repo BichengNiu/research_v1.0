@@ -557,12 +557,16 @@ def web_source_text(atom):
     return [web[k] for k in ('title', 'publisher', 'publication_date') if isinstance(web, dict) and isinstance(web.get(k), str)]
 
 
+def is_section_heading(chunk):
+    """A structural heading, or a paragraph that names a report issuer (IMF：《…》)."""
+    return chunk['kind'] == 'heading' or (chunk['kind'] == 'paragraph' and bool(heading_provenance(chunk)[0]))
+
+
 def section_heading(chunks, chunk_id):
     """Nearest preceding heading of a block in document reading order."""
     heading = None
     for chunk in chunks:
-        if chunk['kind'] == 'heading' or (
-                chunk['kind'] == 'paragraph' and heading_provenance(chunk)[0]):
+        if is_section_heading(chunk):
             heading = chunk
         if chunk['chunk_id'] == chunk_id:
             return heading
@@ -732,6 +736,21 @@ def numeric_reference_period(atom):
     return None
 
 
+CITING_SUFFIX = re.compile(r'\s*(?:认为|称|表示|指出|材料|报告)')
+
+
+def citing_institution(value, issuer, cited):
+    """The citing report of a quoted institution is the issuer its section heading
+    names, distinct from the cited original_institution. A name followed only by a
+    reporting verb or 材料/报告 is that issuer; any other value is not a citing report."""
+    if not isinstance(value, str) or not issuer:
+        return None
+    value = value.strip()
+    if value.startswith(issuer) and CITING_SUFFIX.fullmatch(value[len(issuer):]):
+        value = issuer
+    return value if value == issuer and value != cited else None
+
+
 def host_context(e, chunk, chunks):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
@@ -793,6 +812,16 @@ def host_context(e, chunk, chunks):
         e['publication_date'] = None
     if (current := e.get('original_institution')) and isinstance(current, str) and current.strip().casefold() in GENERIC_INSTITUTIONS:
         e['original_institution'] = None
+    if 'attribution' in e:
+        issuer = heading_provenance(heading)[0] if heading else None
+        citing = citing_institution(e['attribution'], issuer, e.get('original_institution'))
+        if citing is None:
+            e.pop('attribution')
+        else:
+            e['attribution'] = citing
+            anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
+            if anchor not in anchors:
+                anchors.append(anchor)
     if e.get('value') is not None:
         if direction := numeric_direction(e):
             e['value_direction'] = direction
@@ -903,6 +932,12 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
     if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
+    elif strict_source_fields and 'attribution' in e:
+        heading = section_heading(doc['chunks'], e.get('chunk_id'))
+        issuer = heading_provenance(heading)[0] if heading else None
+        if (citing_institution(e['attribution'], issuer, e.get('original_institution')) != e['attribution']
+                or not anchored_text(e, e['attribution'])):
+            bad('attribution must be the citing report institution named by the section heading')
     if strict_source_fields and e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
         bad('invalid publication date')
     if 'report_title' in e and not anchored_text(e, e['report_title']):
