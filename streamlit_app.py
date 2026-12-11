@@ -1493,11 +1493,8 @@ def shared_intake_page():
 def result_archive(directory, audit):
     archive = io.BytesIO()
     with ZipFile(archive, "w", ZIP_DEFLATED) as zipped:
-        for name in ("evidence.jsonl", "audit.json", "report.html"):
+        for name in ("audit.json", *audit["files"]):
             zipped.write(directory / name, name)
-        for name in audit["files"]:
-            if name.startswith("attachments/"):
-                zipped.write(directory / name, name)
     return archive.getvalue()
 
 

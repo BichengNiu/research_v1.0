@@ -429,7 +429,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-shared-intake").click().run()
             self.assertTrue(any("只用于本批资料的书目识别和信息提取" in row.value for row in ui.caption))
             ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
-            self.assertTrue(any("订阅额度" in row.value and "无法查询剩余额度" in row.value for row in ui.info))
+            self.assertTrue(any("订阅额度" in row.value and "与该账号的其他 Codex 用量共用" in row.value
+                                and "切换 AI 服务" in row.value for row in ui.info))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")

@@ -1621,7 +1621,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(options["type"], "primary")
                 self.assertEqual(options["mime"], "application/zip")
                 with ZipFile(BytesIO(args[1]())) as archive:
-                    self.assertEqual(set(archive.namelist()), {"evidence.jsonl", "audit.json", "report.html"})
+                    published = folder / "output" / queued["retrieve_run"]
+                    audit_files = json.loads((published / "audit.json").read_text(encoding="utf-8"))["files"]
+                    self.assertIn("plan.json", audit_files)
+                    self.assertEqual(set(archive.namelist()), {"audit.json", *audit_files})
                     for filename in archive.namelist():
                         self.assertEqual(archive.read(filename),
                                          (folder / "output" / queued["retrieve_run"] / filename).read_bytes())
