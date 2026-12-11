@@ -758,7 +758,7 @@ class Tests(unittest.TestCase):
     def test_invalid_source_metadata_blocks_without_rewriting(self):
         eid = self.c['references'][0]['evidence_ids'][0]
         for key, value in [('original_institution', '报告'), ('original_institution', '世界银行-宏观经济与贫困展望：'),
-                           ('publication_date', '春季报告')]:
+                           ('attribution', 'Emirates NBD认为'), ('publication_date', '春季报告')]:
             evidence = {**self.es, eid: dict(self.es[eid], **{key: value})}
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'invalid cited'):
                 s.validate_publication(self.c, self.md, evidence, set(evidence))

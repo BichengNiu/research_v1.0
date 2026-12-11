@@ -1054,7 +1054,9 @@ def amount_tokens(text):
 
 def valid_source_name(text):
     return (text.casefold().strip(' ：:') not in {'报告', '该报告', '未知', 'report', 'unknown'}
-            and not text.rstrip().endswith(('：', ':')))
+            and not text.rstrip().endswith(('：', ':'))
+            # A reporting verb left on the name (Emirates NBD认为) is quoted wording, not an institution.
+            and not REPORTING.search(text.rstrip()[-2:]))
 
 
 def validate_claim_support(text, refs, evidence, label):
