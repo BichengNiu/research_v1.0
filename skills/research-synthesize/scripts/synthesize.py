@@ -7,6 +7,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 import re
 import sys
+import unicodedata
 from difflib import SequenceMatcher
 import tempfile
 from pathlib import Path
@@ -339,7 +340,8 @@ def validate_abstract(text, included, evidence):
     reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
     for paragraph in paragraphs:
-        claim_groups(paragraph, 'abstract')
+        for statement, cited in claim_groups(paragraph, 'abstract'):
+            validate_claim_support(statement, cited, evidence, 'abstract')
 
 
 def render_logic_tree(nodes, zh):
@@ -371,7 +373,7 @@ def validate_review(review):
     if review['method']=='independent_context':
         require(distinct_contexts(review), 'independent review requires distinct context identifiers')
     require(review['method'] in {'same_context','independent_context'} and all(nonempty(review[k]) for k in ('origin','coverage_note','fidelity_note')), 'missing semantic review provenance/notes')
-    require(sequence(review['unresolved'], 'unresolved') == [], 'unresolved semantic review issues; revise before finish')
+    strings(review['unresolved'], 'unresolved', allow_empty=True)
 
 
 class InvalidAbstract(ValueError):
@@ -427,6 +429,22 @@ def known(value):
     return value.strip() if nonempty(value) and value.strip().casefold() != 'unknown' else None
 
 
+def release_date(value, label='publication_date'):
+    """ISO form of a recorded release date (2026年10月 → 2026-10); anything but a real calendar date is rejected."""
+    text = known(value)
+    if not text:
+        return None
+    if written := re.fullmatch(r'(\d{4})年(?:(\d{1,2})月(?:(\d{1,2})日)?)?', text):
+        text = '-'.join([written[1], *(f'{int(part):02}' for part in written.groups()[1:] if part)])
+    valid = re.fullmatch(r'\d{4}(?:-\d{2}(?:-\d{2})?)?', text)
+    try:
+        valid = valid and date.fromisoformat(text + {4: '-01-01', 7: '-01', 10: ''}[len(text)])
+    except ValueError:
+        valid = None
+    require(valid, 'invalid cited publication date: ' + label)
+    return text
+
+
 CN_DIGITS = '一二三四五六七八九'
 MONTH_NAMES = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec')
 # One grammar for claims and reference periods: a year (not 4730亿 or 2010%), a month (1月, 二月, 十二月,
@@ -434,7 +452,8 @@ MONTH_NAMES = ('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'o
 PERIOD = re.compile(
     r'(?P<year>(?<![\d.])(?:19|20)\d{2})(?![\d.]|\s*(?:亿|万|千|百|%|％))'
     r'|(?:(?<!\d)(?P<month>1[0-2]|0?[1-9])|(?<![一二三四五六七八九十])(?P<cn_month>十[一二]?|[一二三四五六七八九]))\s*月(?!度)'
-    r'|\b(?P<en_month>jan|feb|mar|apr|may(?=\s+\d)|jun|jul|aug|sep|oct|nov|dec)(?:[a-z]*)\b'
+    r'|\b(?P<en_month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?=\s+\d)|'
+    r'jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b'
     r'|[Qq](?P<q>[1-4])\b|(?:第)?(?P<quarter>[1-4一二三四])\s*季度'
     r'|(?P<h1>上半年|\b[Hh]1\b|first half)|(?P<h2>下半年|\b[Hh]2\b|second half)', re.I)
 
@@ -453,7 +472,7 @@ def periods(text):
         elif match['month'] or match['cn_month']:
             found.add(('month', int(match['month']) if match['month'] else cn_value(match['cn_month'])))
         elif match['en_month']:
-            found.add(('month', MONTH_NAMES.index(match['en_month'].lower()) + 1))
+            found.add(('month', MONTH_NAMES.index(match['en_month'][:3].lower()) + 1))
         elif match['q'] or match['quarter']:
             digit = match['q'] or match['quarter']
             found.add(('quarter', int(digit) if digit.isdigit() else cn_value(digit)))
@@ -568,16 +587,19 @@ def split_meta(text, institutions=()):
     cited institution's judgment stays because it is a finding, not the author's narration.
     """
     moved = []
+    bold = [(match.start(), match.end()) for match in INLINE.finditer(text) if match[2]]
     def aside(match):
-        if is_method_narration(match[1], institutions):
+        if not any(start < match.end() and match.start() < end for start, end in bold) and is_method_narration(match[1], institutions):
             moved.append(match[1].strip())
             return ''
         return match[0]
     text = META_ASIDE.sub(aside, text)
-    segments = META_SEGMENT.split(text)
+    cuts = outside_inline(text, [match.end() for match in META_SEGMENT.finditer(text)])
+    segments = [text[start:end - 1] for start, end in zip([0, *cuts], cuts)]
+    segments.append(text[cuts[-1] if cuts else 0:])
     kept = [segments[0]]
     for segment in segments[1:]:
-        if is_method_narration(segment, institutions):
+        if '**' not in segment and is_method_narration(segment, institutions):
             moved.append(segment.strip().rstrip('。！？；;!?.，,：:'))
         else:
             kept.append(segment)
@@ -598,7 +620,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
-        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence)):
+        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence, zh)):
             # Body claims carry the attribution of every cited institution; the program supplies omissions.
             statement = text = attributed(text, targets, zh)
         marker = add_unit(claim, statement, note) if add_unit is not None else ''
@@ -663,7 +685,7 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
             # A header row may name each column's institution; otherwise the last cell carries attribution.
-            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence)
+            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence, zh)
             if targets:
                 cells = attributed(cells, targets, zh)
                 statement = ' '.join(cells)
@@ -692,24 +714,26 @@ def claim_breaks(claims):
     return {index for index, end in enumerate(ends, 1) if end in allowed}
 
 
-def prose_parts(text, zh):
+def prose_parts(text, zh, *, length=None):
     """Reflow long prose at sentence or clause breaks outside inline spans, without changing its citations."""
     metric = 'han_characters' if zh else 'words'
     limit = PARAGRAPH_LIMIT[metric]
-    if count_length(text, metric) <= limit:
+    measure = length or (lambda part: count_length(part, metric))
+    if measure(text) <= limit:
         return [text]
-    boundary = re.compile(r'[。！？；]' if zh else r'[.!?;]\s+')
+    boundary = re.compile(r'[。！？；，](?!\d)' if zh else r'[.!?;]\s+')
     cuts = outside_inline(text, [match.end() for match in boundary.finditer(text)])
     clauses = [text[start:end].strip() for start, end in zip([0, *cuts], [*cuts, len(text)]) if text[start:end].strip()]
     groups, group, size = [], [], 0
     joiner = '' if zh else ' '
     for part in clauses:
-        length = count_length(part, metric)
-        if group and size + length > limit:
+        part_length = measure(part)
+        require(length is None or part_length <= limit, 'published paragraph exceeds length limit; shorten the cited clause')
+        if group and size + part_length > limit:
             groups.append(joiner.join(group))
             group, size = [], 0
         group.append(part)
-        size += length
+        size += part_length
     return [*groups, joiner.join(group)]
 
 
@@ -871,7 +895,8 @@ def render_abstract(claims, evidence, zh, units, paragraphs, markdown):
     groups, last = [], None
     breaks = claim_breaks(claims)
     for index, claim in enumerate(claims):
-        cited = [sections[eid] for eid in claim.get('evidence_ids') or () if eid in sections]
+        refs = ids(claim.get('evidence_ids'), EID, 'abstract claim')
+        cited = [sections[eid] for eid in refs if eid in sections]
         section = min(cited) if cited else last
         if not groups or (section != last and index in breaks):
             groups.append([])
@@ -895,12 +920,94 @@ def omission_notice(row, reason, zh):
     return OMISSION_PREFIX[zh] + row['summary'] + ('（' if zh else ' (') + reason + ('）' if zh else ')')
 
 
-def disclosed_limitations(limitations, dispositions, evidence, zh):
-    """Replace every program omission notice with the notices of the current dispositions."""
+def fact_text(value):
+    return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', known(value) or '').casefold())
+
+
+def fact_key(row, statement=''):
+    """Identify a quantitative fact while preserving geography, unit, direction and period qualifiers."""
+    agency, indicator = (fact_text(row.get(key)) for key in ('original_institution', 'indicator'))
+    literal = row.get('value_literal') or ''
+    numbers = amount_tokens(literal)
+    if not (agency and indicator and numbers):
+        return None
+    period = re.sub(r'(\d{4})年(?=年底|年初|$)', r'\1', known(row.get('reference_period')) or '')
+    if annual := re.fullmatch(r'(\d{4})(?:年?全年|[eEfF])?', period):
+        period = annual[1]
+    if period == '全年' and statement:
+        # A year's lead-in can govern several comma-separated indicators in the same sentence.
+        matches = stated_values(statement, row)
+        years = set()
+        for match in matches:
+            lead = re.split(r'[。！？；;]', statement[:match.start()])[-1]
+            explicit = [value['year'] for value in PERIOD.finditer(lead) if value['year']]
+            if explicit:
+                years.add(explicit[-1])
+        if len(years) == 1:
+            period = years.pop()
+    if not period:
+        return None
+    unit = unicodedata.normalize('NFKC', known(row.get('unit')) or
+                                ('%' if '%' in literal or '%' in row.get('summary', '') else ''))
+    # Retrieval records a verb-governed sign separately from the verbatim literal (e.g. 收缩3.9% → down).
+    signed = tuple(-abs(n) if row.get('value_direction') == 'down' else n for n in numbers)
+    # A recorded statistical basis (year over year vs quarter over quarter) or bound qualifier (超过3% vs 低于3%)
+    # separates otherwise equal figures.
+    return (agency, indicator, fact_text(period), fact_text(row.get('geography')), unit, signed,
+            fact_text(row.get('basis')), fact_text(row.get('qualifier')))
+
+
+def covered_evidence(units, evidence):
+    """Resolve equivalent cited facts without changing which source positions were actually cited."""
+    used = {eid for unit in units for eid in unit['evidence_ids']}
+    keys = set()
+    contexts = {}
+    for unit in units:
+        statement = unit['statement']
+        institutions = {name for eid in unit['evidence_ids']
+                        if (name := known(evidence[eid].get('original_institution')))}
+        for eid in unit['evidence_ids']:
+            row = evidence[eid]
+            if key := fact_key(row, statement):
+                keys.add(key)
+        for name in institutions:
+            passages = re.split(r'[。！？；;]', statement) if len(institutions) > 1 else [statement]
+            contexts.setdefault(fact_text(name), []).extend(
+                fact_text(passage) for passage in passages
+                if len(institutions) == 1 or names_institution(passage, name))
+    for eid, row in evidence.items():
+        if eid in used:
+            continue
+        if (key := fact_key(row)) and (key in keys or (
+                not key[3] and any(k[:3] == key[:3] and k[4:] == key[4:] for k in keys))):
+            used.add(eid)
+        elif not row.get('value_literal'):
+            agency = fact_text(row.get('original_institution'))
+            terms = [fact_text(term) for term in row.get('subjects', []) if len(fact_text(term)) >= 4]
+            summary = fact_text(row.get('summary'))
+            if agency and any(
+                (summary and summary in passage) or
+                (len(terms) >= 3 and len(summary) >= 12 and summary[-4:] in passage
+                 and sum(term in passage for term in terms) >= len(terms) - 1)
+                for passage in contexts.get(agency, ())
+            ):
+                used.add(eid)
+    return used
+
+
+def disclosed_limitations(limitations, dispositions, evidence, zh, covered):
+    """Replace every program omission notice with the notices of the important facts the body does not cover."""
     kept = [text for text in limitations if not text.startswith(OMISSION_PREFIX[zh])]
     notices = [omission_notice(evidence[eid], d['reason'], zh) for eid, d in dispositions.items()
-               if d['status'] == 'omitted' and d['important']]
+               if d['status'] == 'omitted' and d['important'] and eid not in covered]
     return list(dict.fromkeys([*kept, *notices]))
+
+
+def current_disclosures(limitations, candidate, evidence, zh):
+    """(limitations, review) of a candidate measured against its own body units, as validation computes them."""
+    covered = covered_evidence(candidate['units'], evidence)
+    limitations, review = reconcile_review(limitations, candidate['review'], covered, evidence)
+    return disclosed_limitations(limitations, candidate['dispositions'], evidence, zh, covered), review
 
 
 def complete_draft(draft, evidence, task, review, body, markdown, used):
@@ -918,8 +1025,15 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
                     for eid in evidence}
     zh = task['language'].lower().startswith('zh')
     abstract = render_abstract(draft['abstract'], evidence, zh, body['units'], body['paragraphs'], markdown)
+    covered = covered_evidence(body['units'], evidence)
+    # The review page reads findings from limitations; a finding missing there would vanish silently.
+    recorded = {text.removeprefix(REVIEW_PREFIX) for text in strings(draft['limitations'], 'limitations', allow_empty=True)
+                if text.startswith(REVIEW_PREFIX)}
+    undisclosed = [text for text in strings(review['unresolved'], 'unresolved', allow_empty=True) if text not in recorded]
+    require(not undisclosed, 'unresolved semantic review must be disclosed in limitations: ' + '; '.join(undisclosed))
+    limitations, review = reconcile_review(draft['limitations'], review, covered, evidence)
     candidate = dict(abstract=abstract, **body, dispositions=dispositions,
-                     limitations=disclosed_limitations(draft['limitations'], dispositions, evidence, zh),
+                     limitations=disclosed_limitations(limitations, dispositions, evidence, zh, covered),
                      review=review, references=[])
     return candidate, markdown
 
@@ -930,6 +1044,134 @@ def compile_draft(draft, evidence, task, review, *, max_heading_level=4):
 
 
 REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强调|警告|提示|判断|测算|称)')
+# A hyphen after a number or percent sign joins a range (3%-4%, 2026-2027); it is not a minus sign.
+AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?:(?<![\d.%％])[-+−])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?')
+CITED_MATERIAL = re.compile(r'[（(](?:所引资料[：:]|cited material:)\s*([^）)]+)[）)]', re.I)
+INTERNAL_PROSE = re.compile(r'短证据\s*ID|\bevidence_ids\b|(?:原句|原文)未明示(?:地域|范围)|按正文归属为'
+                            r'|@E\d+\b|\bE[0-9a-f]{6,23}\b', re.I)
+
+
+def amount_tokens(text):
+    normalized = unicodedata.normalize('NFKC', text)
+    return [Decimal(match[0].replace(',', '').replace('−', '-')) for match in AMOUNT.finditer(normalized)]
+
+
+def valid_source_name(text):
+    return (text.casefold().strip(' ：:') not in {'报告', '该报告', '未知', 'report', 'unknown'}
+            and not text.rstrip().endswith(('：', ':'))
+            # A reporting verb left on the name (Emirates NBD认为) is quoted wording, not an institution.
+            and not REPORTING.search(text.rstrip()[-2:]))
+
+
+def validate_claim_support(text, refs, evidence, label):
+    require(not INTERNAL_PROSE.search(text) and not ID_RUN.search(text), label + ': internal wording in claim')
+    rows = [evidence[eid] for eid in refs]
+    names = credit_labels(rows)
+    for match in CITED_MATERIAL.finditer(text):
+        claimed = {fact_text(name) for name in re.split(r'[、;；]', match[1])}
+        require(claimed <= names, label + ': cited material institution does not match cited evidence')
+    # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
+    supported = {number for row in rows
+                 for source in (row.get('quote'), row.get('value_literal'), row.get('reference_period'),
+                                row.get('report_title'), *(a['quote'] for a in row.get('relation_anchors', ())))
+                 for number in amount_tokens(source or '')}
+    supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
+    # A recorded downward value (收缩3.9% → 3.9, down) may be written with its sign.
+    supported |= {-abs(number) for row in rows if row.get('value_direction') == 'down'
+                  for number in amount_tokens(row.get('value_literal') or '')}
+    decline = DECLINE.search(text)
+    unsupported = [number for number in amount_tokens(text)
+                   if number not in supported and not (decline and number >= 0 and -number in supported)]
+    require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
+    flipped = direction_conflicts(text, rows)
+    require(not flipped, label + ': value direction contradicts cited evidence: ' + ', '.join(flipped))
+
+
+RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow(?:s|n|ing|th)?|grew|ris(?:e|es|en|ing)|rose|'
+                  r'increas(?:e|es|ed|ing)|expand(?:s|ed|ing)?|expansion|rebound(?:s|ed|ing)?)\b', re.I)
+DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|\b(?:declin(?:e|es|ed|ing)|contract(?:s|ed|ing|ion)?|fell|'
+                     r'fall(?:s|en|ing)?|shr(?:ink|inks|inking|ank|unk)|drop(?:s|ped|ping)?)\b', re.I)
+
+
+def direction_conflicts(text, rows):
+    """Stated values whose sign or governing verb reverses the recorded value_direction (收缩3.9% as 增长3.9%).
+
+    Only magnitudes on which every cited row with that magnitude records the same direction are checked.
+    """
+    directions = {}
+    for row in rows:
+        for number in amount_tokens(row.get('value_literal') or ''):
+            directions.setdefault(abs(number), set()).add(row.get('value_direction'))
+    normalized = unicodedata.normalize('NFKC', text)
+    flipped = []
+    for match in AMOUNT.finditer(normalized):
+        number = Decimal(match[0].replace(',', '').replace('−', '-'))
+        recorded = directions.get(abs(number), set())
+        if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
+            continue
+        governing = governing_direction(normalized, match.start(), match.end())
+        if direction == 'down':
+            wrong = number > 0 and governing == 'up'
+        else:
+            wrong = number < 0 or governing == 'down'
+        if wrong:
+            flipped.append(match[0])
+    return flipped
+
+
+def governing_direction(text, start, end):
+    """'up' or 'down' from a direction word grammatically attached to the amount, else None.
+
+    Attached means directly before it (增长3.9%, 收缩了3.9%, 下降至3.9%) or directly after its unit
+    (3.9%的增长, 3.9%的负增长). A transition such as 由收缩转为3.9%的增长 is governed by the attached word;
+    wording that attaches no direction leaves the amount to semantic review.
+    """
+    link = r'(?:了|为|至|到|达|\s+by)?\s*$'
+    lead = re.search(r'(?:' + DECLINE.pattern + '|' + RISE.pattern + ')' + link, text[max(0, start - 16):start], re.I)
+    if lead:
+        return 'down' if DECLINE.fullmatch(re.sub(link, '', lead[0])) else 'up'
+    trail = re.match(r'\s*(?:[%％‰]|个百分点|percent|per\s+cent|percentage\s+points?)?\s*(?:的)?\s*(?:正)?',
+                     text[end:end + 24], re.I)
+    position = end + trail.end()
+    if DECLINE.match(text, position):
+        return 'down'
+    if RISE.match(text, position):
+        return 'up'
+    return None
+
+
+def validate_sections(document, paragraphs, units, evidence):
+    titles = []
+    by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
+    section = None
+    first_section = {}
+    for kind, node in document['order']:
+        if kind == 'heading':
+            require(not INTERNAL_PROSE.search(node['title']) and not ID_RUN.search(node['title']),
+                    'internal wording in heading: ' + node['title'])
+            if node['level'] == 1:
+                continue
+            title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)', '', node['title'])
+            normalized = fact_text(title).removesuffix('并存')
+            prefix = fact_text(re.split(r'[，,：:]', title, maxsplit=1)[0])
+            for old, old_prefix, old_title in titles:
+                same_period = periods(title) == periods(old_title)
+                near = min(len(old), len(normalized)) >= 8 and (
+                    SequenceMatcher(None, old, normalized).ratio() >= .86
+                    or (normalized[:5] == old[:5] and SequenceMatcher(None, old, normalized).ratio() >= .78))
+                require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
+                        f'duplicate section headings: {old_title} / {title}')
+            titles.append((normalized, prefix, title))
+            section = title
+        elif section:
+            for uid in by_paragraph[node]:
+                statement, refs = units[uid]
+                for eid in refs:
+                    row = evidence[eid]
+                    key = fact_key(row, statement)
+                    if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
+                        prior = first_section.setdefault(key, section)
+                        require(prior == section, f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
 
 
 def names_institution(statement, institution, quote=''):
@@ -953,21 +1195,55 @@ def names_institution(statement, institution, quote=''):
     return all(named(part.strip()) for part in institution.split('、') if part.strip())
 
 
-def missing_institutions(statement, refs, evidence):
-    """Recorded institutions of the cited evidence that the statement does not name, in citation order."""
-    return list(attribution_targets(statement, refs, evidence))
+def relay(row):
+    """The citing report's institution of a relayed record (ISPI citing 摩根大通), else None."""
+    citing = known(row.get('attribution'))
+    return citing if citing and citing != known(row.get('original_institution')) else None
 
 
-def attribution_targets(statement, refs, evidence):
-    """Each unnamed recorded institution with the cited evidence rows it is recorded for."""
+def relay_label(citing, original, zh):
+    """Reader label of a citation chain; without an original it credits only the citing report."""
+    if zh:
+        return citing + '转引' + original
+    return f'{original}, cited by {citing}' if original else 'cited by ' + citing
+
+
+def credit_labels(rows):
+    """Normalized source labels a claim may give its cited rows: original institutions and their citation chains."""
+    labels = set()
+    for row in rows:
+        citing = relay(row)
+        for part in (known(row.get('original_institution')) or '').split('、'):
+            if part.strip():
+                labels.add(fact_text(part))
+                if citing:
+                    labels.update(fact_text(relay_label(citing, part.strip(), zh)) for zh in (True, False))
+        if citing:
+            labels.update(fact_text(relay_label(citing, '', zh)) for zh in (True, False))
+    return labels
+
+
+def attribution_targets(statement, refs, evidence, zh):
+    """Each unnamed source label with the cited evidence rows it is recorded for.
+
+    A relayed figure keeps its chain: an unnamed original is credited as 「ISPI转引摩根大通」, and a named
+    original whose citing report is unnamed gets 「ISPI转引」, so the figure is never left to the citing report.
+    """
     targets = {}
     for eid in refs:
-        institution = evidence[eid].get('original_institution')
+        row = evidence[eid]
+        institution = row.get('original_institution')
         if nonempty(institution):
+            citing = relay(row)
+            relayed = citing and names_institution(statement, citing, row['quote'])
             for part in institution.split('、'):
                 part = part.strip()
-                if part and not names_institution(statement, part, evidence[eid]['quote']):
-                    targets.setdefault(part, []).append(evidence[eid])
+                if not part:
+                    continue
+                if not names_institution(statement, part, row['quote']):
+                    targets.setdefault(relay_label(citing, part, zh) if citing else part, []).append(row)
+                elif citing and not relayed:
+                    targets.setdefault(relay_label(citing, '', zh), []).append(row)
     return targets
 
 
@@ -1082,7 +1358,7 @@ def attributed(segments, targets, zh):
     return segments[0] if single else segments
 
 
-def validate_candidate(candidate, document, evidence, task, *, body_only=False):
+def validate_candidate(candidate, document, evidence, task, *, body_only=False, finalizing=False):
     fields(candidate, ('units','dispositions','paragraphs','review','limitations','references','notes','abstract'), label='candidate')
     units = {}
     statements = {}
@@ -1141,17 +1417,31 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
             header = ' '.join(blocks[p['id']]['rows'][0])
             naming.update({uid: header + ' ' + statements[uid] for uid in p['unit_ids']})
     unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
+               + (f' relayed by {relay(evidence[eid])}' if relay(evidence[eid]) else '')
                for uid, refs in units.items() for eid in sorted(refs)
                if nonempty(evidence[eid].get('original_institution'))
-               and not names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])]
-    require(not unnamed, 'each claim must name the original institution of its cited evidence; '
-            'keep different institutions in separately attributed claims: ' + '; '.join(unnamed))
+               and not (names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])
+                        and (not relay(evidence[eid])
+                             or names_institution(naming[uid], relay(evidence[eid]), evidence[eid]['quote'])))]
+    require(not unnamed, 'each claim must name the original institution of its cited evidence and the citing '
+            'report of a relayed figure; keep different institutions in separately attributed claims: '
+            + '; '.join(unnamed))
+    for uid, refs in units.items():
+        validate_claim_support(statements[uid], refs, evidence, uid)
+    validate_sections(document, candidate['paragraphs'],
+                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
     strings(candidate['limitations'], 'limitations', allow_empty=True)
     zh = task['language'].lower().startswith('zh')
-    require(candidate['limitations'] == disclosed_limitations(candidate['limitations'], dispositions, evidence, zh),
+    covered = covered_evidence(candidate['units'], evidence)
+    limitations, reconciled_review = reconcile_review(candidate['limitations'], review, covered, evidence)
+    recorded = {text.removeprefix(REVIEW_PREFIX) for text in candidate['limitations'] if text.startswith(REVIEW_PREFIX)}
+    require(set(review['unresolved']) <= recorded,
+            'unresolved semantic review does not match current body disclosures')
+    disclosed = disclosed_limitations(limitations, dispositions, evidence, zh, covered)
+    require(finalizing or candidate['limitations'] == disclosed,
             'limitations must disclose exactly the current important omissions')
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}
     if body_only:
@@ -1165,13 +1455,16 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False):
     require(not important or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     tree = document['tree']
     validate_publication(candidate, document['text'], evidence, included)
+    validate_paragraph_lengths(candidate, document, evidence, zh)
+    candidate['limitations'] = disclosed
+    candidate['review'] = reconciled_review
     metric = 'han_characters' if task['language'].lower().startswith('zh') else 'words'
     count = count_length('\n'.join(line for b in blocks.values() for line in block_lines(b)), metric)
     omitted = {eid for eid, d in dispositions.items() if d['status'] == 'omitted'}
     return {'body_length': {'metric': metric, 'count': count}, 'evidence_count': len(evidence),
             'disposition_count': len(dispositions), 'disposition_coverage': 1.0 if evidence else None,
-            'important_count': len(important), 'important_included_count': len(important - omitted),
-            'important_inclusion_rate': len(important - omitted) / len(important) if important else None,
+            'important_count': len(important), 'important_included_count': len(important & covered),
+            'important_inclusion_rate': len(important & covered) / len(important) if important else None,
             'omitted_count': len(omitted), 'paragraph_count': len(blocks), 'unit_count': len(units),
             'abstract_length': {'metric': metric, 'count': count_length(candidate['abstract'],metric)},
             'logic_node_count': len(tree)}
@@ -1191,6 +1484,8 @@ def validate_publication(candidate, markdown, evidence, included):
         require(nonempty(r['provenance']), 'reference metadata provenance required')
         require(r['title'] or r.get('description'), 'missing title requires factual bracketed description')
         require(not r.get('short_author') or r['author'], 'short author requires known author')
+        for key in ('author', 'short_author', 'publisher'):
+            require(not r.get(key) or valid_source_name(r[key]), 'invalid institution in reference ' + key)
         kind = r.get('type', 'report')
         require(kind in {'report','book','journal_article','chapter','webpage'}, 'unsupported reference type')
         allowed = {'report':{'edition'},'book':{'edition'},'journal_article':{'container','volume','issue','pages'},'chapter':{'container','editors','pages','edition'},'webpage':set()}[kind]
@@ -1213,9 +1508,13 @@ def validate_publication(candidate, markdown, evidence, included):
         require(refs <= included and not refs & mapped, 'reference evidence must map once to an included evidence ID')
         mapped.update(refs)
         for eid in refs:
-            known = evidence[eid].get('publication_date')
-            if known and re.fullmatch(r'\d{4}(?:-\d{2}(?:-\d{2})?)?', known):
-                require(d and (d.startswith(known) or known.startswith(d)), 'reference date conflicts with evidence: ' + eid)
+            row = evidence[eid]
+            for key in ('original_institution', 'attribution'):
+                institution = known(row.get(key))
+                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
+                        'invalid cited institution in evidence: ' + eid)
+            if release := release_date(row.get('publication_date'), eid):
+                require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
         normalized=lambda v: re.sub(r'\s+','',v or '').strip('《》').casefold()
         ident = (normalized(r.get('author')),normalized(r.get('title') or r.get('description')),r.get('date'),normalized(r.get('container')),r.get('volume'),r.get('issue'),r.get('pages'),r.get('edition'))
         require(ident not in identities, 'duplicate bibliography work; merge evidence IDs')
@@ -1235,6 +1534,71 @@ def validate_publication(candidate, markdown, evidence, included):
 
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
+# Publications marked with this format mirror their open review findings in review.unresolved.
+REVIEW_DISCLOSURE = 'reconciled'
+ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?P<kind>数据|证据)')
+# Evidence that itself reports the gap (资本充足率数据尚未公布) does not supply what is missing.
+UNAVAILABLE = re.compile(r'未公布|尚未(?:公布|发布|披露)|未披露|未发布|没有(?:公布|数据)|缺乏数据|无法获得|不可得')
+MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
+
+
+def without_internal(text):
+    """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
+    if not INTERNAL_PROSE.search(text):
+        return text
+    # Zero-width cuts keep each English sentence's leading space, so dropping one keeps the others spaced.
+    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])(?=\s)', text)
+                   if sentence and not INTERNAL_PROSE.search(sentence)).strip()
+
+
+def supplies(row, topic, kind):
+    """The covered row answers a disclosed gap: any finding on the topic for missing evidence, but for
+    missing data a figure bound to that topic, by its indicator or by the quote clause stating the value."""
+    if kind != '数据':
+        return topic in row['summary'] or topic in row['quote']
+    literal = row.get('value_literal')
+    # A qualitative cell (小幅增长) keeps its literal but has no validated number to supply.
+    if not nonempty(literal) or row.get('value') is None:
+        return False
+    if indicator := known(row.get('indicator')):
+        return topic in indicator
+    # The atom's own anchor picks the occurrence; without a verifiable anchor the gap stays disclosed.
+    if not (isinstance(row.get('value_start'), int) and isinstance(row.get('quote_start'), int)):
+        return False
+    at = row['value_start'] - row['quote_start']
+    if row['quote'][at:at + len(literal)] != literal:
+        return False
+    return topic in clause_around(row['quote'], at, at + len(literal))
+
+
+def reconcile_review(limitations, review, covered, evidence):
+    """Derive current advisory findings from the same disclosures the review page reads."""
+    kept, unresolved = [], []
+    for text in strings(limitations, 'limitations', allow_empty=True):
+        if not (text := without_internal(text)):
+            continue
+        if text.startswith(REVIEW_PREFIX):
+            finding = text.removeprefix(REVIEW_PREFIX)
+            if MISSING_ASSERTION.search(finding):
+                # The identified omission precedes any comparison with what was already in the body.
+                omission = re.split(r'[；;。]|虽然|但正文', finding, maxsplit=1)[0]
+                refs = set(re.findall(EID, omission))
+                if not refs:
+                    refs = set(re.findall(EID, finding))
+                if refs and refs <= covered:
+                    continue
+            unresolved.append(finding)
+        elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
+            subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
+            topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
+            relevant = [row for eid, row in evidence.items()
+                        if eid in covered and row.get('relevance') in {'direct', 'necessary_context'}
+                        and not period_conflict(gap[1], row)
+                        and not UNAVAILABLE.search(row['summary'] + row['quote'])]
+            if topics and all(any(supplies(row, topic, gap['kind']) for row in relevant) for topic in topics):
+                continue
+        kept.append(text)
+    return list(dict.fromkeys(kept)), {**review, 'unresolved': list(dict.fromkeys(unresolved))}
 # Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
 READER_TERMS = (
     (re.compile(r'peer_sections'), '同主题段落'),
@@ -1317,7 +1681,9 @@ def limitation_groups(limitations, notices, locate, zh):
                 text = reader_terms(text)
         else:
             topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
-        groups.setdefault(topic, []).append(located(text, locate))
+        text = located(text, locate)
+        groups.setdefault(topic, []).append(text if text.endswith(('。', '！', '？', '.', '!', '?'))
+                                            else text + ('。' if zh else '.'))
     if notices:
         groups[PROCESS_TOPIC] = list(notices)
     order = [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
@@ -1356,10 +1722,12 @@ def cited_institutions(r, evidence, zh):
     seen = {}
     for eid in r['evidence_ids']:
         row = evidence[eid]
-        if nonempty(row.get('original_institution')):
-            dates = seen.setdefault(row['original_institution'], set())
-            if nonempty(row.get('publication_date')):
-                dates.add(row['publication_date'])
+        citing = relay(row)
+        for name in (known(row.get('original_institution')) or '').split('、'):
+            if name.strip():
+                dates = seen.setdefault(relay_label(citing, name.strip(), zh) if citing else name.strip(), set())
+                if release := release_date(row.get('publication_date'), eid):
+                    dates.add(release)
     opening, closing, join = ('（', '）', '、') if zh else (' (', ')', ', ')
     return (join if zh else '; ').join(name + (opening + join.join(sorted(dates)) + closing if dates else '')
                                       for name, dates in seen.items())
@@ -1424,12 +1792,9 @@ def show_data_credits(text, evidence, credits):
     return re.sub(r'(.*?)(' + GROUP.pattern + r')', credit, text)
 
 
-def render_publication(candidate, document, evidence, task, snapshot):
-    """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
-    zh = task['language'].lower().startswith('zh')
-    refs = sorted(candidate['references'], key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
+def publication_references(references):
+    refs = sorted(references, key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
     by_eid = {}
-    data_credits = credited_growth_series(evidence) if zh else {}
     groups = {}
     def citation_key(reference):
         author = reference['author'] or reference['title'] or reference.get('description')
@@ -1453,6 +1818,74 @@ def render_publication(candidate, document, evidence, task, snapshot):
         published.append(item)
         for eid in r['evidence_ids']:
             by_eid[eid] = item
+    return published, by_eid
+
+
+def citation_parts_for(by_eid, evidence, zh):
+    place_join = '、' if zh else ', '
+    def citation_parts(match):
+        eids = list(dict.fromkeys(CITE.findall(match.group())))
+        works = {}
+        for eid in eids:
+            works.setdefault(by_eid[eid]['number'], (by_eid[eid], {}))[1].setdefault(reader_location(evidence[eid]['location'], zh))
+        rows = [(r, list(spots)) for _, (r, spots) in sorted(works.items(), key=lambda item: item[0])]
+        def part(r, spots):
+            fields_ = [r['citation_author']] + ([] if r['citation_year'] == 'n.d.' and zh else [r['citation_year']])
+            return ('，' if zh else ', ').join([*fields_, place_join.join(spots)])
+        return eids, [(r, part(r, spots)) for r, spots in rows]
+    return citation_parts
+
+
+def adjoining_attribution(text, eids, evidence, zh):
+    """Identify a source-only parenthesis immediately before its own citation."""
+    match = re.search(r'（([^（）]+)）$' if zh else r' \(([^()]+)\)$', text)
+    if not match:
+        return text, ''
+    label = match[1].removeprefix('所引资料：' if zh else 'cited material: ')
+    if {fact_text(name) for name in re.split(r'[、;；]', label)} <= credit_labels(evidence[eid] for eid in eids):
+        return text[:match.start()], match[1] + ('；' if zh else '; ')
+    return text, ''
+
+
+def publication_length(citation_parts, zh):
+    opening, closing, part_join = ('（', '）', '；') if zh else ('(', ')', '; ')
+    def published_length(text):
+        visible = GROUP.sub(lambda match: opening + part_join.join(label for _, label in citation_parts(match)[1])
+                            + closing, text)
+        visible = NOTE.sub(lambda match: ('〔注' if zh else '[n') + str(int(match[1][1:])) + ('〕' if zh else ']'), visible).replace('**', '')
+        return len(re.sub(r'\s+', '', visible)) if zh else count_length(visible, 'words')
+    return published_length
+
+
+def validate_paragraph_lengths(candidate, document, evidence, zh):
+    _, by_eid = publication_references(candidate['references'])
+    measure = publication_length(citation_parts_for(by_eid, evidence, zh), zh)
+    credits = credited_growth_series(evidence) if zh else {}
+    for pid, block in document['blocks'].items():
+        if block['kind'] == 'table':
+            continue
+        for line in block_lines(block):
+            if NOTE.fullmatch(line):
+                continue
+            try:
+                if block['kind'] == 'paragraph':
+                    prose_parts(show_data_credits(line, evidence, credits) if credits else line, zh, length=measure)
+                else:
+                    require(measure(line) <= PARAGRAPH_LIMIT['han_characters' if zh else 'words'],
+                            'published paragraph exceeds length limit; shorten the cited list item')
+            except ValueError as exc:
+                raise ValueError(f'{pid}: {exc}') from exc
+    for paragraph in candidate['abstract'].split('\n\n'):
+        prose_parts(CITE.sub('', paragraph), zh, length=measure)
+
+
+def render_publication(candidate, document, evidence, task, snapshot):
+    """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
+    zh = task['language'].lower().startswith('zh')
+    published, by_eid = publication_references(candidate['references'])
+    data_credits = credited_growth_series(evidence) if zh else {}
+    citation_parts = citation_parts_for(by_eid, evidence, zh)
+    published_length = publication_length(citation_parts, zh)
     def esc(s): return html.escape(str(s), quote=True)
     def literal(s): return esc(s).replace(r'\|', '&#124;')
     def place(eid): return reader_location(evidence[eid]['location'], zh)
@@ -1463,9 +1896,13 @@ def render_publication(candidate, document, evidence, task, snapshot):
         if eid in evidence:
             return ('原文' if zh else 'source, ') + place(eid)
         return '相关证据' if zh else 'related evidence'
-    note_order = NOTE.findall(document['text'])
+    def punctuate(text):
+        text = text.rstrip()
+        return text if text.endswith(('。', '！', '？', '.', '!', '?')) else text + ('。' if zh else '.')
+    notes = {n['id']: punctuate(located(text, locate)) for n in candidate['notes']
+             if (text := without_internal(n['text']))}
+    note_order = [n for n in NOTE.findall(document['text']) if n in notes]
     note_num = {n: i for i, n in enumerate(note_order, 1)}
-    notes = {n['id']: located(n['text'], locate) for n in candidate['notes']}
     notices = []
     if snapshot['retrieval_status']=='blocked':
         notices.append('上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')
@@ -1482,30 +1919,27 @@ def render_publication(candidate, document, evidence, task, snapshot):
     part_join, place_join = ('；', '、') if zh else ('; ', ', ')
     def note_label(i): return ('注' if zh else 'n') + str(i)
     def note_html(n):
+        if n not in notes:
+            return ''
         i = note_num[n]
         return f'<sup><a id="note-back-{i}" href="#note-{i}" title="Note {i}">[{note_label(i)}]</a></sup>'
     def note_md(n):
+        if n not in notes:
+            return ''
         return ('〔' if zh else '[') + note_label(note_num[n]) + ('〕' if zh else ']')
     citation_groups = []
     claim_ids={p['id']:p['unit_ids'] for p in candidate['paragraphs']}
     claim_cursor=iter(())
     # One generated citation per cluster: each cited work with the source positions it supports.
-    def citation(match):
-        eids = list(dict.fromkeys(CITE.findall(match.group())))
-        works = {}
-        for eid in eids:
-            works.setdefault(by_eid[eid]['number'], (by_eid[eid], {}))[1].setdefault(place(eid))
-        rows = [(r, list(spots)) for _, (r, spots) in sorted(works.items(), key=lambda item: item[0])]
-        def part(r, spots):
-            fields_ = [r['citation_author']] + ([] if r['citation_year'] == 'n.d.' and zh else [r['citation_year']])
-            return ('，' if zh else ', ').join([*fields_, place_join.join(spots)])
-        label = opening + part_join.join(part(r, spots) for r, spots in rows) + closing
-        md_label = opening + part_join.join(md_literal(part(r, spots)) for r, spots in rows) + closing
+    def citation(match, attribution):
+        eids, rows = citation_parts(match)
+        label = opening + attribution + part_join.join(text for _, text in rows) + closing
+        md_label = opening + md_literal(attribution) + part_join.join(md_literal(text) for _, text in rows) + closing
         j = len(citation_groups)+1
         citation_groups.append({'id':f'C{j:03}', 'paragraph_id':current, 'unit_id':next(claim_cursor), 'evidence_ids':eids,
                                 'reference_numbers':[r['number'] for r, _ in rows], 'label': label})
-        links = part_join.join(f'<a href="#{r["anchor"]}">{esc(part(r, spots))}</a>' for r, spots in rows)
-        return md_label, f'<span class="citation" id="cite-{j}">{opening}{links}{closing}</span>'
+        links = part_join.join(f'<a href="#{r["anchor"]}">{esc(text)}</a>' for r, text in rows)
+        return md_label, f'<span class="citation" id="cite-{j}">{opening}{esc(attribution)}{links}{closing}</span>'
     current = None
     tree = document['tree']
     md_lines, html_lines = [], []
@@ -1514,6 +1948,9 @@ def render_publication(candidate, document, evidence, task, snapshot):
         md, page, end = [], [], 0
         for match in INLINE.finditer(line):
             text = line[end:match.start()]
+            attribution = ''
+            if not match[1] and not match[2]:
+                text, attribution = adjoining_attribution(text, CITE.findall(match[0]), evidence, zh)
             md.append(text); page.append(literal(text))
             if match[1]:
                 md.append(note_md(match[1])); page.append(note_html(match[1]))
@@ -1521,7 +1958,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
                 inner_md, inner_html = inline(match[2])
                 md.append('**' + inner_md + '**'); page.append('<strong>' + inner_html + '</strong>')
             else:
-                label, link = citation(match)
+                label, link = citation(match, attribution)
                 md.append(label); page.append(link)
             end = match.end()
         md.append(line[end:]); page.append(literal(line[end:]))
@@ -1537,7 +1974,8 @@ def render_publication(candidate, document, evidence, task, snapshot):
                 # Abstract's validated evidence IDs remain in candidate/JSON only.
                 abstract_title = '摘要' if zh else 'Abstract'
                 text = CITE.sub('', candidate['abstract']) or ('本次未纳入有效证据，无法形成实质性综合摘要。' if zh else 'No evidence was included; a substantive abstract cannot be produced.')
-                paragraphs = [part for paragraph in text.split('\n\n') for part in prose_parts(paragraph, zh)]
+                paragraphs = [part for paragraph in text.split('\n\n')
+                              for part in prose_parts(paragraph, zh, length=published_length)]
                 md_lines.extend(['**'+abstract_title+'**', ''])
                 for paragraph in paragraphs:
                     md_lines.extend([indent + paragraph, ''])
@@ -1566,7 +2004,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
             for line in block['lines']:
                 if data_credits:
                     line = show_data_credits(line, evidence, data_credits)
-                for part in prose_parts(line, zh):
+                for part in prose_parts(line, zh, length=published_length):
                     md_part, html_part = inline(part.lstrip(' \t\u3000') if zh else part)
                     if lines:
                         lines.append('')
@@ -1645,14 +2083,14 @@ def finish(project, run):
     candidate = read_json(work / 'candidate.json')
     markdown = read_bytes(work / 'candidate.md').decode('utf-8')
     document = parse_document(markdown, zh=task['language'].lower().startswith('zh'))
-    stats = validate_candidate(candidate, document, evidence, task)
+    stats = validate_candidate(candidate, document, evidence, task, finalizing=True)
     synthesis_status = 'passed' if candidate['review']['method'] == 'independent_context' else 'provisional'
     status = min((snapshot['retrieval_status'], synthesis_status), key=('blocked', 'provisional', 'passed').index)
     md, page, publication = render_publication(candidate, document, evidence, task, snapshot)
     output = md.encode('utf-8')
     page = page.encode('utf-8')
     result = {**request, **{k: candidate[k] for k in ('abstract','units','dispositions','paragraphs','review','limitations')},
-              'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
+              'review_disclosure': REVIEW_DISCLOSURE, 'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
               'structural_status': 'passed', 'semantic_review': 'host_reported', 'source_truth': 'unverified',
               **stats, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
     # Single writer. Publish all three files together by renaming a new directory on the same filesystem.
@@ -1692,7 +2130,7 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
     require(origin_snapshot==result['input'], 'original upstream changed')
-    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context'), label='publication')
+    fields(result, ('schema_version','skill_version','run','input','task','abstract','units','dispositions','paragraphs','review','limitations','publication','audit'), ('verification','increments','source_context','review_disclosure'), label='publication')
     information.validate_context(result.get('verification', {}), evidence)
     validate_source_context(result.get('source_context', {}), evidence)
     if result.get('increments') and result['increments'] != increments.context(project, original, evidence):
@@ -1700,6 +2138,14 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     require(isinstance(result['dispositions'],dict) and set(result['dispositions'])==set(evidence), 'published disposition coverage mismatch')
     audit = result['audit']
     validate_review(result['review'])
+    if 'review_disclosure' in result:
+        require(result['review_disclosure'] == REVIEW_DISCLOSURE, 'unsupported review disclosure format')
+        require(result['review']['unresolved'] == [text.removeprefix(REVIEW_PREFIX) for text in result['limitations']
+                                                   if text.startswith(REVIEW_PREFIX)],
+                'unresolved semantic review does not match current body disclosures')
+    else:
+        # Earlier publications disclosed open findings only in limitations and kept review.unresolved empty.
+        require(result['review']['unresolved'] == [], 'legacy publication with unresolved semantic review')
     review = result['review']['method']
     stage = 'passed' if review == 'independent_context' else 'provisional'
     status = min((origin_snapshot['retrieval_status'], stage), key=('blocked','provisional','passed').index)

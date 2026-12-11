@@ -3,6 +3,7 @@ import re, unicodedata, math
 from information import IDENTITY_FIELDS, source_id
 from collections import defaultdict
 from decimal import Decimal
+from datetime import date
 from pathlib import Path
 from common import (RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location, supported_parse_version)
@@ -60,7 +61,7 @@ FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
-EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max'}
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max', 'value_direction', 'report_title'}
 
 ATOM_VERSION = 'atom-1'
 
@@ -382,7 +383,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     context=text[max(a,lo):min(b,hi)]
     # A quoted row/header anchor can establish a compound unit, not a numeric token.
     anchors=[x['quote'] for x in e.get('relation_anchors',[]) if isinstance(x,dict) and isinstance(x.get('quote'),str)]
-    unit_context=' '.join([context,*anchors])
+    row = _display_cells(e.get('quote', '')) if kind in ('table_row', 'visual_transcription') else None
+    # The row label supplies a measurement applying to every data column.
+    unit_context=' '.join([context, row[0] if row else '', *anchors])
     # Compound rate unit may be explicit in the same quote or row header.
     permitted={base} if base else set()
     # Exact nonstandard units are allowed only when the full suffix literally matches.
@@ -465,6 +468,63 @@ def anchored_text(atom, value, extra=()):
                for part in (x.strip() for x in str(value).split('、')) if part) and bool(str(value).strip('、 '))
 
 
+PUBLICATION_DATE = re.compile(r"(?P<year>[0-9]{4})(?:年(?:(?P<month>[0-9]{1,2})月(?:(?P<day>[0-9]{1,2})日)?)?|-(?P<iso_month>[0-9]{2})(?:-(?P<iso_day>[0-9]{2}))?)?")
+REPORT_DATE = re.compile(r"[0-9]{4}年[0-9]{1,2}月(?:[0-9]{1,2}日)?")
+GENERIC_INSTITUTIONS = {"报告", "该报告", "本报告", "机构", "report", "the report", "unknown"}
+
+
+def valid_publication_date(value):
+    match = PUBLICATION_DATE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    try:
+        date(int(match["year"]), int(match["month"] or match["iso_month"] or 1),
+             int(match["day"] or match["iso_day"] or 1))
+    except ValueError:
+        return False
+    return True
+
+
+NON_ISSUER_LABEL = re.compile(r"(?:sources?|notes?|fig(?:ure)?|tables?|charts?|exhibit)\b.*", re.I)
+REPORT_TITLE_START = re.compile(r"《|[0-9]{4}年[0-9]{1,2}月")
+
+
+def heading_provenance(chunk):
+    """Recognize explicit issuer labels and issuer–report headings in a block.
+    A Latin label is an issuer in a heading block. In a paragraph it may equally
+    name an indicator (PMI：…, CPI：…), so it counts only when a report title follows."""
+    text = chunk['text'].strip()
+    rating = re.fullmatch(r"([^：:，,。]{1,24}?)维持.*信用评级.*[：:]", text)
+    if rating:
+        return rating[1], None
+    label, separator, title = text.partition("：" if "：" in text else ":")
+    if not separator:
+        return None, None
+    if "报告" in label and (match := re.fullmatch(r"(.+?)(?:[-–—]|(?=[0-9]{4}年))(.+)", label)):
+        label, title = match.groups()
+    elif not title and "-" in label:
+        label, title = label.split("-", 1)
+    label, title = label.strip(), title.strip()
+    if label == "惠誉评级":
+        label = "惠誉"
+    latin = (re.fullmatch(r"[A-Za-z][A-Za-z0-9 .&'-]{0,48}", label) and not NON_ISSUER_LABEL.fullmatch(label)
+             and (chunk['kind'] == 'heading' or REPORT_TITLE_START.match(title)))
+    explicit = latin or re.search(r"银行$|研究院$|管理局$|旅游部$|^惠誉$", label)
+    return (label, title or None) if explicit and label.casefold() not in GENERIC_INSTITUTIONS else (None, None)
+
+
+def numeric_direction(atom):
+    literal = atom.get("value_literal")
+    if isinstance(literal, str):
+        number, _ = printed_value(literal)
+        if number and normalize_number(number).startswith("-"):
+            return "down"
+        if number and normalize_number(number).startswith("+"):
+            return "up"
+    meaning = numeric_meaning(atom)
+    return meaning[0] if meaning else None
+
+
 def printed_date(value):
     """Source wording of a normalized YYYY-MM[-DD] date (2026-10 -> 2026年10月); other values unchanged."""
     match = re.fullmatch(r'(\d{4})-(\d{2})(?:-(\d{2}))?', str(value))
@@ -473,8 +533,13 @@ def printed_date(value):
     return f'{match[1]}年{int(match[2])}月' + (f'{int(match[3])}日' if match[3] else '')
 
 
-def anchored_source_field(atom, field):
+def anchored_source_field(atom, field, *, strict_source_fields=True):
     value = atom.get(field)
+    if strict_source_fields and field == 'publication_date' and not valid_publication_date(value):
+        return False
+    if (strict_source_fields and field == 'original_institution' and isinstance(value, str)
+            and value.strip().casefold() in GENERIC_INSTITUTIONS):
+        return False
     extra = web_source_text(atom)
     return anchored_text(atom, value, extra) or (field == 'publication_date' and anchored_text(atom, printed_date(value), extra))
 
@@ -492,14 +557,19 @@ def web_source_text(atom):
     return [web[k] for k in ('title', 'publisher', 'publication_date') if isinstance(web, dict) and isinstance(web.get(k), str)]
 
 
+def is_section_heading(chunk):
+    """A structural heading, or a paragraph that names a report issuer (IMF：《…》)."""
+    return chunk['kind'] == 'heading' or (chunk['kind'] == 'paragraph' and bool(heading_provenance(chunk)[0]))
+
+
 def section_heading(chunks, chunk_id):
     """Nearest preceding heading of a block in document reading order."""
     heading = None
     for chunk in chunks:
+        if is_section_heading(chunk):
+            heading = chunk
         if chunk['chunk_id'] == chunk_id:
             return heading
-        if chunk['kind'] == 'heading':
-            heading = chunk
     return None
 
 
@@ -581,6 +651,106 @@ def duplicate_summaries(evidence):
     return {eid for ids in groups.values() if len(ids) > 1 for eid in ids}
 
 
+def forecast_row(label, row, chunk, chunks):
+    """A year-end oil-output row shares its forecast basis across country columns."""
+    match = re.fullmatch(r'(\d{4})年底(?:石油|原油)日产量', label)
+    if not match or chunk['kind'] != 'visual_transcription':
+        return None
+    year = match[1]
+    values = re.findall(r'\d+(?:\.\d+)?万桶', row)
+    if not values:
+        return None
+    stated = re.compile(r'预计(?:' + year + r'年)?年底(?:将)?达到('
+                        + '|'.join(map(re.escape, values)) + ')')
+    section = section_heading(chunks, chunk['chunk_id'])
+    if section is None:
+        return None
+    in_section = False
+    for candidate in chunks:
+        if candidate == section:
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if candidate['kind'] == 'heading' or heading_provenance(candidate)[0]:
+            break
+        text = candidate['text']
+        if candidate['kind'] == 'paragraph' and year + '年' in text and '日产量' in text:
+            if stated.search(text):
+                return dict(chunk_id=candidate['chunk_id'], quote=text, quote_start=0)
+    return None
+
+
+REGIONAL_NAMES = re.compile(r'阿联酋|沙特(?:阿拉伯)?|阿曼|卡塔尔|巴林|科威特|海合会|迪拜|阿布扎比')
+NAMED_INDICATORS = re.compile(
+    r'实际增加值|实际GDP|名义GDP|非石油GDP|石油GDP|CPI通胀率|通胀率|'
+    r'财政(?:盈余|赤字|收入|支出)|经常账户盈余|(?:公共|合并)?债务率|'
+    r'非石油(?:贸易额|出口额|经济)|(?:原油|石油)?日产量|非石油PMI|基准利率')
+
+
+def printed_indicator(quote, summary):
+    """Only copy a uniquely named metric that appears in both source and claim."""
+    names = {m for m in NAMED_INDICATORS.findall(summary) if m in quote}
+    return next(iter(names)) if len(names) == 1 else None
+
+
+def chart_geography(chunk, chunks):
+    """Identify the subject of a single-country macro table from its preceding text."""
+    loc = visual_location(chunk['location'])
+    if not any(c['kind'] == 'visual_transcription' and visual_location(c['location']) == loc
+               and '宏观经济历史数据及预测' in c['text'] for c in chunks):
+        return None
+    previous = None
+    for c in chunks:
+        if c['kind'] == 'visual_transcription' and visual_location(c['location']) == loc:
+            break
+        if c['kind'] == 'heading':
+            previous = None
+        elif c['kind'] == 'paragraph':
+            previous = c
+    if previous:
+        names = set(REGIONAL_NAMES.findall(previous['text']))
+        if len(names) == 1:
+            return next(iter(names)), previous
+    return None
+
+
+def numeric_reference_period(atom):
+    """Extract a uniquely scoped period from a dated event or a fiscal contrast."""
+    quote = atom.get('quote') or ''
+    start, offset = atom.get('value_start'), atom.get('quote_start')
+    if type(start) is not int or type(offset) is not int or not 0 <= start-offset < len(quote):
+        return None
+    boundary = re.compile(r'[。；;！？!?\n]|(?<!\d)\.(?!\d)')
+    position = start - offset
+    left = max((m.end() for m in boundary.finditer(quote, 0, position)), default=0)
+    right = boundary.search(quote, position)
+    sentence = quote[left:right.start() if right else len(quote)]
+    if match := re.search(r'(\d{1,2})月(\d{1,2})日[^，,]*[，,]([^，,]+)在(\d{1,2})日', sentence):
+        if match[2] == match[4]:
+            return match[1] + '月' + match[2] + '日'
+    if match := re.match(r'尽管(\d{4}年)财政支出.+，政府合并', sentence.strip()):
+        comparator = sentence.find('，远低于')
+        if comparator >= 0 and position-left < comparator:
+            return match[1]
+    return None
+
+
+CITING_SUFFIX = re.compile(r'\s*(?:认为|称|表示|指出|材料|报告)')
+
+
+def citing_institution(value, issuer, cited):
+    """The citing report of a quoted institution is the issuer its section heading
+    names, distinct from the cited original_institution. A name followed only by a
+    reporting verb or 材料/报告 is that issuer; any other value is not a citing report."""
+    if not isinstance(value, str) or not issuer:
+        return None
+    value = value.strip()
+    if value.startswith(issuer) and CITING_SUFFIX.fullmatch(value[len(issuer):]):
+        value = issuer
+    return value if value == issuer and value != cited else None
+
+
 def host_context(e, chunk, chunks):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
@@ -592,12 +762,107 @@ def host_context(e, chunk, chunks):
         anchors.append(header)
     e['relation_anchors'] = anchors
     heading = section_heading(chunks, chunk['chunk_id'])
-    for k in SOURCE_TEXT_FIELDS:
-        if (heading is not None and nonempty(e.get(k)) and not anchored_source_field(e, k)
-                and anchored_source_field(dict(e, quote=heading['text'], relation_anchors=[]), k)):
+    if heading:
+        institution, title = heading_provenance(heading)
+        anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
+        preceding = {c['chunk_id'] for c in chunks if c['chunk_id'] != heading['chunk_id']
+                     and c['kind'] == 'heading'}
+        current = e.get('original_institution')
+        # An earlier section heading cannot establish the issuer of this section.
+        local = dict(e, relation_anchors=[a for a in anchors if a['chunk_id'] not in preceding])
+        if institution and (not nonempty(current)
+                            or current.strip().casefold() in GENERIC_INSTITUTIONS
+                            or anchored_text(e, current) and not anchored_text(local, current)):
+            e['original_institution'] = institution
+        current = e.get('original_institution')
+        # A date printed only in an earlier section heading dates another report.
+        if (e.get('publication_date') is not None and anchored_source_field(e, 'publication_date')
+                and not anchored_source_field(local, 'publication_date')):
+            e['publication_date'] = None
+        if institution and current == institution:
+            if title:
+                e['report_title'] = title
+            dates = REPORT_DATE.findall(title or '')
+            if len(dates) == 1 and valid_publication_date(dates[0]):
+                e['publication_date'] = dates[0]
+        elif (institution and nonempty(current)
+              and re.search(r'报告(?:引用|援引|转引)' + re.escape(current), e.get('quote') or '')):
+            e['attribution'] = institution
+            if anchor not in anchors:
+                anchors.append(anchor)
+        for k in (*SOURCE_TEXT_FIELDS, 'report_title'):
+            if nonempty(e.get(k)) and anchored_text(dict(e, quote=heading['text'], relation_anchors=[]), e[k]):
+                if anchor not in anchors:
+                    anchors.append(anchor)
+    if chunk['kind'] == 'visual_transcription':
+        caption = re.search(r'(?:数据来源|图表来源|资料来源)[：:]\s*([^。；;\n]+)', chunk['text'])
+        if caption:
+            issuer = caption[1].strip()
+            # Only a single named source is an issuer; 「Wind，作者整理」 lists compilers.
+            if (issuer.casefold() not in GENERIC_INSTITUTIONS
+                    and not re.search(r'[，,、；;/]|整理|公开资料|公告', issuer)):
+                e['original_institution'] = issuer
+                anchor = dict(chunk_id=chunk['chunk_id'], quote=caption[0], quote_start=caption.start())
+                if anchor not in anchors:
+                    anchors.append(anchor)
+                if heading and issuer != institution:
+                    e.pop('report_title', None)
+                    e['publication_date'] = None
+    if e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
+        e['publication_date'] = None
+    if (current := e.get('original_institution')) and isinstance(current, str) and current.strip().casefold() in GENERIC_INSTITUTIONS:
+        e['original_institution'] = None
+    if 'attribution' in e:
+        issuer = heading_provenance(heading)[0] if heading else None
+        citing = citing_institution(e['attribution'], issuer, e.get('original_institution'))
+        if citing is None:
+            e.pop('attribution')
+        else:
+            e['attribution'] = citing
             anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
             if anchor not in anchors:
                 anchors.append(anchor)
+    if e.get('value') is not None:
+        if direction := numeric_direction(e):
+            e['value_direction'] = direction
+        if e.get('reference_period') in (None, 'unknown'):
+            if period := numeric_reference_period(e):
+                e['reference_period'] = period
+        if header:
+            table_row = e['quote']
+            row_label = table_row.strip().strip('|').split('|')[0].strip()
+            column = header_cell(header, table_row, e['value_start'] - e['quote_start'])
+            if column and e.get('indicator') in (None, 'unknown'):
+                if header['quote'].strip().strip('|').split('|')[0].strip() == '指标':
+                    e['indicator'] = row_label
+                elif not re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
+                    e['indicator'] = column
+            if column and e.get('reference_period') in (None, 'unknown') and re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
+                e['reference_period'] = column
+            if e.get('unit') == '万桶' and re.search(r'日产[量能]', row_label):
+                e['unit'] = '万桶/日'
+            if e.get('information_type') == '事实数据':
+                forecast = forecast_row(row_label, table_row, chunk, chunks)
+                if '预测' in row_label or forecast:
+                    e.update(information_type='预测/估计数据', information_subtype='预测数据',
+                             classification_reason='图表行标签或同节正文明确为预测')
+                    if forecast and forecast not in anchors:
+                        anchors.append(forecast)
+        if e.get('geography') in (None, 'unknown') and chunk['kind'] == 'visual_transcription':
+            if context := chart_geography(chunk, chunks):
+                geography, paragraph = context
+                e['geography'] = geography
+                offset = paragraph['text'].index(geography)
+                anchor = dict(chunk_id=paragraph['chunk_id'], quote=geography, quote_start=offset)
+                if anchor not in anchors:
+                    anchors.append(anchor)
+        if e.get('indicator') in (None, 'unknown'):
+            if indicator := printed_indicator(e.get('quote') or '', e.get('summary') or ''):
+                e['indicator'] = indicator
+    elif e.get('information_type') == '预测/估计数据' and re.search(
+            r'判断.{0,35}(?:悲观|谨慎)|较.{0,30}(?:悲观|谨慎)|更为?(?:悲观|谨慎)', e.get('quote') or ''):
+        e.update(information_type='观点判断', information_subtype='评价判断',
+                 classification_reason='原文比较预测判断的倾向')
     e.pop('value_min', None)
     e.pop('value_max', None)
     if e.get('value') is not None:
@@ -659,7 +924,7 @@ def value_bounds(value):
     return dict(value_min=min(low, high), value_max=max(low, high))
 
 
-def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
+def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
     bad=problems.append
@@ -667,13 +932,26 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None):
     allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
     if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
+    elif strict_source_fields and 'attribution' in e:
+        heading = section_heading(doc['chunks'], e.get('chunk_id'))
+        issuer = heading_provenance(heading)[0] if heading else None
+        if (citing_institution(e['attribution'], issuer, e.get('original_institution')) != e['attribution']
+                or not anchored_text(e, e['attribution'])):
+            bad('attribution must be the citing report institution named by the section heading')
+    if strict_source_fields and e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
+        bad('invalid publication date')
+    if 'report_title' in e and not anchored_text(e, e['report_title']):
+        bad('report title must be supported by an exact source quote')
+    if 'value_direction' in e and (e.get('value') is None or e['value_direction'] not in ('up', 'down', 'level')
+                                   or e['value_direction'] != numeric_direction(e)):
+        bad('value direction must match the numeric source occurrence')
     if e.get('event_time') is not None:
         event_time=e['event_time']
         if not nonempty(event_time): bad('invalid event time')
         elif not anchored_event_time(e):
             bad('event time must be supported by an exact source quote')
     for k in SOURCE_TEXT_FIELDS:
-        if nonempty(e.get(k)) and not anchored_source_field(e, k):
+        if nonempty(e.get(k)) and not anchored_source_field(e, k, strict_source_fields=strict_source_fields):
             bad(k+' must be printed in the quote or a relation anchor such as the section heading')
     if IDENTITY_FIELDS & e.keys():
         if not IDENTITY_FIELDS <= e.keys(): bad('incomplete information identity')
@@ -778,7 +1056,10 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
         ch=chunks.get(cid)
         if ch is not None and e.get('value') is not None and cid not in cells_by_chunk:
             cells_by_chunk[cid]=numeric_cells(ch['text'],ch['kind'])
-        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid))
+        # Accepted historical bundles retain their original source-field contract.
+        # New candidates are checked strictly before sealing; host_context clears invalid
+        # source fields supplied by external submitters.
+        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False)
         if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
         if problems: errs.extend(f'{eid}: {x}' for x in problems)

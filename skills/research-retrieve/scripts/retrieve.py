@@ -9,7 +9,7 @@ from common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, record_payload, read_bytes)
 import ingest
 import information
-from validate import ATOM_VERSION,validate,validate_parse,number_candidates,host_context
+from validate import ATOM_VERSION,validate,validate_parse,number_candidates,host_context,review_record_hash
 
 def roots(project,run_id):
     p=project_root(project)
@@ -198,6 +198,27 @@ def accepted_submission(out,lib,j,run_id):
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
     return bundle,receipt['coverage'],checksum
 
+def host_bundle(bundle,doc):
+    """Apply host-owned derived fields from the whole document. A review receipt
+    bound to the submitted rows of its block is re-bound to the completed rows,
+    because the submitter may have seen only part of the document."""
+    if not isinstance(bundle,dict) or not isinstance(bundle.get('evidence'),list): return bundle
+    chunks={c['chunk_id']:c for c in doc['chunks']}
+    submitted=bundle['evidence']
+    evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'])
+              if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in submitted]
+    bundle=dict(bundle,evidence=evidence)
+    if evidence==submitted or not isinstance(bundle.get('reviews'),list): return bundle
+    def block(rows,cid): return [e for e in rows if isinstance(e,dict) and e.get('chunk_id')==cid]
+    reviews=[]
+    for row in bundle['reviews']:
+        if isinstance(row,dict) and 'review_receipt' in row:
+            rows=block(submitted,row.get('chunk_id'))
+            if all('id' in e for e in rows) and row['review_receipt']==review_record_hash(row,rows):
+                row=dict(row,review_receipt=review_record_hash(row,block(evidence,row['chunk_id'])))
+        reviews.append(row)
+    return dict(bundle,reviews=reviews)
+
 def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     root,lib,final,out=roots(project,run_id)
     # CLI submissions load the sealed plan. The single-writer application may
@@ -209,11 +230,7 @@ def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     # Only current document is read; other live files checked once at finish.
     if file_digest(source_path(root,j['source']))[0]!=j['source_hash']: raise ValueError('source changed; new plan required')
     doc=read_parse(lib,j)
-    # Host-owned derived fields are computed by the program for every host.
-    chunks={c['chunk_id']:c for c in doc['chunks']}
-    if isinstance(bundle,dict) and isinstance(bundle.get('evidence'),list):
-        bundle=dict(bundle,evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'])
-                                     if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in bundle['evidence']])
+    bundle=host_bundle(bundle,doc)
     receipt=out/(j['key']+'.json')
     if safe_path(receipt).exists():
         accepted,audit,_=accepted_submission(out,lib,j,run_id)

@@ -20,7 +20,7 @@ from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock, Timeout
 
-from research_app import chatgpt, credentials, host
+from research_app import chatgpt, credentials, host, transcription
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
@@ -318,6 +318,10 @@ def validate_visual_confirmation(folder, state, source, adapter):
     supplied = {entry["location"]: entry["media_hash"] for entry in adapter["images"]}
     if supplied != expected:
         raise ValueError("请核对所有图片及原件标识")
+    for number, entry in enumerate(adapter["images"], 1):
+        issues = transcription.problems(entry.get("text", ""))
+        if issues:
+            raise ValueError(f"图片 {number} 的转录有误，不能保存为已核对：" + "；".join(issues))
 
 
 def prepare_upload_parse(folder, source, adapter):
@@ -467,7 +471,7 @@ def extract_bibliography(blocks, generate):
         "it occurs verbatim in a single excerpt.",
         {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": blocks})
     if not isinstance(result, dict) or not isinstance(result.get("fields"), dict):
-        raise ValueError("AI 返回的书目字段格式错误，请重试。")
+        raise host.InvalidModelOutput("AI 返回的书目字段格式错误，请重试。")
     by_id = {row["chunk_id"]: row for row in blocks}
     fields = {}
     for key, entry in result["fields"].items():
@@ -530,6 +534,17 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
     transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if local_vision else None
     transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if local_vision else None
 
+    def retried(label, function, *args, **kwargs):
+        """Retry one malformed model result once; truncation would repeat on the same input."""
+        try:
+            return function(*args, **kwargs)
+        except host.InvalidModelOutput as exc:
+            if isinstance(exc, host.OutputTruncated):
+                raise
+            check_stop()
+            with stage(f"重试{label}（AI 返回结构不合规）"):
+                return function(*args, **kwargs)
+
     def transcribe_with_fallback(source, first, second):
         first_index, _, first_raw = first
         second_index, _, second_raw = second
@@ -537,8 +552,8 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             return transcribe_pair(first_raw, second_raw, **state["ai_settings"])
         except host.InvalidModelOutput:
             with stage(f"双图输出不完整，改为逐图转录 {source} #{first_index}、#{second_index}"):
-                return (transcribe(first_raw, **state["ai_settings"]),
-                        transcribe(second_raw, **state["ai_settings"]))
+                return (retried(f"转录图片 {source} #{first_index}", transcribe, first_raw, **state["ai_settings"]),
+                        retried(f"转录图片 {source} #{second_index}", transcribe, second_raw, **state["ai_settings"]))
 
     pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
     tasks = {}
@@ -555,7 +570,7 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):
                 book_stage = "识别书目" if blocks else "跳过书目识别（无线索）"
                 future = pool.submit(guarded, f"{book_stage} {source}", monotonic(),
-                                     extract_bibliography, blocks, generate)
+                                     retried, f"{book_stage} {source}", extract_bibliography, blocks, generate)
                 tasks[future] = ("book", source)
                 if local_vision:
                     unique = []
@@ -569,8 +584,9 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                     pairs = min(len(unique) // 2, max(0, len(unique) - available))
                     singles = len(unique) - 2 * pairs
                     for index, digest, raw in unique[:singles]:
-                        future = pool.submit(guarded, f"转录图片 {source} #{index}", monotonic(),
-                                             transcribe, raw, **state["ai_settings"])
+                        label = f"转录图片 {source} #{index}"
+                        future = pool.submit(guarded, label, monotonic(),
+                                             retried, label, transcribe, raw, **state["ai_settings"])
                         tasks[future] = ("image", digest)
                     for offset in range(singles, len(unique), 2):
                         first, second = unique[offset:offset + 2]
@@ -1448,7 +1464,10 @@ def attach_source_context(item, chunk, chunks, visible):
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
     ordered = [row for row in chunks if row["chunk_id"] in visible]
-    item.update(validate.host_context(item, chunk, ordered))
+    # host_context returns the complete record; fields it removes must not survive.
+    record = validate.host_context(item, chunk, ordered)
+    item.clear()
+    item.update(record)
     header = validate.table_header(chunk, item["quote_start"], ordered)
     start = item.get("value_start")
     if item.get("value") is not None and type(start) is int:
@@ -1908,7 +1927,8 @@ def required_context(chunks):
     headings = {}
     heading = None
     for index, chunk in enumerate(chunks):
-        if chunk["kind"] == "heading":
+        # Same section rule as the validator, so batch context names the same issuer.
+        if validate.is_section_heading(chunk):
             heading = index
         if heading is not None:
             headings[index] = heading
@@ -2262,22 +2282,83 @@ def retrieve_job(folder, state, generate):
     finish_catalog(folder, state, run)
 
 
+def report_work(row):
+    """(issuer, report title, ISO release date) of a titled institutional report, else None.
+
+    The issuer of a relayed figure's report is the citing institution (ISPI's report citing 摩根大通).
+    """
+    title = synthesize.known(row.get("report_title"))
+    if not title:
+        return None
+    issuer = synthesize.relay(row) or synthesize.known(row.get("original_institution"))
+    return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
+
+
+def upload_work(book):
+    """(author, title, ISO date) the user confirmed for an uploaded source."""
+    value = {key: field["value"] for key, field in book["fields"].items()}
+    date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
+    return value.get("author"), value.get("title"), date[0] if date else None
+
+
+def identity_part(part):
+    """A bibliography author or title as publication validation compares it."""
+    return re.sub(r"\s+", "", part or "").strip("《》").casefold()
+
+
+def same_work(first, second):
+    """Same author and title (normalized as publication validation does) and dates agreeing at their shared
+    precision (2026-10 and 2026-10-15), or both undated."""
+    (*names, date), (*other_names, other_date) = first, second
+    if [identity_part(part) for part in names] != [identity_part(part) for part in other_names]:
+        return False
+    if not (date and other_date):
+        return not (date or other_date)
+    return date.startswith(other_date) or other_date.startswith(date)
+
+
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            groups.setdefault(row["source"], []).append(row["id"])
+            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
+    # Titled sections of a standalone report are the uploaded work itself, not separate entries, unless
+    # they are releases whose dates disagree (October and November editions under a year-only upload).
+    for source in dict.fromkeys(source for source, _ in groups):
+        matching = [work for origin, work in groups if origin == source and work
+                    and same_work(work, upload_work(books[source]))]
+        if matching and all(same_work(first, second) for first in matching for second in matching):
+            for work in matching:
+                groups.setdefault((source, None), []).extend(groups.pop((source, work)))
     references = []
-    for source, ids in groups.items():
+    embedded = {}  # one entry per identical embedded report, whichever uploads quote it
+    for (source, work), ids in groups.items():
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         origins = list(dict.fromkeys(field["source"] for field in fields.values()))
-        date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
-        reference = dict(author=value.get("author"), date=date[0] if date else None,
+        _, _, date = upload_work(book)
+        label = evidence[ids[0]].get("report_label") or Path(source).name
+        if work:
+            # A report inside a compilation is its own work, identified from the source text itself.
+            issuer, title, released = work
+            identity = (identity_part(issuer), identity_part(title), released)
+            if identity in embedded:
+                reference = embedded[identity]
+                reference["evidence_ids"] = [*reference["evidence_ids"], *ids]
+                labels = reference["provenance"].split(" · ", 1)[0].split("；")
+                if label not in labels:
+                    reference["provenance"] = label + "；" + reference["provenance"]
+                continue
+            embedded[identity] = reference = dict(
+                author=issuer, date=released, title=title, evidence_ids=ids, type="report",
+                provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
+            references.append(reference)
+            continue
+        reference = dict(author=value.get("author"), date=date,
                          title=value.get("title"), evidence_ids=ids,
-                         provenance=(evidence[ids[0]].get("report_label") or Path(source).name) + " · "
+                         provenance=label + " · "
                          + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))
         if evidence[ids[0]].get("web_source", {}).get("capture_kind") == "article_excerpt":
             reference["provenance"] += " · 网页正文摘录"
@@ -2901,8 +2982,8 @@ def reviewed_synthesis(task, evidence, books, instructions, payload, generate, c
                     notes = [collaboration.OPEN_PREFIX + f"〔{section_title}〕" + note[len(collaboration.OPEN_PREFIX):]
                              for note in notes]
                 revision["limitations"] = list(dict.fromkeys([*revision["limitations"], *notes]))
-                candidate["limitations"] = synthesize.disclosed_limitations(
-                    revision["limitations"], candidate["dispositions"], evidence, zh)
+                candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                    revision["limitations"], candidate, evidence, zh)
             omitted = [eid for eid, decision in candidate["dispositions"].items()
                        if decision["status"] == "omitted" and decision["important"]]
             if omitted and attempt < 2:
@@ -3550,8 +3631,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
             fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
         candidate["references"] = reference_rows(candidate, evidence, books)
         # Omission notices follow the revised dispositions, not the frozen draft's.
-        candidate["limitations"] = synthesize.disclosed_limitations(
-            candidate["limitations"], candidate["dispositions"], evidence, zh)
+        candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+            candidate["limitations"], candidate, evidence, zh)
         synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
         validated = candidate, revised
 
@@ -3575,8 +3656,8 @@ def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkp
                 audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
             candidate, revised = validated
             candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
-            candidate["limitations"] = synthesize.disclosed_limitations(
-                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate["dispositions"], evidence, zh)
+            candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
+                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate, evidence, zh)
             return candidate, revised
         except (host.ModelTransportError, host.OutputTruncated):
             raise

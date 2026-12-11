@@ -269,8 +269,8 @@ class CollaborationWorkflow(unittest.TestCase):
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             correct = synthesis_fixture.model_draft(candidate, markdown)
-            issue = dict(severity="critical", target="draft", problem="Unsupported 2027",
-                         evidence="Source says 2026", suggestion="Restore the source year")
+            issue = dict(severity="critical", target="draft", problem="预测性质不清楚",
+                         evidence="原文为预测", suggestion="恢复预计措辞")
             def model(prompt, data, *, unresolved=False):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": [issue]}
@@ -286,7 +286,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 draft = synthesis_fixture.model_draft(candidate, markdown)
                 for block in draft["blocks"]:
                     for claim in block["claims"]:
-                        claim["text"] = claim["text"].replace("2026", "2027")
+                        claim["text"] = claim["text"].replace("预计", "记录")
                 return draft
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -300,7 +300,57 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(disputed["phase"], "draft_review")
             self.assertFalse((folder / "output/disputed").exists())
             candidate = app.read(folder / "output/.synthesize-disputed/candidate.json")
-            self.assertIn(app.collaboration.OPEN_PREFIX + "draft：Unsupported 2027", candidate["limitations"])
+            self.assertIn(app.collaboration.OPEN_PREFIX + "draft：预测性质不清楚", candidate["limitations"])
+            app.publish(folder, disputed, None)
+            published = app.read(folder / "output/disputed/synthesis.json")
+            self.assertEqual(published["review"]["unresolved"], ["draft：预测性质不清楚"])
+
+    def test_compilation_reports_are_separate_references(self):
+        source = "sources/compilation.docx"
+        rows = {
+            "W": dict(id="W", source=source, original_institution="世界银行", publication_date="2026年10月",
+                      report_title="宏观经济与贫困展望"),
+            "M": dict(id="M", source=source, original_institution="摩根大通", attribution="ISPI",
+                      publication_date="2026-09", report_title="海湾经济观察"),
+            "P": dict(id="P", source=source, original_institution="惠誉评级"),
+        }
+        book = {"fields": {"title": {"value": "阿联酋经济材料", "source": "用户确认"}}}
+        refs = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: book})
+        by_ids = {tuple(r["evidence_ids"]): r for r in refs}
+        self.assertEqual(set(by_ids), {("W",), ("M",), ("P",)})
+        self.assertEqual((by_ids[("W",)]["author"], by_ids[("W",)]["title"], by_ids[("W",)]["date"]),
+                         ("世界银行", "宏观经济与贫困展望", "2026-10"))
+        self.assertEqual(by_ids[("M",)]["author"], "ISPI")
+        self.assertEqual((by_ids[("P",)]["title"], by_ids[("P",)]["date"]), ("阿联酋经济材料", None))
+        # A titled section of a standalone upload matching its confirmed metadata stays in the upload's entry.
+        standalone = {"fields": {"author": {"value": "世界银行", "source": "用户确认"},
+                                 "title": {"value": "《宏观经济与贫困展望》", "source": "用户确认"},
+                                 "date": {"value": "2026-10", "source": "用户确认"}}}
+        rows = {eid: rows[eid] for eid in ("W", "P")}
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
+        # Dates agreeing at their shared precision identify the same work.
+        rows["W"] = dict(rows["W"], publication_date="2026-10-15")
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(reference["date"], "2026-10")
+        rows["W"] = dict(rows["W"], publication_date="2026-09")
+        self.assertEqual(len(app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
+        # Releases of a recurring report keep their own entries under a year-only upload.
+        yearly = deepcopy(standalone)
+        yearly["fields"]["date"]["value"] = "2026"
+        editions = {"O": dict(rows["W"], id="O", publication_date="2026-10"),
+                    "N": dict(rows["W"], id="N", publication_date="2026-11"), "P": rows["P"]}
+        refs = app.reference_rows({"units": [{"evidence_ids": list(editions)}]}, editions, {source: yearly})
+        self.assertEqual(sorted((r["date"], tuple(r["evidence_ids"])) for r in refs),
+                         [("2026", ("P",)), ("2026-10", ("O",)), ("2026-11", ("N",))])
+        # Two uploads quoting the same dated report share one entry; each atom keeps its own source.
+        other = "sources/another.docx"
+        quoted = {"W": rows["W"] | {"publication_date": "2026-10"},
+                  "X": dict(rows["W"], id="X", source=other, publication_date="2026-10")}
+        books = {source: book, other: {"fields": {"title": {"value": "另一份汇编", "source": "用户确认"}}}}
+        reference, = app.reference_rows({"units": [{"evidence_ids": list(quoted)}]}, quoted, books)
+        self.assertEqual((reference["evidence_ids"], reference["title"]), (["W", "X"], "宏观经济与贫困展望"))
+        self.assertEqual(reference["provenance"].count("汇编内报告"), 1)
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
@@ -540,7 +590,7 @@ class CollaborationWorkflow(unittest.TestCase):
             _, work = app.common.run_paths(folder, "s", "synthesize")
             self.assertEqual((work / "candidate.md").read_text(encoding="utf-8"), markdown)
 
-    def test_unsupported_comparison_is_corrected_by_semantic_review(self):
+    def test_unsupported_comparison_is_corrected_before_semantic_review(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -554,25 +604,18 @@ class CollaborationWorkflow(unittest.TestCase):
             bad = dict(correct, abstract=[dict(text="两机构均预测增长8%", evidence_ids=[figures["6.5"], figures["7.2"]])])
             calls = []
             def model(prompt, data):
-                if prompt.startswith("COLLABORATION targeted verification"):
-                    calls.append("verify")
-                    self.assertEqual(data["verdict"]["result"], correct)
-                    self.assertNotIn("changed_fields", data)
-                    self.assertNotIn("changes", data)
-                    return {"checks": {key: {"status": "resolved", "reason": "数值已改正"}
-                                       for key in data["issues"]}, "regressions": []}
+                if prompt.startswith("Repair only the abstract"):
+                    calls.append("repair")
+                    self.assertIn("unsupported numbers", data["validation_feedback"])
+                    return {"abstract": correct["abstract"]}
                 if prompt.startswith("COLLABORATION independent"):
                     calls.append("review")
-                    self.assertEqual(data["draft"], bad)
-                    return {"issues": [{"severity": "major", "target": "abstract[0]", "problem": "数值错误",
-                                         "evidence": "原文为6.5%及7.2%", "suggestion": "修正数值"}]}
-                if prompt.startswith("COLLABORATION main"):
-                    calls.append("repair")
-                    return correct
+                    self.assertEqual(data["draft"]["abstract"], correct["abstract"])
+                    return {"issues": []}
                 calls.append("draft")
                 return bad
             app.synthesis_job(folder, state, model)
-            self.assertEqual(calls, ["draft", "review", "repair", "verify"])
+            self.assertEqual(calls, ["draft", "repair", "review"])
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 

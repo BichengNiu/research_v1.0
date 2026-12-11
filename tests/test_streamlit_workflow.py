@@ -1895,7 +1895,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(any("unresolved visual:" in warning for warning in warnings))
             self.assertEqual(len(ui.dataframe), 1)
             self.assertEqual(ui.dataframe[0].value.iloc[0].tolist(), ["实际 GDP | 增速", "-1.6"])
-            self.assertEqual([field.value for field in ui.text_area[:3]], ["单位：%", "说明：初值", second])
+            self.assertEqual([field.value for field in ui.text_area if field.label != "粘贴的表格内容"],
+                             ["单位：%", "说明：初值", second])
             self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
             self.assertNotIn("GPT 转录草稿。请对照原图核对后保存。", [caption.value for caption in ui.caption])
             image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1", "图片 2"}]
@@ -1917,6 +1918,143 @@ class StreamlitWorkflow(unittest.TestCase):
             images = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
+
+    def test_transcription_problems_flag_misplaced_table_paste(self):
+        from research_app import transcription
+
+        clean = ("单位：%\n\n| 行业 | 实际增速 | GDP占比 |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |\n\n"
+                 "说明：初值\nIndustry | GDP growth")
+        self.assertEqual(transcription.problems(clean), [])
+        # N1: the whole table landed in the last header input (the browser drops the newlines, keeps tabs).
+        pasted = "GDP占比GDP总量\t-2.3%\t0.2%\t4730\t100% 批发与零售业\t-6.0%"
+        header_paste = f"| 行业 | 实际增速 | {pasted} |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |"
+        issue, = transcription.problems(header_paste)
+        self.assertIn("第 3 列表头含多列内容", issue)
+        # A two-line header cell is legitimate: Table.markdown itself writes in-cell line breaks as <br>.
+        self.assertEqual(transcription.problems(
+            "| 年份 | 2023年<br>（亿元） |\n| --- | --- |\n| GDP | 1 |"), [])
+        self.assertIn("第 1 行有单元格含多列内容", transcription.problems(
+            "| 行业 | 增速 |\n| --- | --- |\n| GDP\t1% | 1% |")[0])
+        self.assertIn("未并入表格", transcription.problems(
+            "| 行业 | 增速 |\n| --- | --- |\n| GDP | 1% |\n| 零售 | 2% | 3% |")[0])
+        self.assertIn("粘贴整张表格", transcription.problems("行业\t增速\nGDP\t1%")[0])
+
+    def test_parse_paste_reads_tab_and_markdown_tables_and_rejects_ragged_rows(self):
+        from research_app import transcription
+
+        table = transcription.parse_paste("行业\t实际增速\t名义增速\r\nGDP总量\t-2.3%\t0.2%\n\n零售\t\t2.0%\n")
+        self.assertEqual(table.header, ("行业", "实际增速", "名义增速"))
+        self.assertEqual(table.rows, (("GDP总量", "-2.3%", "0.2%"), ("零售", "", "2.0%")))
+        self.assertEqual(transcription.problems(table.markdown(table.header, table.rows)), [])
+        markdown = "| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.6 |"
+        parsed = transcription.parse_paste(markdown)
+        self.assertEqual(parsed.markdown(parsed.header, parsed.rows), markdown)
+        for text, message in (("行业\t增速\nGDP\t1%\t2%\n零售\t3%", "第 2 行的列数与表头（2 列）不符"),
+                              ("只有一列\n数据", "未识别到多列"),
+                              ("行业\t增速", "没有数据行"),
+                              ("| 指标 | 2026e |\n| GDP | -1.6 |", "未识别到 Markdown 表格"),
+                              (markdown + "\n| GDP | -1.6 | 3 |", "列数与表头（2 列）不符"),
+                              ("  \n", "粘贴内容为空")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, message):
+                transcription.parse_paste(text)
+
+    def test_mutate_refuses_transcription_with_table_in_header(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            original = self.image_document()
+            folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
+            state = app.read_project(folder)
+            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            app.save(folder / "state.json", state)
+            source = state["sources"][0]["source"]
+            texts = ["| 指标 | 2026e\tGDP\t-1.6 |\n| --- | --- |\n| GDP | -1.6 |", "经核对的转录"]
+            images = [dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
+                           method="visual_transcription", review_note="已核对原图", text=text)
+                      for (meta, _), text in zip(app.ingest.images(original), texts, strict=True)]
+            adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
+            with self.assertRaisesRegex(ValueError, "图片 1 的转录有误，不能保存为已核对：表格 1 第 2 列表头"):
+                app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+            self.assertEqual(app.read_project(folder)["adapters"], {})
+
+    def chatgpt_draft_review(self, scratch, first):
+        from streamlit.testing.v1 import AppTest
+
+        folder = intake_fixture("图片识别", [("report.docx", self.image_document())], False, provider="chatgpt")
+        drafts = dict(zip((app.common.digest(image) for _, image in app.ingest.images(self.image_document())),
+                          (first, "原表单位：百分比")))
+        with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                app.chatgpt, "check_login"), patch.object(
+                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: drafts[app.common.digest(raw)]):
+            app.work_once(folder, None)
+        ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"), default_timeout=12)
+        ui.session_state["route"] = "intake/" + folder.name
+        ui.run()
+        self.assertFalse(ui.exception)
+        return folder, ui
+
+    def test_table_pasted_into_header_blocks_saving_as_reviewed(self):
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder, ui = self.chatgpt_draft_review(scratch, "| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.6 |")
+            header = next(field for field in ui.text_input if field.label == "第 2 列表头")
+            header.set_value("2026eGDP\t-1.6\t零售\t2.0")
+            next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            self.assertFalse(ui.exception)
+            error, = [item.value for item in ui.error]
+            self.assertIn("图片 1 的转录有误，未保存：表格 1 第 2 列表头含多列内容", error)
+            self.assertEqual(app.read_project(folder)["adapters"], {})
+            self.assertNotIn("图片已全部核对", [caption.value for caption in ui.caption])
+
+    def test_pasted_table_is_previewed_then_written_into_the_transcription(self):
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            first = "单位：%\n\n| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.6 |\n\n说明：初值"
+            folder, ui = self.chatgpt_draft_review(scratch, first)
+            paste = next(field for field in ui.text_area if field.label == "粘贴的表格内容")
+            paste.set_value("指标\t2026e\t2027f\nGDP\t-1.8\t5.0\n非石油\t4.5\t4.8")
+            def keyed(node):
+                found = [node.key] if str(getattr(node, "key", None) or "").startswith(("image-tabs-", "paste-panel-")) else []
+                children = getattr(node, "children", {})
+                return found + [key for child in (children.values() if isinstance(children, dict) else children)
+                                for key in keyed(child)]
+
+            stable = keyed(ui._tree)
+            next(button for button in ui.button if button.label == "预览粘贴表格").click().run()
+            self.assertFalse(ui.exception)
+            # The image tabs and paste panels keep their identity across the preview rerun, so the browser
+            # neither jumps back to 图片 1 nor collapses the panel that shows the preview.
+            self.assertEqual([key.split("-")[0] for key in stable], ["image", "paste", "paste"])
+            self.assertEqual(keyed(ui._tree), stable)
+            self.assertIn("解析为 3 列 × 2 行数据。表头：指标 / 2026e / 2027f", [item.value for item in ui.caption])
+            self.assertEqual(ui.dataframe[1].value.values.tolist(), [["GDP", "-1.8", "5.0"], ["非石油", "4.5", "4.8"]])
+            self.assertTrue(any("行列数与原表不符：原表 2 列 × 1 行，粘贴的表 3 列 × 2 行" in item.value
+                                for item in ui.warning))
+            self.assertEqual(app.read_project(folder)["adapters"], {})
+
+            next(button for button in ui.button if button.label == "确认写入转录").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.dataframe[0].value.values.tolist(), [["GDP", "-1.8", "5.0"], ["非石油", "4.5", "4.8"]])
+            self.assertEqual([field.value for field in ui.text_area if field.label == "粘贴的表格内容"], ["", ""])
+            next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            self.assertFalse(ui.exception)
+            saved = app.read_project(folder)["adapters"]["sources/001.docx"]["images"]
+            self.assertEqual(saved[0]["text"], "单位：%\n\n| 指标 | 2026e | 2027f |\n| --- | --- | --- |\n"
+                                               "| GDP | -1.8 | 5.0 |\n| 非石油 | 4.5 | 4.8 |\n\n说明：初值")
+            self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
+
+    def test_paste_changed_after_preview_is_not_written(self):
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder, ui = self.chatgpt_draft_review(scratch, "| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.6 |")
+            next(field for field in ui.text_area if field.label == "粘贴的表格内容").set_value("指标\t2026e\nGDP\t-1.8")
+            next(button for button in ui.button if button.label == "预览粘贴表格").click().run()
+            next(field for field in ui.text_area if field.label == "粘贴的表格内容").set_value("指标\t2026e\nGDP\t-9.9")
+            next(button for button in ui.button if button.label == "确认写入转录").click().run()
+            self.assertFalse(ui.exception)
+            self.assertIn("粘贴内容在预览后有改动，请先重新预览。", [item.value for item in ui.warning])
+            self.assertEqual(ui.dataframe[0].value.values.tolist(), [["GDP", "-1.6"]])
 
     def test_duplicate_upload_rejected_without_creating_batch(self):
         with TemporaryDirectory() as scratch, patch.dict(

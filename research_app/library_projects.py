@@ -167,7 +167,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                     run, verified = row[0], existing
                     break
             else:
-                verified = selection.publish_shared(folder,run,plan,chosen)
+                verified = selection.publish_shared(folder,run,plan,chosen,atoms)
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
@@ -190,6 +190,9 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                 state["reused_steps"] = progress.reused
             state["selection_execution"] = dict(run=run, service_changes=state.get("service_changes", []),
                                                 model_calls=state.get("model_calls", 0))
+            # The service that reviewed each run, so a later comparison can name what changed.
+            state.setdefault("selection_services", {}).setdefault(
+                run, dict(provider=state["provider"], ai_settings=state["ai_settings"]))
             state["revision"] += 1
             save_state(db,project_id,state)
     except BaseException:
@@ -197,6 +200,46 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
             shutil.rmtree(final)
         raise
     return run,verified
+
+
+def candidate_atoms(db, versions):
+    """Frozen atom payloads by evidence ID, in ID order."""
+    rows = db.execute("SELECT j.key,v.payload FROM json_each(?) j LEFT JOIN atom_versions v ON v.hash=j.value "
+                      "ORDER BY j.key", (json.dumps(versions),))
+    atoms = {eid: json.loads(payload) for eid, payload in rows if payload is not None}
+    if atoms.keys() != versions.keys():
+        raise ValueError("frozen evidence version missing from library")
+    return atoms
+
+
+def reviewed_candidates(root, plan):
+    """Every atom a frozen shared selection reviewed, excluded ones included."""
+    with closing(storage.open_library(Path(root)/"research.db")) as db:
+        return candidate_atoms(db, plan["candidate_versions"])
+
+
+def selection_choices(root, project_id):
+    """Frozen selections in this library that the project's current selection can be compared with."""
+    with closing(storage.open_library(Path(root)/"research.db")) as db:
+        choices = []
+        for item in list_projects(db):
+            state = read_state(db, item["id"])
+            for number, run in reversed(list(enumerate(runs(db, item["id"]), 1))):
+                if item["id"] == project_id and run == state.get("catalog_run"):
+                    continue
+                choices.append(dict(project_id=item["id"], name=item["name"], run=run, number=number,
+                                    current=run == state.get("catalog_run"),
+                                    service=state.get("selection_services", {}).get(run)))
+    return choices
+
+
+def compare_selections(root, base, current):
+    """Diff two frozen selections given as (project_id, run): what the current one added, dropped or re-classified."""
+    plans = [read_selection(root, project_id, run)[0]["selection"] for project_id, run in (base, current)]
+    versions = {**plans[0]["candidate_versions"], **plans[1]["candidate_versions"]}
+    with closing(storage.open_library(Path(root)/"research.db")) as db:
+        candidates = candidate_atoms(db, versions)
+    return selection.selection_diff(*plans, candidates), candidates, {**plans[0]["books"], **plans[1]["books"]}
 
 
 def runs(db,project_id):
