@@ -327,6 +327,22 @@ class ExtractionQuality(unittest.TestCase):
         external = validate.host_context({k: v for k, v in raw.items()}, chunk, [chunk])
         self.assertEqual((external["value_min"], external["value_max"]), (1.7, 1.8))
 
+    def test_latin_indicator_and_layout_labels_are_not_issuers(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
+        text = "PMI：8月非石油PMI为55.2"
+        indicator = dict(chunk_id="CHp", kind="paragraph", text=text)
+        self.assertEqual(validate.heading_provenance(indicator), (None, None))
+        self.assertEqual(validate.section_heading([heading, indicator], "CHp"), heading)
+        atom = dict(quote=text, quote_start=0, value="55.2", value_literal="55.2", value_start=text.index("55.2"))
+        record = validate.host_context(atom, indicator, [indicator])
+        self.assertNotIn("report_title", record)
+        self.assertIsNone(record.get("original_institution"))
+        for label in ("Source: IMF", "Figure 1: 非石油GDP", "Note: 预测值", "Table 2: 财政"):
+            self.assertEqual(validate.heading_provenance(dict(kind="heading", text=label)), (None, None))
+        report = dict(kind="paragraph", text="IMF：2026年10月《世界经济展望》")
+        self.assertEqual(validate.heading_provenance(report), ("IMF", "2026年10月《世界经济展望》"))
+        self.assertEqual(validate.heading_provenance(dict(heading)), ("ICAEW", "出口恢复将支撑2027年中东经济强劲增长"))
+
     def test_submit_rebinds_receipt_after_whole_document_context(self):
         # The heading block is outside the submitter's batch; only the whole document names the report.
         heading = dict(chunk_id="CHh", kind="paragraph", text="IMF：2026年10月《世界经济展望》")

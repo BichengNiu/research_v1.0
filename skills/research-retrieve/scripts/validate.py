@@ -485,9 +485,15 @@ def valid_publication_date(value):
     return True
 
 
-def heading_provenance(text):
-    """Recognize explicit issuer labels and issuer–report headings."""
-    text = text.strip()
+NON_ISSUER_LABEL = re.compile(r"(?:sources?|notes?|fig(?:ure)?|tables?|charts?|exhibit)\b.*", re.I)
+REPORT_TITLE_START = re.compile(r"《|[0-9]{4}年[0-9]{1,2}月")
+
+
+def heading_provenance(chunk):
+    """Recognize explicit issuer labels and issuer–report headings in a block.
+    A Latin label is an issuer in a heading block. In a paragraph it may equally
+    name an indicator (PMI：…, CPI：…), so it counts only when a report title follows."""
+    text = chunk['text'].strip()
     rating = re.fullmatch(r"([^：:，,。]{1,24}?)维持.*信用评级.*[：:]", text)
     if rating:
         return rating[1], None
@@ -501,8 +507,9 @@ def heading_provenance(text):
     label, title = label.strip(), title.strip()
     if label == "惠誉评级":
         label = "惠誉"
-    explicit = (re.fullmatch(r"[A-Za-z][A-Za-z0-9 .&'-]{0,48}", label)
-                or re.search(r"银行$|研究院$|管理局$|旅游部$|^惠誉$", label))
+    latin = (re.fullmatch(r"[A-Za-z][A-Za-z0-9 .&'-]{0,48}", label) and not NON_ISSUER_LABEL.fullmatch(label)
+             and (chunk['kind'] == 'heading' or REPORT_TITLE_START.match(title)))
+    explicit = latin or re.search(r"银行$|研究院$|管理局$|旅游部$|^惠誉$", label)
     return (label, title or None) if explicit and label.casefold() not in GENERIC_INSTITUTIONS else (None, None)
 
 
@@ -555,7 +562,7 @@ def section_heading(chunks, chunk_id):
     heading = None
     for chunk in chunks:
         if chunk['kind'] == 'heading' or (
-                chunk['kind'] == 'paragraph' and heading_provenance(chunk['text'])[0]):
+                chunk['kind'] == 'paragraph' and heading_provenance(chunk)[0]):
             heading = chunk
         if chunk['chunk_id'] == chunk_id:
             return heading
@@ -661,7 +668,7 @@ def forecast_row(label, row, chunk, chunks):
             continue
         if not in_section:
             continue
-        if candidate['kind'] == 'heading' or heading_provenance(candidate['text'])[0]:
+        if candidate['kind'] == 'heading' or heading_provenance(candidate)[0]:
             break
         text = candidate['text']
         if candidate['kind'] == 'paragraph' and year + '年' in text and '日产量' in text:
@@ -737,7 +744,7 @@ def host_context(e, chunk, chunks):
     e['relation_anchors'] = anchors
     heading = section_heading(chunks, chunk['chunk_id'])
     if heading:
-        institution, title = heading_provenance(heading['text'])
+        institution, title = heading_provenance(heading)
         anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
         preceding = {c['chunk_id'] for c in chunks if c['chunk_id'] != heading['chunk_id']
                      and c['kind'] == 'heading'}
