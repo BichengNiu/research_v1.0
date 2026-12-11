@@ -3,6 +3,7 @@
 import argparse
 import html
 from datetime import date
+from decimal import Decimal
 from urllib.parse import urlsplit
 import re
 import sys
@@ -1210,11 +1211,71 @@ def cited_institutions(r, evidence, zh):
                                       for name, dates in seen.items())
 
 
+def credited_growth_series(evidence):
+    """Find report rows that reproduce a companion chart's explicitly credited real growth data."""
+    reports, sources = {}, {}
+    for eid, row in evidence.items():
+        institution = row.get('original_institution')
+        cells = row['quote'].strip().split('|')
+        number = re.fullmatch(r'([+\-−]?\d+(?:\.\d+)?)[%％]', row.get('value_literal') or '')
+        if not institution or not number or not row.get('geography') or not row.get('reference_period'):
+            continue
+        scope = (row['source'], row['geography'], row['reference_period'], Decimal(number[1].replace('−', '-')))
+        subject = cells[1].strip() if len(cells) >= 4 and not cells[0] else ''
+        table_growth = subject and re.fullmatch(r'实际(?:增速|增长率)(?:同比变化)?', row.get('indicator') or '')
+        anchors = [anchor['quote'].strip() for anchor in row.get('relation_anchors', ())]
+        if table_growth and any(re.search(r'数据来源[：:]\s*' + re.escape(institution) + r'(?:[。．.；;\s]|$)', text)
+                                for text in anchors):
+            sources.setdefault(scope, {}).setdefault(subject, {})[institution] = reader_location(row['location'], True)
+        elif any(text.rstrip('：:').strip() == institution for text in anchors):
+            prose_growth = not subject and re.search(r'实际(?:增加值)?(?:同比)?(?:增长|上升)\s*'
+                                                     + re.escape(row['value_literal']), row['quote'])
+            if table_growth or prose_growth:
+                reports[eid] = scope, subject, institution
+    credits = {}
+    for eid, (scope, subject, reporter) in reports.items():
+        matching = sources.get(scope, {})
+        if not subject:
+            subjects = [name for name in matching if name in evidence[eid]['quote']]
+            if len(subjects) != 1:
+                continue
+            subject = subjects[0]
+        producers = {name: place for name, place in matching.get(subject, {}).items() if name != reporter}
+        if len(producers) == 1:
+            producer, location = next(iter(producers.items()))
+            credits[eid] = reporter, producer, location
+    return credits
+
+
+def show_data_credits(text, evidence, credits):
+    """Distinguish the report from the data producer next to each matched numerical claim."""
+    def credit(match):
+        statement, citations = match.groups()
+        placed = {}
+        for eid in CITE.findall(citations):
+            if eid in credits and (position := value_position([statement], evidence[eid])):
+                placed.setdefault(position[1], set()).add(credits[eid])
+        for offset, pair in sorted(placed.items(), reverse=True):
+            if len(pair) != 1:
+                continue
+            reporter, producer, location = next(iter(pair))
+            repeats_reporter = statement[offset:].startswith('（' + reporter + '）')
+            rest = statement[offset + (len(reporter) + 2 if repeats_reporter else 0):]
+            statement = statement[:offset] + f'（{reporter}引用{producer}数据，见{location}）' + rest
+        for pairs in placed.values():
+            for reporter, _, _ in pairs:
+                statement = statement.replace(reporter + '数据显示', reporter + '列示')
+        return statement + citations
+
+    return re.sub(r'(.*?)(' + GROUP.pattern + r')', credit, text)
+
+
 def render_publication(candidate, document, evidence, task, snapshot):
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
     refs = sorted(candidate['references'], key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
     by_eid = {}
+    data_credits = credited_growth_series(evidence) if zh else {}
     groups = {}
     def citation_key(reference):
         author = reference['author'] or reference['title'] or reference.get('description')
@@ -1348,6 +1409,8 @@ def render_publication(candidate, document, evidence, task, snapshot):
         else:
             lines = []
             for line in block['lines']:
+                if data_credits:
+                    line = show_data_credits(line, evidence, data_credits)
                 for part in prose_parts(line, zh):
                     md_part, html_part = inline(part.lstrip(' \t\u3000') if zh else part)
                     if lines:

@@ -1351,6 +1351,25 @@ class Readability(unittest.TestCase):
         self.assertNotIn(citation, parts[0])
         self.assertTrue(parts[1].endswith(citation + '。'))
 
+    def test_display_credits_actual_growth_to_the_source_named_in_the_chart(self):
+        report, chart = self.ids[:2]
+        common_row = dict(source='同一材料', geography='某地', reference_period='2026年上半年')
+        evidence = {
+            report: dict(common_row, quote='| 建筑业 | 2.4% | 332 |', original_institution='报告机构',
+                         indicator='实际增速', value_literal='2.4%', relation_anchors=[{'quote': '报告机构：'}]),
+            chart: dict(common_row, quote='| 建筑业 | +2.4% |', original_institution='统计机构',
+                        location='word/document.xml/image 2/word/media/image2.png/chars 1-231',
+                        indicator='实际增长率同比变化', value_literal='+2.4%',
+                        relation_anchors=[{'quote': '同比增长率。数据来源：统计机构。'}]),
+        }
+        text = f'报告机构数据显示，建筑业增加值332亿元，实际增长2.4%（报告机构）[{report}]。'
+        expected = f'报告机构列示，建筑业增加值332亿元，实际增长2.4%（报告机构引用统计机构数据，见图片2）[{report}]。'
+        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
+        evidence[report].update(quote='建筑业实际增加值同比增长2.4%。', indicator='unknown')
+        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
+        evidence[chart]['reference_period'] = '2025年上半年'
+        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), text)
+
     def test_markdown_is_clean_and_html_keeps_links(self):
         a,a_view,b,b_view=self.ids
         para=lambda eid,note=None:dict(kind='paragraph',claims=[dict(text=self.es[eid]['quote'],evidence_ids=[eid],**({'note':note} if note else {}))])
