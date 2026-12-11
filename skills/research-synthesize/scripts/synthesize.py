@@ -1152,7 +1152,12 @@ def governing_direction(text, start, end):
     return None
 
 
-def validate_sections(document, paragraphs, units, evidence):
+def validate_sections(document, paragraphs, units, evidence, *, body_only=False):
+    """Check headings everywhere; cross-section repeated facts only on the merged document.
+
+    A section body has no host-supplied top-level boundary, so two of its subheadings are not
+    two sections; the merged document is the only place cross-section facts can be judged.
+    """
     titles = []
     by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
     section = None
@@ -1174,8 +1179,9 @@ def validate_sections(document, paragraphs, units, evidence):
                 require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
                         f'duplicate section headings: {old_title} / {title}')
             titles.append((normalized, prefix, title))
-            section = title
-        elif section:
+            if node['level'] == 2:
+                section = title
+        elif section and not body_only:
             for uid in by_paragraph[node]:
                 statement, refs = units[uid]
                 for eid in refs:
@@ -1438,10 +1444,17 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     require(not unnamed, 'each claim must name the original institution of its cited evidence and the citing '
             'report of a relayed figure; keep different institutions in separately attributed claims: '
             + '; '.join(unnamed))
+    claim_errors = []
     for uid, refs in units.items():
-        validate_claim_support(statements[uid], refs, evidence, uid)
+        try:
+            validate_claim_support(statements[uid], refs, evidence, uid)
+        except ValueError as exc:
+            claim_errors.append(str(exc))
+    # Report every failing sentence together so one bounded repair can correct the whole section.
+    require(not claim_errors, '; '.join(claim_errors))
     validate_sections(document, candidate['paragraphs'],
-                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence)
+                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence,
+                      body_only=body_only)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)

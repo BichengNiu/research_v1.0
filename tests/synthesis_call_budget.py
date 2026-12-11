@@ -50,11 +50,11 @@ def cassette_counts(path):
 
 
 TOPICS = 11
-PER_SECTION = 6
+PER_SECTION = 44  # same order as the step-3 material: 482 atoms grouped into 11 semantic sections
 
 
 def profile_evidence():
-    summary = "机构A关于研究事项 {i} 的来源陈述。该陈述用于检验分节综合的容量预算与调用计数。" * 5
+    summary = "机构A关于研究事项 {i} 的来源陈述，用于检验分节综合的容量预算。"
     return {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt", location=f"line {i}",
                                quote=summary.format(i=i), summary=summary.format(i=i),
                                original_institution="机构A", value=None, information_type="分析解释")
@@ -100,12 +100,23 @@ def profile_model(calls):
                                for index in range(5)] if calls[name] == 1 else []}
         if name == "limitations":
             return {"stale": {}}
+        if name == "repair":
+            # The first draft leaves out one item; the bounded repair writes only that block back.
+            missing = payload.get("missing_important_evidence", {})
+            return {"replacements": [], "additions": [
+                {"after": payload["total_blocks"] - 1,
+                 "block": {"kind": "paragraph", "claims": [{"text": summary, "evidence_ids": [eid]}]}}
+                for eid, summary in missing.items()]}
         if name == "abstract":
             claim = payload["sections"][0]["blocks"][0]["claims"][0]
             return {"abstract": [{k: v for k, v in claim.items() if k in {"text", "evidence_ids"}}]}
         evidence = payload["evidence"]
         if name == "draft" and "peer_sections" not in payload and not payload.get("validation_feedback"):
-            evidence = dict(list(evidence.items())[1:])
+            omitted = next(iter(evidence))
+            result = draft({eid: row for eid, row in evidence.items() if eid != omitted})
+            result["important_evidence"] = list(dict.fromkeys(
+                [*result.get("important_evidence", []), omitted]))
+            return result
         return draft(evidence)
     return model
 

@@ -2665,11 +2665,12 @@ OMISSION_FIELDS = ("quote", "summary", "source", "original_institution", "value"
 class SynthesisDefect(ValueError):
     """A program validation failure located to draft blocks or missing evidence for bounded repair."""
 
-    def __init__(self, message, *, blocks=None, missing=(), documents=()):
+    def __init__(self, message, *, blocks=None, missing=(), documents=(), sentences=None):
         super().__init__(message)
         self.blocks = dict(blocks or {})
         self.missing = list(missing)
         self.documents = list(documents)
+        self.sentences = dict(sentences or {})
 
 
 def program_omissions(evidence, used, covered, important, zh):
@@ -2707,12 +2708,14 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
     """Map program validation text to the draft blocks a targeted repair must change."""
     message = str(exc)
     blocks = defaultdict(list)
+    sentences = defaultdict(list)
     for match in re.finditer(r"block:(\d+):\s*(?:[^;]*)", message):
         blocks[int(match[1])].append(message)
     paragraph_blocks = synthesize.paragraph_blocks(draft, task)
     paragraph_index = {f"P{index + 1:03}": block for index, block in enumerate(paragraph_blocks)}
-    unit_index = {}
+    unit_index, unit_rows = {}, {}
     if body is not None:
+        unit_rows = {unit["id"]: unit for unit in body.get("units", [])}
         for paragraph, block in zip(body.get("paragraphs", []), paragraph_blocks):
             for uid in paragraph.get("unit_ids", []):
                 unit_index[uid] = block
@@ -2722,10 +2725,19 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
     for token in set(re.findall(r"\bS\d{3,}\b", message)):
         if token in unit_index:
             blocks[unit_index[token]].append(message)
+            if token in unit_rows:
+                sentences[unit_index[token]].append(unit_rows[token])
+    for match in re.finditer(r"heading without content: ([^;]+)", message):
+        title = re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", match[1]).strip()
+        for index, block in enumerate(draft.get("blocks", [])):
+            if (isinstance(block, dict) and block.get("kind") == "heading"
+                    and host.norm(re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "",
+                                        str(block.get("text", "")))) == host.norm(title)):
+                blocks[index].append(message)
     documents = ["abstract"] if abstract else []
     if not blocks and not documents:
         documents = ["document"]
-    return SynthesisDefect(message, blocks=blocks, documents=documents)
+    return SynthesisDefect(message, blocks=blocks, documents=documents, sentences=sentences)
 
 
 def validate_draft(draft, evidence, task, books, *, section_title=None, retained=None,
@@ -2767,8 +2779,6 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
     covered = synthesize.covered_evidence(body["units"], evidence)
     required = {eid for eid, row in evidence.items() if synthesize.required_importance(row)}
     missing = sorted((set(importance) | required) - covered)
-    if missing and not allow_open_omissions:
-        raise SynthesisDefect("重要证据未写入正文：" + ", ".join(missing), missing=missing)
     if retained:
         lost = sorted(eid for eid in retained["included"] - covered
                       if eid in retained["important"] or eid in set(importance) | required)
@@ -2787,8 +2797,13 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
         synthesize.validate_candidate(candidate, synthesize.parse_document(markdown, zh=zh),
                                       evidence, task, body_only=section_title is not None)
     except (ValueError, KeyError, TypeError) as exc:
-        raise locate_defect(exc, revision, task, body=body,
-                            abstract=isinstance(exc, synthesize.InvalidAbstract)) from exc
+        defect = locate_defect(exc, revision, task, body=body,
+                               abstract=isinstance(exc, synthesize.InvalidAbstract))
+        # One bounded repair handles the located blocks and every missing important item together.
+        defect.missing = missing
+        raise defect from exc
+    if missing and not allow_open_omissions:
+        raise SynthesisDefect("重要证据未写入正文：" + ", ".join(missing), missing=missing)
     return candidate, markdown, revision, list(importance), list(limitations)
 
 
@@ -2829,29 +2844,59 @@ def stored_draft(generate, checkpoint, instructions, payload, expected):
     raise ValueError("综合草稿校验失败：" + error)
 
 
+def repair_support(evidence, messages, cited):
+    """Section evidence whose quote/value/period/title/date contains a reported unsupported number."""
+    wanted = set()
+    for message in messages:
+        match = re.search(r"unsupported numbers in cited sentence: ([^;]+)", message)
+        if match:
+            wanted.update(str(number) for number in synthesize.amount_tokens(match[1]))
+    if not wanted:
+        return {}
+    candidates = []
+    for eid, row in evidence.items():
+        if eid in cited:
+            continue
+        fields = ("quote", "value_literal", "reference_period", "report_title", "publication_date")
+        numbers = {str(number) for field in fields
+                   for number in synthesize.amount_tokens(str(row.get(field) or ""))}
+        if matched := wanted & numbers:
+            candidates.append((len(matched), eid))
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    return {eid: synthesis_evidence_view(evidence[eid]) for _, eid in candidates[:12]}
+
+
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt):
     """Repair only the failing blocks (and add missing important evidence) in one bounded call."""
     indices = sorted(defect.blocks)
+    failing_indices = set(indices)
     failing = []
     cited = set()
     for index in indices:
         block = draft["blocks"][index]
         cited |= block_evidence(block)
-        failing.append(dict(index=index, block=block, errors=defect.blocks[index]))
+        failing.append(dict(index=index, block=block, errors=defect.blocks[index],
+                            failing_sentences=defect.sentences.get(index, [])))
     missing = {eid: evidence[eid]["summary"] for eid in defect.missing}
     cited |= set(defect.missing)
+    messages = [message for index in indices for message in defect.blocks[index]]
+    support = repair_support(evidence, messages, cited)
     rows = {eid: synthesis_evidence_view(evidence[eid]) for eid in sorted(cited) if eid in evidence}
+    rows.update(support)
     prompt = (
         "Repair only the supplied failing blocks of the assigned section. Return only "
         '{"replacements":[{"index":0,"block":{}}],"additions":[{"after":-1,"block":{}}]}. '
-        "Use replacements only for the supplied original indices and preserve every valid claim, citation and "
-        "heading that is not part of an error. Use additions only to write missing important evidence; cite the "
-        "supplied evidence IDs and keep each institution's claim separately attributed. "
-        "Do not rewrite unaffected blocks and do not return a complete article. "
+        "Return exactly one replacement for every supplied failing block and do not replace any other index; "
+        "each failing block lists failing_sentences with their cited evidence IDs, so correct those sentences "
+        "and preserve every valid claim, citation and heading that is not part of an error. supporting_evidence "
+        "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
+        "number; when the number is factual, cite one of them, otherwise remove the number. Use additions only to "
+        "write missing important evidence; cite the supplied evidence IDs and keep each institution's claim "
+        "separately attributed. Do not rewrite unaffected blocks and do not return a complete article. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
     payload = dict(task=task, section=section_title, failing_blocks=failing,
                    missing_important_evidence=missing, evidence=rows, total_blocks=len(draft["blocks"]),
-                   validation_feedback="")
+                   supporting_evidence=sorted(support), validation_feedback="")
     identity = common.key(["targeted-repair", collaboration.execution_key(generate), prompt, payload, attempt])
     path = checkpoint / "repairs" / (identity + ".json")
 
@@ -2866,11 +2911,13 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         clean_replacements = []
         for row in replacements:
             if (not isinstance(row, dict) or set(row) != {"index", "block"}
-                    or type(row["index"]) is not int or not 0 <= row["index"] < len(draft["blocks"])
+                    or type(row["index"]) is not int or row["index"] not in failing_indices
                     or not isinstance(row["block"], dict) or row["index"] in seen):
-                raise ValueError("invalid replacement block")
+                raise ValueError("replacement must name a supplied failing block exactly once")
             seen.add(row["index"])
             clean_replacements.append(row)
+        if missing_indices := sorted(failing_indices - seen):
+            raise ValueError("repair must replace every failing block: " + ", ".join(map(str, missing_indices)))
         clean_additions = []
         for row in additions:
             if (not isinstance(row, dict) or set(row) != {"after", "block"}
@@ -2948,8 +2995,11 @@ def repair_abstract(generate, checkpoint, draft, defect, evidence, task, attempt
     return dict(draft, abstract=repaired["abstract"])
 
 
+SYNTHESIS_MAX_REPAIRS = 3
+
+
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title=None,
-               retained=None, expected=None, max_repairs=2):
+               retained=None, expected=None, max_repairs=SYNTHESIS_MAX_REPAIRS):
     """Draft once, then repair only failing blocks; missing important evidence is disclosed after the bound."""
     expected = expected or ({"title": "str", "blocks": "list", "abstract": "list"}
                             if section_title is None else {"blocks": "list"})
@@ -3167,8 +3217,9 @@ def synthesis_request_fits(instructions, payload):
                           overhead=size)
 
 
-# Calibrated against the step-3 material and the offline 11-section profile; refined by the two
-# required real runs. It is a planning estimate, not a provider guarantee.
+# Calibrated against the step-3 material (482 atoms -> 11 sections) and the offline 11-section
+# profile; refined by the two required real runs. It is a planning estimate, not a provider guarantee.
+SYNTHESIS_EVIDENCE_PER_SECTION = 44
 SYNTHESIS_SECTION_REPAIR_RATE = 0.5
 
 
@@ -3178,7 +3229,9 @@ def synthesis_call_estimate(evidence):
     output = sum(80 + len(row.get("summary", "")) for row in rows)
     if synthesis_request_fits(SYNTHESIS, {"evidence": evidence}) and output <= SYNTHESIS_OUTPUT_TOKENS:
         return 3, 1
-    sections = max(1, -(-len(rows) // 10), -(-output // 12000))
+    input_bytes = sum(synthesis_atom_cost(row)[0] for row in rows)
+    sections = max(1, -(-len(rows) // SYNTHESIS_EVIDENCE_PER_SECTION),
+                   -(-output // 12000), -(-input_bytes // SYNTHESIS_INPUT_BYTES))
     units = min(4, max(1, -(-sections // 3)))
     while units < sections and (output / sections) * (-(-sections // units)) > SYNTHESIS_OUTPUT_TOKENS:
         units += 1

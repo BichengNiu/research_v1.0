@@ -47,6 +47,16 @@ class SynthesisCallBudget(unittest.TestCase):
                              f"estimate {estimate} ({sections} sections) vs actual {actual}: "
                              + budget.report(calls))
 
+    def test_worst_case_bound_is_explicit(self):
+        # 11 sections, 3 bounded repairs each, 4 section review units + the abstract unit,
+        # and the collaboration's two verdict/verify rounds (5 calls per unit) at the upper bound.
+        from research_app import workflow as app
+        sections, assignment_batches, unit_calls = 11, 4, 5
+        units = min(4, -(-sections // 3)) + 1
+        worst = (1 + assignment_batches + sections * (1 + app.SYNTHESIS_MAX_REPAIRS)
+                 + units * unit_calls + 1 + 1)
+        self.assertEqual(worst, 76)
+
 
 if __name__ == "__main__":
     unittest.main()

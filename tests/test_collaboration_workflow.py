@@ -531,6 +531,67 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"draft": 1, "repair": 3, "review": 1})
             self.assertEqual(state["phase"], "draft_review")
 
+    def test_targeted_repair_must_cover_every_failing_block(self):
+        draft = {"blocks": [
+            {"kind": "paragraph", "claims": [{"text": "甲", "evidence_ids": []}]},
+            {"kind": "paragraph", "claims": [{"text": "乙", "evidence_ids": []}]},
+        ]}
+        defect = app.SynthesisDefect("two blocks", blocks={0: ["first"], 1: ["second"]},
+                                     sentences={0: [dict(id="S001", statement="甲句",
+                                                         evidence_ids=[])]})
+        calls = []
+
+        def generate(prompt, payload):
+            calls.append(payload.get("validation_feedback", ""))
+            self.assertEqual(payload["failing_blocks"][0]["failing_sentences"][0]["statement"], "甲句")
+            if len(calls) == 1:
+                return {"replacements": [{"index": 0, "block": draft["blocks"][0]}], "additions": []}
+            return {"replacements": [{"index": 0, "block": draft["blocks"][0]},
+                                     {"index": 1, "block": draft["blocks"][1]}], "additions": []}
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft, defect, {},
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(repaired, draft)
+        self.assertIn("repair must replace every failing block: 1", calls[1])
+
+    def test_targeted_repair_rejects_an_unrelated_block(self):
+        draft = {"blocks": [
+            {"kind": "paragraph", "claims": [{"text": "甲", "evidence_ids": []}]},
+            {"kind": "paragraph", "claims": [{"text": "乙", "evidence_ids": []}]},
+        ]}
+        defect = app.SynthesisDefect("one block", blocks={0: ["first"]})
+        calls = []
+
+        def generate(prompt, payload):
+            calls.append(payload.get("validation_feedback", ""))
+            if len(calls) == 1:
+                return {"replacements": [{"index": 1, "block": draft["blocks"][1]}], "additions": []}
+            return {"replacements": [{"index": 0, "block": draft["blocks"][0]}], "additions": []}
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft, defect, {},
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(repaired, draft)
+        self.assertIn("replacement must name a supplied failing block", calls[1])
+
+    def test_heading_without_content_is_located_to_its_heading_block(self):
+        draft = {"blocks": [{"kind": "heading", "level": 2, "text": "石油增产"}]}
+        defect = app.locate_defect(ValueError("heading without content: 一、石油增产"),
+                                   draft, synthesis_fixture.TASK)
+        self.assertEqual(set(defect.blocks), {0})
+
+    def test_targeted_repair_supplies_evidence_that_contains_the_missing_number(self):
+        evidence = {
+            "E1": dict(id="E1", quote="非石油经济增长4.7%。", summary="增长4.7%", source="a.docx"),
+            "E2": dict(id="E2", quote="实际GDP增长5.0%。", summary="增长5.0%", source="a.docx"),
+        }
+        support = app.repair_support(
+            evidence, ["S001: unsupported numbers in cited sentence: 4.7"], {"E2"})
+        self.assertEqual(set(support), {"E1"})
+        self.assertEqual(app.repair_support(
+            evidence, ["S001: unsupported numbers in cited sentence: 9.9"], {"E1", "E2"}), {})
+
     def test_joint_comparison_preserved_in_body_and_abstract(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
