@@ -550,12 +550,20 @@ def project_materials(folder, state, *, select=False):
     return source
 
 
+def table_frame(table):
+    """Positional columns keep duplicate or empty headers editable; labels come from the header."""
+    import pandas as pd
+
+    columns = [f"column_{n}" for n in range(len(table.header))]
+    config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
+              for n, (column, label) in enumerate(zip(columns, table.header, strict=True), 1)}
+    return pd.DataFrame(table.rows, columns=columns, dtype="string"), config
+
+
 def edit_transcription(text, key):
     parts = transcription.split_transcription(text)
     if not any(isinstance(part, transcription.Table) for part in parts):
         return st.text_area("转录（保留表头、行列及单位）", value=text, key=key).strip()
-
-    import pandas as pd
 
     edited = []
     for index, part in enumerate(parts):
@@ -563,10 +571,7 @@ def edit_transcription(text, key):
         if not isinstance(part, transcription.Table):
             edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
             continue
-        columns = [f"column_{n}" for n in range(len(part.header))]
-        config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
-                  for n, (column, label) in enumerate(zip(columns, part.header, strict=True), 1)}
-        frame = pd.DataFrame(part.rows, columns=columns, dtype="string")
+        frame, config = table_frame(part)
         result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch",
                                 column_config=config, key=part_key)
         with st.expander("编辑表头"):
@@ -575,6 +580,53 @@ def edit_transcription(text, key):
         rows = tuple(result.fillna("").itertuples(index=False, name=None))
         edited.append(part.markdown(header, rows))
     return "\n\n".join(part for part in edited if part)
+
+
+def paste_table(text, key):
+    """Preview a pasted table; return the transcription with it written in only once the user confirms."""
+    preview_key = f"paste-preview-{key}"
+    # A stable key keeps the panel the user opened from being rebuilt (and collapsed) by the preview rerun.
+    with st.expander("粘贴整张表格", key=f"paste-panel-{key}"):
+        st.caption("从 Excel 或网页整表复制（含表头行）后粘贴到这里，也可粘贴 Markdown 表格。"
+                   "先预览按行列解析的结果，确认无误再写入转录。")
+        pasted = st.text_area("粘贴的表格内容", key=f"paste-{key}")
+        if st.form_submit_button("预览粘贴表格", key=f"paste-preview-button-{key}"):
+            st.session_state[preview_key] = pasted
+        previewed = st.session_state.get(preview_key)
+        if previewed is None:
+            return None
+        try:
+            table = transcription.parse_paste(previewed)
+        except ValueError as exc:
+            st.error(f"无法解析粘贴内容：{exc}")
+            return None
+        parts = transcription.split_transcription(text)
+        tables = [index for index, part in enumerate(parts) if isinstance(part, transcription.Table)]
+        st.caption(f"解析为 {len(table.header)} 列 × {len(table.rows)} 行数据。表头：{' / '.join(table.header)}")
+        frame, config = table_frame(table)
+        st.dataframe(frame, hide_index=True, column_config=config)
+        targets = [f"替换表格 {number}（{len(parts[index].header)} 列 × {len(parts[index].rows)} 行）"
+                   for number, index in enumerate(tables, 1)] + ["添加为新表格"]
+        target = st.selectbox("写入位置", range(len(targets)), format_func=targets.__getitem__,
+                              key=f"paste-target-{key}")
+        if target < len(tables):
+            original = parts[tables[target]]
+            if (len(original.header), len(original.rows)) != (len(table.header), len(table.rows)):
+                st.warning(f"行列数与原表不符：原表 {len(original.header)} 列 × {len(original.rows)} 行，"
+                           f"粘贴的表 {len(table.header)} 列 × {len(table.rows)} 行。请确认是同一张表且没有漏行。")
+        if not st.form_submit_button("确认写入转录", type="primary", key=f"paste-confirm-{key}"):
+            return None
+        if pasted != previewed:
+            st.warning("粘贴内容在预览后有改动，请先重新预览。")
+            return None
+    rendered = [part.markdown(part.header, part.rows) if isinstance(part, transcription.Table) else part
+                for part in parts]
+    written = table.markdown(table.header, table.rows)
+    if target < len(tables):
+        rendered[tables[target]] = written
+    else:
+        rendered.append(written)
+    return "\n\n".join(rendered)
 
 
 def source_images(folder, state, source):
@@ -613,9 +665,11 @@ def visuals(folder, state, source, *, inline=False, items=None):
         drafts = {row["location"]: row for row in state["books"][source]["images"]}
         with st.form("visual-" + key, border=not inline):
             entries = []
+            issues = {}
             if state["provider"] == "deepseek":
                 st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
-            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))])
+            # A stable key keeps the selected image when a preview or save submit reruns the form.
+            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))], key="image-tabs-" + key)
             for index, (meta, raw) in enumerate(items):
                 with pages[index]:
                     earlier = saved.get(meta["location"], {})
@@ -627,17 +681,28 @@ def visuals(folder, state, source, *, inline=False, items=None):
                         st.divider(gap="xxsmall")
                     draft = drafts.get(meta["location"], {})
                     draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                    # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
+                    written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
+                    version = st.session_state.get(version_key, 0)
+                    initial = st.session_state.get(written_key, earlier.get(
+                        "text", "" if state["provider"] == "deepseek" else draft_text))
+                    text = edit_transcription(initial, f"{key}-text-{index}-{version}")
+                    written = paste_table(text, f"{key}-{index}-{version}")
+                    if written is not None:
+                        st.session_state[written_key] = written
+                        st.session_state[version_key] = version + 1
+                        st.rerun()
                     if state["provider"] == "deepseek":
-                        text = edit_transcription(earlier.get("text", ""), f"{key}-text-{index}")
                         skipped = not text
                     else:
-                        text = edit_transcription(earlier.get("text", draft_text), f"{key}-text-{index}")
                         skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
                                               value=earlier.get("status") == "no_research_text" and not draft_text)
                         if skipped:
                             text = ""
                         elif not text:
                             continue
+                    if text:
+                        issues[index + 1] = transcription.problems(text)
                     status = "no_research_text" if skipped else "transcribed"
                     if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
                             and earlier.get("text", "") == text):
@@ -653,6 +718,11 @@ def visuals(folder, state, source, *, inline=False, items=None):
             if st.form_submit_button("保存图片核对结果", type="primary", width="stretch"):
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
+                    return
+                if any(issues.values()):
+                    for number, found in issues.items():
+                        if found:
+                            st.error(f"图片 {number} 的转录有误，未保存：" + "；".join(found))
                     return
                 digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
                 adapters = state["adapters"] | {source: {"source_hash": digest, "images": entries}}
@@ -1140,6 +1210,53 @@ def service_caption(state):
                f"{settings['model_name']} · 推理强度 {effort_label(settings['reasoning_effort'])}")
     if state["phase"] == "blocked":
         show_service_changes(state.get("service_changes", []))
+
+
+def selection_service(service):
+    if not service:
+        return "AI 服务未记录"
+    settings = service["ai_settings"]
+    return (f"{AI_LABELS[service['provider']]} / {settings['model_name']} / "
+            f"{effort_label(settings['reasoning_effort'])}")
+
+
+def selection_explanation(root, pid, state, plan, titles):
+    """Why evidence was left out, which forecasts the selection covers, and how it differs from other selections."""
+    run = state["catalog_run"]
+    candidates = library_projects.reviewed_candidates(root, plan)
+    decisions = plan["decisions"]
+    excluded = [eid for eid in candidates if decisions[eid]["role"] == "exclude"]
+    with st.expander(f"未选入的信息及排除理由（{len(excluded)} 条）", key="selection-excluded-" + run):
+        st.dataframe([{"信息": candidates[eid]["summary"], "排除理由": decisions[eid]["reason"],
+                       "来源": titles.get(candidates[eid]["source"], candidates[eid]["source"])}
+                      for eid in excluded], hide_index=True, width="stretch")
+    with st.expander("核心预测覆盖表", key="selection-coverage-" + run):
+        st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
+        st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
+                       "取值": "；".join(row["values"]), "状态": app.selection.coverage_status(row),
+                       "条数": len(row["evidence_ids"])}
+                      for row in app.selection.forecast_coverage(candidates, decisions)],
+                     hide_index=True, width="stretch")
+    with st.expander("与其他选证比较", key="selection-compare-panel-" + run):
+        choices = library_projects.selection_choices(root, pid)
+        if not choices:
+            st.caption("资料库中还没有可比较的其他选证。重新选证或换 AI 服务选证后，可在这里查看证据差异。")
+            return
+        choice = st.selectbox("比较对象", choices, key="selection-compare-" + run, format_func=lambda item: (
+            f"{item['name']} · 第 {item['number']} 次选证{'（当前）' if item['current'] else ''} · "
+            + selection_service(item["service"])))
+        base_label = f"{choice['name']} 第 {choice['number']} 次选证（{selection_service(choice['service'])}）"
+        current_label = f"本项目当前选证（{selection_service(state.get('selection_services', {}).get(run))}）"
+        diff, atoms, books = library_projects.compare_selections(root, (choice["project_id"], choice["run"]), (pid, run))
+        st.caption(f"比较对象选入 {diff['base_included']} 条，本项目选入 {diff['current_included']} 条，"
+                   f"共有 {diff['shared']} 条。本项目新增 {diff['added']} 条、减少 {diff['removed']} 条、"
+                   f"相关性改变 {diff['role']} 条。")
+        st.dataframe([{"变化": app.selection.CHANGE_LABELS[row["change"]], "信息": atoms[row["id"]]["summary"],
+                       "比较对象处置": app.selection.decision_text(row["base"]),
+                       "本项目处置": app.selection.decision_text(row["current"])} for row in diff["rows"]],
+                     hide_index=True, width="stretch")
+        st.download_button("下载差异报告", app.selection.render_diff(base_label, current_label, diff, atoms, books),
+                           "selection-diff.html", mime="text/html", key="selection-diff-" + run)
 
 
 def show_service_changes(changes):
@@ -1698,7 +1815,8 @@ def shared_project_page(pid):
                         elif state["provider"] != "deepseek" or deepseek_preflight(key):
                             queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
             if run := state.get("catalog_run"):
-                _, audit, atoms, _ = library_projects.read_selection(root, pid, run)
+                frozen = library_projects.read_selection(root, pid, run)
+                _, audit, atoms, _ = frozen
                 st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
                 execution = state.get("selection_execution") or {}
                 if execution.get("run") == run:
@@ -1710,6 +1828,7 @@ def shared_project_page(pid):
                         for a in atoms.values()
                         if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
                 st.dataframe(rows, hide_index=True, width="stretch")
+                selection_explanation(root, pid, state, frozen[0]["selection"], titles)
                 download, synthesis, analysis = st.columns(3)
                 download.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
                                          "selection.zip", mime="application/zip", type="primary")

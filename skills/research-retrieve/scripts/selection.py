@@ -5,9 +5,9 @@ from html import escape
 import tempfile
 import re
 
-from common import (VERSION, atomic, cli_result, decode, digest, ensure_available,
-                    fields, key, load_record, nonempty, publication_files, read_json, reader_location, record_payload,
-                    file_digest, run_paths, save_record, seal, write_json, write_jsonl)
+from common import (VERSION, atomic, cli_result, decode, digest, ensure_available, fields, figure_value,
+                    institution_label, key, load_record, nonempty, period_key, publication_files, read_json,
+                    reader_location, record_payload, file_digest, run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -88,7 +88,10 @@ REPORT_CSS = ('body{margin:0;background:#eef2f5;color:#172b3b;font:15px/1.7 syst
               'li strong{font-size:16px}.meta{font-size:13px;color:#526777;margin:4px 0}'
               '.role{display:inline-block;padding:0 6px;border-radius:4px;background:#e6f0fa;color:#1f4f75}'
               'blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid #c6d2db;background:#f7f9fb;white-space:pre-wrap}'
-              '.reason{margin:6px 0 0}.reason span{color:#526777}'
+              '.reason{margin:6px 0 0}.reason span{color:#526777}h2{font-size:20px;margin:32px 0 8px}'
+              '.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}'
+              'th,td{border-top:1px solid #dbe4e8;padding:6px 8px;text-align:left;vertical-align:top}'
+              'th{background:#f2f6f8}tr.excluded td{color:#7a8a96}'
               '@media(max-width:650px){main{padding:20px}}@media print{body{background:white}main{padding:0}}')
 
 
@@ -98,23 +101,139 @@ def source_title(plan, source):
     return title if nonempty(title) else Path(source).name
 
 
-def render(plan, chosen):
+def atom_meta(plan, atom):
+    return ' · '.join(escape(part) for part in (
+        source_title(plan, atom['source']), reader_location(atom['location']), atom.get('original_institution'),
+        ('转引自 ' + atom['attribution']) if atom.get('attribution') else None,
+        atom.get('report_title'), atom.get('publication_date')) if part)
+
+
+FORECAST = '预测/估计数据'
+
+
+def stated(value, missing):
+    return value if nonempty(value) and value != 'unknown' else missing
+
+
+def forecast_coverage(candidates, decisions):
+    """Institution × indicator × period of every reviewed forecast; a cell is frozen when any of its records is selected."""
+    cells = {}
+    for eid, atom in candidates.items():
+        if atom.get('information_type') != FORECAST or atom.get('value') is None:
+            continue
+        group = (stated(institution_label(atom), '未注明机构'), stated(atom.get('indicator'), '未注明指标'),
+                 period_key(stated(atom.get('reference_period'), '未注明期间')))
+        cell = cells.setdefault(group, dict(institution=group[0], indicator=group[1], period=group[2], values=[],
+                                            roles=set(), evidence_ids=[]))
+        if figure_value(atom) not in cell['values']:
+            cell['values'].append(figure_value(atom))
+        cell['roles'].add(decisions[eid]['role'])
+        cell['evidence_ids'].append(eid)
+    rows = []
+    for group in sorted(cells):
+        cell = cells[group]
+        roles = [role for role in ROLE_LABELS if role in cell['roles']]
+        rows.append(dict(cell, roles=roles, status='frozen' if roles else 'excluded'))
+    return rows
+
+
+def coverage_status(row):
+    return '冻结（' + '、'.join(ROLE_LABELS[role] for role in row['roles']) + '）' if row['roles'] else '排除'
+
+
+def render_coverage(rows):
+    if not rows:
+        return '<p class="summary">候选信息中没有带数值的预测/估计数据。</p>'
+    frozen = sum(row['status'] == 'frozen' for row in rows)
+    body = ''.join('<tr class="' + row['status'] + '"><td>' + '</td><td>'.join(escape(cell) for cell in (
+        row['institution'], row['indicator'], row['period'], '；'.join(row['values']), coverage_status(row)))
+        + f'</td><td>{len(row["evidence_ids"])}</td></tr>' for row in rows)
+    return (f'<p class="summary">候选中的预测/估计数据共 {len(rows)} 组（机构 × 指标 × 期间），冻结 {frozen} 组，'
+            f'整组排除 {len(rows) - frozen} 组。</p><div class="table-wrap"><table class="coverage"><thead><tr>'
+            '<th>机构</th><th>指标</th><th>期间</th><th>取值</th><th>状态</th><th>条数</th></tr></thead><tbody>'
+            + body + '</tbody></table></div>')
+
+
+def page(title, body):
+    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escape(title)
+            + '</title><style>' + REPORT_CSS + '</style></head><body><main><h1>' + escape(title) + '</h1>'
+            + body + '</main></body></html>').encode('utf-8')
+
+
+def render(plan, chosen, candidates):
+    """Selected evidence with reasons, the forecast coverage of all candidates, and every exclusion with its reason."""
+    decisions = plan['decisions']
     rows = []
     for atom in chosen.values():
-        meta = ' · '.join(escape(part) for part in (
-            source_title(plan, atom['source']), reader_location(atom['location']), atom.get('original_institution'),
-            ('转引自 ' + atom['attribution']) if atom.get('attribution') else None,
-            atom.get('report_title'), atom.get('publication_date')) if part)
         rows.append('<li><strong>' + escape(atom['summary']) + '</strong><p class="meta"><span class="role">'
-                    + ROLE_LABELS[atom['relevance']] + '</span> ' + meta + '</p><blockquote>' + escape(atom['quote'])
-                    + '</blockquote><p class="reason"><span>选入理由：</span>' + escape(atom['relevance_reason']) + '</p></li>')
+                    + ROLE_LABELS[atom['relevance']] + '</span> ' + atom_meta(plan, atom) + '</p><blockquote>'
+                    + escape(atom['quote']) + '</blockquote><p class="reason"><span>选入理由：</span>'
+                    + escape(atom['relevance_reason']) + '</p></li>')
+    excluded = [eid for eid in candidates if decisions[eid]['role'] == 'exclude']
+    dropped = ''.join('<li><strong>' + escape(candidates[eid]['summary']) + '</strong><p class="meta">'
+                      + atom_meta(plan, candidates[eid]) + '</p><p class="reason"><span>排除理由：</span>'
+                      + escape(decisions[eid]['reason']) + '</p></li>' for eid in excluded)
     counts = {label: sum(atom['relevance'] == role for atom in chosen.values()) for role, label in ROLE_LABELS.items()}
-    summary = (f'逐项审查 {len(plan["decisions"])} 条，选入 {len(chosen)} 条（'
-               + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count) + '）。来源未独立核查。')
-    return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>研究选证</title><style>'
-            + REPORT_CSS + '</style></head><body><main><h1>研究选证</h1><p class="question">' + escape(plan['objective'])
-            + '</p><p class="summary">' + summary + '</p><ol>' + ''.join(rows) + '</ol></main></body></html>').encode('utf-8')
+    summary = (f'逐项审查 {len(decisions)} 条，选入 {len(chosen)} 条（'
+               + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count)
+               + f'），未选入 {len(excluded)} 条。来源未独立核查。')
+    return page('研究选证', '<p class="question">' + escape(plan['objective']) + '</p><p class="summary">' + summary
+                + '</p><h2>核心预测覆盖</h2>' + render_coverage(forecast_coverage(candidates, decisions))
+                + f'<h2>选入的信息（{len(chosen)} 条）</h2><ol>' + ''.join(rows) + '</ol>'
+                + f'<h2>未选入的信息及排除理由（{len(excluded)} 条）</h2>'
+                + (f'<ol class="excluded">{dropped}</ol>' if excluded else '<p class="summary">没有排除的信息。</p>'))
+
+
+DECISION_LABELS = dict(ROLE_LABELS, exclude='排除')
+CHANGE_LABELS = {'added': '新增', 'removed': '减少', 'role': '相关性改变'}
+
+
+def selection_diff(base, current, candidates):
+    """Evidence the current selection added, dropped or re-classified against the base, with both runs' reasons."""
+    def kept(decision):
+        return decision is not None and decision['role'] != 'exclude'
+
+    rows = []
+    for eid in candidates:
+        old, new = base['decisions'].get(eid), current['decisions'].get(eid)
+        if kept(old) == kept(new) and (not kept(new) or old['role'] == new['role']):
+            continue
+        change = 'role' if kept(old) and kept(new) else 'added' if kept(new) else 'removed'
+        versions = [plan.get('candidate_versions', {}).get(eid) for plan in (base, current)]
+        rows.append(dict(id=eid, change=change, base=old, current=new,
+                         version_changed=None not in versions and versions[0] != versions[1]))
+    included = [{eid for eid, row in plan['decisions'].items() if row['role'] != 'exclude'} for plan in (base, current)]
+    return dict(base_included=len(included[0]), current_included=len(included[1]),
+                shared=len(included[0] & included[1]),
+                **{change: sum(row['change'] == change for row in rows) for change in CHANGE_LABELS}, rows=rows)
+
+
+def decision_text(decision):
+    if decision is None:
+        return '不在候选范围'
+    return DECISION_LABELS[decision['role']] + '：' + decision['reason']
+
+
+def render_diff(base_label, current_label, diff, candidates, books):
+    """Readable diff of two selections; books are the bibliographies of both selections' sources."""
+    plan = {'books': books}
+    sections = []
+    for change, label in CHANGE_LABELS.items():
+        items = [row for row in diff['rows'] if row['change'] == change]
+        if not items:
+            continue
+        sections.append(f'<h2>{label}（{len(items)} 条）</h2><ol>' + ''.join(
+            '<li><strong>' + escape(candidates[row['id']]['summary']) + '</strong><p class="meta">'
+            + atom_meta(plan, candidates[row['id']]) + ('（两次审查的信息版本不同）' if row['version_changed'] else '')
+            + '</p><p class="reason"><span>' + escape(base_label) + '：</span>' + escape(decision_text(row['base']))
+            + '</p><p class="reason"><span>' + escape(current_label) + '：</span>'
+            + escape(decision_text(row['current'])) + '</p></li>' for row in items) + '</ol>')
+    summary = (f'{escape(base_label)} 选入 {diff["base_included"]} 条，{escape(current_label)} 选入 '
+               f'{diff["current_included"]} 条，共有 {diff["shared"]} 条。相对前者，后者新增 {diff["added"]} 条、'
+               f'减少 {diff["removed"]} 条、相关性改变 {diff["role"]} 条。')
+    return page('选证差异', '<p class="summary">' + summary + '</p>'
+                + (''.join(sections) or '<p class="summary">两次选证的证据与相关性完全一致。</p>'))
 
 
 def selection_audit(plan, upstream, chosen, files):
@@ -152,7 +271,7 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
         staged = Path(area)
         save_record(staged / 'plan.json', snapshot)
         write_jsonl(staged / 'evidence.jsonl', chosen.values())
-        atomic(staged / 'report.html', render(snapshot, chosen))
+        atomic(staged / 'report.html', render(snapshot, chosen, atoms))
         result = selection_audit(snapshot, audit, chosen, publication_files(staged))
         write_json(staged / 'audit.json', seal(result))
         staged.rename(final)
@@ -228,9 +347,14 @@ def check_shared(plan, chosen):
         raise ValueError('shared selection increment context mismatch')
 
 
-def publish_shared(project, run, plan, chosen):
-    """Export only the selected immutable evidence, never a whole-library catalog."""
+def publish_shared(project, run, plan, chosen, candidates):
+    """Export only the selected immutable evidence, never a whole-library catalog.
+
+    The reviewed candidates feed the report's exclusions and forecast coverage; they are not exported.
+    """
     check_shared(plan,chosen)
+    if candidates.keys() != plan['decisions'].keys():
+        raise ValueError('selection report candidates differ from the reviewed decisions')
     final,_ = run_paths(project,run,'retrieve')
     ensure_available(project,run)
     final.parent.mkdir(parents=True,exist_ok=True)
@@ -238,7 +362,7 @@ def publish_shared(project, run, plan, chosen):
         staged = Path(area)
         save_record(staged/'plan.json',plan)
         write_jsonl(staged/'evidence.jsonl',chosen.values())
-        atomic(staged/'report.html',render(plan,chosen))
+        atomic(staged/'report.html',render(plan,chosen,candidates))
         write_json(staged/'audit.json',seal(shared_audit(plan,chosen,publication_files(staged))))
         staged.rename(final)
     from retrieve import read_publication

@@ -20,7 +20,7 @@ from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock, Timeout
 
-from research_app import chatgpt, credentials, host
+from research_app import chatgpt, credentials, host, transcription
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
@@ -318,6 +318,10 @@ def validate_visual_confirmation(folder, state, source, adapter):
     supplied = {entry["location"]: entry["media_hash"] for entry in adapter["images"]}
     if supplied != expected:
         raise ValueError("请核对所有图片及原件标识")
+    for number, entry in enumerate(adapter["images"], 1):
+        issues = transcription.problems(entry.get("text", ""))
+        if issues:
+            raise ValueError(f"图片 {number} 的转录有误，不能保存为已核对：" + "；".join(issues))
 
 
 def prepare_upload_parse(folder, source, adapter):

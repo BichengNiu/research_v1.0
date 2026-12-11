@@ -252,6 +252,30 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
                 plan, _, _, _ = library_projects.read_selection(root, pid, state["catalog_run"])
                 self.assertEqual(plan["scope"], {})
+            # The frozen selection explains exclusions and forecast coverage; nothing to compare with yet.
+            self.assertIn("未选入的信息及排除理由（0 条）", [panel.label for panel in ui.expander])
+            coverage = next(panel for panel in ui.expander if panel.label == "核心预测覆盖表")
+            self.assertEqual(coverage.dataframe[0].value.values.tolist(),
+                             [["机构A", "石油GDP增速", "2026", "6.5%", "冻结（直接相关）", 1]])
+            compare = next(panel for panel in ui.expander if panel.label == "与其他选证比较")
+            self.assertIn("资料库中还没有可比较的其他选证", compare.caption[0].value)
+            other = library_projects.create(root, "石油（对照）", "石油GDP", provider="chatgpt")
+            library_projects.select(root, other, {}, "确认", lambda prompt, payload: (
+                {"decisions": dict.fromkeys(row["id"] for row in payload["atoms"])} if "first" in payload else
+                {"decisions": {row["id"]: dict(role="indirect", reason="对照服务视为背景") for row in payload["atoms"]}}))
+            ui.run()
+            compare = next(panel for panel in ui.expander if panel.label == "与其他选证比较")
+            self.assertEqual(compare.selectbox[0].options,
+                             ["石油（对照） · 第 1 次选证（当前） · OpenAI · ChatGPT 订阅 / gpt-6-luna / 低（low）"])
+            self.assertIn("比较对象选入 1 条，本项目选入 1 条，共有 1 条。本项目新增 0 条、减少 0 条、相关性改变 1 条。",
+                          [row.value for row in compare.caption])
+            self.assertEqual(compare.dataframe[0].value.values.tolist(),
+                             [["相关性改变", "机构A预计2026年石油GDP增长6.5%。", "间接相关：对照服务视为背景", "直接相关：测试"]])
+            self.assertTrue(any(button.label == "下载差异报告" for button in compare.get("download_button")))
+            # Keyed panels stay open when choosing a comparison target reruns the page.
+            run = state["catalog_run"]
+            self.assertEqual({panel.key for panel in ui.expander if str(panel.key or "").startswith("selection-")},
+                             {f"selection-{name}-{run}" for name in ("excluded", "coverage", "compare-panel")})
             self.assertTrue(any(b.label == "信息综合" for b in ui.button))
             self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())
