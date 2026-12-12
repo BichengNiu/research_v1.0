@@ -15,7 +15,7 @@ Run commands from the repository root. The Python CLIs run directly from source.
 - `python tests/test_master_integration.py` checks the current Word catalogue and selection pipeline with temporary projects.
 - `sha256sum -c SHA256SUMS.txt` checks the packaged files on systems with `sha256sum`.
 - Real-model profiles run only by manual dispatch, never as a push gate. To diagnose a live failure, download its artifact and replay it offline with `RESEARCH_MODEL_CASSETTE=replay:<cassette.jsonl>` (no API calls) before changing prompts or contracts; fix deterministic defects in program code, not prompts.
-- Synthesis model review is advisory: only program validators block. Findings still open after the bounded correction are disclosed in `limitations` for the researcher at draft review.
+- Limit synthesis program validation to mechanical invariants (existing evidence IDs, numbers in cited sentences present in the cited evidence, nonempty required structures, and correct pipeline data and context). Do not add program rules for semantic judgments. Use evidence-grounded AI review and bounded revision for attribution, repetition, forecast versions, and other semantic issues. Disclose unresolved findings in `limitations` for the researcher to assess at draft review. Fix deterministic pipeline defects in program code without relying on prompt changes.
 
 ## Coding Style and Contracts
 
