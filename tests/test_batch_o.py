@@ -1,6 +1,5 @@
 """Batch O: a request that names no failing sentence carries the body, is not retried when empty and is skipped when large;
 only program-required importance is a hard repair requirement."""
-from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
