@@ -2905,9 +2905,9 @@ def repair_support(evidence, messages, cited):
     """Section evidence whose quote/value/period/title/date contains a reported unsupported number."""
     wanted = set()
     for message in messages:
-        match = re.search(r"unsupported numbers in cited sentence: ([^;]+)", message)
-        if match:
-            wanted.update(str(number) for number in synthesize.amount_tokens(match[1]))
+        # One block message lists every failing sentence of the section ("S002: ...: 91, 2027; S008: ...: 5, 6").
+        for numbers in re.findall(r"unsupported numbers in cited sentence: ([^;]+)", message):
+            wanted.update(str(number) for number in synthesize.amount_tokens(numbers))
     if not wanted:
         return {}
     candidates = []
@@ -3055,8 +3055,20 @@ def skip_repair(generate, checkpoint, identity, reason):
     return RepairSkipped(reason)
 
 
-def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt):
-    """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence."""
+def patch_key(row):
+    """What a patch writes into a sentence: its text and the evidence it cites."""
+    text = row.get("text")
+    return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
+            frozenset(row.get("evidence_ids") or ()))
+
+
+def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None):
+    """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence.
+
+    tried collects the patches of earlier attempts on the same draft: a sentence that still fails the program check
+    after one is not written again with the same text and citations, which the same check would reject again.
+    """
+    tried = set() if tried is None else tried
     zh = task["language"].lower().startswith("zh")
     indices = sorted(defect.blocks)
     failing, sentence_targets, required, optional = [], {}, {}, set()
@@ -3101,7 +3113,13 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                          failing_sentences=[dict(row, statement=row.get("statement",
                                                  claim_sentence(slots[ordinal][0][slots[ordinal][1]])),
                                                  evidence_ids=row.get("evidence_ids",
-                                                                      slots[ordinal][0][slots[ordinal][1]].get("evidence_ids", [])))
+                                                                      slots[ordinal][0][slots[ordinal][1]].get("evidence_ids", [])),
+                                                 **({"previous_patch_failed": True}
+                                                    if patch_key(dict(text=row.get("statement", claim_sentence(
+                                                        slots[ordinal][0][slots[ordinal][1]])),
+                                                        evidence_ids=row.get("evidence_ids", slots[ordinal][0][
+                                                            slots[ordinal][1]].get("evidence_ids", [])))) in tried
+                                                    else {}))
                                             for ordinal, row in sorted(located.items())])
         failing.append(entry)
     block_mode = {entry["index"] for entry in failing if entry["mode"] == "block"}
@@ -3150,7 +3168,8 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
         "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
         "one replacement for that block (the block itself is malformed). Do not replace a mode sentences block "
-        "and do not patch a mode block block. supporting_evidence "
+        "and do not patch a mode block block. A failing sentence marked previous_patch_failed was already rewritten "
+        "once and failed the same program check: do not write it again with the same text and citations. supporting_evidence "
         "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
         "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
         "sentence must cite supplied evidence IDs. Use additions only to "
@@ -3192,6 +3211,10 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                     or (row["block"], row["claim"]) in named):
                 raise ValueError("patch must name a supplied failing sentence exactly once")
             named.add((row["block"], row["claim"]))
+            if patch_key(row) in tried:
+                raise ValueError(f"patch {row['block']}:{row['claim']} repeats a sentence that an earlier repair "
+                                 "wrote and the program check rejected again; remove each unsupported number or cite "
+                                 "a supplied supporting_evidence ID that contains it")
             group, position = claim_slots(draft["blocks"][row["block"]])[row["claim"]]
             patched_claim(group[position], row)
         for index, claims in required.items():
@@ -3281,6 +3304,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         else:
             raise ValueError("定向修复响应无效：" + error)
     repaired = apply_patches(draft, patches, sentence_targets)
+    tried.update(patch_key(row) for row in patches)
     replaced = {row["index"]: row["block"] for row in replacements}
     blocks = [replaced.get(index, block) for index, block in enumerate(repaired["blocks"])]
     # Insert from the end so earlier insertions never shift later positions; equal positions keep model order.
@@ -3420,6 +3444,7 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
     importance, limitations = None, []
     redrafted = False
+    tried = set()
     for attempt in range(max_repairs + 1):
         try:
             candidate, markdown, normalized, importance, limitations = validate_draft(
@@ -3448,7 +3473,7 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
             try:
                 draft = targeted_repair(generate, checkpoint, draft, exc, evidence, task,
                                         section_title=section_title or payload.get("scope", ""),
-                                        attempt=attempt)
+                                        attempt=attempt, tried=tried)
             except ValueError:
                 if exc.blocks:
                     raise

@@ -295,5 +295,58 @@ class FailingAndMissingRequest(unittest.TestCase):
         self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [IDS[0]])
 
 
+class RepeatedFailedPatch(unittest.TestCase):
+    """Batch Q: a sentence that still fails after a patch is not patched again with the same text and citations."""
+
+    def failure(self):
+        rows = [dict(claim=i, statement=sentence(i), evidence_ids=[IDS[2]]) for i in (0, 1)]
+        return app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                   sentences={0: rows})
+
+    def test_support_covers_the_numbers_of_every_failing_sentence(self):
+        message = ("S002: unsupported numbers in cited sentence: 91, 2027; "
+                   "S008: unsupported numbers in cited sentence: 5, 6")
+        evidence = {IDS[0]: dict(EVIDENCE[IDS[0]], quote="其中2027年为91。"),
+                    IDS[1]: dict(EVIDENCE[IDS[1]], quote="贡献约5个百分点，另一项超过6个百分点。")}
+        self.assertEqual(sorted(app.repair_support(evidence, [message], set())), sorted(evidence))
+
+    def test_repeat_is_rejected_marked_and_the_changed_patch_is_accepted(self):
+        same = dict(block=0, claim=0, text=sentence(0), evidence_ids=[IDS[2]])
+        tried = {app.patch_key(same)}
+        seen = []
+        responses = [{"patches": [same, dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])]},
+                     {"patches": [dict(same, evidence_ids=[IDS[0]]),
+                                  dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])]}]
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return responses.pop(0)
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft(), self.failure(), EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 2)
+        marked = [row.get("previous_patch_failed") for row in seen[0]["failing_blocks"][0]["failing_sentences"]]
+        self.assertEqual(marked, [True, None])
+        self.assertIn("repeats a sentence", seen[1]["validation_feedback"])
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [IDS[0]])
+        self.assertIn(app.patch_key(dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])), tried)
+
+    def test_one_unit_shares_the_tried_patches_across_its_attempts(self):
+        from unittest.mock import patch
+        sets = []
+
+        def repair(generate, checkpoint, current, exc, evidence, task, *, section_title, attempt, tried):
+            sets.append(tried)
+            return current
+
+        failure = self.failure()
+        with patch.object(app, "stored_draft", return_value=draft()),                 patch.object(app, "validate_draft", side_effect=failure),                 patch.object(app, "targeted_repair", side_effect=repair):
+            with self.assertRaises(app.SynthesisDefect):
+                app.build_unit(None, Path("."), synthesis_fixture.TASK, EVIDENCE, {}, "", {}, section_title="测试")
+        self.assertEqual(len(sets), app.SYNTHESIS_MAX_REPAIRS)
+        self.assertTrue(all(item is sets[0] for item in sets))
+
+
 if __name__ == "__main__":
     unittest.main()
