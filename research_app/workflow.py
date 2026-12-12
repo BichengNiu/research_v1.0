@@ -2988,7 +2988,6 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence."""
     zh = task["language"].lower().startswith("zh")
     indices = sorted(defect.blocks)
-    failing_indices = set(indices)
     failing, sentence_targets, required = [], {}, {}
     cited = set()
     for index in indices:
