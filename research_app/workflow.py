@@ -2870,11 +2870,22 @@ def stored_draft(generate, checkpoint, instructions, payload, expected, *, valid
         try:
             shape(response)
         except (ValueError, KeyError, TypeError) as exc:
+            save_rejected(checkpoint, "draft", response, exc)
             error = collaboration.feedback(exc)
             continue
         common.save_record(path, response)
         return response
     raise ValueError("综合草稿校验失败：" + error)
+
+
+def save_rejected(checkpoint, stage, response, reason):
+    """Keep a response the program refused, with the reason, content-addressed for offline replay.
+
+    It is a diagnostic record only: nothing reads it back as a reusable result, and it holds model output, never keys.
+    """
+    path = Path(checkpoint) / "rejected-repairs" / (common.key([stage, response]) + ".json")
+    if not path.is_file():
+        common.save_record(path, dict(stage=stage, reason=str(reason)[:2000], response=response))
 
 
 def repair_support(evidence, messages, cited):
@@ -3109,11 +3120,17 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             raise ValueError("repair returned no blocks")
         return patches, clean_replacements, clean_additions
 
-    def reject(response):
-        # Keep the refused response, not as a reusable repair, so a live failure can be diagnosed offline.
-        rejected = checkpoint / "rejected-repairs" / (common.key(response) + ".json")
-        if not rejected.is_file():
-            common.save_record(rejected, response)
+    def empty_feedback():
+        sentences = "; ".join(f"{entry['index']}:{row['claim']} \"{row.get('statement', '')}\" cites "
+                              f"{row.get('evidence_ids', [])}"
+                              for entry in failing if entry["mode"] == "sentences"
+                              for row in entry["failing_sentences"])
+        blocks = ", ".join(str(entry["index"]) for entry in failing if entry["mode"] == "block")
+        return ("Your previous response contained no patches, replacements or additions. You must return at least "
+                "one patch for each failing sentence (block:claim) " + (sentences or "-")
+                + ("; replace block(s) " + blocks if blocks else "")
+                + ". Cite only the supplied evidence IDs " + ", ".join(sorted(rows))
+                + " (supporting_evidence lists those containing the reported numbers).")
 
     if path.is_file():
         patches, replacements, additions = checked(common.load_record(path))
@@ -3131,8 +3148,12 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             try:
                 patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
-                reject(response)
-                error = collaboration.feedback(exc)
+                save_rejected(checkpoint, "repair", response, exc)
+                if isinstance(response, dict) and not any(response.get(key) for key in ("patches", "replacements", "additions")):
+                    note_empty_repair(generate)
+                    error = empty_feedback()
+                else:
+                    error = collaboration.feedback(exc)
                 continue
             common.save_record(path, response)
             break
@@ -3145,6 +3166,87 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     for row in sorted(reversed(additions), key=lambda row: row["after"], reverse=True):
         blocks.insert(row["after"] + 1, row["block"])
     repaired["blocks"] = blocks
+    return repaired
+
+
+SYNTHESIS_ABSTRACT_REPAIRS = 1  # bounded: one evidence-bearing patch call beyond the abstract's own retries
+
+
+def abstract_claim_errors(abstract, evidence, included, zh):
+    """Mechanical check of the whole abstract; the same check, claim by claim, locates the failing sentences."""
+    synthesize.validate_abstract(synthesize.render_claims(abstract, evidence, zh), included, evidence)
+
+
+def repair_global_abstract(generate, root, abstract, evidence, included, zh):
+    """One bounded sentence patch of a rejected global abstract, or None when it cannot be repaired.
+
+    Only the sentences that fail the program check on their own are named; the model gets each with its cited
+    evidence and the body evidence that really contains the reported number. Every other sentence stays verbatim.
+    """
+    if not isinstance(abstract, list) or not all(isinstance(claim, dict) for claim in abstract):
+        return None
+    failing = {}
+    for ordinal, claim in enumerate(abstract):
+        try:
+            abstract_claim_errors([claim], evidence, included, zh)
+        except (ValueError, KeyError, TypeError) as exc:
+            failing[ordinal] = str(exc)
+    if not failing:
+        return None
+    cited = {eid for ordinal in failing for eid in abstract[ordinal].get("evidence_ids", [])
+             if isinstance(eid, str) and eid in evidence}
+    body = {eid: evidence[eid] for eid in included}
+    support = repair_support(body, list(failing.values()), cited)
+    rows = {eid: synthesis_evidence_view(evidence[eid]) for eid in sorted(cited | set(support))}
+    prompt = (
+        "Repair only the abstract sentences named in failing_sentences. Return only "
+        '{"patches":[{"claim":0,"text":"","evidence_ids":[]}]}, one patch for every sentence in failing_sentences. '
+        "The host replaces only the named sentence and keeps every other sentence exactly as it is. "
+        "supporting_evidence lists included body evidence IDs whose quote, value, period, title or date contains a "
+        "reported unsupported number; when the number is factual, cite one of them, otherwise remove the number. "
+        "Cite only supplied evidence IDs and add no new fact.")
+    payload = dict(language="zh" if zh else "en",
+                   abstract=[dict(claim=ordinal, text=claim.get("text"), evidence_ids=claim.get("evidence_ids"))
+                             for ordinal, claim in enumerate(abstract)],
+                   failing_sentences=[dict(claim=ordinal, text=abstract[ordinal].get("text"),
+                                           evidence_ids=abstract[ordinal].get("evidence_ids"), error=error)
+                                      for ordinal, error in sorted(failing.items())],
+                   supporting_evidence=sorted(support), evidence=rows, validation_feedback="")
+
+    def apply(response):
+        if not isinstance(response, dict) or set(response) != {"patches"} or not isinstance(response["patches"], list):
+            raise ValueError("abstract repair must be {patches:[...]}")
+        named = []
+        for row in response["patches"]:
+            if (not isinstance(row, dict) or set(row) != {"claim", "text", "evidence_ids"}
+                    or type(row["claim"]) is not int or row["claim"] not in failing or row["claim"] in named
+                    or not isinstance(row["text"], str) or not isinstance(row["evidence_ids"], list)):
+                raise ValueError("patch must name a failing abstract sentence exactly once")
+            named.append(row["claim"])
+        if unpatched := sorted(set(failing) - set(named)):
+            raise ValueError("abstract repair must patch every failing sentence: " + ", ".join(map(str, unpatched)))
+        repaired = deepcopy(abstract)
+        for row in response["patches"]:
+            repaired[row["claim"]] = dict(text=row["text"], evidence_ids=row["evidence_ids"])
+        return repaired
+
+    identity = common.key(["abstract-sentence-repair", collaboration.execution_key(generate), prompt, payload])
+    path = Path(root) / "repairs" / (identity + ".json")
+    if path.is_file():
+        note_reused(generate)
+        return apply(common.load_record(path))
+    try:
+        response = generate(prompt, payload)
+    except (host.ModelTransportError, host.OutputTruncated):
+        raise
+    except host.InvalidModelOutput:
+        return None
+    try:
+        repaired = apply(response)
+    except ValueError as exc:
+        save_rejected(root, "abstract-repair", response, exc)
+        return None
+    common.save_record(path, response)
     return repaired
 
 
@@ -3173,6 +3275,7 @@ def repair_abstract(generate, checkpoint, draft, defect, evidence, task, attempt
                 if not isinstance(response["abstract"], list):
                     raise ValueError("abstract must be a list")
             except (ValueError, KeyError, TypeError) as exc:
+                save_rejected(checkpoint, "abstract-repair", response, exc)
                 error = collaboration.feedback(exc)
                 continue
             common.save_record(path, response)
@@ -3423,6 +3526,8 @@ SYNTHESIS_EVIDENCE_PER_SECTION = 44
 SYNTHESIS_SECTION_REPAIR_RATE = 0.5
 # Located AI semantic findings are repaired in at most SEMANTIC_REPAIR_SECTIONS calls; this is the expected count.
 SYNTHESIS_SEMANTIC_REPAIRS = 1
+# A rejected abstract may add SYNTHESIS_ABSTRACT_REPAIRS (one) sentence-patch call. It happens only after a mechanical
+# failure, so the expected count above excludes it; the worst-case bound includes it.
 
 
 def synthesis_call_estimate(evidence):
@@ -3701,12 +3806,15 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
     else:
         error = ""
         for _ in range(3):
+            result = None
             try:
                 result = generate(STALE_LIMITATIONS_PROMPT, dict(data, validation_feedback=error))
                 stale = checked(result)
             except (host.ModelTransportError, host.OutputTruncated):
                 raise
             except (ValueError, KeyError, TypeError) as exc:
+                if result is not None:
+                    save_rejected(path.parent, "limitations", result, exc)
                 error = str(exc)
                 continue
             break
@@ -4184,8 +4292,10 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     else:
         error = ""
         for _ in range(3):
+            raw = None
             try:
                 result = generate(global_prompt, dict(global_payload, validation_feedback=error))
+                raw = deepcopy(result)
                 common.fields(result, ("issues",), label="global body audit")
                 issues = result["issues"]
                 for issue in issues:
@@ -4197,9 +4307,11 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                             or len(set(indices)) != len(indices) or not common.nonempty(issue["problem"])):
                         raise ValueError("全局问题必须定位到有效分节")
                     block = issue.get("block")
-                    if block is not None and (type(block) is not int
-                            or not 0 <= block < len(sections[indices[0]]["draft"]["blocks"])):
-                        raise ValueError("全局问题的 block 必须是 sections[0] 内的有效块序号或 null")
+                    if block is not None and type(block) is not int:
+                        raise ValueError("全局问题的 block 必须是整数块序号或 null")
+                    if block is not None and not 0 <= block < len(sections[indices[0]]["draft"]["blocks"]):
+                        # block only locates the finding; one outside sections[0] leaves it unlocated, not lost.
+                        issue["block"] = None
                     if issue.get("type", "other") not in SEMANTIC_ISSUE_TYPES:
                         raise ValueError("全局问题类型无效")
                     if (not isinstance(issue.get("evidence_ids", []), list)
@@ -4209,6 +4321,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             except (host.ModelTransportError, host.OutputTruncated):
                 raise
             except (ValueError, KeyError, TypeError) as exc:
+                if raw is not None:
+                    save_rejected(root, "global-audit", raw, exc)
                 error = str(exc)
                 continue
             break
@@ -4260,12 +4374,29 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
     abstract_payload = {key: global_payload[key] for key in ("task", "scope", "title", "sections")}
 
+    zh = task["language"].lower().startswith("zh")
+    abstract_repairs = SYNTHESIS_ABSTRACT_REPAIRS
+
     def check_abstract(result):
-        synthesize.draft_fields(result, ("abstract",), label="global abstract")
+        nonlocal abstract_repairs
+        raw = deepcopy(result)
         try:
-            synthesize.validate_abstract(synthesize.render_claims(result["abstract"], evidence,
-                task["language"].lower().startswith("zh")), included, evidence)
+            synthesize.draft_fields(result, ("abstract",), label="global abstract")
+            abstract_claim_errors(result["abstract"], evidence, included, zh)
         except ValueError as exc:
+            # A rejected abstract gets one sentence-level patch with the evidence that holds the reported number.
+            if abstract_repairs:
+                abstract_repairs -= 1
+                patched = repair_global_abstract(generate, root, result["abstract"], evidence, included, zh)
+                if patched is not None:
+                    try:
+                        abstract_claim_errors(patched, evidence, included, zh)
+                    except ValueError as again:
+                        exc = again
+                    else:
+                        result["abstract"] = patched
+                        return
+            save_rejected(root, "abstract", raw, exc)
             raise host.InvalidModelOutput(str(exc)) from exc
 
     audit = {}
@@ -4502,6 +4633,8 @@ def synthesis_job(folder, state, generate):
         counts.update(progress.counts)
     usage = dict(model_calls=state.get("model_calls", 0) + (progress.calls if progress else 0),
                  model_call_counts=dict(counts),
+                 empty_repair_responses=state.get("empty_repair_responses", 0)
+                 + (progress.empty_repairs if progress else 0),
                  reused_steps=state.get("reused_steps", 0) + (progress.reused if progress else 0))
     common.save_record(work / "usage.json", usage, overwrite=True)
     save(work / "candidate.json", candidate)
@@ -4522,6 +4655,7 @@ def publish(folder, state, _generate):
                                        service_changes=state.get("service_changes", []),
                                        model_calls=state.get("model_calls", 0),
                                        model_call_counts=state.get("model_call_counts", {}),
+                                       empty_repair_responses=state.get("empty_repair_responses", 0),
                                        reused_steps=state.get("reused_steps", 0))]
     clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
@@ -4821,6 +4955,7 @@ class JobProgress:
         self.calls = 0
         self.step = ""
         self.reused = 0
+        self.empty_repairs = 0
         self.counts = Counter()
         self.response_dir = None
         self.response_namespace = None
@@ -4842,6 +4977,10 @@ class JobProgress:
     def record_reuse(self):
         with self._lock:
             self.reused += 1
+
+    def record_empty_repair(self):
+        with self._lock:
+            self.empty_repairs += 1
 
     def counted(self, transport, *, phase):
         @wraps(transport)
@@ -4877,6 +5016,12 @@ class JobProgress:
                     return response
         call.run_progress = self
         return call
+
+
+def note_empty_repair(generate):
+    progress = getattr(generate, "run_progress", None)
+    if isinstance(progress, JobProgress):
+        progress.record_empty_repair()
 
 
 def note_reused(generate):
@@ -4951,7 +5096,8 @@ def reset_execution(state, phase, updates):
         {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
     ):
         return
-    for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "reused_steps"):
+    for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
+                  "reused_steps"):
         state.pop(field, None)
 
 
@@ -5041,6 +5187,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
             if progress:
                 state["model_calls"] = state.get("model_calls", 0) + progress.calls
                 state["model_call_counts"] = dict(Counter(state.get("model_call_counts", {})) + progress.counts)
+                state["empty_repair_responses"] = state.get("empty_repair_responses", 0) + progress.empty_repairs
                 state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
             state["revision"] += 1
             save(path, state)

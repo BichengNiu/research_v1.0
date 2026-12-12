@@ -145,7 +145,7 @@ class SemanticReview(unittest.TestCase):
         attempts = []
         def issues(data):
             attempts.append(data["validation_feedback"])
-            return [dict(sections=[0], block=99, problem="位置无效")] if len(attempts) == 1 else []
+            return [dict(sections=[0], block="3", problem="位置无效")] if len(attempts) == 1 else []
         run = Run(self, issues=issues).run()
         self.assertEqual(run.calls["audit"], 2)
         self.assertIn("block", attempts[1])
