@@ -556,4 +556,3 @@ def parse_document(raw, source, adapter=None):
         rec['chunks']=[]
         rec['visuals']=[]
     return rec
-

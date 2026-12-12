@@ -2194,9 +2194,3 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     if not historical and increments.context(project, retrieve_run, evidence) != result.get('increments', {}):
         return {'status':'not_applicable','reason':'increments_changed','run':run}
     return {'status': status, 'run': run, 'retrieve_run': original, 'requested_retrieve_run':retrieve_run,'requested_web_captures':snapshot['web_captures'],'output': str(folder)}
-
-
-
-
-
-

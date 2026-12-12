@@ -378,7 +378,3 @@ def read_shared(plan,captured,audit,audit_bytes,files):
     if audit != shared_audit(plan,chosen,files):
         raise ValueError('shared selection audit mismatch')
     return dict(plan,selection=plan),audit,chosen,digest(audit_bytes)
-
-
-
-

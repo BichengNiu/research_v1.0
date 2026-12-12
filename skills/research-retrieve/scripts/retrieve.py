@@ -373,5 +373,3 @@ def read_publication(project,run_id,*,allow_selection=True):
 
 def verify_run(project,run_id):
     return read_publication(project,run_id)[1]
-
-

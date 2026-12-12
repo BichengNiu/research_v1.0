@@ -259,6 +259,3 @@ def record_payload(obj):
     fields(obj,('payload','checksum'),label='record')
     if obj['checksum']!=digest(canonical(obj['payload'])): raise ValueError('record checksum mismatch')
     return obj['payload']
-
-
-

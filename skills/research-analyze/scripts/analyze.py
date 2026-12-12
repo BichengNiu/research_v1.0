@@ -404,7 +404,3 @@ def reuse(project, retrieve_run, synthesis_run, run, task, contract):
             or snapshot['synthesis'] != old['synthesis'] or snapshot['status'] != old['status']):
         return {'status':'not_applicable','reason':'input_changed'}
     return checked
-
-
-
-
