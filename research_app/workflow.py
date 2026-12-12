@@ -4490,7 +4490,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             defect = SynthesisDefect(text, blocks={hit: [text]})
             title = outline["sections"][index]["title"]
             repaired = targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
-                                       task, section_title=title, attempt=attempt, advisory=True)
+                                       task, section_title=title, attempt=attempt)
             part = section["draft"]
             candidate, markdown, normalized, _, _ = validate_draft(
                 repaired, subset, task, books, section_title=title, importance=part.get("important_evidence"),

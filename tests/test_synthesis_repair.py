@@ -918,6 +918,25 @@ class RepeatedFailedPatch(unittest.TestCase):
         self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [WIDE_IDS[0]])
         self.assertIn(app.patch_key(dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])), tried)
 
+    def test_exhausted_forced_repair_calls_the_model_again_when_resumed(self):
+        calls = []
+
+        def generate(prompt, payload):
+            calls.append(payload)
+            return {}
+
+        with TemporaryDirectory() as temp:
+            for advisory in (False, True):
+                calls.clear()
+                root = Path(temp) / str(advisory)
+                for _ in range(2):
+                    with self.assertRaises(ValueError):
+                        app.targeted_repair(generate, root, wide_draft(), self.failure(), WIDE_EVIDENCE,
+                                            synthesis_fixture.TASK, section_title="测试", attempt=1,
+                                            advisory=advisory)
+                # A forced repair is requested again on every resume; only a disclosed advisory one replays.
+                self.assertEqual(len(calls), 2 if advisory else 4)
+
     def test_one_unit_shares_the_tried_patches_across_its_attempts(self):
         from unittest.mock import patch
         sets = []
