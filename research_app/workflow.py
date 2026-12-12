@@ -3000,6 +3000,10 @@ def apply_patches(draft, patches, targets):
     return repaired
 
 
+REVIEW_CANDIDATE_FIELDS = ("summary", "source", "original_institution", "indicator", "value", "unit",
+                           "reference_period", "geography", "publication_date")
+
+
 class ReviewPatch:
     """Sentence-level adjudication of a review unit (a draft of blocks, or of sections of blocks).
 
@@ -3083,8 +3087,9 @@ class ReviewPatch:
         pool = {eid for section in scope for eid in self.section_evidence[section]} if scope else (
             set(self.evidence) if self.section_evidence is None else set())
         focus = dict(blocks=shown, evidence={eid: synthesis_evidence_view(self.shown[eid]) for eid in ids},
-                     candidates=global_audit_evidence({eid: self.evidence[eid] for eid in sorted(pool - set(ids))
-                                                       if eid in self.evidence}, set()))
+                     candidates={eid: {key: self.evidence[eid][key] for key in REVIEW_CANDIDATE_FIELDS
+                                       if self.evidence[eid].get(key) is not None}
+                                 for eid in sorted(pool - set(ids)) if eid in self.evidence})
         subset = {eid: self.evidence[eid] for eid in ids if eid in self.evidence}
         if paragraphs := source_paragraphs(subset):
             focus["paragraphs"] = paragraphs
