@@ -60,13 +60,14 @@ class SynthesisCallBudget(unittest.TestCase):
     def test_worst_case_bound_is_explicit(self):
         # 11 sections, 3 bounded repairs each, 4 section review units + the abstract unit,
         # the collaboration's two verdict/verify rounds (5 calls per unit), 2 merged repeated-fact repairs
-        # and the located AI semantic findings (one repair call for each of at most 3 sections).
+        # the located AI semantic findings (one repair call for each of at most 3 sections) and one abstract sentence patch.
         from research_app import workflow as app
         sections, assignment_batches, unit_calls = 11, 4, 5
         units = min(4, -(-sections // 3)) + 1
         worst = (1 + assignment_batches + sections * (1 + app.SYNTHESIS_MAX_REPAIRS)
-                 + units * unit_calls + 1 + 1 + app.MERGE_REPEAT_REPAIRS + app.SEMANTIC_REPAIR_SECTIONS)
-        self.assertEqual(worst, 81)
+                 + units * unit_calls + 1 + 1 + app.MERGE_REPEAT_REPAIRS + app.SEMANTIC_REPAIR_SECTIONS
+                 + app.SYNTHESIS_ABSTRACT_REPAIRS)
+        self.assertEqual(worst, 82)
 
 
 if __name__ == "__main__":
