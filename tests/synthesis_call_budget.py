@@ -1,0 +1,151 @@
+"""Synthesis model-call accounting: classify calls, count a recorded cassette, and run a defect profile.
+
+Usage: python tests/synthesis_call_budget.py [CASSETTE.jsonl]
+Without a cassette, runs the offline profile and prints its call counts by category.
+"""
+from collections import Counter
+from pathlib import Path
+import json
+import sys
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+
+# Ordered: the first matching instruction prefix names the call category.
+CATEGORIES = (
+    ("Select evidence: independently review", "selection_review"),
+    ("Select evidence for this research question", "selection"),
+    ("Plan one coherent", "outline"),
+    ("Assign each supplied atom", "assignment"),
+    ("Synthesize global abstract", "abstract"),
+    ("Synthesize all evidence", "draft"),
+    ("Assess only the supplied unused evidence", "omission"),
+    ("COLLABORATION independent review", "review"),
+    ("COLLABORATION cross examination", "debate"),
+    ("COLLABORATION main adjudication", "verdict"),
+    ("COLLABORATION targeted verification", "verify"),
+    ("Repair only the supplied failing blocks", "repair"),
+    ("Repair only the abstract", "repair"),
+    ("Repair the reported defects", "repair"),
+    ("Audit reviewed sections", "global_audit"),
+    ("Each limitation was written", "limitations"),
+)
+SELECTION = {"selection", "selection_review"}
+
+
+def category(instructions):
+    return next((name for prefix, name in CATEGORIES if instructions.startswith(prefix)), "other")
+
+
+def cassette_counts(path):
+    """Synthesis calls of a recorded run by category; failed transport calls are counted separately."""
+    counts, failed = Counter(), Counter()
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            row = json.loads(line)
+            name = category(row["request"]["messages"][0]["content"])
+            if name in SELECTION:
+                continue
+            (failed if "error" in row else counts)[name] += 1
+    return counts, failed
+
+
+TOPICS = 11
+PER_SECTION = 44  # same order as the step-3 material: 482 atoms grouped into 11 semantic sections
+
+
+def profile_evidence():
+    summary = "机构A关于研究事项 {i} 的来源陈述，用于检验分节综合的容量预算。"
+    return {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt", location=f"line {i}",
+                               quote=summary.format(i=i), summary=summary.format(i=i),
+                               original_institution="机构A", value=None, information_type="分析解释")
+            for i in range(TOPICS * PER_SECTION)}
+
+
+def profile_model(calls):
+    """Defects observed in the step-3 DeepSeek recording, made deterministic.
+
+    Every unit review reports one major finding that one adjudication resolves; each section's
+    first draft leaves out one item the omission assessment requires; the first global audit
+    names five sections. Program validation otherwise passes.
+    """
+    import test_synthesize as fixture
+
+    def draft(evidence):
+        candidate, markdown = fixture.candidate(evidence)
+        result = fixture.model_draft(candidate, markdown)
+        del result["title"], result["abstract"]
+        return result
+
+    def model(instructions, payload):
+        name = category(instructions)
+        calls[name] += 1
+        if name == "outline":
+            return dict(title="研究材料", topics=[f"主题 {i + 1}" for i in range(TOPICS)])
+        if name == "assignment":
+            return {"assignments": {str(row["index"]): f'T{row["index"] // PER_SECTION + 1}'
+                                    for row in payload["atoms"]}}
+        if name == "omission":
+            return {key: {"include": True, "reason": "直接回应研究问题，正文未包含"} for key in payload["evidence"]}
+        if name == "review":
+            target = "abstract" if "abstract" in payload["draft"] else "P001"
+            return {"issues": [dict(severity="major", target=target, problem="归属表述需要更明确",
+                                    evidence="来源原句", suggestion="写明机构")]}
+        if name == "verdict":
+            return payload["draft"]
+        if name == "verify":
+            return {"checks": {issue: {"status": "resolved", "reason": "已按来源修正"} for issue in payload["issues"]},
+                    "regressions": []}
+        if name == "global_audit":
+            return {"issues": [dict(sections=[index], problem="与相邻章节重复陈述，应删除重复")
+                               for index in range(5)] if calls[name] == 1 else []}
+        if name == "limitations":
+            return {"stale": {}}
+        if name == "repair":
+            # The first draft leaves out one item; the bounded repair writes only that block back.
+            missing = payload.get("missing_important_evidence", {})
+            return {"replacements": [], "additions": [
+                {"after": payload["total_blocks"] - 1,
+                 "block": {"kind": "paragraph", "claims": [{"text": summary, "evidence_ids": [eid]}]}}
+                for eid, summary in missing.items()]}
+        if name == "abstract":
+            claim = payload["sections"][0]["blocks"][0]["claims"][0]
+            return {"abstract": [{k: v for k, v in claim.items() if k in {"text", "evidence_ids"}}]}
+        evidence = payload["evidence"]
+        if name == "draft" and "peer_sections" not in payload and not payload.get("validation_feedback"):
+            omitted = next(iter(evidence))
+            result = draft({eid: row for eid, row in evidence.items() if eid != omitted})
+            result["important_evidence"] = list(dict.fromkeys(
+                [*result.get("important_evidence", []), omitted]))
+            return result
+        return draft(evidence)
+    return model
+
+
+def run_profile(root):
+    """Run one partitioned synthesis under the profile; return the calls by category."""
+    import os
+    from unittest.mock import patch
+    import test_synthesize as fixture
+    import research_app.workflow as app
+
+    evidence, calls = profile_evidence(), Counter()
+    with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
+        app.large_synthesis(fixture.TASK, evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                            {"task": fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                            app.collaboration.bounded(profile_model(calls)), Path(root))
+    return calls
+
+
+def report(counts):
+    return f"total {sum(counts.values())}: " + ", ".join(f"{name} {count}" for name, count in counts.most_common())
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        done, failed = cassette_counts(sys.argv[1])
+        print("completed", report(done))
+        print("failed   ", report(failed))
+    else:
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            print(f"profile {TOPICS} sections:", report(run_profile(temp)))

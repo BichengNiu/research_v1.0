@@ -725,6 +725,16 @@ class Tests(unittest.TestCase):
             with self.subTest(statement=statement), self.assertRaisesRegex(ValueError, error):
                 s.validate_claim_support(statement, [eid], self.es, 'claim')
 
+    def test_all_claim_support_errors_are_reported_together(self):
+        def fail(text, refs, evidence, label):
+            raise ValueError(label + ': unsupported test number')
+        with patch.object(s, 'validate_claim_support', side_effect=fail):
+            with self.assertRaises(ValueError) as caught:
+                validate(self.c, self.md, self.es, TASK)
+        message = str(caught.exception)
+        for unit in self.c['units']:
+            self.assertIn(unit['id'], message)
+
     def test_claim_numbers_may_come_from_table_header_and_release_date(self):
         row = dict(original_institution='世界银行', quote='| 实际GDP增速 | 6.2 | 9.5 |', value_literal='9.5',
                    reference_period='unknown', publication_date='2026-10',
@@ -745,6 +755,16 @@ class Tests(unittest.TestCase):
             order = [first, ('block', 'P001'), ('heading', dict(level=2, title=label)), ('block', 'P002')]
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, error):
                 s.validate_sections(dict(order=order), paragraphs, units, evidence)
+        repeated = [first, ('block', 'P001'), ('heading', dict(level=2, title='二、财政收入')),
+                    ('block', 'P002')]
+        s.validate_sections(dict(order=repeated), paragraphs, units, evidence, body_only=True)
+        duplicate = [first, ('block', 'P001'),
+                     ('heading', dict(level=2, title='二、石油增产支撑增长，油价变化')), ('block', 'P002')]
+        with self.assertRaisesRegex(ValueError, 'duplicate section headings'):
+            s.validate_sections(dict(order=duplicate), paragraphs, units, evidence, body_only=True)
+        nested = [first, ('heading', dict(level=3, title='（一）产量与产能')), ('block', 'P001'),
+                  ('heading', dict(level=3, title='（二）财政收入')), ('block', 'P002')]
+        s.validate_sections(dict(order=nested), paragraphs, units, evidence)
 
     def test_relayed_figure_keeps_its_citation_chain(self):
         row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',

@@ -815,6 +815,19 @@ def draft_heading(block):
         draft_text(block['text'], 'heading')
 
 
+def body_parts(drafted, metric):
+    """(draft block index, compiled part) in compile order; a long paragraph yields several parts."""
+    return [(index, part) for index, block in without_lone_subheadings(drafted)
+            for part in balanced_paragraphs(block, metric)]
+
+
+def paragraph_blocks(draft, task):
+    """Draft block index of each compiled paragraph P001.., so a validation error can name its draft block."""
+    metric = 'han_characters' if task['language'].lower().startswith('zh') else 'words'
+    return [index for index, part in body_parts(list(enumerate(sequence(draft['blocks'], 'blocks'))), metric)
+            if not (isinstance(part, dict) and part.get('kind') == 'heading')]
+
+
 def compile_body(draft, evidence, task, *, max_heading_level=4):
     """Compile body blocks once and derive the actual used evidence."""
     zh = task['language'].lower().startswith('zh')
@@ -835,8 +848,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     if errors:
         raise ValueError('; '.join(errors))
     # Readable structure is derived here, never written back into the model draft.
-    blocks = without_lone_subheadings(drafted)
-    for block_index, block in [(index, part) for index, block in blocks for part in balanced_paragraphs(block, metric)]:
+    for block_index, block in body_parts(drafted, metric):
         try:
             if isinstance(block,dict) and block.get('kind') == 'heading':
                 requested = block['level']
@@ -1140,8 +1152,13 @@ def governing_direction(text, start, end):
     return None
 
 
-def validate_sections(document, paragraphs, units, evidence):
-    titles = []
+def validate_sections(document, paragraphs, units, evidence, *, body_only=False):
+    """Check headings everywhere; cross-section repeated facts only on the merged document.
+
+    A section body has no host-supplied top-level boundary, so two of its subheadings are not
+    two sections; the merged document is the only place cross-section facts can be judged.
+    """
+    titles, repeated = [], []
     by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
     section = None
     first_section = {}
@@ -1162,8 +1179,9 @@ def validate_sections(document, paragraphs, units, evidence):
                 require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
                         f'duplicate section headings: {old_title} / {title}')
             titles.append((normalized, prefix, title))
-            section = title
-        elif section:
+            if node['level'] == 2:
+                section = title
+        elif section and not body_only:
             for uid in by_paragraph[node]:
                 statement, refs = units[uid]
                 for eid in refs:
@@ -1171,7 +1189,10 @@ def validate_sections(document, paragraphs, units, evidence):
                     key = fact_key(row, statement)
                     if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
                         prior = first_section.setdefault(key, section)
-                        require(prior == section, f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
+                        if prior != section:
+                            repeated.append(f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
+    # Every repeat is reported together so one bounded repair round can address them all.
+    require(not repeated, '; '.join(dict.fromkeys(repeated)))
 
 
 def names_institution(statement, institution, quote=''):
@@ -1426,10 +1447,17 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     require(not unnamed, 'each claim must name the original institution of its cited evidence and the citing '
             'report of a relayed figure; keep different institutions in separately attributed claims: '
             + '; '.join(unnamed))
+    claim_errors = []
     for uid, refs in units.items():
-        validate_claim_support(statements[uid], refs, evidence, uid)
+        try:
+            validate_claim_support(statements[uid], refs, evidence, uid)
+        except ValueError as exc:
+            claim_errors.append(str(exc))
+    # Report every failing sentence together so one bounded repair can correct the whole section.
+    require(not claim_errors, '; '.join(claim_errors))
     validate_sections(document, candidate['paragraphs'],
-                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence)
+                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence,
+                      body_only=body_only)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
@@ -2089,10 +2117,12 @@ def finish(project, run):
     md, page, publication = render_publication(candidate, document, evidence, task, snapshot)
     output = md.encode('utf-8')
     page = page.encode('utf-8')
+    usage_path = work / 'usage.json'
+    usage = load_record(usage_path) if usage_path.is_file() else {}
     result = {**request, **{k: candidate[k] for k in ('abstract','units','dispositions','paragraphs','review','limitations')},
               'review_disclosure': REVIEW_DISCLOSURE, 'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
               'structural_status': 'passed', 'semantic_review': 'host_reported', 'source_truth': 'unverified',
-              **stats, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
+              **stats, **usage, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
     # Single writer. Publish all three files together by renaming a new directory on the same filesystem.
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=final.parent) as tmp:
         publish = Path(tmp) / 'result'
@@ -2104,7 +2134,7 @@ def finish(project, run):
         publish.rename(final)
     # Keep non-final working records only on failure. Never delete arbitrary user files.
     cleanup_errors = []
-    for name in ('request.json','candidate.json','candidate.md'):
+    for name in ('request.json','candidate.json','candidate.md','usage.json'):
         try:
             (work / name).unlink()
         except OSError as exc:
