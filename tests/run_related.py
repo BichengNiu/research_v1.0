@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
 # Test modules cover a feature; exact cases cover dependent interfaces.
-COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_review_patch")
+COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_synthesis_repair")
 UI = ("test_streamlit_workflow",)
 ATOM = ("test_atom_workflow", "test_extraction_quality", "test_checkpoint_identity")
 UPSTREAM = (
@@ -50,7 +50,7 @@ ROUTES = {
     "research_app/library_artifacts.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
     "research_app/collaboration.py": COLLAB,
-    "research_app/workflow.py": COLLAB + ("test_semantic_review", "test_sentence_patch", "test_batch_n", "test_batch_o") + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing"),
+    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing"),
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),
@@ -62,12 +62,12 @@ ROUTES = {
     "skills/research-retrieve/scripts/selection.py": ATOM + COLLAB + UPSTREAM + ("test_library_projects",),
     "skills/research-retrieve/scripts/information.py": ATOM + UPSTREAM + ("test_information_identity", "test_information_verification", "test_library_admin"),
     "skills/research-retrieve/scripts/validate.py": ATOM + COLLAB + (
-        "test_final_review.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
+        "test_publication_integrity.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
         "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",
         "test_master_integration.MasterContracts.test_02_current_inventory_reuses_valid_cache",
     ),
-    "skills/research-retrieve/scripts/common.py": ATOM + ("test_master_integration", "test_audit_fixes", "test_file_sharing"),
-    "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_audit_fixes"),
+    "skills/research-retrieve/scripts/common.py": ATOM + ("test_master_integration", "test_publication_integrity", "test_file_sharing"),
+    "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_publication_integrity"),
     "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "skills/research-analyze/scripts/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),

@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from research_app.search import filter_information, matches_information
+from research_app.search import matches_information
 
 
 class InformationSearch(unittest.TestCase):
@@ -21,9 +21,10 @@ class InformationSearch(unittest.TestCase):
         self.books = {"sources/a.txt": {"fields": {"title": {"value": "World Economic Outlook"},
                                                   "author": {"value": "Example Author"}}}}
 
-    def find(self, query, **kwargs):
-        return [r["id"] for r in filter_information(self.rows, query=query, labels=self.labels,
-                                                      books=self.books, **kwargs)]
+    def find(self, query):
+        return [r["id"] for r in self.rows
+                if matches_information(r, query, source_label=self.labels.get(r["source"], ""),
+                                       book=self.books.get(r["source"]))]
 
     def test_search_existing_structured_fields(self):
         for query in ("石油GDP", "能源", "实际价格", "预测数据", "2026", "7.2%"):
@@ -45,23 +46,6 @@ class InformationSearch(unittest.TestCase):
         for query in ("能源报告.pdf", "World   Economic Outlook", "Example Author"):
             self.assertEqual(self.find(query), ["E001"])
         self.assertEqual(self.find("Example Ministry"), ["E002"])
-
-    def test_combined_filters(self):
-        self.assertEqual(self.find("UAE", category="预测/估计数据", subtype="预测数据",
-                                   source="sources/a.txt", period="2026", subject="阿联酋"), ["E001"])
-        self.assertEqual(self.find("UAE", category="事实事件"), [])
-        self.assertEqual(self.find("", period="unknown"), ["E002"])
-        self.assertEqual(self.find("", subtype="行动"), ["E002"])
-
-    def test_advanced_time_institution_origin_and_verification_filters(self):
-        context = {"judgments": {"E002": {"status": "verified"}},
-                   "origins": {"E002": {"origin_id": "O001", "origin_reference": "Original release"}}}
-        self.assertEqual(self.find("", event_time="2026-12-01"), ["E002"])
-        self.assertEqual(self.find("", institution="Example Author"), ["E001"])
-        self.assertEqual(self.find("", institution="Example Ministry", verification_status="verified",
-                                   origin="O001", verification=context), ["E002"])
-        self.assertEqual(self.find("Original release", verification=context), ["E002"])
-        self.assertEqual(self.find("", verification_status="unverified", verification=context), ["E001"])
 
     def test_empty_query_and_no_mutation(self):
         before = copy.deepcopy(self.rows)

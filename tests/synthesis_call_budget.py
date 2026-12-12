@@ -10,30 +10,19 @@ import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
-# Ordered: the first matching instruction prefix names the call category.
-CATEGORIES = (
+from research_app import workflow
+
+# Selection calls precede synthesis; the synthesis categories are the application's own.
+SELECTION_CATEGORIES = (
     ("Select evidence: independently review", "selection_review"),
     ("Select evidence for this research question", "selection"),
-    ("Plan one coherent", "outline"),
-    ("Assign each supplied atom", "assignment"),
-    ("Synthesize global abstract", "abstract"),
-    ("Synthesize all evidence", "draft"),
-    ("Assess only the supplied unused evidence", "omission"),
-    ("COLLABORATION independent review", "review"),
-    ("COLLABORATION cross examination", "debate"),
-    ("COLLABORATION main adjudication", "verdict"),
-    ("COLLABORATION targeted verification", "verify"),
-    ("Repair only the supplied failing blocks", "repair"),
-    ("Repair only the abstract", "repair"),
-    ("Repair the reported defects", "repair"),
-    ("Audit reviewed sections", "global_audit"),
-    ("Each limitation was written", "limitations"),
 )
 SELECTION = {"selection", "selection_review"}
 
 
 def category(instructions):
-    return next((name for prefix, name in CATEGORIES if instructions.startswith(prefix)), "other")
+    return next((name for prefix, name in SELECTION_CATEGORIES if instructions.startswith(prefix)),
+                None) or workflow.model_category("synthesis_queued", instructions)
 
 
 def cassette_counts(path):
@@ -88,8 +77,6 @@ def profile_model(calls, located=False):
         if name == "assignment":
             return {"assignments": {str(row["index"]): f'T{row["index"] // PER_SECTION + 1}'
                                     for row in payload["atoms"]}}
-        if name == "omission":
-            return {key: {"include": True, "reason": "直接回应研究问题，正文未包含"} for key in payload["evidence"]}
         if name == "review":
             target = "abstract" if "abstract" in payload["draft"] else "P001"
             return {"issues": [dict(severity="major", target=target, problem="归属表述需要更明确",

@@ -89,43 +89,6 @@ def related_candidates(atom, rows, *, cache=None):
     return sorted(rows, key=score, reverse=True)
 
 
-def book_value(book, field):
-    return (book or {}).get("fields", {}).get(field, {}).get("value")
-
-
-def publication_date(row, book):
-    return row.get("publication_date") or book_value(book, "date")
-
-
-def institutions(row, book):
-    return {value for value in (row.get("original_institution"), book_value(book, "publisher"),
-                                book_value(book, "author"), (row.get("web_source") or {}).get("publisher"))
-            if value}
-
-
-def filter_information(rows, *, query="", source=None, category="全部", period=None,
-                       subject=None, subtype=None, labels=None, books=None,
-                       event_time=None, published=None, institution=None, origin=None,
-                       verification_status=None, verification=None):
-    """Combine existing filters and search in one read-only pass, retaining order."""
-    labels, books = labels or {}, books or {}
-    verification = verification or {}
-    judgments, origins = verification.get("judgments", {}), verification.get("origins", {})
-    return [row for row in rows
-            if (source is None or row["source"] == source)
-            and (category == "全部" or row["information_type"] == category)
-            and (subtype is None or row["information_subtype"] == subtype)
-            and (period is None or (row.get("reference_period") or "unknown") == period)
-            and (subject is None or subject in row.get("subjects", []))
-            and (event_time is None or (row.get("event_time") or "unknown") == event_time)
-            and (published is None or (publication_date(row, books.get(row["source"])) or "unknown") == published)
-            and (institution is None or institution in institutions(row, books.get(row["source"])))
-            and (origin is None or origins.get(row["id"], {}).get("origin_id", "unknown") == origin)
-            and (verification_status is None or judgments.get(row["id"], {}).get("status", "unverified") == verification_status)
-            and matches_information(row, query, source_label=labels.get(row["source"], ""),
-                                    book=books.get(row["source"]), origin=origins.get(row["id"]))]
-
-
 # Derived FTS index, never a second source of evidence or a replicated table.
 def _book(metadata):
     return {"fields": metadata.get("bibliography", {})}
