@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import wraps
 from threading import BoundedSemaphore
 import json
+import os
 from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
@@ -12,8 +13,17 @@ from .host import ModelTransportError, OutputTruncated
 VERSION = 6
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
 _PROTOCOL = "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59"
-MAX_MODEL_CALLS = 4
-_REVIEW_POOL = ThreadPoolExecutor(max_workers=MAX_MODEL_CALLS, thread_name_prefix="research-review")
+
+
+def model_call_slots():
+    """Concurrent model calls; RESEARCH_MODEL_CALLS overrides the default of 4."""
+    raw = os.environ.get("RESEARCH_MODEL_CALLS", "4")
+    if not raw.isdecimal() or not 1 <= int(raw) <= 16:
+        raise ValueError("RESEARCH_MODEL_CALLS 必须是 1 到 16 的整数")
+    return int(raw)
+
+
+MAX_MODEL_CALLS = model_call_slots()
 _SLOTS = BoundedSemaphore(MAX_MODEL_CALLS)
 ROLES = {
     "A": "Check source fidelity, numeric accuracy, attribution, missing evidence and coverage.",
@@ -263,8 +273,10 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     def parallel(fn, roles=tuple(ROLES)):
         if len(roles) == 1:
             return {roles[0]: fn(roles[0])}
-        futures = {role: _REVIEW_POOL.submit(fn, role) for role in roles}
-        wait(futures.values())
+        # A pool per call: review units run in their own pool, so a shared pool could deadlock on nested waits.
+        with ThreadPoolExecutor(max_workers=len(roles), thread_name_prefix="research-review") as pool:
+            futures = {role: pool.submit(fn, role) for role in roles}
+            wait(futures.values())
         return {role: future.result() for role, future in futures.items()}
 
     def focus(role):

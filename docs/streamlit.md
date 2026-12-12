@@ -19,7 +19,7 @@ AI 设置分两处：「添加资料」页的设置只用于该入库批次的�
 
 运行状态新增可选字段 `checkpoint_service`、`service_changes`、`model_calls` 和 `reused_steps`。旧状态可直接读取。选证排队时记录候选证据版本，完成后把调用和切换记录保存在 `selection_execution`。综合交付将调用和切换记录复制到项目交付历史。
 
-后台调用默认沿用 ChatGPT 300 秒、DeepSeek 180 秒的超时设置。部署者可用 `RESEARCH_CHATGPT_SYNTHESIS_TIMEOUT` 等环境变量按服务和阶段设置 1–1800 秒的单次超时，命名形式为 `RESEARCH_<服务>_<阶段>_TIMEOUT`，如 `RESEARCH_DEEPSEEK_SELECTION_TIMEOUT`。选证和综合超时或 ChatGPT 明确的网络中断时，后台等待 2 秒后最多重试一次。信息提取沿用原有超时拆批策略。
+后台调用默认沿用 ChatGPT 300 秒、DeepSeek 180 秒的超时设置。部署者可用 `RESEARCH_CHATGPT_SYNTHESIS_TIMEOUT` 等环境变量按服务和阶段设置 1–1800 秒的单次超时，命名形式为 `RESEARCH_<服务>_<阶段>_TIMEOUT`，如 `RESEARCH_DEEPSEEK_SELECTION_TIMEOUT`。选证和综合超时或 ChatGPT 明确的网络中断时，后台等待 2 秒后最多重试一次。综合的修复、核验、大纲、章节归类、局限检查、摘要、裁决、复核和全局审查各有按类别的单次超时上限（60–180 秒，依据基线实测耗时的 2.5 倍以上），起草沿用服务默认；`RESEARCH_<服务>_SYNTHESIS_TIMEOUT` 仍整体优先，`RESEARCH_CALL_TIMEOUT_<类别>`（如 `RESEARCH_CALL_TIMEOUT_REPAIR`）可单独调整某一类，范围 1–1800 秒。同时进行的模型调用默认 4 路，可用 `RESEARCH_MODEL_CALLS`（1–16）调整。信息提取沿用原有超时拆批策略。
 
 本地 ChatGPT 订阅模式共用四路全局模型预算并行识别书目及 DOCX 内嵌图片，相同图片按内容哈希只识别一次。识别失败会阻断初始化。识别出的表格可编辑，核对后保存。DeepSeek 不识别图片，初始化只登记图片位置和哈希，默认不提取图片；需要纳入时在「图表转录」手动输入并保存，留空的图片在保存或开始提取时跳过，并在核对记录中标明未识别，不宣称图片无研究内容。提取阶段仅使用已确认的转录文本，不再次识别图片。
 

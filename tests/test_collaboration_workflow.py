@@ -389,7 +389,7 @@ class CollaborationWorkflow(unittest.TestCase):
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
-            def model(prompt, data):
+            def model(prompt, data, **options):
                 return {"issues": []} if prompt.startswith("COLLABORATION independent") else draft
             progress = app.JobProgress()
             generate = progress.counted(model, phase="synthesis_queued")

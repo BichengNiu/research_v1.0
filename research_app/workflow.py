@@ -4101,11 +4101,15 @@ SEMANTIC_REPAIR_SECTIONS = 3  # bounded: at most one targeted repair call for ea
 SEMANTIC_QUOTE_LIMIT = 300
 
 
-def current_limitations(limitations, statements, generate, path, *, evidence=None):
-    """Drop section limitations the final body contradicts and AI review opinions its evidence disproves."""
-    keys = {str(i): text for i, text in enumerate(limitations, 1)}
-    if not keys:
-        return limitations
+def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=()):
+    """Drop section limitations the final body contradicts and AI review opinions its evidence disproves.
+
+    ``retained`` entries already passed this check; they lead the request as duplicate context only and are kept.
+    """
+    retained = list(retained)
+    keys = {str(i): text for i, text in enumerate([*retained, *limitations], 1)}
+    if not limitations:
+        return []
     data = dict(body=statements, limitations=keys)
     if evidence:
         data["evidence"] = evidence
@@ -4142,7 +4146,7 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
         else:
             raise ValueError("限制说明一致性检查校验失败：" + error)
         common.save_record(path, dict(identity=identity, result=result))
-    return [text for key, text in keys.items() if key not in stale]
+    return [text for key, text in list(keys.items())[len(retained):] if key not in stale]
 
 
 def unit_scoped(value, evidence):
@@ -4204,7 +4208,9 @@ def review_sections(sections, task, evidence, books, payload, generate, root):
     Returns the sections, program process notes, and the AI review opinions left open after bounded revision.
     """
     notes, opinions = [], []
-    for unit_index, group in enumerate(review_unit_groups(sections)):
+
+    def review_unit(item, generate):
+        unit_index, group = item
         subset = {eid: evidence[eid] for index in group for eid in sections[index]["candidate"]["dispositions"]}
         unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
                               blocks=deepcopy(sections[index]["draft"]["blocks"])) for index in group]
@@ -4259,9 +4265,17 @@ def review_sections(sections, task, evidence, books, payload, generate, root):
                                                     for index in group},
                                   related=unit_payload.get("related_candidates")))
         except collaboration.ReviewBlocked as exc:
-            notes.append(collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400])
+            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], []
+        return group, result, [], collaboration.open_notes(audit)
+
+    # Units cover disjoint sections and read only shared evidence, so they run in parallel;
+    # their results are applied in unit order, keeping notes and opinions in the serial order.
+    for group, result, unit_notes, unit_opinions in ordered_model_tasks(
+            enumerate(review_unit_groups(sections)), review_unit, generate):
+        notes.extend(unit_notes)
+        if result is None:
             continue
-        opinions.extend(collaboration.open_notes(audit))
+        opinions.extend(unit_opinions)
         revised = {row["index"]: row for row in result["sections"]}
         for index in group:
             if index not in revised:
@@ -4665,9 +4679,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if issue.get("block") is not None:
             located.setdefault(issue["sections"][0], []).append(number)
     resolved = set()
-    for index in list(located)[:SEMANTIC_REPAIR_SECTIONS]:
-        section, title = sections[index], outline["sections"][index]["title"]
-        part, subset = section["draft"], {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+    repair_indices = list(located)[:SEMANTIC_REPAIR_SECTIONS]
+
+    def semantic_defect(index):
         messages = {}
         for number in located[index]:
             issue = issues[number]
@@ -4675,10 +4689,27 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             if issue.get("suggestion"):
                 detail += "建议：" + issue["suggestion"]
             messages.setdefault(issue["block"], []).append(detail)
-        defect = SynthesisDefect("AI semantic review findings", blocks=messages)
+        return SynthesisDefect("AI semantic review findings", blocks=messages)
+
+    def generate_repair(index):
+        # Each repair reads only its own section's draft, so the calls are independent. A failed call is
+        # returned, not raised, and handled in section order below exactly as a serial run would.
+        section, title = sections[index], outline["sections"][index]["title"]
+        subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
         try:
-            repaired = targeted_repair(generate, root / f"semantic-repair-{index}", part, defect, subset, task,
-                                       section_title=title, attempt=0, advisory=True)
+            return targeted_repair(generate, root / f"semantic-repair-{index}", section["draft"], semantic_defect(index),
+                                   subset, task, section_title=title, attempt=0, advisory=True)
+        except ValueError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=max(1, len(repair_indices))) as pool:
+        generated = list(pool.map(generate_repair, repair_indices))
+    for index, repaired in zip(repair_indices, generated):
+        section, title = sections[index], outline["sections"][index]["title"]
+        part, subset = section["draft"], {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+        try:
+            if isinstance(repaired, ValueError):
+                raise repaired
             candidate, markdown, normalized, _, _ = validate_draft(
                 repaired, subset, task, books, section_title=title, retained=retained_evidence(section["candidate"]),
                 importance=part.get("important_evidence"), limitations=part.get("limitations", []),
@@ -4730,28 +4761,37 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         save_rejected(root, "abstract", raw, failure)
         raise host.InvalidModelOutput(str(failure)) from failure
 
-    audit = {}
-    result = collaboration.run(generate,
-        "Synthesize global abstract from the accepted section bodies. Return only {abstract:[{text,evidence_ids}]}. "
-        "Use only evidence actually supporting accepted body claims. No new facts or conclusions. "
-        "If nothing was included, use []. " + ABSTRACT_CLAIMS_RULE,
-        abstract_payload, stage="synthesis", checkpoint=root / "abstract-review",
-        expected={"abstract": "list"}, audit=audit, validate_result=check_abstract,
-        invalid_output=host.InvalidModelOutput,
-        review_scope="Review only the abstract for fidelity to the accepted body, source attribution, "
-                     "numerical accuracy, qualifications and exact included-evidence support. "
-                     "Do not revise or reopen the accepted body.")
-    draft["abstract"] = result["abstract"]
-    # AI review opinions are checked against the accepted body and its cited evidence before disclosure.
-    opinions = [*global_notes, *review_opinions, *collaboration.open_notes(audit)]
-    if opinions:
+    # The body limitations, global-audit notes and unit review opinions are final before the abstract starts,
+    # so their consistency check runs beside the abstract chain; only the abstract's own open notes wait for it.
+    body_opinions = [*global_notes, *review_opinions]
+    if body_opinions:
         statements, context = opinion_context(body["units"], evidence)
     else:
         statements = [unit["statement"] for section in sections for unit in section["candidate"]["units"]]
         context = None
-    draft["limitations"] = list(dict.fromkeys([*current_limitations(
-        [*draft["limitations"], *opinions], statements, generate, root / "limitations.json", evidence=context),
-        *review_notes]))
+    audit = {}
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-limitations") as pool:
+        limitations_check = pool.submit(current_limitations, [*draft["limitations"], *body_opinions], statements,
+                                        generate, root / "limitations.json", evidence=context)
+        result = collaboration.run(generate,
+            "Synthesize global abstract from the accepted section bodies. Return only {abstract:[{text,evidence_ids}]}. "
+            "Use only evidence actually supporting accepted body claims. No new facts or conclusions. "
+            "If nothing was included, use []. " + ABSTRACT_CLAIMS_RULE,
+            abstract_payload, stage="synthesis", checkpoint=root / "abstract-review",
+            expected={"abstract": "list"}, audit=audit, validate_result=check_abstract,
+            invalid_output=host.InvalidModelOutput,
+            review_scope="Review only the abstract for fidelity to the accepted body, source attribution, "
+                         "numerical accuracy, qualifications and exact included-evidence support. "
+                         "Do not revise or reopen the accepted body.")
+    kept = limitations_check.result()
+    draft["abstract"] = result["abstract"]
+    if abstract_opinions := collaboration.open_notes(audit):
+        # AI review opinions are checked against the accepted body and its cited evidence before disclosure;
+        # the retained entries give the duplicate context.
+        statements, context = opinion_context(body["units"], evidence)
+        kept = [*kept, *current_limitations(abstract_opinions, statements, generate,
+                                            root / "limitations-abstract.json", evidence=context, retained=kept)]
+    draft["limitations"] = list(dict.fromkeys([*kept, *review_notes]))
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + common.key(record)
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
@@ -5326,6 +5366,8 @@ class JobProgress:
         def call(instructions, payload, **kwargs):
             step = model_step(phase, instructions, payload)
             category = model_category(phase, instructions)
+            # A phase-wide RESEARCH_<PROVIDER>_<PHASE>_TIMEOUT arrives in kwargs and stays authoritative.
+            limit = category_timeout(category) if phase == "synthesis_queued" and "timeout" not in kwargs else None
             path = None
             if self.response_dir is not None:
                 path = self.response_dir / (common.key([self.response_namespace, instructions, payload, kwargs]) + ".json")
@@ -5336,7 +5378,7 @@ class JobProgress:
                 self.record(step, category)
                 try:
                     with host.guard_requests(self.check_resources):
-                        response = transport(instructions, payload, **kwargs)
+                        response = transport(instructions, payload, **kwargs, **({"timeout": limit} if limit else {}))
                 except (host.ModelBalanceError, host.ModelQuotaError) as exc:
                     with self._lock:
                         if self.resource_error is None:
@@ -5389,6 +5431,22 @@ def model_category(phase, instructions):
     if phase != "synthesis_queued":
         return phase or "other"
     return next((name for prefix, name in SYNTHESIS_CALL_CATEGORIES if instructions.startswith(prefix)), "other")
+
+
+# Per-call timeout (seconds) by synthesis call category: about three times the slowest of the 116 timed calls in
+# the round-4 baseline (repair 19 s, verify 10 s, outline 11 s, assignment 20 s, review/audit 55 s). Categories not
+# listed (draft, other) keep the transport default. RESEARCH_CALL_TIMEOUT_<CATEGORY> overrides one category.
+CALL_TIMEOUTS = {"repair": 90, "verify": 60, "outline": 60, "assignment": 90, "limitations": 150, "abstract": 150,
+                 "verdict": 150, "review": 180, "global_audit": 180}
+
+
+def category_timeout(category):
+    limit = os.environ.get(f"RESEARCH_CALL_TIMEOUT_{category.upper()}")
+    if limit is None:
+        return CALL_TIMEOUTS.get(category)
+    if not limit.isdecimal() or not 1 <= int(limit) <= 1800:
+        raise ValueError("模型步骤超时配置必须在 1 到 1800 秒之间。")
+    return int(limit)
 
 
 def model_step(phase, instructions, payload):

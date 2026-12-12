@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
 # Test modules cover a feature; exact cases cover dependent interfaces.
-COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_synthesis_repair")
+COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_synthesis_repair", "test_synthesis_scheduling")
 UI = ("test_streamlit_workflow",)
 ATOM = ("test_atom_workflow", "test_extraction_quality", "test_checkpoint_identity")
 UPSTREAM = (
