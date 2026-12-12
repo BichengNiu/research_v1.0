@@ -8,7 +8,7 @@
 
 ## Development and Verification
 
-Run commands from the repository root. The Python CLIs run directly from source.
+Run commands from the repository root.
 
 - `python -m pip install -r requirements.txt` installs the full application and test dependencies, including `filelock` and the PDF and HTML parsing libraries.
 - `python tests/run_related.py PATH [PATH ...]` runs only tests for changed files and affected interfaces. Use explicit test module/method names when narrowing further.

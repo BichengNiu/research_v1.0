@@ -1,7 +1,6 @@
 """Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
 import hashlib, json, math, os, re, tempfile, time, uuid
 from contextlib import contextmanager
-from io import TextIOWrapper
 from pathlib import Path
 VERSION = '0.9.1'
 PARSE_VERSIONS = {'text':'text-3','docx':'docx-6','web':'web-4','pdf-local':'pdf-local-2',
@@ -260,23 +259,3 @@ def record_payload(obj):
     fields(obj,('payload','checksum'),label='record')
     if obj['checksum']!=digest(canonical(obj['payload'])): raise ValueError('record checksum mismatch')
     return obj['payload']
-
-def print_cli_json(value, *, stream=None, indent=None):
-    import sys
-
-    if stream is None:
-        stream = sys.stdout
-    if isinstance(stream, TextIOWrapper) and stream.encoding != 'utf-8':
-        stream.reconfigure(encoding='utf-8', errors=stream.errors)
-    print(json.dumps(value, ensure_ascii=False, indent=indent), file=stream)
-
-
-def cli_result(operation):
-    import sys
-    try:
-        result=operation()
-        print_cli_json(result, indent=2)
-        return 2 if isinstance(result,dict) and result.get('status') in ('blocked','not_applicable') else 0
-    except (ValueError,OSError,KeyError,TypeError,AttributeError) as exc:
-        print_cli_json({'status':'blocked','reason':'validation_failed','error':str(exc)}, stream=sys.stderr)
-        return 2

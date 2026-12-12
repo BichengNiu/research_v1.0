@@ -1,11 +1,11 @@
 """Authorized files and web snapshots: one parser and one canonical document record."""
-import argparse, csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
+import csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
 import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import defaultdict
 from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
-                    nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, cli_result, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
+                    nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
 W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 M='{http://schemas.openxmlformats.org/officeDocument/2006/math}'
@@ -556,38 +556,3 @@ def parse_document(raw, source, adapter=None):
         rec['chunks']=[]
         rec['visuals']=[]
     return rec
-
-def main():
-    p=argparse.ArgumentParser()
-    sub=p.add_subparsers(dest='cmd',required=True)
-    a=sub.add_parser('web')
-    a.add_argument('url')
-    a.add_argument('--project',required=True)
-    a.add_argument('--refresh',action='store_true')
-    g=a.add_mutually_exclusive_group()
-    g.add_argument('--html')
-    g.add_argument('--host-capture')
-    a.add_argument('--final-url')
-    a=sub.add_parser('visuals')
-    a.add_argument('docx')
-    a.add_argument('output')
-    a=p.parse_args()
-    def operation():
-        if a.cmd=='visuals':
-            raw=read_bytes(a.docx)
-            records=images(raw)
-            out=safe_path(a.output)
-            out.mkdir(parents=True,exist_ok=False)
-            rows=[]
-            for i,(m,b) in enumerate(records,1):
-                name=f'{i:03d}'+Path(m['media']).suffix
-                atomic(out/name,b)
-                rows.append(dict(m,file=name))
-            write_json(out/'inventory.json',rows)
-            return rows
-        project=safe_path(a.project)
-        result=import_web(a.url,project/'sources',project/'library'/'web',refresh=a.refresh,html=a.html,host=a.host_capture,final_url=a.final_url)
-        if result['status']!='parsed': return {**result,'capture_status':result['status'],'status':'blocked'}
-        return result
-    raise SystemExit(cli_result(operation))
-if __name__=='__main__': main()

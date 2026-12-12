@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Evidence-grounded analysis workflow. Host makes semantic decisions; stdlib gates publication."""
-import argparse
 import html
 import re
 import sys
@@ -405,57 +404,3 @@ def reuse(project, retrieve_run, synthesis_run, run, task, contract):
             or snapshot['synthesis'] != old['synthesis'] or snapshot['status'] != old['status']):
         return {'status':'not_applicable','reason':'input_changed'}
     return checked
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('prepare','focus','finish','verify','reuse'):
-        p = sub.add_parser(name)
-        p.add_argument('--project', required=True)
-        p.add_argument('--run', required=True)
-        if name in ('prepare','reuse'):
-            p.add_argument('--retrieve-run', required=True)
-            p.add_argument('--synthesis-run')
-            p.add_argument('--task', required=True)
-        if name == 'reuse':
-            p.add_argument('--contract', required=True)
-        if name == 'focus':
-            p.add_argument('--expected-revision', type=int, required=True)
-            change = p.add_mutually_exclusive_group(required=True)
-            change.add_argument('--state')
-            change.add_argument('--confirm', action='store_true')
-    for name in ('record-verification', 'record-origin', 'verification'):
-        p = sub.add_parser(name)
-        p.add_argument('--project', required=True)
-        p.add_argument('--run', required=True, help='Frozen catalog run')
-        if name != 'verification': p.add_argument('--record', required=True)
-    a = parser.parse_args()
-    def operation():
-        if a.command == 'record-verification':
-            data = common.read_json(a.record)
-            common.fields(data, ('evidence_id','status','supporting','contradicting','reason'), label='verification input')
-            return information.record_verification(a.project, a.run, **data)
-        if a.command == 'record-origin':
-            data = common.read_json(a.record)
-            common.fields(data, ('evidence_ids','origin_reference','reason'), label='origin input')
-            return information.record_origin(a.project, a.run, **data)
-        if a.command == 'verification':
-            from selection import catalog
-            _, _, evidence, _ = catalog(a.project, a.run)
-            return information.verification_context(a.project, evidence)
-        if a.command == 'focus':
-            if a.confirm:
-                return confirm(a.project,a.run,a.expected_revision)
-            return write_research(a.project,a.run,common.read_json(a.state),a.expected_revision)
-        if a.command in ('finish','verify'):
-            return globals()[a.command](a.project,a.run)
-        args = (a.project,a.retrieve_run,a.synthesis_run,a.run,common.read_json(a.task))
-        if a.command == 'reuse':
-            return reuse(*args,common.read_json(a.contract))
-        return prepare(*args)
-    return common.cli_result(operation)
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())

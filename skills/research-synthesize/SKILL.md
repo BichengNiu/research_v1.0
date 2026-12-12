@@ -12,13 +12,9 @@ AI 作语义综合及审查，Python 作确定性验收。先读 [综合规范�
 
 ## 1. 输入验收
 
-验收 Retrieve 已发布的无主题全量目录，按本次研究问题调用共享选证契约（research-retrieve 的 references/atoms.md、scripts/selection.py）发布独立选证 Run。核对任务、选证范围、快照和质量，按契约填写四字段 TASK.json。现行选证的质量状态为 provisional。
+验收 Retrieve 已发布的无主题全量目录，按本次研究问题调用共享选证契约（research-retrieve 的 references/atoms.md）发布独立选证 Run。核对任务、选证范围、快照和质量，按契约填写四字段 TASK.json。现行选证的质量状态为 provisional。
 
-有候选正式成果先 `reuse`（参数同 prepare，`--run` 为已有综合 Run）；符合则直接交付。`not_applicable` 表示任务、输入变化或可升级的质量要求，具备能力才建立新 Run；`blocked` 先处理原因。无适用成果时：
-
-```bash
-python scripts/synthesize.py prepare --project PROJECT --retrieve-run RETRIEVE_RUN --run RUN --task TASK.json
-```
+有候选正式成果先 `reuse`（参数同 `prepare`，run 为已有综合 Run）；符合则直接交付。`not_applicable` 表示任务、输入变化或可升级的质量要求，具备能力才建立新 Run；`blocked` 先处理原因。无适用成果时调用 `prepare`。
 
 在 `output/.synthesize-RUN/` 工作，不编辑冻结 request.json；相同有效请求续跑，输入或任务变更新建 RUN。
 
@@ -32,18 +28,10 @@ python scripts/synthesize.py prepare --project PROJECT --retrieve-run RETRIEVE_R
 
 按模型契约生成结构化 draft，每个实质主张携带真实证据 ID；独立且无共同逻辑的主张分开，允许多证据支持比较。双向核对证据覆盖、忠实性及递归逻辑支撑，重点检查差异、反证、限定、归属、口径与推理强度，兼顾可读性和可利用性。
 
-正文审查后提炼结构化摘要，逐主张核对正文支持。程序根据实际正文引用识别未使用证据，AI 单独判断其遗漏理由，宿主将 omissions 补入结构化稿。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 保存为本次工作目录外的临时 JSON，调用：
-
-```bash
-python scripts/synthesize.py compile --project PROJECT --run RUN --draft REVIEWED_DRAFT.json
-```
+正文审查后提炼结构化摘要，逐主张核对正文支持。程序根据实际正文引用识别未使用证据，AI 单独判断其遗漏理由，宿主将 omissions 补入结构化稿。宿主另行提供真实书目 references 和实际 review 记录（字段见 synthesis.md）。将 {draft,review,references} 交给 `compile_draft`。
 
 程序生成 candidate.json 与 candidate.md；不手写编号、映射或引用。实际隔离才记 independent_context；正文变化后复核受影响内容与摘要。
 
 ## 4. 验收交付
 
-```bash
-python scripts/synthesize.py finish --project PROJECT --run RUN
-```
-
-按报错仅修必要范围，默认最多三轮修正（用户可另设预算）；无进展或预算用尽即阻塞。格式、书目修正不重跑检索或全文综合。交付 HTML、Markdown、JSON 和真实 audit.status，不把候选稿冒充正式成果。禁止改写上游证据、新增外部事实或编造引用、因果关系及复查；结构验收不证明语义完整或事实真实。
+调用 `finish`。按报错仅修必要范围，默认最多三轮修正（用户可另设预算）；无进展或预算用尽即阻塞。格式、书目修正不重跑检索或全文综合。交付 HTML、Markdown、JSON 和真实 audit.status，不把候选稿冒充正式成果。禁止改写上游证据、新增外部事实或编造引用、因果关系及复查；结构验收不证明语义完整或事实真实。

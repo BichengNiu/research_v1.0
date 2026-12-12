@@ -183,8 +183,6 @@ class AuditFixes(RetrievalCase):
         with self.assertRaisesRegex(ValueError,'all important evidence omitted'): validate(c,md,es,TASK)
     def test_P1_17_frozen_capture_receipts(self):
         f=self.host(); self.web(host=f); a=r.plan(self.root,'A'); self.web(host=f,refresh=True); b=r.plan(self.root,'B'); self.assertEqual(a['inventory'],b['inventory']); self.assertNotEqual(a['web_captures'],b['web_captures']); self.assertEqual(a['web_captures'][0]['source_hash'],b['web_captures'][0]['source_hash'])
-    def test_P1_18_shared_cli(self):
-        self.assertIs(r.cli_result,s.cli_result); self.assertIs(r.cli_result,ingest.cli_result)
     def test_P2_05_and_06_frozen_acceptance(self):
         self.baseline(); r.plan(self.root,'reuse')
         with patch('retrieve.validate',side_effect=AssertionError('unnecessary revalidation')): a=r.finish(self.root,'reuse')
