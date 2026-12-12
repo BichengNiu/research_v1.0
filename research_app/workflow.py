@@ -3215,7 +3215,8 @@ def patch_key(row):
             frozenset(row.get("evidence_ids") or ()))
 
 
-def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None):
+def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,
+                    advisory=False):
     """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence.
 
     tried collects the patches of earlier attempts on the same draft: a sentence that still fails the program check
@@ -3342,6 +3343,16 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                    supporting_evidence=sorted(support), validation_feedback="")
     identity = common.key(["targeted-repair", collaboration.execution_key(generate), prompt, payload, attempt])
     path = checkpoint / "repairs" / (identity + ".json")
+    refused = checkpoint / "refused-repairs" / path.name
+    skipped = checkpoint / "skipped-repairs" / path.name
+    if not path.is_file() and not indices and skipped.is_file():
+        reason = common.load_record(skipped)["reason"]
+        note_reused(generate)
+        raise RepairSkipped(reason)
+    if not path.is_file() and (advisory or not indices) and refused.is_file():
+        message = common.load_record(refused)["error"]
+        note_reused(generate)
+        raise ValueError(message)
     if not indices and len(requested) >= SYNTHESIS_REPAIR_SKIP_MISSING and not path.is_file():
         raise skip_repair(generate, checkpoint, identity, SKIP_LARGE_MISSING)
 
@@ -3452,7 +3463,10 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             common.save_record(path, response)
             break
         else:
-            raise ValueError("定向修复响应无效：" + error)
+            message = "定向修复响应无效：" + error
+            if advisory or not indices:
+                common.save_record(refused, {"error": message})
+            raise ValueError(message)
     repaired = apply_patches(draft, patches, sentence_targets)
     tried.update(patch_key(row) for row in patches)
     replaced = {row["index"]: row["block"] for row in replacements}
@@ -3531,16 +3545,23 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     if path.is_file():
         note_reused(generate)
         return apply(common.load_record(path))
+    refused = Path(root) / "refused-repairs" / path.name
+    if refused.is_file():
+        common.load_record(refused)
+        note_reused(generate)
+        return None
     try:
         response = generate(prompt, payload)
     except (host.ModelTransportError, host.OutputTruncated):
         raise
-    except host.InvalidModelOutput:
+    except host.InvalidModelOutput as exc:
+        common.save_record(refused, {"error": str(exc)})
         return None
     try:
         repaired = apply(response)
     except ValueError as exc:
         save_rejected(root, "abstract-repair", response, exc)
+        common.save_record(refused, {"error": str(exc)})
         return None
     common.save_record(path, response)
     return repaired
@@ -4376,7 +4397,9 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 cached = False
                 inherited = affected is not None and affected != index
         if cached:
-            result = record["result"]
+            # Same-run split context and reviews need the original draft.
+            # A later revision run inherits the accepted result instead.
+            result = record.get("initial", record["result"])
         elif inherited:
             result = previous_section(index)
         else:
@@ -4567,6 +4590,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             if path.is_file():
                 record = common.load_record(path)
                 if record["result"] != section:
+                    record.setdefault("initial", record["result"])
                     common.save_record(path, dict(record, result=section), overwrite=True)
 
     save_sections()
@@ -4654,7 +4678,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         defect = SynthesisDefect("AI semantic review findings", blocks=messages)
         try:
             repaired = targeted_repair(generate, root / f"semantic-repair-{index}", part, defect, subset, task,
-                                       section_title=title, attempt=0)
+                                       section_title=title, attempt=0, advisory=True)
             candidate, markdown, normalized, _, _ = validate_draft(
                 repaired, subset, task, books, section_title=title, retained=retained_evidence(section["candidate"]),
                 importance=part.get("important_evidence"), limitations=part.get("limitations", []),

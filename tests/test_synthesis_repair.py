@@ -244,6 +244,45 @@ class SentencePatch(unittest.TestCase):
 
 
 class SemanticReview(unittest.TestCase):
+    def replay_split(self, run):
+        def synthesize(root, model):
+            return app.large_synthesis(
+                synthesis_fixture.TASK, EVIDENCE, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
+                app.collaboration.bounded(model), root)
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            app.common.save_record(root / "outline.json", {"title": "研究材料", "sections": [
+                {"title": "同一主题", "items": [0, 1]}, {"title": "同一主题", "items": [2, 3]}]})
+            first = synthesize(root, run.model)
+            second = synthesize(root, lambda prompt, data: self.fail(prompt[:100]))
+            self.assertEqual(first, second)
+            return first
+
+    def test_malformed_advisory_review_replays_disclosure(self):
+        class MalformedReview(Run):
+            def model(self, prompt, data):
+                if prompt.startswith("COLLABORATION independent") and "sections" in data["draft"]:
+                    return {}
+                return super().model(prompt, data)
+
+        candidate, _ = self.replay_split(MalformedReview(self))
+        self.assertTrue(any("合并复核未完成" in text for text in candidate["limitations"]))
+
+    def test_terminal_semantic_refusal_replays_disclosure(self):
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=lambda data: {})
+        candidate, _ = self.replay_split(run)
+        self.assertEqual(run.calls["repair"], 2)
+        self.assertTrue(any("定向修复响应无效" in text for text in candidate["limitations"]))
+
+    def test_split_replays_original_context_after_first_part_changed(self):
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])],
+                  repair=replace_cited(self, IDS[0], REVISED))
+        _, markdown = self.replay_split(run)
+        self.assertEqual(run.calls["section"], 2)
+        self.assertIn(REVISED.rstrip("。"), markdown)
+
     def finding(self, data, eid, **fields):
         section, block = Run.sentence_location(data, eid)
         return dict(sections=[section], block=block, type="forecast_versions", evidence_ids=[eid],
@@ -424,6 +463,14 @@ class GlobalReviewBlock(unittest.TestCase):
 
 
 class AbstractRepair(unittest.TestCase):
+    def test_refused_abstract_patch_is_not_requested_again(self):
+        with TemporaryDirectory() as temp:
+            args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True
+            calls = []
+            self.assertIsNone(app.repair_global_abstract(lambda *args: calls.append(args) or {}, *args))
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(app.repair_global_abstract(lambda *args: self.fail("unexpected retry"), *args))
+
     def test_number_supported_by_body_evidence_is_repaired_by_one_sentence_patch(self):
         run = Scripted(self, abstract=lambda data: [UNSUPPORTED])
 
@@ -870,6 +917,25 @@ class RepeatedFailedPatch(unittest.TestCase):
         self.assertIn("repeats a sentence", seen[1]["validation_feedback"])
         self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [WIDE_IDS[0]])
         self.assertIn(app.patch_key(dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])), tried)
+
+    def test_exhausted_forced_repair_calls_the_model_again_when_resumed(self):
+        calls = []
+
+        def generate(prompt, payload):
+            calls.append(payload)
+            return {}
+
+        with TemporaryDirectory() as temp:
+            for advisory in (False, True):
+                calls.clear()
+                root = Path(temp) / str(advisory)
+                for _ in range(2):
+                    with self.assertRaises(ValueError):
+                        app.targeted_repair(generate, root, wide_draft(), self.failure(), WIDE_EVIDENCE,
+                                            synthesis_fixture.TASK, section_title="测试", attempt=1,
+                                            advisory=advisory)
+                # A forced repair is requested again on every resume; only a disclosed advisory one replays.
+                self.assertEqual(len(calls), 2 if advisory else 4)
 
     def test_one_unit_shares_the_tried_patches_across_its_attempts(self):
         from unittest.mock import patch
