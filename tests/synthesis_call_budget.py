@@ -55,9 +55,13 @@ PER_SECTION = 44  # same order as the step-3 material: 482 atoms grouped into 11
 
 def profile_evidence():
     summary = "机构A关于研究事项 {i} 的来源陈述，用于检验分节综合的容量预算。"
+    # The item each section's first draft leaves out is program-required (a direct forecast); only that floor is a
+    # hard repair requirement, a model-reported important item is a suggestion and triggers no call.
     return {f"E{i:024x}": dict(id=f"E{i:024x}", source="sources/a.txt", location=f"line {i}",
                                quote=summary.format(i=i), summary=summary.format(i=i),
-                               original_institution="机构A", value=None, information_type="分析解释")
+                               original_institution="机构A", value=None,
+                               **(dict(relevance="direct", information_type="预测/估计数据") if i % PER_SECTION == 0
+                                  else dict(information_type="分析解释")))
             for i in range(TOPICS * PER_SECTION)}
 
 
@@ -65,7 +69,7 @@ def profile_model(calls, located=False):
     """Defects observed in the step-3 DeepSeek recording, made deterministic.
 
     Every unit review reports one major finding that one adjudication resolves; each section's
-    first draft leaves out one item the omission assessment requires; the first global audit
+    first draft leaves out one program-required item; the first global audit
     names five sections. Program validation otherwise passes.
     """
     import test_synthesize as fixture
