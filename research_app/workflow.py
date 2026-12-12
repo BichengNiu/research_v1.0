@@ -3018,10 +3018,11 @@ class ReviewPatch:
     adjudication = (
         'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}]}. '
         "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
-        "from patchable_claims, with the new text (for a table row cells, a list of strings), its evidence_ids and an "
+        "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
+        "same block only when the issue requires it), with the new text (for a table row cells, a list of strings), its evidence_ids and an "
         "optional note. The host replaces only the named sentences and keeps everything else exactly as it is, so "
         "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
-        "supplied evidence of the block's own section and add no new fact. focus.evidence is the evidence the blocks "
+        "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
         "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
 
@@ -3049,15 +3050,17 @@ class ReviewPatch:
         return slots is not None and (claim is None or 0 <= claim < len(slots))
 
     def targets(self, draft, issues):
-        """(section, block) -> the sentence numbers a patch may name for the located issues."""
-        blocks, found = self.blocks(draft), {}
+        """(section, block) -> the sentence numbers a patch may name: any sentence of a block holding a located issue."""
+        blocks = self.blocks(draft)
+        return {key: set(range(len(claim_slots(blocks[key]))))
+                for key in {self.key(issue) for issue in issues.values() if self.locatable(draft, issue)}}
+
+    def flagged(self, draft, issues):
+        """(section, block) -> the sentence numbers the located issues point at (None: the whole block)."""
+        found = {}
         for issue in issues.values():
-            if not self.locatable(draft, issue):
-                continue
-            key = self.key(issue)
-            claim = issue.get("claim")
-            found.setdefault(key, set()).update(
-                range(len(claim_slots(blocks[key]))) if claim is None else {claim})
+            if self.locatable(draft, issue):
+                found.setdefault(self.key(issue), set()).add(issue.get("claim"))
         return found
 
     def citable(self, section):
@@ -3065,7 +3068,7 @@ class ReviewPatch:
                 {eid: self.evidence[eid] for eid in self.section_evidence[section] if eid in self.evidence})
 
     def focus(self, draft, issues):
-        blocks, targets = self.blocks(draft), self.targets(draft, issues)
+        blocks, targets, flagged = self.blocks(draft), self.targets(draft, issues), self.flagged(draft, issues)
         named = {eid for issue in issues.values()
                  for text in (issue.get("problem"), issue.get("evidence"), issue.get("suggestion"), issue.get("target"))
                  if isinstance(text, str) for eid in re.findall(synthesize.EID, text)}
@@ -3073,7 +3076,9 @@ class ReviewPatch:
         for (section, number), claims in sorted(targets.items(), key=lambda row: (row[0][0] is None, row[0][0] or 0, row[0][1])):
             block = blocks[(section, number)]
             cited |= block_evidence(block)
+            pointed = flagged[(section, number)]
             entry = dict(block=number, kind=block["kind"], patchable_claims=sorted(claims),
+                         issue_claims=None if None in pointed else sorted(pointed),
                          claims=[dict(claim=ordinal, text=claim_sentence(group[position]),
                                       evidence_ids=group[position].get("evidence_ids", []),
                                       **(dict(cells=group[position]["cells"], headers=block.get("headers"))
@@ -3081,6 +3086,7 @@ class ReviewPatch:
                                  for ordinal, (group, position) in enumerate(claim_slots(block))])
             if section is not None:
                 entry["section"] = section
+                entry["citable_evidence_ids"] = sorted(self.section_evidence[section])
             shown.append(entry)
         ids = sorted((cited | named) & self.shown.keys())
         scope = {s for s, _ in targets} - {None}

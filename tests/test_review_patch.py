@@ -112,6 +112,26 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(revised["blocks"][1], self.draft["blocks"][1])
         self.assertEqual(self.draft["blocks"][0]["claims"][0]["text"], self.first["text"])  # input untouched
 
+    def test_a_neighbouring_sentence_of_the_located_block_may_be_patched(self):
+        neighbour = self.draft["blocks"][0]["claims"][1]
+        response = {"patches": [dict(block=0, claim=1, text="相邻句改写。", evidence_ids=neighbour["evidence_ids"])]}
+        revised = self.patch.apply(self.draft, response, {"A1": issue(block=0, claim=0)})
+        self.assertEqual(revised["blocks"][0]["claims"][0], self.first)
+        self.assertEqual(revised["blocks"][0]["claims"][1]["text"], "相邻句改写。")
+        self.assertEqual(self.patch.focus(self.draft, {"A1": issue(block=0, claim=0)})["blocks"][0]["issue_claims"], [0])
+
+    def test_rejected_reply_is_kept_for_offline_diagnosis(self):
+        from common import load_record
+        wrong = {"patches": [dict(block=1, claim=0, text="别处。", evidence_ids=self.second["evidence_ids"])]}
+        checkpoint = Path(self.temp.name) / "collaboration"
+        c.run(self.model(verdicts=[wrong, self.good("改写后的句子。")]), "synthesize", {"evidence": self.evidence},
+              stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+              expected={"title": "str", "blocks": "list", "abstract": "list"},
+              invalid_output=app.host.InvalidModelOutput)
+        record = load_record(next(checkpoint.glob("*/rejected/verdict-0.json")))
+        self.assertEqual(record["response"], wrong)
+        self.assertIn("one of section:block:claim", record["reason"])
+
     def test_location_fields_are_optional_and_malformed_ones_are_dropped(self):
         row = c._issues({"issues": [issue(block="0", claim=1, section=None)]})[0]
         self.assertNotIn("block", row)

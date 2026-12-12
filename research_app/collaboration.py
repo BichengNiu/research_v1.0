@@ -181,6 +181,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             request_prompt = prompt
             limit = 3 if stage == "synthesis" else 1
             for retry in range(limit):
+                snapshot = None
                 try:
                     response = generate(request_prompt, request)
                     # Synthesis validation may enrich the draft in place. Replay must
@@ -196,6 +197,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 else:
                     break
                 detail = feedback(error)
+                if root is not None and snapshot is not None:
+                    # Diagnostic only, never read back: the rejected reply and why, for offline replay.
+                    save_record(root / "rejected" / f"{name}-{retry}.json", {"reason": detail[:2000], "response": snapshot})
                 # A retry must carry new, specific rejection feedback; the same request is never sent twice.
                 if retry + 1 == limit or detail == request.get("validation_feedback"):
                     raise error
