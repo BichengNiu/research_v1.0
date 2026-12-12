@@ -266,5 +266,34 @@ class SkipAudit(unittest.TestCase):
         self.assertNotIn("skipped_repairs", state)
 
 
+class FailingAndMissingRequest(unittest.TestCase):
+    """Batch Q: failing sentences and missing items travel in one request that can place both."""
+
+    def test_request_with_failing_sentences_also_carries_the_outline_and_one_response_fixes_both(self):
+        seen = []
+        responses = [{"patches": [dict(block=0, claim=0, text=sentence(0), evidence_ids=[IDS[0]]),
+                                  dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])],
+                      "additions": [{"after": 1, "block": dict(kind="paragraph", claims=[claim(3)])}]}]
+
+        def generate(prompt, payload):
+            seen.append((prompt, payload))
+            return responses.pop(0)
+
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      missing=[IDS[3]])
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft(), failure, EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(len(seen), 1)
+        prompt, payload = seen[0]
+        self.assertEqual(payload["failing_blocks"][0]["index"], 0)
+        self.assertEqual([(row["index"], row["kind"]) for row in payload["body_outline"]],
+                         [(0, "paragraph"), (1, "heading")])
+        self.assertEqual(list(payload["missing_important_evidence"]), [IDS[3]])
+        self.assertIn("also write every missing_important_evidence item in this same response as additions", prompt)
+        self.assertEqual(len(repaired["blocks"]), 3)
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [IDS[0]])
+
+
 if __name__ == "__main__":
     unittest.main()

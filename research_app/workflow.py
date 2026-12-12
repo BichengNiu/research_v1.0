@@ -3122,6 +3122,9 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             cited |= block_evidence(block)
             matched.append(dict(index=index, block=block, errors=[], mode="sentences", patchable_claims=ordinals,
                                 claims=claim_rows(block, slots), failing_sentences=[]))
+    if not indices or requested:
+        # A request that also carries failing sentences must still be able to place the missing items: without the
+        # body outline the model patches only and the missing items cost a second request.
         for index, block in enumerate(draft["blocks"]):
             slots = claim_slots(block)
             text = (" ".join(claim_sentence(group[position]) for group, position in slots) if slots
@@ -3154,7 +3157,9 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "write missing important evidence; cite the supplied evidence IDs and keep each institution's claim "
         "separately attributed. suggested_evidence lists the model's own earlier important items; they are optional, "
         "write them only when they fit and never at the cost of a required item. When failing_blocks is empty, "
-        "nothing failed: missing_important_evidence must be written. body_outline lists every block with its index; "
+        "nothing failed: missing_important_evidence must be written. When failing_blocks is not empty, also write "
+        "every missing_important_evidence item in this same response as additions, alongside the patches. "
+        "body_outline lists every block with its index; "
         "matched_blocks give the sentences of blocks that already state a missing item's value and institution "
         "literally (missing_locations names them), and only those listed in patchable_claims may be patched, to "
         "cite the missing evidence too while keeping the sentence otherwise as it is. Otherwise return additions "
