@@ -1924,7 +1924,7 @@ class CollaborationWorkflow(unittest.TestCase):
                          [(i, i + 1) for i in range(6)])
         self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
 
-    def test_persistent_global_audit_finding_is_disclosed_not_blocking(self):
+    def test_persistent_global_audit_finding_is_verified_then_disclosed_not_blocking(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1946,9 +1946,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Each limitation was written"):
-                    # Even a stale check that deletes everything it sees cannot drop an open audit finding.
+                    # The open finding is verified against the body and its evidence; a confirmed one stays.
                     checked.extend(payload["limitations"].values())
-                    return {"stale": {key: "正文已不含此问题" for key in payload["limitations"]}}
+                    self.assertIn("evidence", payload)
+                    return {"stale": {key: "正文已不含此问题" for key, text in payload["limitations"].items()
+                                      if not text.startswith(app.collaboration.OPEN_PREFIX)}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
@@ -1964,10 +1966,9 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(state["phase"], "published")
             report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
             self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", report["limitations"])
-            self.assertTrue(checked)
-            self.assertNotIn(app.collaboration.OPEN_PREFIX + "修正第一组", checked)
+            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", checked)
 
-    def test_open_abstract_finding_is_not_checked_against_body_only(self):
+    def test_open_abstract_finding_is_verified_then_disclosed(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1994,15 +1995,15 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"issues": []}
                 if prompt.startswith("Each limitation was written"):
                     checked.extend(payload["limitations"].values())
-                    return {"stale": {key: "正文已不含此问题" for key in payload["limitations"]}}
+                    return {"stale": {key: "正文已不含此问题" for key, text in payload["limitations"].items()
+                                      if not text.startswith(app.collaboration.OPEN_PREFIX)}}
                 if prompt.startswith("Synthesize global abstract"):
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + payload["section"]))
             app.synthesis_job(folder, state, model)
             note = app.collaboration.OPEN_PREFIX + "abstract：摘要数值无正文支持"
-            self.assertTrue(checked)
-            self.assertNotIn(note, checked)
+            self.assertIn(note, checked)
             self.assertIn(note, app.read(folder / "output/.synthesize-s/candidate.json")["limitations"])
 
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):

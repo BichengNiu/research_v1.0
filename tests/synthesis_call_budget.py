@@ -61,7 +61,7 @@ def profile_evidence():
             for i in range(TOPICS * PER_SECTION)}
 
 
-def profile_model(calls):
+def profile_model(calls, located=False):
     """Defects observed in the step-3 DeepSeek recording, made deterministic.
 
     Every unit review reports one major finding that one adjudication resolves; each section's
@@ -96,10 +96,17 @@ def profile_model(calls):
             return {"checks": {issue: {"status": "resolved", "reason": "已按来源修正"} for issue in payload["issues"]},
                     "regressions": []}
         if name == "global_audit":
+            if located and calls[name] == 1:
+                # Located AI findings: one sentence in each of five sections (only three are repaired).
+                return {"issues": [dict(sections=[row["section_index"]], type="repeated_fact", problem="与其他章节重复陈述",
+                                        block=next(i for i, b in enumerate(row["blocks"]) if b["kind"] == "paragraph"))
+                                   for row in payload["sections"][:5]]}
             return {"issues": [dict(sections=[index], problem="与相邻章节重复陈述，应删除重复")
                                for index in range(5)] if calls[name] == 1 else []}
         if name == "limitations":
             return {"stale": {}}
+        if name == "repair" and payload.get("failing_blocks"):
+            return {"replacements": [{"index": row["index"], "block": row["block"]} for row in payload["failing_blocks"]]}
         if name == "repair":
             # The first draft leaves out one item; the bounded repair writes only that block back.
             missing = payload.get("missing_important_evidence", {})
@@ -121,7 +128,7 @@ def profile_model(calls):
     return model
 
 
-def run_profile(root):
+def run_profile(root, *, located=False):
     """Run one partitioned synthesis under the profile; return the calls by category."""
     import os
     from unittest.mock import patch
@@ -132,7 +139,7 @@ def run_profile(root):
     with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
         app.large_synthesis(fixture.TASK, evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                             {"task": fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                            app.collaboration.bounded(profile_model(calls)), Path(root))
+                            app.collaboration.bounded(profile_model(calls, located)), Path(root))
     return calls
 
 
