@@ -1,4 +1,8 @@
 """Compare new accepted atoms against the shared corpus without materializing it."""
+if __name__ == "__main__":
+    raise SystemExit("未知命令: python -m research_app.library_increments")
+
+
 import json
 import re
 

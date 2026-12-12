@@ -2,9 +2,24 @@
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import subprocess
+import sys
 import unittest
 
 from research_app import host, library_changes, library_increments, storage
+
+
+class IncrementCommand(unittest.TestCase):
+    def test_retired_history_command_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, "-X", "utf8", "-m", "research_app.library_increments",
+                 str(Path(tmp) / "research.db")],
+                capture_output=True, encoding="utf-8",
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("未知命令", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
 class SharedIncrements(unittest.TestCase):
