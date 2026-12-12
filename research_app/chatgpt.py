@@ -14,6 +14,7 @@ from threading import Lock, Thread
 from PIL import Image, ImageOps
 from research_app.host import (
     InvalidModelOutput, ModelNetworkError, ModelQuotaError, ModelTimeoutError, ModelTransportError,
+    _cassette_record, _cassette_replay,
 )
 
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
@@ -129,6 +130,31 @@ def start_browser_login():
 
 def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
              reasoning_effort=DEFAULT_REASONING_EFFORT, public_search=False, timeout=300, output_schema=None):
+    """One Codex call; RESEARCH_MODEL_CASSETTE record/replay shares the host cassette (text-only calls)."""
+    mode, _, path = os.environ.get("RESEARCH_MODEL_CASSETTE", "").partition(":")
+    if mode not in ("record", "replay"):
+        return _codex_generate(instructions, payload, image=image, images=images, model_name=model_name,
+                               reasoning_effort=reasoning_effort, public_search=public_search, timeout=timeout,
+                               output_schema=output_schema)
+    if image is not None or images or public_search:
+        raise ValueError("模型录音只支持纯文本调用")
+    request = {"model": model_name, "reasoning_effort": reasoning_effort, "output_schema": output_schema,
+               "messages": [{"role": "system", "content": instructions},
+                            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}
+    if mode == "replay":
+        return _cassette_replay(path, request)
+    try:
+        result = _codex_generate(instructions, payload, model_name=model_name, reasoning_effort=reasoning_effort,
+                                 timeout=timeout, output_schema=output_schema)
+    except (ModelTransportError, InvalidModelOutput) as exc:
+        _cassette_record(path, request, error=[type(exc).__name__, str(exc)])
+        raise
+    _cassette_record(path, request, result=result)
+    return result
+
+
+def _codex_generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
+                    reasoning_effort=DEFAULT_REASONING_EFFORT, public_search=False, timeout=300, output_schema=None):
     executable, env = codex_process()
     if image is not None:
         if images:

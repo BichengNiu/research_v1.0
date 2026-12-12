@@ -25,6 +25,8 @@ ROUTES = {
     "tests/synthesis_call_budget.py": ("test_synthesis_call_budget", "test_checkpoint_identity"),
     "tests/fixtures/checkpoint_identity.json": ("test_checkpoint_identity",),
     "tests/run_related.py": ("test_related_runner",),
+    "tests/live_synthesis_baseline.py": ("test_synthesis_quality_metrics",),
+    "tests/synthesis_quality_metrics.py": ("test_synthesis_quality_metrics",),
     "skills/research-master/SKILL.md": ("test_master_integration",),
     "skills/research-retrieve/SKILL.md": ATOM + COLLAB + ("test_master_integration",),
     "skills/research-retrieve/references/": ATOM + COLLAB + ("test_master_integration",),
