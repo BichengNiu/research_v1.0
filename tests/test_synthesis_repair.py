@@ -4,7 +4,6 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
 
 from research_app import workflow as app
 import test_synthesize as synthesis_fixture
