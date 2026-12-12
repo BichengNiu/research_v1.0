@@ -1,0 +1,99 @@
+"""Offline synthesis replay against a project and its saved AI configuration."""
+import argparse
+from contextlib import closing, nullcontext
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from research_app import workflow as app, library_projects
+
+
+def diagnostic_repairs(replayed):
+    """Replay failed semantic repairs by request summary, never as strict cache hits."""
+    original = app.targeted_repair
+
+    def repair(generate, checkpoint, *args, **kwargs):
+        if not checkpoint.name.startswith("semantic-repair-") or (checkpoint / "repairs").exists():
+            return original(generate, checkpoint, *args, **kwargs)
+        rows = [app.common.load_record(path) for path in (checkpoint / "rejected-repairs").glob("*.json")]
+
+        def recorded(prompt, data):
+            summary = dict(failing_blocks=[block["index"] for block in data["failing_blocks"]],
+                           missing_count=len(data["missing_important_evidence"]),
+                           suggested_count=len(data["suggested_evidence"]),
+                           feedback_hash=app.common.key(data["validation_feedback"]))
+            matches = [row for row in rows if row["stage"] == "repair" and row.get("request") == summary]
+            if len(matches) != 1:
+                raise AssertionError(f"{checkpoint.name}: expected one rejected response for {summary}")
+            replayed.append(checkpoint.name)
+            return matches[0]["response"]
+
+        offline = app.collaboration.bounded(recorded, identity=generate.execution_identity)
+        return original(offline, checkpoint, *args, **kwargs)
+
+    return patch.object(app, "targeted_repair", repair)
+
+
+def replay(project, run, *, diagnose=False):
+    project = project.resolve()
+    if (project / "state.json").exists():
+        state = app.read(project / "state.json")
+    else:
+        database = project.parents[1] / "research.db"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+            state = library_projects.read_state(db, project.name)
+    state.update(synth_run=run, history=[], phase="synthesis_queued")
+    calls, replayed = [], []
+
+    def reject(prompt, payload, **kwargs):
+        step = app.model_step(state["phase"], prompt, payload)
+        calls.append(f"{step} ({prompt[:90]})")
+        raise AssertionError(f"Checkpoint miss: {calls[-1]}")
+
+    with TemporaryDirectory() as temp:
+        folder = shutil.copytree(project, Path(temp) / "project")
+        _, work = app.common.run_paths(folder, run, "synthesize")
+        expected = {name: (work / name).read_bytes() for name in ("candidate.json", "candidate.md")}
+        for path in work.glob("candidate.*"):
+            path.unlink()
+        # save_sections overwrites pre-review results with reviewed text. Later
+        # parts of a split section and reviews need the original statements.
+        # Rebuild from raw draft checkpoints and also check every section key.
+        large = folder / "checkpoints" / run / "large"
+        sections = {path: app.common.load_record(path)["identity"]
+                    for path in large.glob("section-*.json")} if diagnose else {}
+        for path in sections:
+            path.unlink()
+        with (patch.object(app.chatgpt, "local_mode", return_value=True),
+              patch.object(app.chatgpt, "check_login", return_value=None),
+              patch.object(app.chatgpt, "generate", reject), patch.object(app.host, "model", reject)):
+            identity = app.job_generator(state, "offline").execution_identity
+        generate = app.collaboration.bounded(reject, identity=identity)
+        with diagnostic_repairs(replayed) if diagnose else nullcontext():
+            try:
+                app.synthesis_job(folder, state, generate)
+            finally:
+                if calls:
+                    raise AssertionError(f"{len(calls)} checkpoint misses: {calls}")
+        for path, identity in sections.items():
+            if app.common.load_record(path)["identity"] != identity:
+                raise AssertionError(f"{path.name} identity changed")
+        for name, original in expected.items():
+            if (work / name).read_bytes() != original:
+                raise AssertionError(f"{name} differs from original")
+    mode = f"diagnostic, {len(replayed)} rejected responses replayed {replayed}" if diagnose else "strict"
+    print(f"{run}: {mode}, 0 model calls, candidate.json and candidate.md byte-identical")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path)
+    parser.add_argument("run")
+    parser.add_argument("--diagnose", action="store_true",
+                        help="rebuild overwritten sections and replay rejected semantic repairs (not strict G1)")
+    args = parser.parse_args()
+    replay(args.project, args.run, diagnose=args.diagnose)

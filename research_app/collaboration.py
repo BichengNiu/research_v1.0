@@ -10,7 +10,8 @@ from common import key, load_record, save_record, nonempty
 from .host import ModelTransportError, OutputTruncated
 
 VERSION = 6
-_PROTOCOL = key(Path(__file__).read_text(encoding="utf-8"))
+# Change only when protocol semantics change. Preserve existing checkpoint identities.
+_PROTOCOL = "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59"
 MAX_MODEL_CALLS = 4
 _REVIEW_POOL = ThreadPoolExecutor(max_workers=MAX_MODEL_CALLS, thread_name_prefix="research-review")
 _SLOTS = BoundedSemaphore(MAX_MODEL_CALLS)
