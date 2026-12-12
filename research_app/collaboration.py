@@ -174,6 +174,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
 
     def step(name, prompt, data, check):
         path = root / (name + ".json") if root is not None else None
+        # Advisory failures are disclosed. Mandatory stages remain retryable.
+        refusal = (root / (name + "-refused.json")
+                   if root is not None and patch is not None and not name.startswith("verdict") else None)
+        if refusal is not None and refusal.exists():
+            raise ReviewFormatError(_read(refusal)["error"], step=name)
         if path is not None and path.exists():
             response = _read(path)
             checked = check(response)
@@ -204,6 +209,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                                 overwrite=True)  # latest attempt wins; never let a diagnostic file break a resume
                 # A retry must carry new, specific rejection feedback; the same request is never sent twice.
                 if retry + 1 == limit or detail == request.get("validation_feedback"):
+                    if refusal is not None:
+                        save_record(refusal, {"error": str(error)})
                     raise error
                 request["validation_feedback"] = detail
                 request_prompt = prompt + "\nCorrect the rejected response contract in validation_feedback. Return one valid JSON object."

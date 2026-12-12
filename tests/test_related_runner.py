@@ -50,6 +50,7 @@ class RelatedRunner(unittest.TestCase):
         self.assertEqual(related(["research_app/collaboration.py"]),
                          ["test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow",
                           "test_review_patch",
+                          "test_semantic_review.SemanticReview.test_malformed_advisory_review_replays_disclosure",
                           "test_synthesis_call_budget"])
 
     def test_contract_changes_keep_specialized_regression_coverage(self):

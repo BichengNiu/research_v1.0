@@ -88,6 +88,45 @@ def replace_cited(test, eid, text):
 
 
 class SemanticReview(unittest.TestCase):
+    def replay_split(self, run):
+        def synthesize(root, model):
+            return app.large_synthesis(
+                synthesis_fixture.TASK, EVIDENCE, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
+                app.collaboration.bounded(model), root)
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            app.common.save_record(root / "outline.json", {"title": "研究材料", "sections": [
+                {"title": "同一主题", "items": [0, 1]}, {"title": "同一主题", "items": [2, 3]}]})
+            first = synthesize(root, run.model)
+            second = synthesize(root, lambda prompt, data: self.fail(prompt[:100]))
+            self.assertEqual(first, second)
+            return first
+
+    def test_malformed_advisory_review_replays_disclosure(self):
+        class MalformedReview(Run):
+            def model(self, prompt, data):
+                if prompt.startswith("COLLABORATION independent") and "sections" in data["draft"]:
+                    return {}
+                return super().model(prompt, data)
+
+        candidate, _ = self.replay_split(MalformedReview(self))
+        self.assertTrue(any("合并复核未完成" in text for text in candidate["limitations"]))
+
+    def test_terminal_semantic_refusal_replays_disclosure(self):
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=lambda data: {})
+        candidate, _ = self.replay_split(run)
+        self.assertEqual(run.calls["repair"], 2)
+        self.assertTrue(any("定向修复响应无效" in text for text in candidate["limitations"]))
+
+    def test_split_replays_original_context_after_first_part_changed(self):
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])],
+                  repair=replace_cited(self, IDS[0], REVISED))
+        _, markdown = self.replay_split(run)
+        self.assertEqual(run.calls["section"], 2)
+        self.assertIn(REVISED.rstrip("。"), markdown)
+
     def finding(self, data, eid, **fields):
         section, block = Run.sentence_location(data, eid)
         return dict(sections=[section], block=block, type="forecast_versions", evidence_ids=[eid],

@@ -89,6 +89,14 @@ class GlobalReviewBlock(unittest.TestCase):
 
 
 class AbstractRepair(unittest.TestCase):
+    def test_refused_abstract_patch_is_not_requested_again(self):
+        with TemporaryDirectory() as temp:
+            args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True
+            calls = []
+            self.assertIsNone(app.repair_global_abstract(lambda *args: calls.append(args) or {}, *args))
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(app.repair_global_abstract(lambda *args: self.fail("unexpected retry"), *args))
+
     def test_number_supported_by_body_evidence_is_repaired_by_one_sentence_patch(self):
         run = Scripted(self, abstract=lambda data: [UNSUPPORTED])
 
