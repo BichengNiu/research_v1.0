@@ -16,34 +16,18 @@ AI 作语义判断，脚本作确定性验收。先读 [原子信息契约](refe
 
 ## 2. 计划
 
-用户指定网页先按契约 `python scripts/ingest.py web URL --project PROJECT`，要求最新时加 `--refresh`。
-
-```bash
-python scripts/retrieve.py --project PROJECT plan --run RUN
-```
-
-独立复查必需时先确认宿主能力并加 `--require-independent`。读取 `output/.retrieve-RUN/plan.json` 的 payload：reuse 不再检索；blocked 查明原因；scan 仅执行缺少有效验收凭据的任务。续跑时按契约检查该工作目录 `<KEY>.json` 凭据及对应证据记录，已验收的不重复语义提取。DOCX 图表用 `python scripts/ingest.py visuals FILE DIR` 导出核对，按契约提交适配器、新 RUN `plan --adapter ADAPTER.json`。PDF 限制及重试规则见契约。
+用户指定网页先按契约导入，要求最新时刷新。以 RUN 生成提取计划（`plan`）；独立复查必需时先确认宿主能力，并以 `independent_context` 要求独立复查。读取 `output/.retrieve-RUN/plan.json` 的 payload：reuse 不再检索；blocked 查明原因；scan 仅执行缺少有效验收凭据的任务。续跑时按契约检查该工作目录 `<KEY>.json` 凭据及对应证据记录，已验收的不重复语义提取。DOCX 图表先导出核对，按契约提交适配器，并以新 RUN 带适配器重新计划。PDF 限制及重试规则见契约。
 
 ## 3. 提取、复查、提交
 
 阅读 scan 对应 `library/parsed/<parse_key>.json` 全部块及必要上下文，覆盖原文所有实质性主张。每个信息点一项核心主张，保留归属、口径、限定、反例、单位、期间及来源差异，按分类规范分类。记录真实首轮候选及理由。
 
-对照首轮候选逐块复核原文，直接补录遗漏和修正错误，检查数值、否定、图表和跨块关系；按契约记录分歧与裁决、实际复查方式。构造 `result.json`，枚举未映射数值，补入相关证据或逐项登记真实处置，额外复核程序未覆盖的数量表达：
+对照首轮候选逐块复核原文，直接补录遗漏和修正错误，检查数值、否定、图表和跨块关系；按契约记录分歧与裁决、实际复查方式。构造提取结果，枚举未映射数值，补入相关证据或逐项登记真实处置，额外复核程序未覆盖的数量表达；按任务 KEY 提交（`commit`）。
 
-```bash
-python scripts/retrieve.py --project PROJECT numbers --run RUN --key KEY --result RESULT.json
-python scripts/retrieve.py --project PROJECT submit --run RUN --key KEY --result RESULT.json
-```
-
-正常每批首轮提取与直接语义复查共两次 AI 调用。提交失败仅修具体问题，保留已通过的语义判断；修正后由脚本验收，通过立即结束，不另作全量 AI 复查。确有已验收证据错误时，经用户授权以新 RUN `plan --correct KEY` 重新提取、复查、提交；不可隐式覆盖已验收记录或降低原有质量。
+正常每批首轮提取与直接语义复查共两次 AI 调用。提交失败仅修具体问题，保留已通过的语义判断；修正后由脚本验收，通过立即结束，不另作全量 AI 复查。确有已验收证据错误时，经用户授权以新 RUN 带 `correct` 指定任务 KEY 重新计划，重新提取、复查、提交；不可隐式覆盖已验收记录或降低原有质量。
 
 ## 4. 交付
 
-```bash
-python scripts/retrieve.py --project PROJECT finish --run RUN
-python scripts/retrieve.py --project PROJECT verify --run RUN
-```
-
-finish 在必要任务完成后调用；阻塞不发布，明确授权非严格部分成果才加 `--allow-partial`。已发布成果只读 verify。源变化时新建提取 Run 并复用已验收文档。交付 `output/RUN/report.html` 和契约规定的后台记录、附件，披露实际质量、范围和未解决事项。
+`finish` 在必要任务完成后调用；阻塞不发布，明确授权非严格部分成果才允许部分发布（`allow_partial`）。已发布成果只读 `verify`。源变化时新建提取 Run 并复用已验收文档。交付 `output/RUN/report.html` 和契约规定的后台记录、附件，披露实际质量、范围和未解决事项。
 
 全量证据库发布并 verify 后，Retrieve 即结束。研究选证由后续综合或分析任务按需执行，独立于本阶段；共享选证契约见 [原子信息契约](references/atoms.md)。

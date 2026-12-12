@@ -1,13 +1,11 @@
 """Freeze a research selection of already published document atoms."""
 from pathlib import Path
-import argparse
 from html import escape
 import tempfile
 import re
 
-from common import (VERSION, atomic, cli_result, decode, digest, ensure_available, fields, figure_value,
-                    institution_label, key, load_record, nonempty, period_key, publication_files, read_json,
-                    reader_location, record_payload, file_digest, run_paths, save_record, seal, write_json, write_jsonl)
+from common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
+                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, file_digest, run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -382,19 +380,5 @@ def read_shared(plan,captured,audit,audit_bytes,files):
     return dict(plan,selection=plan),audit,chosen,digest(audit_bytes)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--project', required=True)
-    parser.add_argument('--run', required=True)
-    parser.add_argument('--catalog-run', required=True)
-    parser.add_argument('--catalog-audit-hash', required=True)
-    parser.add_argument('--question', required=True)
-    parser.add_argument('--decisions', required=True)
-    args = parser.parse_args()
-    raise SystemExit(cli_result(lambda: publish(
-        args.project, args.run, args.catalog_run, args.question, read_json(Path(args.decisions)),
-        catalog_hash=args.catalog_audit_hash)))
 
 
-if __name__ == '__main__':
-    main()

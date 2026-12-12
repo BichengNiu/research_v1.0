@@ -1,15 +1,15 @@
 """One incremental execution path: plan -> submit host judgments -> finish.
 First run is simply a plan with all cache misses.
 """
-import argparse, re, tempfile, shutil
+import re, tempfile, shutil
 import json
 from pathlib import Path
 from common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION,
                     atomic, canonical, digest, decode, inventory, key, load_record, parser_backend, quarantine, read_json, save_record, source_name, supported_parse_version,
-                    source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, cli_result, fields, record_payload, read_bytes)
+                    source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, fields, record_payload, read_bytes)
 import ingest
 import information
-from validate import ATOM_VERSION,validate,validate_parse,number_candidates,host_context,review_record_hash
+from validate import ATOM_VERSION,validate,validate_parse,host_context,review_record_hash
 
 def roots(project,run_id):
     p=project_root(project)
@@ -375,36 +375,3 @@ def verify_run(project,run_id):
     return read_publication(project,run_id)[1]
 
 
-def main():
-    p=argparse.ArgumentParser()
-    p.add_argument('--project',required=True)
-    sub=p.add_subparsers(dest='cmd',required=True)
-    a=sub.add_parser('plan')
-    a.add_argument('--run',required=True)
-    a.add_argument('--adapter')
-    a.add_argument('--require-independent',action='store_true')
-    a.add_argument('--retry-parse',action='store_true')
-    a.add_argument('--correct',action='append',default=[],metavar='EVIDENCE_KEY')
-    for name in ('submit','numbers','finish','verify'):
-        a=sub.add_parser(name)
-        a.add_argument('--run',required=True)
-        if name=='finish':
-            a.add_argument('--allow-partial',action='store_true')
-        elif name!='verify':
-            a.add_argument('--key',required=True)
-            a.add_argument('--result',required=True)
-            if name=='submit': a.add_argument('--claim-links')
-    a=p.parse_args()
-    def operation():
-        if a.cmd=='plan': r=plan(a.project,a.run,adapter_path=a.adapter,required='independent_context' if a.require_independent else 'same_context',retry_parse=a.retry_parse,correct=a.correct)
-        elif a.cmd=='submit': r=commit(a.project,a.run,a.key,read_json(a.result),claim_links=read_json(a.claim_links) if a.claim_links else None)
-        elif a.cmd=='numbers':
-            _,lib,_,out=roots(a.project,a.run)
-            j=get_job(load_plan(out),a.key)
-            doc=read_parse(lib,j)
-            r=number_candidates(doc['chunks'],read_json(a.result)['evidence'])
-        elif a.cmd=='finish': r=finish(a.project,a.run,allow_partial=a.allow_partial)
-        elif a.cmd=='verify': r=verify_run(a.project,a.run)
-        return r
-    raise SystemExit(cli_result(operation))
-if __name__=='__main__':main()

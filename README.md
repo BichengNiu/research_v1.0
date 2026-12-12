@@ -12,7 +12,7 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.2。Analyze 0.1.0 为情报分析
 
 资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已冻结的资料库上逐项选证。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。只接受当前契约；原始资料保持只读。
 
-命令行提取使用 `retrieve.py --project PROJECT plan --run R`，按计划提交并发布。研究选证使用 `selection.py`，将选证 Run 交给 Synthesize 或 Analyze。 [原子信息与选证契约](skills/research-retrieve/references/atoms.md)
+研究选证 Run 交给 Synthesize 或 Analyze。 [原子信息与选证契约](skills/research-retrieve/references/atoms.md)
 
 ## 数据契约
 

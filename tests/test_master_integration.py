@@ -6,20 +6,19 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
-import importlib.util
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/research-retrieve/scripts"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/research-synthesize/scripts"))
+import retrieve
+import synthesize as synth
 from retrieve import plan as rplan, commit as rcommit, finish as rfinish
 from common import seal, unseal
 from word_fixture import word_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
-R = ROOT / 'skills/research-retrieve/scripts/retrieve.py'
-S = ROOT / 'skills/research-synthesize/scripts/synthesize.py'
 NEW_R = 'retrieve-current'
 NEW_S = 'synthesis-current'
 QA = ROOT / 'tests/fixtures'
@@ -62,8 +61,6 @@ class MasterContracts(unittest.TestCase):
         publish(cls.fixture,NEW_R,CATALOG,'Word regression selection',read(QA/'word-decisions.json'),
                 catalog_hash=checksum)
         cls.catalog_audit = read(cls.fixture/'output'/CATALOG/'audit.json')
-        spec=importlib.util.spec_from_file_location('synthesize_fixture',S)
-        synth=importlib.util.module_from_spec(spec); spec.loader.exec_module(synth)
         synth.prepare(cls.fixture,NEW_R,NEW_S,read(QA/'task.json'))
         for f in ('candidate.md','candidate.json'): shutil.copyfile(QA/f,cls.fixture/'output'/('.synthesize-'+NEW_S)/f)
         synth.finish(cls.fixture,NEW_S)
@@ -78,24 +75,27 @@ class MasterContracts(unittest.TestCase):
         self.task = Path(self.tmp.name) / 'task.json'
         shutil.copyfile(QA / 'task.json', self.task)
 
-    def invoke(self, script, args, code=0):
-        p = subprocess.run([sys.executable, '-s', '-B', '-X', 'utf8', str(script), *map(str, args)],
-                           capture_output=True, text=True, encoding='utf-8')
-        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
-        return json.loads(p.stdout or p.stderr) if p.stdout or p.stderr.startswith('{') else p.stderr
+    def call(self, operation, code=0):
+        """Run one operation in process and apply the same blocked-result rule the retired CLIs used."""
+        try:
+            result = operation()
+            status = 2 if isinstance(result, dict) and result.get('status') in ('blocked', 'not_applicable') else 0
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            result, status = {'status': 'blocked', 'reason': 'validation_failed', 'error': str(exc)}, 2
+        self.assertEqual(status, code, result)
+        return result
 
-    def retrieve(self, cmd, *args, code=0):
-        return self.invoke(R, ['--project', self.project, cmd, *args], code)
+    def plan(self, run='test-r', *, required='same_context'):
+        return self.call(lambda: retrieve.plan(self.project, run, required=required))
 
-    def plan(self, run='test-r', *args):
-        return self.retrieve('plan', '--run', run, *args)
+    def retrieve_finish(self, run='test-r', *, code=0, **kwargs):
+        return self.call(lambda: retrieve.finish(self.project, run, **kwargs), code)
 
-    def prepare(self, run='test-s', upstream=NEW_R, *args, code=0):
-        return self.invoke(S, ['prepare', '--project', self.project, '--retrieve-run', upstream,
-                              '--run', run, '--task', self.task, *args], code)
+    def prepare(self, run='test-s', upstream=NEW_R, code=0):
+        return self.call(lambda: synth.prepare(self.project, upstream, run, read(self.task)), code)
 
     def finish(self, run='test-s', code=0):
-        return self.invoke(S, ['finish', '--project', self.project, '--run', run], code)
+        return self.call(lambda: synth.finish(self.project, run), code)
 
     def candidate(self, run='test-s'):
         for f in ('candidate.md', 'candidate.json'):
@@ -119,17 +119,17 @@ class MasterContracts(unittest.TestCase):
         p = self.plan()
         self.assertEqual([j['action'] for j in p['jobs']], ['reuse'])
         self.assertEqual(p['metrics']['files_hashed'], 1)
-        a = self.retrieve('finish', '--run', 'test-r')
+        a = self.retrieve_finish('test-r')
         self.assertEqual(a['status'], 'provisional')
         self.assertEqual(a['metrics']['files_hashed_at_finish'], 1)
         self.assertEqual(digest(self.out / 'test-r/evidence.jsonl'), digest(self.out / CATALOG / 'evidence.jsonl'))
 
     def test_03_strict_cannot_reuse_same_context(self):
-        p = self.plan('strict-r', '--require-independent')
+        p = self.plan('strict-r', required='independent_context')
         self.assertEqual(p['required_review'], 'independent_context')
         self.assertEqual([j['action'] for j in p['jobs']], ['scan'])
         # Negative probe: deliberately try finalizing without new independent review.
-        a = self.retrieve('finish', '--run', 'strict-r', code=2)
+        a = self.retrieve_finish('strict-r', code=2)
         self.assertEqual(a['status'], 'blocked')
         self.assertTrue(a['issues'])
         self.assertFalse((self.out / 'strict-r/audit.json').exists())
@@ -149,12 +149,13 @@ class MasterContracts(unittest.TestCase):
         self.plan()
         f.write_text('测试资料乙。', encoding='utf-8')
         # Validation failures use the shared structured blocked response.
-        err = self.retrieve('finish', '--run', 'test-r', code=2)
+        err = self.retrieve_finish('test-r', code=2)
         self.assertIn('live corpus changed since plan', err['error'])
         self.assertFalse((self.out / 'test-r/audit.json').exists())
 
     def test_06_retired_topic_switch_is_rejected(self):
-        self.assertIn('--topic', self.retrieve('plan','--run','old','--topic','old',code=2))
+        with self.assertRaisesRegex(TypeError, 'topic'):
+            retrieve.plan(self.project, 'old', topic='old')
         self.assertFalse((self.out/'.retrieve-old').exists())
 
     def test_07_synthesis_only_with_changed_objective(self):
@@ -205,9 +206,8 @@ class MasterContracts(unittest.TestCase):
         self.assertEqual(digest(self.out / 'test-s/synthesis.json'), before)
         self.assertFalse((self.out / '.synthesize-test-s').exists())
 
-    def reuse(self, run=NEW_S, upstream=NEW_R, *args, code=0):
-        return self.invoke(S, ['reuse', '--project', self.project, '--retrieve-run', upstream,
-                               '--run', run, '--task', self.task, *args], code)
+    def reuse(self, run=NEW_S, upstream=NEW_R, code=0):
+        return self.call(lambda: synth.reuse(self.project, upstream, run, read(self.task)), code)
 
     def test_12_existing_output_hash_detects_corruption(self):
         d = self.out / NEW_S
@@ -257,7 +257,7 @@ class MasterContracts(unittest.TestCase):
         (self.project / 'sources/new.txt').write_text('与主题无关的天气。', encoding='utf-8')
         p = self.plan()
         job = next(j for j in p['jobs'] if j['action']=='scan')
-        a = self.retrieve('finish', '--run', 'test-r', code=2)
+        a = self.retrieve_finish('test-r', code=2)
         self.assertEqual(a['status'], 'blocked')
         self.assertEqual({f.name for f in (self.out/'.retrieve-test-r').iterdir()}, {'plan.json'})
         doc = read(self.project/'library/parsed'/(job['parse_key']+'.json'))['payload']
@@ -269,9 +269,8 @@ class MasterContracts(unittest.TestCase):
             decision=dict(decision='exclude',candidates=[],reason='夹具：仅天气，无主题信息')
             bundle['reviews'].append(dict(chunk_id=ch['chunk_id'],first_pass=decision,second_pass=decision,
                                          final_ids=[],numeric_dispositions=[],unresolved=[]))
-        result = self.task.parent/'bundle.json'; write(result,bundle)
-        self.retrieve('submit','--run','test-r','--key',job['key'],'--result',result)
-        a = self.retrieve('finish','--run','test-r')
+        retrieve.commit(self.project,'test-r',job['key'],bundle)
+        a = self.retrieve_finish('test-r')
         self.assertEqual(a['status'],'provisional')
         self.assertEqual(a['evidence_count'],308)
         self.assertTrue((self.out/'test-r/audit.json').exists())
@@ -279,10 +278,10 @@ class MasterContracts(unittest.TestCase):
     def test_15_explicit_partial_finalizes_blocked(self):
         (self.project/'sources/new.txt').write_text('未完成的资料。',encoding='utf-8')
         self.plan()
-        a=self.retrieve('finish','--run','test-r','--allow-partial',code=2)
+        a=self.retrieve_finish('test-r',allow_partial=True,code=2)
         self.assertEqual(a['status'],'blocked')
         self.assertTrue((self.out/'test-r/audit.json').exists())
-        self.assertIn('already finalized', self.retrieve('finish','--run','test-r',code=2)['error'])
+        self.assertIn('already finalized', self.retrieve_finish('test-r',code=2)['error'])
         self.assertIn('selection', self.prepare('partial-s','test-r',code=2)['error'])
 
     def mutate_taxonomy(self, version):
@@ -299,7 +298,7 @@ class MasterContracts(unittest.TestCase):
         self.assertEqual(p['jobs'][0]['action'],'scan')
         self.assertFalse(path.exists())
         self.assertEqual(next((self.project/'library/quarantine').glob('*.json')).read_bytes(),before)
-        self.assertEqual(self.retrieve('finish','--run','test-r',code=2)['status'],'blocked')
+        self.assertEqual(self.retrieve_finish('test-r',code=2)['status'],'blocked')
         self.assertFalse((self.out/'test-r/audit.json').exists())
 
     def test_17_missing_taxonomy_is_corruption(self):
