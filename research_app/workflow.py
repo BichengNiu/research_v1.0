@@ -4383,21 +4383,24 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         try:
             synthesize.draft_fields(result, ("abstract",), label="global abstract")
             abstract_claim_errors(result["abstract"], evidence, included, zh)
-        except ValueError as exc:
-            # A rejected abstract gets one sentence-level patch with the evidence that holds the reported number.
-            if abstract_repairs:
-                abstract_repairs -= 1
-                patched = repair_global_abstract(generate, root, result["abstract"], evidence, included, zh)
-                if patched is not None:
-                    try:
-                        abstract_claim_errors(patched, evidence, included, zh)
-                    except ValueError as again:
-                        exc = again
-                    else:
-                        result["abstract"] = patched
-                        return
-            save_rejected(root, "abstract", raw, exc)
-            raise host.InvalidModelOutput(str(exc)) from exc
+        except ValueError as error:
+            failure = error
+        else:
+            return
+        # A rejected abstract gets one sentence-level patch with the evidence that holds the reported number.
+        if abstract_repairs:
+            abstract_repairs -= 1
+            patched = repair_global_abstract(generate, root, result["abstract"], evidence, included, zh)
+            if patched is not None:
+                try:
+                    abstract_claim_errors(patched, evidence, included, zh)
+                except ValueError as again:
+                    failure = again
+                else:
+                    result["abstract"] = patched
+                    return
+        save_rejected(root, "abstract", raw, failure)
+        raise host.InvalidModelOutput(str(failure)) from failure
 
     audit = {}
     result = collaboration.run(generate,
