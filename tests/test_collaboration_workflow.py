@@ -531,50 +531,6 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"draft": 1, "repair": 3, "review": 1})
             self.assertEqual(state["phase"], "draft_review")
 
-    def test_targeted_repair_must_cover_every_failing_block(self):
-        draft = {"blocks": [
-            {"kind": "paragraph", "claims": [{"text": "甲", "evidence_ids": []}]},
-            {"kind": "paragraph", "claims": [{"text": "乙", "evidence_ids": []}]},
-        ]}
-        defect = app.SynthesisDefect("two blocks", blocks={0: ["first"], 1: ["second"]},
-                                     sentences={0: [dict(id="S001", statement="甲句",
-                                                         evidence_ids=[])]})
-        calls = []
-
-        def generate(prompt, payload):
-            calls.append(payload.get("validation_feedback", ""))
-            self.assertEqual(payload["failing_blocks"][0]["failing_sentences"][0]["statement"], "甲句")
-            if len(calls) == 1:
-                return {"replacements": [{"index": 0, "block": draft["blocks"][0]}], "additions": []}
-            return {"replacements": [{"index": 0, "block": draft["blocks"][0]},
-                                     {"index": 1, "block": draft["blocks"][1]}], "additions": []}
-
-        with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), draft, defect, {},
-                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
-        self.assertEqual(repaired, draft)
-        self.assertIn("repair must replace every failing block: 1", calls[1])
-
-    def test_targeted_repair_rejects_an_unrelated_block(self):
-        draft = {"blocks": [
-            {"kind": "paragraph", "claims": [{"text": "甲", "evidence_ids": []}]},
-            {"kind": "paragraph", "claims": [{"text": "乙", "evidence_ids": []}]},
-        ]}
-        defect = app.SynthesisDefect("one block", blocks={0: ["first"]})
-        calls = []
-
-        def generate(prompt, payload):
-            calls.append(payload.get("validation_feedback", ""))
-            if len(calls) == 1:
-                return {"replacements": [{"index": 1, "block": draft["blocks"][1]}], "additions": []}
-            return {"replacements": [{"index": 0, "block": draft["blocks"][0]}], "additions": []}
-
-        with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), draft, defect, {},
-                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
-        self.assertEqual(repaired, draft)
-        self.assertIn("replacement must name a supplied failing block", calls[1])
-
     def test_duplicate_important_evidence_is_normalized_before_validation(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
@@ -595,12 +551,12 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_targeted_repair_inserts_several_added_blocks_at_their_stated_positions(self):
         para = lambda text: {"kind": "paragraph", "claims": [{"text": text, "evidence_ids": []}]}
         draft = {"blocks": [para("甲"), para("乙")]}
-        defect = app.SynthesisDefect("fix", blocks={0: ["fix"]})
-        response = {"replacements": [{"index": 0, "block": para("甲")}],
-                    "additions": [{"after": 1, "block": para("丙")}, {"after": 0, "block": para("丁")},
+        defect = app.SynthesisDefect("fix", missing=["E1"])
+        response = {"additions": [{"after": 1, "block": para("丙")}, {"after": 0, "block": para("丁")},
                                   {"after": 0, "block": para("戊")}]}
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(lambda prompt, payload: response, Path(temp), draft, defect, {},
+            repaired = app.targeted_repair(lambda prompt, payload: response, Path(temp), draft, defect,
+                                           {"E1": dict(summary="补充")},
                                            synthesis_fixture.TASK, section_title="测试", attempt=0)
         self.assertEqual([block["claims"][0]["text"] for block in repaired["blocks"]],
                          ["甲", "丁", "戊", "乙", "丙"])
@@ -1813,9 +1769,10 @@ class CollaborationWorkflow(unittest.TestCase):
                 additions = [{"after": -1, "block": {"kind": "paragraph", "claims": [
                     {"text": payload["evidence"][eid]["summary"], "evidence_ids": [eid]}]}}
                     for eid in payload["missing_important_evidence"] if eid in payload["evidence"]]
-                replacements = [{"index": row["index"], "block": row["block"]}
-                                for row in payload["failing_blocks"]]
-                return {"replacements": replacements, "additions": additions}
+                patches = [{"block": row["index"], "claim": claim, "text": row["claims"][claim]["text"],
+                            "evidence_ids": row["block"]["claims"][claim]["evidence_ids"]}
+                           for row in payload["failing_blocks"] for claim in row["patchable_claims"]]
+                return {"patches": patches, "additions": additions}
             if prompt.startswith("Audit reviewed sections"):
                 calls["global"] += 1
                 return {"issues": [{"sections": [0], "problem": "第一组与第二组重复陈述，应删除重复"}]

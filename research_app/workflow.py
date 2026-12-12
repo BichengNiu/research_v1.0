@@ -2722,12 +2722,16 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
         blocks[int(match[1])].append(message)
     paragraph_blocks = synthesize.paragraph_blocks(draft, task)
     paragraph_index = {f"P{index + 1:03}": block for index, block in enumerate(paragraph_blocks)}
-    unit_index, unit_rows = {}, {}
+    unit_index, unit_rows, unit_claim = {}, {}, {}
     if body is not None:
         unit_rows = {unit["id"]: unit for unit in body.get("units", [])}
+        claims_seen = Counter()
         for paragraph, block in zip(body.get("paragraphs", []), paragraph_blocks):
             for uid in paragraph.get("unit_ids", []):
+                # A split paragraph keeps one claim order for its draft block: each unit is one claim.
                 unit_index[uid] = block
+                unit_claim[uid] = claims_seen[block]
+                claims_seen[block] += 1
     for token in set(re.findall(r"\bP\d{3,}\b", message)):
         if token in paragraph_index:
             blocks[paragraph_index[token]].append(message)
@@ -2735,7 +2739,7 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
         if token in unit_index:
             blocks[unit_index[token]].append(message)
             if token in unit_rows:
-                sentences[unit_index[token]].append(unit_rows[token])
+                sentences[unit_index[token]].append(dict(unit_rows[token], claim=unit_claim[token]))
     for match in re.finditer(r"heading without content: ([^;]+)", message):
         title = re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", match[1]).strip()
         for index, block in enumerate(draft.get("blocks", [])):
@@ -2895,36 +2899,161 @@ def repair_support(evidence, messages, cited):
     return {eid: synthesis_evidence_view(evidence[eid]) for _, eid in candidates[:12]}
 
 
+def claim_slots(block):
+    """(container, position) of every claim of a claim-bearing block in reading order, else None.
+
+    A paragraph's claims, a list's item claims and a table's rows are the block's sentences; a heading or a
+    structurally malformed block has no addressable sentence and can only be replaced whole.
+    """
+    if not isinstance(block, dict):
+        return None
+    kind = block.get("kind")
+    if kind == "paragraph" and isinstance(block.get("claims"), list):
+        groups = [block["claims"]]
+    elif (kind in {"ul", "ol"} and isinstance(block.get("items"), list)
+          and all(isinstance(item, list) for item in block["items"])):
+        groups = block["items"]
+    elif kind == "table" and isinstance(block.get("rows"), list):
+        groups = [block["rows"]]
+    else:
+        return None
+    slots = [(group, position) for group in groups for position in range(len(group))]
+    if not slots or not all(isinstance(group[position], dict) for group, position in slots):
+        return None
+    return slots
+
+
+def claim_sentence(claim):
+    cells = claim.get("cells")
+    return " ".join(map(str, cells)) if isinstance(cells, list) else str(claim.get("text", ""))
+
+
+def failing_claims(block, evidence, zh):
+    """Claims that fail the existing per-claim compilation on their own (a program check, no judgment)."""
+    failed = []
+    for ordinal, (group, position) in enumerate(claim_slots(block)):
+        trial = deepcopy(block)
+        trial.pop("note", None)  # a block-level note is not part of this sentence
+        claim = deepcopy(group[position])
+        if block["kind"] == "paragraph":
+            trial["claims"] = [claim]
+        elif block["kind"] == "table":
+            trial["rows"] = [claim]
+        else:
+            trial["items"] = [[claim]]
+        try:
+            synthesize.compile_block(trial, evidence, zh, [], [])
+        except (ValueError, KeyError, TypeError):
+            failed.append(ordinal)
+    return failed
+
+
+def patched_claim(old, patch):
+    """The replacement claim a patch describes, in the same shape as the claim it replaces."""
+    shape = ("cells", "evidence_ids", "note") if "cells" in old else ("text", "evidence_ids", "note")
+    if set(patch) - {"block", "claim", *shape} or not {"evidence_ids", shape[0]} <= set(patch):
+        raise ValueError("patch must contain block, claim, " + ", ".join(shape[:2]) + " and optionally note")
+    claim = {key: patch[key] for key in shape if key in patch}
+    valid = (isinstance(claim["evidence_ids"], list)
+             and (isinstance(claim["cells"], list) if "cells" in claim else isinstance(claim["text"], str))
+             and isinstance(claim.get("note", ""), str))
+    if not valid:
+        raise ValueError("patch field types are invalid")
+    return claim
+
+
+def apply_patches(draft, patches, targets):
+    """Replace only the named claims; every other character of the draft must stay as it was."""
+    repaired = deepcopy(draft)
+    for patch in patches:
+        slots = claim_slots(repaired["blocks"][patch["block"]])
+        group, position = slots[patch["claim"]]
+        group[position] = patched_claim(group[position], patch)
+    for index, block in enumerate(repaired["blocks"]):
+        named = {patch["claim"] for patch in patches if patch["block"] == index}
+        restored = deepcopy(block)
+        if named:
+            original = claim_slots(draft["blocks"][index])
+            for ordinal, (group, position) in enumerate(claim_slots(restored)):
+                if ordinal in named:
+                    group[position] = deepcopy(original[ordinal][0][original[ordinal][1]])
+        if restored != draft["blocks"][index]:
+            raise ValueError("patch changed a sentence it did not name")
+        if named and not named <= targets[index]:
+            raise ValueError("patch named a sentence outside the failing sentences")
+    return repaired
+
+
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt):
-    """Repair only the failing blocks (and add missing important evidence) in one bounded call."""
+    """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence."""
+    zh = task["language"].lower().startswith("zh")
     indices = sorted(defect.blocks)
     failing_indices = set(indices)
-    failing = []
+    failing, sentence_targets, required = [], {}, {}
     cited = set()
     for index in indices:
         block = draft["blocks"][index]
         cited |= block_evidence(block)
-        failing.append(dict(index=index, block=block, errors=defect.blocks[index],
-                            failing_sentences=defect.sentences.get(index, [])))
+        entry = dict(index=index, block=block, errors=defect.blocks[index])
+        slots = claim_slots(block)
+        located = {}
+        if slots is not None:
+            located = {row["claim"]: row for row in defect.sentences.get(index, [])}
+            for ordinal in failing_claims(block, evidence, zh):
+                located.setdefault(ordinal, dict(claim=ordinal))
+            if not located:
+                try:
+                    synthesize.compile_block(deepcopy(block), evidence, zh, [], [])
+                except (ValueError, KeyError, TypeError):
+                    # Every sentence compiles alone but the block does not: the fault is in a block-level
+                    # field (for example its note), which no sentence patch can reach.
+                    slots = None
+        if slots is None:
+            entry["mode"] = "block"
+            entry["failing_sentences"] = defect.sentences.get(index, [])
+        else:
+            required[index] = set(located)
+            # A defect found only at block level (for example an AI finding) lets any sentence of the block change.
+            sentence_targets[index] = set(located) or set(range(len(slots)))
+            entry.update(mode="sentences", patchable_claims=sorted(sentence_targets[index]),
+                         claims=[dict(claim=ordinal, text=claim_sentence(group[position]),
+                                      **(dict(cells=group[position]["cells"], headers=block.get("headers"))
+                                         if "cells" in group[position] else {}))
+                                 for ordinal, (group, position) in enumerate(slots)],
+                         failing_sentences=[dict(row, statement=row.get("statement",
+                                                 claim_sentence(slots[ordinal][0][slots[ordinal][1]])),
+                                                 evidence_ids=row.get("evidence_ids",
+                                                                      slots[ordinal][0][slots[ordinal][1]].get("evidence_ids", [])))
+                                            for ordinal, row in sorted(located.items())])
+        failing.append(entry)
+    block_mode = {entry["index"] for entry in failing if entry["mode"] == "block"}
     missing = {eid: evidence[eid]["summary"] for eid in defect.missing}
     cited |= set(defect.missing)
     messages = [message for index in indices for message in defect.blocks[index]]
     support = repair_support(evidence, messages, cited)
-    # A malformed ID cites nothing the model can be shown; supply the section's evidence so it can re-cite.
-    malformed = any("invalid ID" in message or "unknown claim evidence" in message for message in messages)
+    # A malformed ID or an empty citation list leaves nothing the model can cite; supply the section's evidence.
+    malformed = any("invalid ID" in message or "unknown claim evidence" in message
+                    or "invalid string list" in message for message in messages)
     rows = {eid: synthesis_evidence_view(evidence[eid]) for eid in sorted(evidence if malformed else cited)
             if eid in evidence}
     rows.update(support)
     prompt = (
         "Repair only the supplied failing blocks of the assigned section. Return only "
-        '{"replacements":[{"index":0,"block":{}}],"additions":[{"after":-1,"block":{}}]}. '
-        "Return exactly one replacement for every supplied failing block and do not replace any other index; "
-        "each failing block lists failing_sentences with their cited evidence IDs, so correct those sentences "
-        "and preserve every valid claim, citation and heading that is not part of an error. supporting_evidence "
+        '{"patches":[{"block":0,"claim":0,"text":"","evidence_ids":[]}],"replacements":[{"index":0,"block":{}}],'
+        '"additions":[{"after":-1,"block":{}}]}. '
+        "Each failing block has a mode. For mode sentences, change only sentences: return one patch for every "
+        "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
+        "text (for a table row cells, a list of strings) and its evidence_ids, with an optional note. A patch "
+        "must name a claim listed in patchable_claims; the host replaces only that sentence and keeps every other "
+        "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
+        "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
+        "one replacement for that block (the block itself is malformed). Do not replace a mode sentences block "
+        "and do not patch a mode block block. supporting_evidence "
         "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
-        "number; when the number is factual, cite one of them, otherwise remove the number. Use additions only to "
+        "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
+        "sentence must cite supplied evidence IDs. Use additions only to "
         "write missing important evidence; cite the supplied evidence IDs and keep each institution's claim "
-        "separately attributed. Do not rewrite unaffected blocks and do not return a complete article. "
+        "separately attributed. Do not return a complete article. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
     payload = dict(task=task, section=section_title, failing_blocks=failing,
                    missing_important_evidence=missing, evidence=rows, total_blocks=len(draft["blocks"]),
@@ -2933,22 +3062,42 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     path = checkpoint / "repairs" / (identity + ".json")
 
     def checked(response):
-        if not isinstance(response, dict) or not response or not set(response) <= {"replacements", "additions"}:
-            raise ValueError("repair must contain replacements and/or additions")
+        if (not isinstance(response, dict) or not response
+                or not set(response) <= {"patches", "replacements", "additions"}):
+            raise ValueError("repair must contain patches, replacements and/or additions")
+        patches = response.get("patches", [])
         replacements = response.get("replacements", [])
         additions = response.get("additions", [])
-        if not isinstance(replacements, list) or not isinstance(additions, list):
-            raise ValueError("replacements/additions must be lists")
+        if not all(isinstance(value, list) for value in (patches, replacements, additions)):
+            raise ValueError("patches/replacements/additions must be lists")
+        named = set()
+        for row in patches:
+            if (not isinstance(row, dict) or type(row.get("block")) is not int or type(row.get("claim")) is not int
+                    or row["claim"] not in sentence_targets.get(row["block"], ())
+                    or (row["block"], row["claim"]) in named):
+                raise ValueError("patch must name a supplied failing sentence exactly once")
+            named.add((row["block"], row["claim"]))
+            group, position = claim_slots(draft["blocks"][row["block"]])[row["claim"]]
+            patched_claim(group[position], row)
+        for index, claims in required.items():
+            if unpatched := sorted(claim for claim in claims if (index, claim) not in named):
+                raise ValueError("repair must patch every failing sentence: "
+                                 + ", ".join(f"{index}:{claim}" for claim in unpatched))
+            if not any(block == index for block, _ in named):
+                raise ValueError(f"repair must patch a sentence of failing block {index}")
+        for index in sentence_targets.keys() - required.keys():
+            if not any(block == index for block, _ in named):
+                raise ValueError(f"repair must patch a sentence of failing block {index}")
         seen = set()
         clean_replacements = []
         for row in replacements:
             if (not isinstance(row, dict) or set(row) != {"index", "block"}
-                    or type(row["index"]) is not int or row["index"] not in failing_indices
+                    or type(row["index"]) is not int or row["index"] not in block_mode
                     or not isinstance(row["block"], dict) or row["index"] in seen):
                 raise ValueError("replacement must name a supplied failing block exactly once")
             seen.add(row["index"])
             clean_replacements.append(row)
-        if missing_indices := sorted(failing_indices - seen):
+        if missing_indices := sorted(block_mode - seen):
             raise ValueError("repair must replace every failing block: " + ", ".join(map(str, missing_indices)))
         clean_additions = []
         for row in additions:
@@ -2957,12 +3106,18 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                     or not isinstance(row["block"], dict)):
                 raise ValueError("invalid added block")
             clean_additions.append(row)
-        if not clean_replacements and not clean_additions:
+        if not patches and not clean_replacements and not clean_additions:
             raise ValueError("repair returned no blocks")
-        return clean_replacements, clean_additions
+        return patches, clean_replacements, clean_additions
+
+    def reject(response):
+        # Keep the refused response, not as a reusable repair, so a live failure can be diagnosed offline.
+        rejected = checkpoint / "rejected-repairs" / (common.key(response) + ".json")
+        if not rejected.is_file():
+            common.save_record(rejected, response)
 
     if path.is_file():
-        replacements, additions = checked(common.load_record(path))
+        patches, replacements, additions = checked(common.load_record(path))
         note_reused(generate)
     else:
         error = ""
@@ -2975,15 +3130,16 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 error = collaboration.feedback(exc)
                 continue
             try:
-                replacements, additions = checked(response)
+                patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
+                reject(response)
                 error = collaboration.feedback(exc)
                 continue
             common.save_record(path, response)
             break
         else:
             raise ValueError("定向修复响应无效：" + error)
-    repaired = deepcopy(draft)
+    repaired = apply_patches(draft, patches, sentence_targets)
     replaced = {row["index"]: row["block"] for row in replacements}
     blocks = [replaced.get(index, block) for index, block in enumerate(repaired["blocks"])]
     # Insert from the end so earlier insertions never shift later positions; equal positions keep model order.

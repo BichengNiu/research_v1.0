@@ -52,7 +52,7 @@ class StepThreeRegressions(unittest.TestCase):
             calls.append(prompt)
             if prompt == "Draft the assigned section":
                 return saved["draft"]
-            return {"replacements": [], "additions": []}
+            return {"additions": []}
 
         with TemporaryDirectory() as temp:
             with self.assertRaisesRegex(workflow.SynthesisDefect, r"section 3.*10 required.*redraft.*no body"):

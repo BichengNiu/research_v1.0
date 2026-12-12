@@ -72,11 +72,18 @@ class Run:
         raise AssertionError(eid)
 
 
+def patch_first_claim(failing, text=None):
+    claim = failing["block"]["claims"][0]
+    return {"block": failing["index"], "claim": 0, "text": claim["text"] if text is None else text,
+            "evidence_ids": claim["evidence_ids"]}
+
+
 def replace_cited(test, eid, text):
     def repair(data):
         (failing,) = data["failing_blocks"]
-        claim = dict(failing["block"]["claims"][0], text=text)
-        return {"replacements": [{"index": failing["index"], "block": dict(failing["block"], claims=[claim])}]}
+        test.assertEqual(failing["mode"], "sentences")
+        test.assertEqual(failing["patchable_claims"], [0])
+        return {"patches": [patch_first_claim(failing, text)]}
     return repair
 
 
@@ -101,8 +108,8 @@ class SemanticReview(unittest.TestCase):
     def test_repair_failing_program_validation_keeps_original_and_discloses_finding(self):
         def bad(data):
             (failing,) = data["failing_blocks"]
-            claim = dict(failing["block"]["claims"][0], text="机构A称增长 999.9%。")  # number absent from the evidence
-            return {"replacements": [{"index": failing["index"], "block": dict(failing["block"], claims=[claim])}]}
+            # number absent from the evidence
+            return {"patches": [patch_first_claim(failing, "机构A称增长 999.9%。")]}
         run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=bad).run()
         self.assertEqual(run.calls["repair"], 1)
         self.assertNotIn("999.9", run.markdown)
@@ -113,7 +120,7 @@ class SemanticReview(unittest.TestCase):
 
     def test_unchanged_repair_does_not_resolve_the_finding(self):
         def echo(data):
-            return {"replacements": [{"index": row["index"], "block": row["block"]} for row in data["failing_blocks"]]}
+            return {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
         run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
         self.assertEqual(run.calls["repair"], 1)
         texts = run.candidate["limitations"]
@@ -129,8 +136,7 @@ class SemanticReview(unittest.TestCase):
         many = lambda data: [self.finding(data, eid) for eid in IDS]
         run = Run(self, issues=many)
         run.repair = replace_cited(self, IDS[0], REVISED)
-        run.repair = lambda data: {"replacements": [
-            {"index": row["index"], "block": row["block"]} for row in data["failing_blocks"]]}
+        run.repair = lambda data: {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
         run.run()
         self.assertLessEqual(run.calls["repair"], app.SEMANTIC_REPAIR_SECTIONS)
         self.assertEqual(run.calls["repair"], 2)  # two sections, one call each
