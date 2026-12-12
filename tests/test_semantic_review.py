@@ -111,6 +111,15 @@ class SemanticReview(unittest.TestCase):
         self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
         self.assertTrue(any("定向修改未通过程序校验" in text for text in texts), texts)
 
+    def test_unchanged_repair_does_not_resolve_the_finding(self):
+        def echo(data):
+            return {"replacements": [{"index": row["index"], "block": row["block"]} for row in data["failing_blocks"]]}
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
+        self.assertEqual(run.calls["repair"], 1)
+        texts = run.candidate["limitations"]
+        self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+        self.assertTrue(any("未改动任何正文块" in text for text in texts), texts)
+
     def test_finding_without_location_is_disclosed_without_repair(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="正文覆盖不足")]).run()
         self.assertEqual(run.calls["repair"], 0)

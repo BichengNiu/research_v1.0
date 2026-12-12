@@ -4086,6 +4086,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 repaired, subset, task, books, section_title=title, retained=retained_evidence(section["candidate"]),
                 importance=part.get("important_evidence"), limitations=part.get("limitations", []),
                 allow_open_omissions=True)
+            if normalized["blocks"] == part["blocks"]:
+                raise ValueError("定向修改未改动任何正文块")
             trial = list(sections)
             trial[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
             merged = merged_validation(trial)
