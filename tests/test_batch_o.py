@@ -352,6 +352,27 @@ class RepeatedFailedPatch(unittest.TestCase):
         self.assertNotEqual(app.patch_key(first), app.patch_key(dict(first, cells=["机构A", "2.5%"])))
         self.assertEqual(app.patch_key(first), app.patch_key(dict(first)))
 
+    def test_changed_table_row_with_the_same_evidence_is_not_a_repeat(self):
+        table = {"blocks": [dict(kind="table", headers=["机构", "预测"],
+                                 rows=[dict(cells=["机构A", "0.5%"], evidence_ids=[IDS[2]])])]}
+        failed = dict(block=0, claim=0, cells=["机构A", "0.5%"], evidence_ids=[IDS[2]])
+        tried = {app.patch_key(failed)}
+        rows = [dict(claim=0, statement="机构A 0.5%", evidence_ids=[IDS[2]])]
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      sentences={0: rows})
+        seen = []
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return {"patches": [dict(failed, cells=["机构A", "预测值未列示"])]}
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), table, failure, EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0]["failing_blocks"][0]["failing_sentences"][0]["previous_patch_failed"])
+        self.assertEqual(repaired["blocks"][0]["rows"][0]["cells"], ["机构A", "预测值未列示"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3115,10 +3115,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                                                  evidence_ids=row.get("evidence_ids",
                                                                       slots[ordinal][0][slots[ordinal][1]].get("evidence_ids", [])),
                                                  **({"previous_patch_failed": True}
-                                                    if patch_key(dict(text=row.get("statement", claim_sentence(
-                                                        slots[ordinal][0][slots[ordinal][1]])),
-                                                        evidence_ids=row.get("evidence_ids", slots[ordinal][0][
-                                                            slots[ordinal][1]].get("evidence_ids", [])))) in tried
+                                                    if patch_key(slots[ordinal][0][slots[ordinal][1]]) in tried
                                                     else {}))
                                             for ordinal, row in sorted(located.items())])
         failing.append(entry)
