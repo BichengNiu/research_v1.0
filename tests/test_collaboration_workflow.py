@@ -14,6 +14,12 @@ import test_synthesize as synthesis_fixture
 import test_analyze as analysis_fixture
 
 
+def sentence_patch(draft, block=0, claim=0, **extra):
+    """A sentence patch that keeps the named sentence's text and citations."""
+    old = draft["blocks"][block]["claims"][claim]
+    return {"patches": [dict(block=block, claim=claim, text=old["text"], evidence_ids=old["evidence_ids"], **extra)]}
+
+
 class CollaborationWorkflow(unittest.TestCase):
     def test_successful_model_response_is_cached_before_validation_and_reused(self):
         with TemporaryDirectory() as temp:
@@ -904,11 +910,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     if calls["review"] == 1:
                         raise app.host.InvalidModelOutput("malformed JSON")
                     self.assertIn("malformed JSON", data["validation_feedback"])
-                    return {"issues": [dict(severity="major", target="limitations", problem="Missing scope",
+                    return {"issues": [dict(severity="major", target="limitations", block=0, claim=0, problem="Missing scope",
                         evidence="Fixture", suggestion="Specify scope")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["repair"] += 1
-                    return dict(data["draft"], limitations=["模拟证据范围"])
+                    return sentence_patch(draft)
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -934,18 +940,17 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["review"] += 1
                     self.assertIn("Report findings only", prompt)
                     self.assertNotIn("模型输出契约", data["task"])
-                    return {"issues": [dict(severity="major", target="blocks", problem="Scope",
+                    return {"issues": [dict(severity="major", target="blocks", block=0, claim=0, problem="Scope",
                                              evidence="Fixture", suggestion="Preserve text")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["repair"] += 1
                     if calls["repair"] == 1:
                         return {"blocks": draft["blocks"]}
-                    self.assertIn("title", data["validation_feedback"])
-                    return dict({key: value for key, value in draft.items()
-                                 if key not in {"important_evidence", "limitations"}}, type="revision")
+                    self.assertIn("patches", data["validation_feedback"])
+                    return sentence_patch(draft)
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
-                    self.assertEqual(data["verdict"]["result"]["blocks"], draft["blocks"])
+                    self.assertEqual(data["focus"]["blocks"][0]["claims"][0]["text"], draft["blocks"][0]["claims"][0]["text"])
                     return {"checks": {"A1": {"status": "resolved", "reason": "Checked"}}, "regressions": []}
                 calls["draft"] += 1
                 return draft
@@ -1035,12 +1040,12 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertIn("unsupported claims in notes, headings or abstracts", prompt)
                 if prompt.startswith("COLLABORATION independent"):
                     calls["review"] += 1
-                    return {"issues": [dict(severity="critical", target="limitations",
+                    return {"issues": [dict(severity="critical", target="limitations", block=0, claim=0,
                         problem="Missing scope and incorrect allegation", evidence="Fixture",
                         suggestion="Correct actual defect")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["repair"] += 1
-                    return dict(data["draft"], limitations=["模拟证据范围"])
+                    return sentence_patch(draft)
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     return {"checks": {"A1": {"status": "resolved", "reason": "Source confirmed"}},
@@ -1067,13 +1072,13 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["review"] += 1
                     if calls["review"] == 1:
                         raise app.host.InvalidModelOutput("bad review JSON")
-                    return {"issues": [dict(severity="major", target="limitations", problem="Missing scope",
+                    return {"issues": [dict(severity="major", target="limitations", block=0, claim=0, problem="Missing scope",
                                              evidence="Fixture", suggestion="Specify scope")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["verdict"] += 1
                     if calls["verdict"] == 1:
                         raise app.host.InvalidModelOutput("bad verdict JSON")
-                    return dict(data["draft"], limitations=["模拟证据范围" + str(calls["verdict"])])
+                    return sentence_patch(draft, note="模拟证据范围" + str(calls["verdict"]))
                 if prompt.startswith("COLLABORATION targeted"):
                     calls["verify"] += 1
                     if calls["verify"] == 1:
@@ -1102,11 +1107,11 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, data):
                 if prompt.startswith("COLLABORATION independent"):
                     calls["review"] += 1
-                    return {"issues": [dict(severity="critical", target="limitations", problem="Missing scope",
+                    return {"issues": [dict(severity="critical", target="limitations", block=0, claim=0, problem="Missing scope",
                         evidence="Fixture", suggestion="Specify scope")]}
                 if prompt.startswith("COLLABORATION main"):
                     calls["repair"] += 1
-                    return dict(data["draft"], limitations=["模拟证据范围"])
+                    return sentence_patch(draft)
                 if prompt.startswith("COLLABORATION targeted"):
                     role = "B" if prompt.startswith("COLLABORATION targeted verification. " + app.collaboration.ROLES["B"]) else "A"
                     calls[role] += 1
@@ -1816,13 +1821,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     if "sections" not in payload["draft"]:
                         return {"issues": []}
-                    return {"issues": [dict(severity="major", target="第一组", problem="删除重复表述",
-                                            evidence="来源原句", suggestion="删除该主张")]}
+                    return {"issues": [dict(severity="major", target="第一组", section=0, block=0, claim=0,
+                                            problem="删除重复表述", evidence="来源原句", suggestion="删除该主张")]}
                 if prompt.startswith("COLLABORATION main"):
-                    if "sections" not in payload["draft"]:
-                        return dict(payload["draft"])
-                    return {"sections": [dict(row, blocks=[]) if row["index"] == 0 else row
-                                         for row in payload["draft"]["sections"]]}
+                    # Re-cite the sentence to another evidence item of its section: the original evidence is dropped.
+                    other = next(iter(payload["focus"]["candidates"]))
+                    return {"patches": [dict(section=0, block=0, claim=0, text="该事项另有说明。",
+                                             evidence_ids=[other])]}
                 if prompt.startswith("COLLABORATION targeted"):
                     return {"checks": {"A1": {"status": "resolved", "reason": "已删除"}}, "regressions": []}
                 if prompt.startswith("Plan one coherent"):
