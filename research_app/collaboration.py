@@ -19,6 +19,7 @@ ROLES = {
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
 }
 MATERIAL = {"critical", "major"}
+LOCATION = {"section", "block", "claim"}
 # Model review is advisory for synthesis: program validators block, the researcher decides the rest.
 OPEN_PREFIX = "AI 复核未决，待研究者复核："
 SYNTHESIS = (Path(__file__).resolve().parents[1] / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
@@ -102,9 +103,14 @@ def _issues(response):
         # Advisory text a finding left out is disclosed as absent, not re-requested.
         for name in {"evidence", "suggestion"} - set(row):
             row[name] = "未提供"
-        if set(row) != fields:
+        # Optional sentence location; a malformed one leaves the finding unlocated, not rejected.
+        for name in LOCATION & set(row):
+            if row[name] is None or type(row[name]) is not int:
+                del row[name]
+        extra = set(row) - fields - LOCATION
+        if extra or fields - set(row):
             raise ReviewBlocked(f"审查意见 {index + 1} 字段无效：缺少 {sorted(fields - set(row))}，"
-                                f"多余 {sorted(set(row) - fields)}")
+                                f"多余 {sorted(extra)}")
         if (row["severity"] not in {"critical", "major", "minor", "preference"}
                 or not all(nonempty(row[k]) for k in fields - {"severity"})):
             raise ReviewBlocked(f"审查意见 {index + 1} 严重程度或内容无效")
@@ -148,15 +154,19 @@ def _verification(response, material):
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
         audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
-        invalid_output=None):
+        invalid_output=None, patch=None):
     """Main draft, isolated review, bounded correction and verification.
+
+    With ``patch`` (synthesis only) the adjudicator returns sentence patches for the located findings and sees only
+    those sentences' blocks and evidence; findings it cannot patch stay open and are disclosed.
 
     Each successful substep is content-addressed and saved within the project. The caller still
     validates the returned stage-specific object; cached review is not a publication receipt.
     """
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
                     initial, list(required_issues), review_scope,
-                    *(["synthesis-review-only-1"] if stage == "synthesis" else [])])
+                    *(["synthesis-review-only-1"] if stage == "synthesis" else []),
+                    *(["sentence-patch-1"] if patch is not None else [])])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -185,9 +195,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     error = ReviewFormatError(str(exc), step=name)
                 else:
                     break
-                if retry + 1 == limit:
+                detail = feedback(error)
+                # A retry must carry new, specific rejection feedback; the same request is never sent twice.
+                if retry + 1 == limit or detail == request.get("validation_feedback"):
                     raise error
-                request["validation_feedback"] = feedback(error)
+                request["validation_feedback"] = detail
                 request_prompt = prompt + "\nCorrect the rejected response contract in validation_feedback. Return one valid JSON object."
             if path is not None:
                 save_record(path, snapshot)
@@ -279,6 +291,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         data = review_context
         if stage == "synthesis":
             prompt += " Report findings only; do not write or revise the draft."
+            if patch is not None:
+                prompt += " " + patch.rule
             if program_issues:
                 data = dict(data, program_issues=program_issues)
         return step("review-" + role, prompt + review_rules, data, validate)
@@ -306,7 +320,17 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                         lambda r: _dispositions(r, other))
         debate = parallel(challenge)
 
+    def patched_revision(response):
+        try:
+            return accepted_revision(obj(patch.apply(draft, response, decision_issues)))
+        except (ModelTransportError, OutputTruncated):
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ReviewFormatError("句子补丁未通过校验：" + str(exc), step="verdict") from exc
+
     def decision(response):
+        if patch is not None:
+            return patched_revision(response)
         if stage == "synthesis":
             return accepted_revision(checked_revision(response, "verdict"))
         if (not isinstance(response, dict) or set(response) != {"result", "decisions"}
@@ -326,10 +350,30 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         return {"result": result, "decisions": {issue_id: {"status": "accept", "reason": "修订提交复核"}
                                                for issue_id in decision_issues}}
 
+    def disclose(result, open_issues):
+        """Findings left open are disclosed, never blocking; a program finding cannot be disclosed away."""
+        if any(row["reviewer"] == "program" for row in open_issues.values()):
+            raise ReviewBlocked("程序发现的问题未解决", issues=open_issues)
+        return complete(result, all_issues, all_decisions, open_issues)
+
     all_issues, all_decisions = dict(issues), {}
+    unpatched = {}  # located nowhere or not patchable: disclosed, never sent to the adjudicator
     for round_index in range(2 if stage == "synthesis" else 1):
         suffix = "" if round_index == 0 else f"-{round_index + 1}"
-        verdict = step("verdict" + suffix, "COLLABORATION main adjudication. Follow the original task. "
+        if patch is not None:
+            adjudicated = {k: row for k, row in material.items() if patch.locatable(draft, row)}
+            unpatched.update({k: row for k, row in material.items() if k not in adjudicated})
+            material = decision_issues = adjudicated
+            if not adjudicated:
+                return disclose(draft, unpatched)
+            focus_data = {"stage": stage, "task": review_context["task"], "issues": material,
+                          "focus": patch.focus(draft, material)}
+            verdict_prompt = ("COLLABORATION main adjudication. Follow the original task. Resolve every issue with "
+                              "source evidence, preserve valid material and explicit uncertainty. " + patch.adjudication
+                              + " Do not invent evidence or hide disagreement." + review_rules)
+        else:
+            focus_data = None
+            verdict_prompt = ("COLLABORATION main adjudication. Follow the original task. "
                        "Resolve every issue with source evidence, preserve valid material and explicit uncertainty. " +
                        ('Return the complete corrected business unit directly in the original output schema. '
                         'Correct only remaining defects, preserving all valid claims and source mappings. '
@@ -339,9 +383,19 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                         'Return {"result":<complete corrected original output object>,"decisions":'
                         '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
                         "Critical issues must be fully corrected. ") +
-                       "Do not invent evidence or hide disagreement." + review_rules,
-                       dict(review_context if stage == "synthesis" else context,
-                            issues=decision_issues, debate=debate), decision)
+                       "Do not invent evidence or hide disagreement." + review_rules)
+        try:
+            verdict = step("verdict" + suffix, verdict_prompt,
+                           focus_data if patch is not None else
+                           dict(review_context if stage == "synthesis" else context,
+                                issues=decision_issues, debate=debate), decision)
+        except ReviewFormatError:
+            if patch is None:
+                raise
+            # The adjudicator could not produce an acceptable patch after concrete feedback: keep the
+            # last accepted text and disclose the findings.
+            return disclose(draft, {**unpatched, **material})
+
         def verify(role):
             def validate(response):
                 try:
@@ -350,20 +404,28 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     if stage == "synthesis":
                         raise ReviewFormatError(str(exc), step="verify-" + role) from exc
                     raise
+            if patch is not None:
+                check_data = {"stage": stage, "task": review_context["task"], "issues": material,
+                              "focus": patch.focus(verdict["result"], material)}
+                scope = ("Read only focus as the current text of the revised blocks (the sentences named in issues "
+                         "were revised; the others are unchanged context). Check the revised sentences against their "
+                         "cited evidence for new material defects; do not reopen valid wording. " + patch.rule)
+            else:
+                check_data = {"stage": stage, "task": review_context["task"], "input": payload,
+                              "issues": material, "verdict": {"result": verdict["result"],
+                                  "decisions": {key: verdict["decisions"][key] for key in material}}}
+                scope = ("Read only verdict.result as the current draft. Check the corrected business unit and its logical, "
+                         "coverage and abstract dependencies for new material defects; do not reopen valid wording. "
+                         if stage == "synthesis" else
+                         "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ")
             return step("verify-" + role + suffix, "COLLABORATION targeted verification. " + focus(role) +
                         " Check every material issue against the revised result and source. A rejected issue is resolved "
                         "only if the rejection is supported by the source. Mark any remaining defect unresolved. "
-                        + ("Read only verdict.result as the current draft. Check the corrected business unit and its logical, "
-                           "coverage and abstract dependencies for new material defects; do not reopen valid wording. "
-                           if stage == "synthesis" else
-                           "Inspect the entire revised result for new material errors or omissions, not only the listed issues. ") +
+                        + scope +
                         "checks must contain exactly the IDs in issues, and regressions must contain only new critical "
                         "or major defects (do not report minor or preference items). "
                         'Return {"checks":{"issue_id":{"status":"resolved|unresolved","reason":"source-based reason"}},"regressions":[{"severity":"critical|major","target":"location or ID","problem":"new defect","evidence":"source anchor","suggestion":"repair"}]}.' + review_rules,
-                        {"stage": stage, "task": review_context["task"], "input": payload,
-                         "issues": material, "verdict": {"result": verdict["result"],
-                             "decisions": {key: verdict["decisions"][key] for key in material}}},
-                        validate)
+                        check_data, validate)
         # Ordinary synthesis uses one reviewer. Critical material findings
         # receive a second independent source check before publication.
         verify_roles = tuple(ROLES)
@@ -391,7 +453,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     row["reviewer"] != "program" for row in failed.values()):
                 # The revision already passed the program validator; disclose, do not block.
                 all_issues.update(regressions)
-                return complete(verdict["result"], all_issues, all_decisions, failed | regressions)
+                return complete(verdict["result"], all_issues, all_decisions, failed | regressions | unpatched)
             if stage != "synthesis" or round_index == 1:
                 raise ReviewBlocked("；".join(messages), issues=failed | regressions)
             # Start from the last structurally valid revision, not a new draft.
@@ -404,4 +466,4 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             decision_issues = material
             all_issues.update(regressions)
             continue
-        return complete(verdict["result"], all_issues, all_decisions)
+        return complete(verdict["result"], all_issues, all_decisions, unpatched)
