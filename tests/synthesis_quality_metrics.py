@@ -170,7 +170,7 @@ def global_status(data):
     rows = []
     for issue in data["global_issues"]:
         index = issue["sections"][0]
-        title = data["titles"][index] if index < len(data["titles"]) else None
+        title = normal(data["titles"][index]) if index < len(data["titles"]) else None
         failed = any(title and title in text and FAILED_REPAIR in text for text in limitations)
         repaired = (issue.get("block") is not None and index in data["repaired_sections"] and not failed)
         disclosed = normal(collaboration.open_note(issue)) in limitations

@@ -79,6 +79,18 @@ class Metrics(unittest.TestCase):
         self.assertEqual(metrics.m3_review_flow(state)["global_audit"],
                          dict(issues=4, located=2, repaired=1, disclosed=1, lost=2))
 
+    def test_numbered_section_failure_overrides_cached_repair(self):
+        issues = [dict(sections=[0], block=1, type="repeated_fact", problem="重复陈述"),
+                  dict(sections=[0], block=2, type="forecast_versions", problem="版本未区分")]
+        limitations = ["「第1节 经济增长」AI 语义审查意见的定向修改未通过程序校验，保留原稿：x",
+                       metrics.collaboration.open_note(issues[0]), metrics.collaboration.open_note(issues[1])]
+        state = data(titles=["第1节 经济增长"], global_issues=issues, repaired_sections={0},
+                     candidate=dict(limitations=limitations))
+        self.assertEqual(metrics.m3_review_flow(state)["global_audit"],
+                         dict(issues=2, located=2, repaired=0, disclosed=2, lost=0))
+        self.assertEqual(metrics.m5_repeats(state)["disclosed"], 1)
+        self.assertEqual(metrics.m6_attribution(state)["forecast_versions"]["disclosed"], 1)
+
     def test_disclosure_retention_reads_stale_kinds(self):
         legacy = metrics.m4_disclosure(data(stale={"1": "S1与S2重复", "3": "理由"}, candidate=dict(limitations=["x"])))
         self.assertEqual((legacy["stale"], legacy["highest_key"], legacy["stale_by_kind"],
