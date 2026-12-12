@@ -9,9 +9,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
 # Test modules cover a feature; exact cases cover dependent interfaces.
-COLLAB = ("test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_review_patch")
+COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_review_patch")
 UI = ("test_streamlit_workflow",)
-ATOM = ("test_atom_workflow", "test_extraction_quality")
+ATOM = ("test_atom_workflow", "test_extraction_quality", "test_checkpoint_identity")
 UPSTREAM = (
     "test_synthesize.Tests.test_changed_upstream_after_prepare",
     "test_synthesize.Tests.test_reuse_missing_disposition_rejected",
@@ -21,12 +21,15 @@ UPSTREAM = (
 ROUTES = {
     ".gitattributes": ("test_checksum_checkout",),
     "SHA256SUMS.txt": ("test_checksum_checkout",),
+    "tests/replay_checkpoints.py": ("test_checkpoint_identity",),
+    "tests/synthesis_call_budget.py": ("test_synthesis_call_budget", "test_checkpoint_identity"),
+    "tests/fixtures/checkpoint_identity.json": ("test_checkpoint_identity",),
     "tests/run_related.py": ("test_related_runner",),
     "skills/research-master/SKILL.md": ("test_master_integration",),
     "skills/research-retrieve/SKILL.md": ATOM + COLLAB + ("test_master_integration",),
     "skills/research-retrieve/references/": ATOM + COLLAB + ("test_master_integration",),
-    "skills/research-synthesize/SKILL.md": ("test_synthesize", "test_collaboration_workflow"),
-    "skills/research-synthesize/references/": ("test_synthesize", "test_collaboration_workflow"),
+    "skills/research-synthesize/SKILL.md": ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
+    "skills/research-synthesize/references/": ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "skills/research-analyze/SKILL.md": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     "skills/research-analyze/references/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     ".github/workflows/research-analysis.yml": ("test_related_runner",),
@@ -65,8 +68,8 @@ ROUTES = {
     ),
     "skills/research-retrieve/scripts/common.py": ATOM + ("test_master_integration", "test_audit_fixes", "test_file_sharing"),
     "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_audit_fixes"),
-    "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow"),
-    "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow"),
+    "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
+    "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "skills/research-analyze/scripts/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     "tests/fixtures/": ("test_master_integration", "test_analysis_word", "test_synthesize"),
     "requirements": UI + ATOM,

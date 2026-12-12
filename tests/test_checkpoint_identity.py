@@ -1,0 +1,92 @@
+"""Freeze checkpoint names, identities and the collaboration protocol."""
+from collections import Counter
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import replay_checkpoints
+import synthesis_call_budget as budget
+import test_synthesize as synthesis
+import test_atom_workflow as atoms
+import test_collaboration as reviews
+from research_app import workflow as app
+
+GOLDEN = Path(__file__).parent / "fixtures/checkpoint_identity.json"
+
+
+def checkpoints(root):
+    chunk = dict(chunk_id="CHr", kind="paragraph", text="The UAE reported higher oil output.",
+                 location="word/document.xml/body/1")
+    document = dict(parse_status="parsed", source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
+    calls = Counter()
+    extract = atoms.AtomWorkflow().extraction
+
+    def model(prompt, payload):
+        calls["extract" if "extraction pass" in prompt else "check"] += 1
+        return extract(prompt, payload)
+
+    atoms.extract_bundle(document, dict(parse_checksum=app.common.key(document)), [], root / "extract",
+                         model, report_label="Report", on_progress=lambda *args, **kwargs: None)
+    prompts = []
+    factory = budget.profile_model
+
+    def capture(model):
+        def generate(prompt, payload):
+            if prompt.startswith("COLLABORATION"):
+                prompts.append(prompt)
+            return model(prompt, payload)
+        return generate
+
+    app.collaboration.run(capture(reviews.CollaborationTests().model()), "produce", {}, stage="test")
+    with patch.multiple(budget, TOPICS=2, PER_SECTION=3,
+                        profile_model=lambda *args: capture(factory(*args))):
+        counts = budget.run_profile(root / "synthesis", located=True)
+    records = {}
+    for path in sorted(root.rglob("*.json")):
+        record = app.common.load_record(path)
+        records[path.relative_to(root).as_posix()] = record.get("identity") if isinstance(record, dict) else None
+    return records, calls, counts, app.common.key(sorted(prompts))
+
+
+class CheckpointIdentity(unittest.TestCase):
+    def test_strict_replay_and_model_identity_miss(self):
+        with TemporaryDirectory() as temp:
+            folder = synthesis.project(Path(temp) / "project")
+            synthesis.retrieval(folder, "r")
+            _, evidence = app.synthesize.upstream(folder, "r")
+            books = {row["source"]: {"fields": {}} for row in evidence.values()}
+            state = dict(retrieve_run="r", synth_run="s", phase="synthesis_queued", task=synthesis.TASK,
+                         feedback=[], frozen_books=books, provider="deepseek", ai_settings={"model_name": "mock"})
+            candidate, markdown = synthesis.candidate(evidence)
+
+            def model(prompt, payload):
+                if prompt.startswith("COLLABORATION independent"):
+                    return {"issues": []}
+                return synthesis.model_draft(candidate, markdown)
+
+            identity = app.job_generator(state, "offline").execution_identity
+            app.synthesis_job(folder, state, app.collaboration.bounded(model, identity=identity))
+            app.save(folder / "state.json", state)
+            before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+            replay_checkpoints.replay(folder, "s")
+            self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()})
+            state["ai_settings"]["model_name"] = "different"
+            app.save(folder / "state.json", state)
+            with self.assertRaisesRegex(AssertionError, "Synthesize all evidence"):
+                replay_checkpoints.replay(folder, "s")
+
+    def test_checkpoint_identity(self):
+        with TemporaryDirectory() as temp:
+            records, calls, counts, digest = checkpoints(Path(temp))
+        self.assertEqual(calls, {"extract": 1, "check": 1})
+        self.assertGreater(counts["review"], 0)
+        self.assertGreater(counts["repair"], 0)
+        self.assertEqual(records, json.loads(GOLDEN.read_text(encoding="utf-8")))
+
+        # Updating prompts requires a new protocol version and a reviewed baseline.
+        hashes = {
+            "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59": "c89131c42a8540b5da6acb1d663a03cdb56dcd3c7be188e30f17a53317b53df6",
+        }
+        self.assertEqual(digest, hashes[app.collaboration._PROTOCOL])
