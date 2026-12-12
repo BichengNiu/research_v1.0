@@ -5,16 +5,12 @@ facts/attribution are checked against their linked publications. No API secret
 is printed or persisted. Run from the repo: python tests/live_increment_profile.py
 """
 import json
-import os
 import re
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
-from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from research_app import workflow as app
+from live_common import app, observe_posts, require_key
 from research_app.search import related_candidates
 import common
 import increments
@@ -89,17 +85,10 @@ def publish(root, run, count):
 
 
 def main():
-    api_key = os.environ.get("DEEPSEEK_API_KEY")
-    if not api_key:
-        raise SystemExit("Missing API secret")
+    api_key = require_key()
     usage = []
-    original = app.host.requests.Session.post
-    def observed(session, url, *args, **kwargs):
-        response = original(session, url, *args, **kwargs)
-        if url == app.host.API_URL and response.status_code == 200:
-            usage.append(response.json().get("usage", {}))
-        return response
-    with TemporaryDirectory() as scratch, patch.object(app.host.requests.Session, "post", observed):
+    observe_posts(lambda kwargs: {}, lambda row: usage.append(row["usage"]) if row.get("http") == 200 else None)
+    with TemporaryDirectory() as scratch:
         root = Path(scratch)
         (root/"sources").mkdir()
         (root/"library").mkdir()

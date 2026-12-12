@@ -1,15 +1,12 @@
 """Repeatable real-model acceptance on the same three-document baseline."""
-import argparse,os,json,threading,time,secrets,shutil,sys
+import argparse,json,threading,time,secrets,shutil
 from pathlib import Path
 from contextlib import closing
-from tempfile import TemporaryDirectory
 from uuid import uuid4
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from research_app import workflow as app, storage, library_ingest as intake, library_projects as projects
+from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from research_app import storage, library_ingest as intake, library_projects as projects
 from streamlit.testing.v1 import AppTest
-key=os.environ["DEEPSEEK_API_KEY"]
-if not key:
-    raise SystemExit("Missing configured repository secret DEEPSEEK_API_KEY")
+key=require_key("Missing configured repository secret DEEPSEEK_API_KEY")
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output",type=Path)
 parser.add_argument("--skip-analysis",action="store_true")
@@ -21,36 +18,25 @@ lock=threading.Lock()
 calls=[]
 stages=[]
 phase="prepare"
-original=app.host.requests.Session.post
-def observed(session,url,*args,**kwargs):
-    if url!=app.host.API_URL:
-        return original(session,url,*args,**kwargs)
-    started=time.monotonic()
-    row={"stage":phase,"model":kwargs.get("json",{}).get("model")}
-    try:
-        response=original(session,url,*args,**kwargs)
-        row["http"]=response.status_code
-        if response.status_code==200:
-            data=response.json()
-            row["usage"]=data.get("usage",{})
-            row["finish"]=data.get("choices",[{}])[0].get("finish_reason")
-            if phase=="synthesis-generate-and-review" or phase.startswith("analysis-"):
-                prompt=kwargs["json"]["messages"][0]["content"]
-                content=data["choices"][0]["message"].get("content","")
-                row["prompt_prefix"]=prompt[:240]
-                row["response_content"]=content
-                payload=json.loads(kwargs["json"]["messages"][1]["content"])
-                if isinstance(payload,dict):
-                    for field in ("validation_feedback","rejected_repair"):
-                        if payload.get(field):
-                            row[field]=str(payload[field])[:2000]
-        return response
-    finally:
-        row["seconds"]=round(time.monotonic()-started,2)
-        with lock:
-            calls.append(row)
-            print("LIVE_API "+json.dumps(row,ensure_ascii=False),flush=True)
-app.host.requests.Session.post=observed
+def begin_call(kwargs):
+    return {"stage":phase,"model":kwargs.get("json",{}).get("model")}
+def keep_content(row,data,kwargs):
+    if phase=="synthesis-generate-and-review" or phase.startswith("analysis-"):
+        prompt=kwargs["json"]["messages"][0]["content"]
+        content=data["choices"][0]["message"].get("content","")
+        row["prompt_prefix"]=prompt[:240]
+        row["response_content"]=content
+        payload=json.loads(kwargs["json"]["messages"][1]["content"])
+        if isinstance(payload,dict):
+            for field in ("validation_feedback","rejected_repair"):
+                if payload.get(field):
+                    row[field]=str(payload[field])[:2000]
+def record_call(row):
+    row["seconds"]=round(row["seconds"],2)
+    with lock:
+        calls.append(row)
+        print("LIVE_API "+json.dumps(row,ensure_ascii=False),flush=True)
+observe_posts(begin_call,record_call,keep_content)
 def step(label,fn):
     global phase
     phase=label
@@ -85,11 +71,9 @@ def run():
     if args.require_table:
         objective += " 必须用对照表呈现两次估计的年化增速，并在正文说明差异。"
         print("LIVE_TABLE_REQUIRED",flush=True)
-    with TemporaryDirectory() as scratch:
-        root=Path(scratch)/"unified"
-        os.environ.update(RESEARCH_DATA_DIR=scratch,RESEARCH_LOCAL_DEV="1",RESEARCH_LOCAL_KEY=secrets.token_hex(32))
-        credential=os.environ["RESEARCH_LOCAL_KEY"]
-        settings={"model_name":app.host.MODEL,"reasoning_effort":"none"}
+    credential=secrets.token_hex(32)
+    with data_dir(RESEARCH_LOCAL_DEV="1",RESEARCH_LOCAL_KEY=credential) as (scratch,root):
+        settings=ai_settings()
         def ingest(label,uploads):
             folder,duplicates=step(label+"/initialize",lambda:intake.initialize_batch(root,uploads,provider="deepseek",api_key=key,credential_secret=credential,ai_settings=settings))
             assert folder and not duplicates
