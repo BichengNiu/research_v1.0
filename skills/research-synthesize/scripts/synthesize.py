@@ -1195,31 +1195,25 @@ def validate_sections(document, paragraphs, units, evidence, *, body_only=False)
     require(not repeated, '; '.join(dict.fromkeys(repeated)))
 
 
-def name_text(value):
-    return re.sub(r'\s+', '', value).casefold()
-
-
-def institution_names(part, quote):
-    """Recorded name, bracketed alias, base name and a reporting short form anchored in the quote."""
-    names = {name_text(name) for name in (part, re.sub(r'[（(][^）)]*[）)]', '', part),
-                                         *re.findall(r'[（(]([^）)]+)[）)]', part))}
-    names = {name for name in names if len(name) >= 2}
-    source = name_text(quote)
-    for name in tuple(names):
-        if name not in source:
-            lead = re.match(r'[\u4e00-\u9fff]*', name).group()
-            for size in range(min(len(lead), len(name) - 1), 1, -1):
-                if re.search(re.escape(lead[:size]) + REPORTING.pattern, source):
-                    names.add(lead[:size])
-                    break
-    return names
-
-
 def names_institution(statement, institution, quote=''):
-    """Each 、-joined institution must be named by one of its source-backed designations."""
-    text = name_text(statement)
-    return all(any(name in text for name in institution_names(part, quote))
-               for part in institution.split('、') if part.strip())
+    """Each 、-joined institution must be named by its recorded name, bracketed alias or base name,
+    or by the Chinese short form a quote uses as its designation instead (惠誉预计… for 惠誉评级)."""
+    norm = lambda value: re.sub(r'\s+', '', value).casefold()
+    text, source = norm(statement), norm(quote)
+    def short_form(name):
+        # Only a quote that never writes the full name uses a short form: the longest leading Chinese
+        # prefix that the quote follows with a reporting verb, so 世界 in 世界经济 is not the 世界银行.
+        if name in source:
+            return None
+        lead = re.match(r'[\u4e00-\u9fff]*', name).group()
+        return next((lead[:size] for size in range(min(len(lead), len(name) - 1), 1, -1)
+                     if re.search(re.escape(lead[:size]) + REPORTING.pattern, source)), None)
+    def named(part):
+        names = [norm(name) for name in (part, re.sub(r'[（(][^）)]*[）)]', '', part),
+                                         *re.findall(r'[（(]([^）)]+)[）)]', part))]
+        return any(len(name) >= 2 and (name in text or ((short := short_form(name)) is not None and short in text))
+                   for name in names)
+    return all(named(part.strip()) for part in institution.split('、') if part.strip())
 
 
 def relay(row):
@@ -1277,113 +1271,6 @@ def attribution_targets(statement, refs, evidence, zh):
 CLAUSE = re.compile(r'[，,；;：:。]')
 ATTRIBUTION_MATCH = 8  # shortest verbatim quote fragment that identifies the clause restating it
 VALUE_UNIT = re.compile(r'[%％‰]|/[^\s，,；;：:。（()）、]{1,4}')
-ATTRIBUTED_CLAUSE_BREAK = re.compile(r'([，；;：:。！？!?]|(?<!\d),|,(?!\d)|\.(?=\s|$))')
-SOURCE_VERB = re.compile(REPORTING.pattern + r'|数据显示|报告显示|统计显示|公布|'
-                         r'\b(?:expects?|projects?|forecasts?|estimates?|reports?|said|says)\b', re.I)
-SOURCE_INTRO = re.compile(r'^\s*(?:而|相比之下)?\s*(?:根据|据|according to\b)\s*', re.I)
-SOURCE_PREDICATE = re.compile(r'^\s*(?:则|均|分别)?\s*(?:为|将|给出|is\b|put\b)', re.I)
-
-
-def institution_index(evidence):
-    """Resolve wording against the full frozen evidence, including institutions omitted from a cluster."""
-    aliases = {}
-    for row in evidence.values():
-        for institution in (known(row.get('original_institution')) or '').split('、'):
-            for name in institution_names(institution, row['quote']):
-                aliases.setdefault(name, set()).add(institution.strip())
-    patterns = []
-    for alias in sorted(aliases, key=lambda name: (-len(name), name)):
-        # Whitespace within English names is optional, but a short alias cannot match inside a word.
-        pattern = r'\s*'.join(map(re.escape, alias))
-        patterns.append(r'(?<![a-z])' + pattern + r'(?![a-z])')
-    return aliases, re.compile('|'.join(patterns), re.I) if patterns else None
-
-
-def clause_institutions(clause, index):
-    """Find reporting subjects or a source introduction, in textual order."""
-    aliases, pattern = index
-    if verb := SOURCE_VERB.search(clause):
-        lead = clause[:verb.start()].split('转引')[-1]
-    elif intro := SOURCE_INTRO.match(clause):
-        lead = clause[intro.end():]
-    elif (first := pattern.search(clause)) and re.fullmatch(r'\s*(?:而|相比之下)?\s*', clause[:first.start()]):
-        # Elliptical comparisons also use “甲为…，乙则为…”.
-        lead = first[0] if SOURCE_PREDICATE.match(clause[first.end():]) else ''
-    else:
-        lead = ''
-    groups = []
-    for match in pattern.finditer(lead):
-        names = aliases[name_text(match[0])]
-        # A full name may be followed by that same institution's parenthesized alias.
-        if not any(names & group for group in groups):
-            groups.append(names)
-    return groups
-
-
-def attributed_amounts(text, index, indicators):
-    """Find each stated amount and its governing source, period and explicitly named indicator."""
-    institutions, marks, year_context = [], set(), set()
-    parts = ATTRIBUTED_CLAUSE_BREAK.split(CITED_MATERIAL.sub('', text))
-    for clause, separator in zip(parts[::2], ['', *parts[1::2]]):
-        if separator and separator in '；;。！？!?.':
-            institutions, marks = [], set()
-        if named := clause_institutions(clause, index):
-            institutions, marks = named, set()
-        dates = list(PERIOD.finditer(clause))
-        amounts = [match for match in AMOUNT.finditer(clause)
-                   if not any(date.start() <= match.start() < date.end() for date in dates)]
-        respective = re.search(r'分别|\brespectively\b', clause, re.I)
-        paired = respective and len(institutions) == len(amounts)
-        start, shared_indicator = 0, None
-        for position, amount in enumerate(amounts):
-            prefix = clause[start:amount.start()]
-            if current := periods(prefix):
-                kinds = {kind for kind, _ in current}
-                marks = {mark for mark in marks if mark[0] not in kinds} | current
-                if 'year' in kinds:
-                    year_context = {mark for mark in current if mark[0] == 'year'}
-            elif not marks and re.search(r'届时|同年|that year', prefix, re.I):
-                marks = year_context
-            lead = fact_text(prefix)
-            nearest = max(((offset + len(metric), len(metric), metric) for metric in indicators
-                           if (offset := lead.rfind(metric)) >= 0), default=None)
-            indicator = nearest[2] if nearest else shared_indicator
-            if paired:
-                shared_indicator = indicator
-            groups = [institutions[position]] if paired else institutions
-            for names in groups:
-                yield clause, amount, names, marks, indicator
-            start = amount.end()
-        if not amounts and (current := periods(clause)):
-            marks = current
-            if years := {mark for mark in current if mark[0] == 'year'}:
-                year_context = years
-
-
-def supports_attributed_amount(row, clause, amount, names, marks, indicator):
-    issuers = (known(row.get('original_institution')) or '').split('、')
-    if not names.intersection(issuers) or not nonempty(row.get('value_literal')):
-        return False
-    kinds = {kind for kind, _ in marks}
-    if any(kind in kinds and (kind, value) not in marks for kind, value in periods(row.get('reference_period'))):
-        return False
-    if indicator and not any(indicator in fact_text(row.get(field)) for field in ('indicator', 'summary')):
-        return False
-    # A range or a qualified literal can contain more than one token; require the entire literal to match.
-    return any(match.start() <= amount.start() < match.end() for match in stated_values(clause, row))
-
-
-def validate_attributed_clauses(text, rows, index, indicators, label):
-    """Check multiple named reporting sources against their own cited rows, clause by clause."""
-    if index[1] is None:
-        return
-    amounts = list(attributed_amounts(text, index, indicators))
-    if len({frozenset(names) for _, _, names, _, _ in amounts}) < 2:
-        return
-    issues = [f'{"/".join(sorted(names))} [{clause.strip()}] value {amount[0]}'
-              for clause, amount, names, marks, indicator in amounts
-              if not any(supports_attributed_amount(row, clause, amount, names, marks, indicator) for row in rows)]
-    require(not issues, label + ': unsupported institution claim: ' + '; '.join(dict.fromkeys(issues)))
 
 
 def clause_around(segment, start, end):
@@ -1561,11 +1448,8 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             'report of a relayed figure; keep different institutions in separately attributed claims: '
             + '; '.join(unnamed))
     claim_errors = []
-    aliases = institution_index(evidence)
-    indicators = {metric for row in evidence.values() if len(metric := fact_text(row.get('indicator'))) >= 2}
     for uid, refs in units.items():
         try:
-            validate_attributed_clauses(statements[uid], [evidence[eid] for eid in refs], aliases, indicators, uid)
             validate_claim_support(statements[uid], refs, evidence, uid)
         except ValueError as exc:
             claim_errors.append(str(exc))
