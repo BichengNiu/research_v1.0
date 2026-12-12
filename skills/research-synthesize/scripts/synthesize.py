@@ -1481,6 +1481,8 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}
     require(not important or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
+    required={eid for eid in important if required_importance(evidence[eid])}  # program floor; the rest is model-reported
+    suggested=important-required
     tree = document['tree']
     validate_publication(candidate, document['text'], evidence, included)
     validate_paragraph_lengths(candidate, document, evidence, zh)
@@ -1493,6 +1495,10 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             'disposition_count': len(dispositions), 'disposition_coverage': 1.0 if evidence else None,
             'important_count': len(important), 'important_included_count': len(important & covered),
             'important_inclusion_rate': len(important & covered) / len(important) if important else None,
+            'required_important_count': len(required), 'required_important_included_count': len(required & covered),
+            'required_inclusion_rate': len(required & covered) / len(required) if required else None,
+            'suggested_important_count': len(suggested), 'suggested_important_included_count': len(suggested & covered),
+            'suggested_inclusion_rate': len(suggested & covered) / len(suggested) if suggested else None,
             'omitted_count': len(omitted), 'paragraph_count': len(blocks), 'unit_count': len(units),
             'abstract_length': {'metric': metric, 'count': count_length(candidate['abstract'],metric)},
             'logic_node_count': len(tree)}

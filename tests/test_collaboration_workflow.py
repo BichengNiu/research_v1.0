@@ -759,9 +759,10 @@ class CollaborationWorkflow(unittest.TestCase):
                                 for row in result["dispositions"].values()
                                 if row["status"] == "omitted"))
 
-    def required_omission_run(self, repaired):
-        """The first draft omits a declared important paragraph."""
-        with TemporaryDirectory() as temp:
+    def required_omission_run(self, repaired, *, required=True):
+        """The first draft omits a declared important paragraph; `required` makes the omitted items program-required."""
+        with TemporaryDirectory() as temp, patch.object(
+                app.synthesize, "required_importance", (lambda row: True) if required else app.synthesize.required_importance):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             _, evidence = app.synthesize.upstream(folder, "r")
@@ -797,11 +798,22 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertTrue(all(eid in feedback[0] for eid in omitted))
         self.assertTrue(all(row["status"] == "included" for row in result["dispositions"].values()))
 
+    def test_self_reported_omission_is_a_suggestion_disclosed_without_a_repair_call(self):
+        result, evidence, omitted, calls, _ = self.required_omission_run(
+            lambda full, partial, data: self.fail("a self-reported item must not start a repair"), required=False)
+        self.assertEqual(calls, ["draft", "review"])
+        for eid in omitted:
+            if app.synthesize.required_importance(evidence[eid]):
+                continue  # the fixture's own direct forecasts stay program-required
+            reason = app.SUGGESTED_OMISSION[True] + app.OMISSION_UNWRITTEN[True]
+            self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True, "reason": reason})
+            self.assertIn(app.synthesize.omission_notice(evidence[eid], reason, True), result["limitations"])
+
     def test_uncorrected_required_omission_is_disclosed_and_counted(self):
         result, evidence, omitted, calls, _ = self.required_omission_run(
             lambda full, partial, data: {"additions": []})
         # The bounded repair cannot add the item; the omission is disclosed rather than hidden.
-        self.assertEqual(calls, ["draft", "repair", "repair", "review"])
+        self.assertEqual(calls, ["draft", "repair", "review"])  # an empty answer to a nothing-failed request is not retried
         for eid in omitted:
             reason = app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True]
             self.assertEqual(result["dispositions"][eid], {"status": "omitted", "important": True, "reason": reason})
@@ -811,7 +823,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_failed_omission_repair_keeps_draft_with_disclosure(self):
         # A repair response with no usable blocks is disclosed after the bounded attempt.
         result, evidence, omitted, calls, _ = self.required_omission_run(lambda full, partial, data: {})
-        self.assertEqual(calls, ["draft", "repair", "repair", "review"])
+        self.assertEqual(calls, ["draft", "repair", "review"])  # an empty answer to a nothing-failed request is not retried
         for eid in omitted:
             self.assertEqual(result["dispositions"][eid]["status"], "omitted")
             self.assertIn(app.synthesize.omission_notice(
