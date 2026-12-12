@@ -2673,6 +2673,14 @@ class SynthesisDefect(ValueError):
         self.sentences = dict(sentences or {})
 
 
+class EmptySectionDraft(SynthesisDefect):
+    def __init__(self, section, required, *, redrafted=False):
+        self.section = section
+        result = "redraft returned no body" if redrafted else "draft has no body"
+        super().__init__(f"section {section}: {len(required)} required evidence items, {result}",
+                         missing=sorted(required))
+
+
 def program_omissions(evidence, used, covered, important, zh):
     """Omission reasons derived from fact-level coverage; no model judgment is involved."""
     reasons = {}
@@ -2740,7 +2748,7 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
     return SynthesisDefect(message, blocks=blocks, documents=documents, sentences=sentences)
 
 
-def validate_draft(draft, evidence, task, books, *, section_title=None, retained=None,
+def validate_draft(draft, evidence, task, books, *, section_title=None, section_number=None, retained=None,
                    importance=None, limitations=(), allow_open_omissions=True):
     """Validate one draft entirely by program rules; raise a located SynthesisDefect on failure."""
     revision = deepcopy(draft)
@@ -2779,11 +2787,14 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
+    required = {eid for eid, row in evidence.items() if synthesize.required_importance(row)}
     try:
         body, markdown, used = synthesize.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
     except (ValueError, KeyError, TypeError) as exc:
         raise locate_defect(exc, revision, task) from exc
+    if section_title is not None and required and not body["units"]:
+        raise EmptySectionDraft(section_number if section_number is not None else section_title, required)
     if importance is None or not importance:
         # An initial draft that names no important evidence is recorded by its actual citations, disclosed.
         importance = sorted(used)
@@ -2791,7 +2802,6 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
     revision["limitations"] = list(limitations)
     revision["important_evidence"] = list(importance)
     covered = synthesize.covered_evidence(body["units"], evidence)
-    required = {eid for eid, row in evidence.items() if synthesize.required_importance(row)}
     missing = sorted((set(importance) | required) - covered)
     if retained:
         lost = sorted(eid for eid in retained["included"] - covered
@@ -2821,9 +2831,11 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, retained
     return candidate, markdown, revision, list(importance), list(limitations)
 
 
-def stored_draft(generate, checkpoint, instructions, payload, expected):
+def stored_draft(generate, checkpoint, instructions, payload, expected, *, validation_feedback=""):
     """Generate one draft, storing the raw response before any program validation."""
     identity = common.key([collaboration.execution_key(generate), instructions, payload, expected])
+    if validation_feedback:
+        identity = common.key([identity, validation_feedback])
     path = checkpoint / "drafts" / (identity + ".json")
     if path.is_file():
         response = common.load_record(path)
@@ -2841,7 +2853,7 @@ def stored_draft(generate, checkpoint, instructions, payload, expected):
             raise ValueError("draft limitations must be a list")
         return response
 
-    error = ""
+    error = validation_feedback
     for _ in range(3):
         try:
             response = generate(instructions, dict(payload, validation_feedback=error))
@@ -3020,20 +3032,30 @@ MERGE_REPEAT_REPAIRS = 2
 
 
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title=None,
-               retained=None, expected=None, max_repairs=SYNTHESIS_MAX_REPAIRS):
-    """Draft once, then repair only failing blocks; missing important evidence is disclosed after the bound."""
+               section_number=None, retained=None, expected=None, max_repairs=SYNTHESIS_MAX_REPAIRS):
+    """Draft and validate within the shared repair bound, redrafting an empty section at most once."""
     expected = expected or ({"title": "str", "blocks": "list", "abstract": "list"}
                             if section_title is None else {"blocks": "list"})
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
     importance, limitations = None, []
+    redrafted = False
     for attempt in range(max_repairs + 1):
         try:
             candidate, markdown, normalized, importance, limitations = validate_draft(
-                draft, evidence, task, books, section_title=section_title, retained=retained,
+                draft, evidence, task, books, section_title=section_title, section_number=section_number,
+                retained=retained,
                 importance=importance, limitations=limitations,
                 allow_open_omissions=attempt == max_repairs)
             return dict(candidate=candidate, markdown=markdown, draft=normalized,
                         importance=importance, limitations=limitations)
+        except EmptySectionDraft as exc:
+            if redrafted:
+                raise EmptySectionDraft(exc.section, exc.missing, redrafted=True) from exc
+            if attempt or not max_repairs:
+                raise
+            draft = stored_draft(generate, checkpoint, instructions, payload, expected,
+                                 validation_feedback=str(exc))
+            redrafted = True
         except SynthesisDefect as exc:
             if exc.documents == ["abstract"] and section_title is None:
                 if attempt == max_repairs:
@@ -3051,7 +3073,8 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
                     raise
                 # A missing-only repair that cannot produce a usable patch is disclosed, not hidden.
                 candidate, markdown, normalized, importance, limitations = validate_draft(
-                    draft, evidence, task, books, section_title=section_title, retained=retained,
+                    draft, evidence, task, books, section_title=section_title, section_number=section_number,
+                    retained=retained,
                     importance=importance, limitations=limitations, allow_open_omissions=True)
                 return dict(candidate=candidate, markdown=markdown, draft=normalized,
                             importance=importance, limitations=limitations)
@@ -3144,13 +3167,13 @@ def retained_evidence(candidate):
 
 
 def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None,
-                       retained=None):
+                       section_number=None, retained=None):
     """Draft once, validate by program rules and repair only failing blocks; a whole draft gets one advisory review."""
     if context := synthesis_source_context(evidence, books):
         payload = dict(payload, source_context=context)
         instructions += "\n" + SOURCE_CONTEXT_RULE
     unit = build_unit(generate, checkpoint, task, evidence, books, instructions, payload,
-                      section_title=section_title, retained=retained)
+                      section_title=section_title, section_number=section_number, retained=retained)
     if section_title is not None:
         # A section is reviewed later as part of a merged review unit; only the program validator blocks.
         return unit["candidate"], unit["markdown"], unit["draft"]
@@ -3710,7 +3733,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         else:
             candidate, markdown, draft = reviewed_synthesis(task, subset, books, section_instructions,
                 unit_scoped(section_payload, subset), generate, root / f"review-{index}",
-                section_title=section["title"])
+                section_title=section["title"], section_number=index + 1)
             result = dict(candidate=candidate, draft=draft)
         if cached or inherited:
             candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,

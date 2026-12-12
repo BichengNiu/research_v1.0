@@ -1,0 +1,49 @@
+{
+  "draft": {
+    "blocks": [],
+    "important_evidence": [],
+    "limitations": []
+  },
+  "evidence": {
+    "E000000000000000000000001": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000002": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000003": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000004": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000005": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000006": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000007": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000008": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E000000000000000000000009": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    },
+    "E00000000000000000000000a": {
+      "relevance": "direct",
+      "information_type": "预测/估计数据"
+    }
+  }
+}

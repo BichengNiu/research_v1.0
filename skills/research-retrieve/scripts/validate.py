@@ -841,7 +841,12 @@ def host_context(e, chunk, chunks):
                 e['reference_period'] = column
             if e.get('unit') == '万桶' and re.search(r'日产[量能]', row_label):
                 e['unit'] = '万桶/日'
-            if e.get('information_type') == '事实数据':
+            marked_period = re.fullmatch(r'\d{4}年?([ef])', column or '', re.I)
+            if marked_period and e.get('information_type') in ('事实数据', '预测/估计数据'):
+                subtype = '估计数据' if marked_period[1].lower() == 'e' else '预测数据'
+                e.update(reference_period=column, information_type='预测/估计数据',
+                         information_subtype=subtype, classification_reason=f'图表表头 {column} 标为{subtype}')
+            elif e.get('information_type') == '事实数据':
                 forecast = forecast_row(row_label, table_row, chunk, chunks)
                 if '预测' in row_label or forecast:
                     e.update(information_type='预测/估计数据', information_subtype='预测数据',
