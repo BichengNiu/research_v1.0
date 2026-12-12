@@ -132,6 +132,17 @@ class AbstractRepair(unittest.TestCase):
             self.assertIn("abstract-repair", stages)
 
 
+class MalformedAbstract(unittest.TestCase):
+    def test_non_list_citations_are_retried_not_crashed(self):
+        for bad in (None, "E1", 5):
+            answers = iter([[dict(UNSUPPORTED, evidence_ids=bad)], [SUPPORTED]])
+            run = Scripted(self, abstract=lambda data: next(answers))
+            run.abstract_repair = lambda data: self.fail("malformed claim must not be patched")
+            run.run()
+            self.assertEqual(run.calls["abstract"], 2)
+            self.assertEqual(run.calls["abstract_repair"], 0)
+
+
 class RejectedLimitations(unittest.TestCase):
     def test_rejected_consistency_response_is_kept_with_its_reason(self):
         run = Scripted(self, stale=lambda data: {"99": "不存在的条目"})

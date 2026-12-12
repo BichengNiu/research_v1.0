@@ -3183,8 +3183,9 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     Only the sentences that fail the program check on their own are named; the model gets each with its cited
     evidence and the body evidence that really contains the reported number. Every other sentence stays verbatim.
     """
-    if not isinstance(abstract, list) or not all(isinstance(claim, dict) for claim in abstract):
-        return None
+    if (not isinstance(abstract, list) or not all(isinstance(claim, dict) for claim in abstract)
+            or not all(isinstance(claim.get("evidence_ids", []), list) for claim in abstract)):
+        return None  # a malformed claim has no sentence to patch; the ordinary retry path handles it
     failing = {}
     for ordinal, claim in enumerate(abstract):
         try:
