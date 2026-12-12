@@ -157,7 +157,7 @@ class RejectedLimitations(unittest.TestCase):
 
 
 class EmptyRepairFeedback(unittest.TestCase):
-    def repair(self, responses):
+    def repair(self, responses, *, replayed=False):
         draft = {"blocks": [patching.paragraph(patching.claim(0), patching.broken(1))]}
         defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         seen, queue, empties = [], list(responses), []
@@ -169,6 +169,8 @@ class EmptyRepairFeedback(unittest.TestCase):
 
         def generate(prompt, payload):
             seen.append(payload)
+            if not replayed:
+                progress.record("repair", "repair")  # a replayed cache hit records no model call
             return queue.pop(0)
 
         progress = Progress()
@@ -191,6 +193,11 @@ class EmptyRepairFeedback(unittest.TestCase):
             self.assertEqual(repaired["blocks"][0]["claims"][1], patching.claim(1))
             self.assertEqual([row["stage"] for row in records], ["repair"])
             self.assertEqual(records[0]["response"], empty)
+
+    def test_an_empty_response_replayed_from_the_cache_is_not_counted_again(self):
+        _, seen, progress, _ = self.repair([{}, {"patches": [patching.patch(0, 1, 1)]}], replayed=True)
+        self.assertIn("at least one patch", seen[1]["validation_feedback"])
+        self.assertEqual((progress.calls, progress.empty_repairs), (0, 0))
 
     def test_non_empty_rejection_is_not_counted_as_empty(self):
         _, seen, progress, _ = self.repair([{"patches": [patching.patch(5, 0, 1)]}, {"patches": [patching.patch(0, 1, 1)]}])

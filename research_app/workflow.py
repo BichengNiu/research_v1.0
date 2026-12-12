@@ -3138,6 +3138,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     else:
         error = ""
         for _ in range(2):
+            calls_before = getattr(getattr(generate, "run_progress", None), "calls", None)
             try:
                 response = generate(prompt, dict(payload, validation_feedback=error))
             except (host.ModelTransportError, host.OutputTruncated):
@@ -3145,12 +3146,15 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             except host.InvalidModelOutput as exc:
                 error = collaboration.feedback(exc)
                 continue
+            # A response replayed from the response cache is not a new model call and is not counted again.
+            live = calls_before is not None and generate.run_progress.calls > calls_before
             try:
                 patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
                 save_rejected(checkpoint, "repair", response, exc)
                 if isinstance(response, dict) and not any(response.get(key) for key in ("patches", "replacements", "additions")):
-                    note_empty_repair(generate)
+                    if live:
+                        note_empty_repair(generate)
                     error = empty_feedback()
                 else:
                     error = collaboration.feedback(exc)
