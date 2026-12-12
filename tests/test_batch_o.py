@@ -347,6 +347,11 @@ class RepeatedFailedPatch(unittest.TestCase):
         self.assertEqual(len(sets), app.SYNTHESIS_MAX_REPAIRS)
         self.assertTrue(all(item is sets[0] for item in sets))
 
+    def test_table_patches_with_different_cells_are_different_patches(self):
+        first = dict(block=0, claim=0, cells=["机构A", "1.5%"], evidence_ids=[IDS[1]])
+        self.assertNotEqual(app.patch_key(first), app.patch_key(dict(first, cells=["机构A", "2.5%"])))
+        self.assertEqual(app.patch_key(first), app.patch_key(dict(first)))
+
 
 if __name__ == "__main__":
     unittest.main()

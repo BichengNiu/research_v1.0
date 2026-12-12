@@ -3057,7 +3057,7 @@ def skip_repair(generate, checkpoint, identity, reason):
 
 def patch_key(row):
     """What a patch writes into a sentence: its text and the evidence it cites."""
-    text = row.get("text")
+    text = row["cells"] if "cells" in row else row.get("text")
     return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
             frozenset(row.get("evidence_ids") or ()))
 
