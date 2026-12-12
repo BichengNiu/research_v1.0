@@ -37,6 +37,16 @@ class SynthesisCallBudget(unittest.TestCase):
             calls = budget.run_profile(temp)
         self.assertLessEqual(sum(calls.values()), CALL_BUDGET, budget.report(calls))
 
+    def test_located_semantic_findings_add_at_most_the_bounded_repairs(self):
+        from research_app import workflow as app
+        with TemporaryDirectory() as temp:
+            plain = budget.run_profile(temp)
+        with TemporaryDirectory() as temp:
+            located = budget.run_profile(temp, located=True)
+        self.assertEqual(located["repair"] - plain["repair"], app.SEMANTIC_REPAIR_SECTIONS)
+        self.assertEqual(sum(located.values()) - sum(plain.values()), app.SEMANTIC_REPAIR_SECTIONS)
+        self.assertLessEqual(sum(located.values()), CALL_BUDGET, budget.report(located))
+
     def test_estimate_is_within_thirty_percent_of_actual_calls(self):
         from research_app import workflow as app
         with TemporaryDirectory() as temp:
@@ -49,13 +59,14 @@ class SynthesisCallBudget(unittest.TestCase):
 
     def test_worst_case_bound_is_explicit(self):
         # 11 sections, 3 bounded repairs each, 4 section review units + the abstract unit,
-        # the collaboration's two verdict/verify rounds (5 calls per unit) and 2 merged repeated-fact repairs.
+        # the collaboration's two verdict/verify rounds (5 calls per unit), 2 merged repeated-fact repairs
+        # and the located AI semantic findings (one repair call for each of at most 3 sections).
         from research_app import workflow as app
         sections, assignment_batches, unit_calls = 11, 4, 5
         units = min(4, -(-sections // 3)) + 1
         worst = (1 + assignment_batches + sections * (1 + app.SYNTHESIS_MAX_REPAIRS)
-                 + units * unit_calls + 1 + 1 + app.MERGE_REPEAT_REPAIRS)
-        self.assertEqual(worst, 78)
+                 + units * unit_calls + 1 + 1 + app.MERGE_REPEAT_REPAIRS + app.SEMANTIC_REPAIR_SECTIONS)
+        self.assertEqual(worst, 81)
 
 
 if __name__ == "__main__":
