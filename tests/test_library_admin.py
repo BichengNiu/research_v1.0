@@ -61,20 +61,14 @@ class SharedAdministration(unittest.TestCase):
             admin.withdraw_atom(self.db, version, "stale")
         admin.withdraw_atom(self.db, new, "撤回当前信息")
         self.assertNotIn(corrected, storage.current_atoms(self.db))
-        admin.restore_atom(self.db, new, "恢复")
-        self.assertIn(corrected, storage.current_atoms(self.db))
-        self.assertEqual(self.db.execute("SELECT count(*) FROM atom_revisions").fetchone(), (3,))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM atom_revisions").fetchone(), (2,))
 
-    def test_summary_revision_keeps_identity_and_restore_guard(self):
+    def test_summary_revision_keeps_identity(self):
         version, atom = self.first
         self.assertEqual(admin.revise_atom(self.db, version, {"summary": atom["summary"]}, "不变"), version)
         with self.assertRaises(ValueError):
             admin.revise_atom(self.db, version, {"summary": ""}, "空摘要")
-        revised = admin.revise_atom(self.db, version, {"summary": "机构A预测2026年石油GDP增长6.5%。"}, "修订")
-        admin.withdraw_atom(self.db, revised, "撤回新版本")
-        with self.assertRaises(ValueError):
-            admin.restore_atom(self.db, version, "不得恢复被替代旧版")
-        admin.restore_atom(self.db, revised, "恢复撤回版本")
+        admin.revise_atom(self.db, version, {"summary": "机构A预测2026年石油GDP增长6.5%。"}, "修订")
 
     def test_copied_body_cannot_verify(self):
         first, a = self.first

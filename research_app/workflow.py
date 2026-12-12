@@ -5376,7 +5376,6 @@ SYNTHESIS_CALL_CATEGORIES = (
     ("Synthesize all evidence", "draft"),
     ("Repair only the supplied failing blocks", "repair"),
     ("Repair only the abstract", "repair"),
-    ("Repair the reported defects", "repair"),
     ("Audit reviewed sections", "global_audit"),
     ("Each limitation was written", "limitations"),
     ("COLLABORATION independent review", "review"),

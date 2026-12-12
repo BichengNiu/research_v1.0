@@ -3,16 +3,13 @@
 Offline reproduction: RESEARCH_MODEL_CASSETTE=replay:<artifact>/model-cassette.jsonl
 DEEPSEEK_API_KEY=replay LIVE_TOKEN_BUDGET=0 python tests/live_retrieve_profile.py
 """
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import json, os, secrets, threading, time
 from pathlib import Path
 from contextlib import closing
 import shutil
-from tempfile import TemporaryDirectory
 from functools import wraps
-from research_app import workflow as app, library_ingest as intake, library_projects as projects, storage
+from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from research_app import library_ingest as intake, library_projects as projects, storage
 from word_fixture import word_fixture
 
 import itertools, uuid
@@ -22,9 +19,7 @@ _ids = itertools.count(1)
 for module in (app, intake, projects):
     module.uuid4 = lambda: uuid.UUID(int=next(_ids))
 
-key = os.environ["DEEPSEEK_API_KEY"]
-if not key:
-    raise SystemExit("Missing API secret")
+key = require_key()
 out = Path("live-profile").resolve()
 out.mkdir()
 calls, spans = [], []
@@ -88,33 +83,17 @@ def observed_model(instructions, payload, **kwargs):
     finally:
         local.label = "other"
 app.host.model = observed_model
-original_post = app.host.requests.Session.post
-@wraps(original_post)
-def observed_post(self, url, *args, **kwargs):
-    if url != app.host.API_URL:
-        return original_post(self, url, *args, **kwargs)
-    begin = time.monotonic()
-    row = dict(stage=getattr(local, "label", "other"), targets=getattr(local, "targets", 0),
-               start=begin-t0, model=kwargs.get("json", {}).get("model"))
-    try:
-        response = original_post(self, url, *args, **kwargs)
-        row["http"] = response.status_code
-        if response.status_code == 200:
-            data = response.json()
-            row["usage"] = data.get("usage", {})
-            row["returned_model"] = data.get("model")
-            row["finish"] = data.get("choices", [{}])[0].get("finish_reason")
-        return response
-    except Exception as exc:
-        row["error_type"] = type(exc).__name__
-        raise
-    finally:
-        row["end"] = time.monotonic()-t0
-        row["seconds"] = row["end"]-row["start"]
-        with lock:
-            calls.append(row)
-        emit("api", **row)
-app.host.requests.Session.post = observed_post
+def begin_call(kwargs):
+    return dict(stage=getattr(local, "label", "other"), targets=getattr(local, "targets", 0),
+                start=time.monotonic()-t0, model=kwargs.get("json", {}).get("model"))
+def returned_model(row, data, kwargs):
+    row["returned_model"] = data.get("model")
+def record_call(row):
+    row["end"] = time.monotonic()-t0
+    with lock:
+        calls.append(row)
+    emit("api", **row)
+observe_posts(begin_call, record_call, returned_model)
 
 def step(label, fn):
     begin = time.monotonic()
@@ -130,10 +109,8 @@ def run():
     fixtures = app.ROOT / "tests" / "fixtures"
     adapters = app.common.read_json(fixtures / "word-visuals.json")
     source, raw = word_fixture()  # by content hash: the Word file name never matters
-    with TemporaryDirectory() as scratch:
-        os.environ["RESEARCH_DATA_DIR"] = scratch
-        root = Path(scratch) / "unified"
-        settings = {"model_name": app.host.MODEL, "reasoning_effort": "none"}
+    with data_dir() as (scratch, root):
+        settings = ai_settings()
         folder, duplicates = step("initialization_total", lambda: intake.initialize_batch(
             root, [(Path(source).name, raw)], provider="deepseek", api_key=key,
             credential_secret=secrets.token_hex(32), ai_settings=settings))
