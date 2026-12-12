@@ -39,7 +39,11 @@ import validate
 sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 import analyze
 
-WORKER_VERSION = (common.file_digest(Path(__file__)), common.file_digest(Path(collaboration.__file__)))
+WORKER_VERSION = tuple(
+    (path.relative_to(ROOT).as_posix(), common.file_digest(path))
+    for pattern in ("research_app/**/*.py", "skills/*/scripts/**/*.py")
+    for path in sorted(ROOT.glob(pattern))
+)
 TAXONOMY = validate.TAXONOMY_PROMPT
 # The semantic contract is a standalone model-readable source.
 SYNTHESIS = collaboration.SYNTHESIS

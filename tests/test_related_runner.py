@@ -48,8 +48,8 @@ class RelatedRunner(unittest.TestCase):
 
     def test_collaboration_is_scoped(self):
         self.assertEqual(related(["research_app/collaboration.py"]),
-                         ["test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget",
-                          "test_synthesis_repair"])
+                         ["test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow",
+                          "test_synthesis_call_budget", "test_synthesis_repair"])
 
     def test_contract_changes_keep_specialized_regression_coverage(self):
         names = related(["skills/research-synthesize/scripts/synthesize.py",
