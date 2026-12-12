@@ -401,7 +401,7 @@
     },
     {
       "id": "S058",
-      "statement": "Global｜2026｜布伦特原油均价同比增幅：约1/3比例（相较2025年均价）（所引资料：Emirates NBD）",
+      "statement": "Global｜2026｜布伦特原油均价同比增幅：约三分之一（相较2025年均价）（所引资料：Emirates NBD）",
       "evidence_ids": [
         "Ebbd7c758d684102e1daf7d15"
       ]
@@ -632,7 +632,7 @@
     },
     {
       "id": "S091",
-      "statement": "UAE｜2026Q1｜财政余额/GDP：-0.7%（季度赤字）（所引资料：世界银行）",
+      "statement": "UAE｜2026Q1｜财政赤字/GDP：0.7%（季度）（所引资料：世界银行）",
       "evidence_ids": [
         "E70460f84f2958e901d23d241"
       ]
@@ -807,14 +807,14 @@
     },
     {
       "id": "S116",
-      "statement": "UAE｜2026-11｜Super 98汽油价格：4.15迪拉姆/升（Emirates NBD）（迪拜通胀材料）",
+      "statement": "UAE｜2026-11｜该型号汽油价格：4.15迪拉姆/升（Emirates NBD）（迪拜通胀材料）",
       "evidence_ids": [
         "E01ff8c1e77d3512f52ff6200"
       ]
     },
     {
       "id": "S117",
-      "statement": "UAE｜2026-11｜Super 98汽油价格同比：58.2%（Emirates NBD）（同比）",
+      "statement": "UAE｜2026-11｜该型号汽油价格同比：58.2%（Emirates NBD）（同比）",
       "evidence_ids": [
         "E9d8e3e5ffc5ec1d0f8a2b11b"
       ]

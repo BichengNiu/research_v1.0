@@ -1,0 +1,109 @@
+{
+  "chunks": [
+    {
+      "chunk_id": "CHfef094679676e380bd7d69ba",
+      "kind": "visual_transcription",
+      "location": "word/document.xml/image 4/word/media/image4.png/chars 1-221",
+      "text": "二、宏观经济历史数据及预测\n\n| 指标 | 2023 | 2024 | 2025 | 2026e | 2027f | 2028f |\n| --- | --- | --- | --- | --- | --- | --- |\n| 实际GDP增速（市场价格） | 4.3 | 6.6 | 6.2 | -1.6 | 9.5 | 7.1 |\n| 实际GDP增速（要素价格） | 4.3 | 6.6 | 6.2 | -1.6 | 9.5 | 7.1 |\n"
+    },
+    {
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "kind": "visual_transcription",
+      "location": "word/document.xml/image 4/word/media/image4.png/chars 683-783",
+      "text": "| 基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4 |\n| 温室气体排放量增速 | 4.4 | 2.9 | 1.7 | -2.6 | 2.8 | 2.9 |"
+    }
+  ],
+  "atoms": [
+    {
+      "id": "E9a5af4eec32d92d8d3b89d89",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4 |",
+      "quote_start": 0,
+      "value": "4.9",
+      "value_start": 33,
+      "indicator": "基本财政余额/GDP",
+      "reference_period": "2026e",
+      "information_type": "事实数据",
+      "information_subtype": "水平数据",
+      "classification_reason": "表格水平数据"
+    },
+    {
+      "id": "Ef896d6be80a439cdaa6fec57",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4 |",
+      "quote_start": 0,
+      "value": "5.7",
+      "value_start": 39,
+      "indicator": "基本财政余额/GDP",
+      "reference_period": "2027f",
+      "information_type": "事实数据",
+      "information_subtype": "水平数据",
+      "classification_reason": "表格水平数据"
+    },
+    {
+      "id": "E98f642544bbd6604aecf2c54",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4 |",
+      "quote_start": 0,
+      "value": "6.4",
+      "value_start": 45,
+      "indicator": "基本财政余额/GDP",
+      "reference_period": "2028f",
+      "information_type": "事实数据",
+      "information_subtype": "水平数据",
+      "classification_reason": "表格水平数据"
+    },
+    {
+      "id": "Ecbd0f2c8e9cd452743db90b6",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 温室气体排放量增速 | 4.4 | 2.9 | 1.7 | -2.6 | 2.8 | 2.9 |",
+      "quote_start": 51,
+      "value": "-2.6",
+      "value_start": 83,
+      "indicator": "温室气体排放量增速",
+      "reference_period": "2026e",
+      "information_type": "事实数据",
+      "information_subtype": "变化数据",
+      "classification_reason": "表格变化数据"
+    },
+    {
+      "id": "E095923ad8158db40a44c13ae",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 温室气体排放量增速 | 4.4 | 2.9 | 1.7 | -2.6 | 2.8 | 2.9 |",
+      "quote_start": 51,
+      "value": "2.8",
+      "value_start": 90,
+      "indicator": "温室气体排放量增速",
+      "reference_period": "2027f",
+      "information_type": "事实数据",
+      "information_subtype": "变化数据",
+      "classification_reason": "表格变化数据"
+    },
+    {
+      "id": "Ed8395b93c6fdec9f3cad0051",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 温室气体排放量增速 | 4.4 | 2.9 | 1.7 | -2.6 | 2.8 | 2.9 |",
+      "quote_start": 51,
+      "value": "2.9",
+      "value_start": 96,
+      "indicator": "温室气体排放量增速",
+      "reference_period": "2028f",
+      "information_type": "事实数据",
+      "information_subtype": "变化数据",
+      "classification_reason": "表格变化数据"
+    },
+    {
+      "id": "E6a1e9399a64a0fbe4f368361",
+      "chunk_id": "CH9638f072f8bb967f20ea6961",
+      "quote": "| 基本财政余额/GDP | 6.5 | 6.6 | 4.4 | 4.9 | 5.7 | 6.4 |",
+      "quote_start": 0,
+      "value": "4.4",
+      "value_start": 27,
+      "indicator": "基本财政余额/GDP",
+      "reference_period": "2025",
+      "information_type": "事实数据",
+      "information_subtype": "水平数据",
+      "classification_reason": "表格水平数据"
+    }
+  ]
+}
