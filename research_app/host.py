@@ -200,7 +200,7 @@ def _cassette_replay(path, request):
         name, message = row["error"]
         if name == "ModelTransportError" and "余额不足" in message:
             raise ModelBalanceError(message)
-        errors = (ModelTransportError, ModelTimeoutError, ModelAuthError, ModelBalanceError,
+        errors = (ModelTransportError, ModelTimeoutError, ModelNetworkError, ModelAuthError, ModelBalanceError,
                   ModelQuotaError, InvalidModelOutput, OutputTruncated)
         raise {error.__name__: error for error in errors}[name](message)
     return deepcopy(row["result"])
