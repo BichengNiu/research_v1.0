@@ -1,11 +1,15 @@
 """Quality metrics read run artifacts only: they count what the pipeline recorded and call no model."""
+import io
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_synthesis_baseline as baseline
 import synthesis_quality_metrics as metrics
 
 common, synthesize = metrics.common, metrics.synthesize
@@ -33,7 +37,58 @@ def review(material, decisions, open_ids, issues):
                 issues={f"A{n}": issue for n, issue in enumerate(issues, 1)})
 
 
+class BaselinePaths(unittest.TestCase):
+    def run_cli(self, output):
+        argv = ["baseline", "source", output, "--seal", "test", "--trials", "1"]
+        with patch.object(sys, "argv", argv), patch.object(sys, "path", sys.path.copy()), \
+                patch.object(baseline.subprocess, "run"), patch.object(baseline, "trial") as trial:
+            trial.return_value = {"phase": "draft_review"}
+            with self.assertRaises(SystemExit) as stopped:
+                baseline.main()
+            return stopped.exception.code, trial
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(temp.name)
+        Path("source").mkdir()
+
+    def test_relative_output_is_absolute_before_trial(self):
+        code, trial = self.run_cli("other/../output")
+        self.assertEqual(code, 0)
+        self.assertEqual(trial.call_args.args[1].output, Path.cwd() / "output")
+
+    def test_nested_output_is_rejected_before_trial(self):
+        for output in ("source", "other/../source/nested"):
+            with self.subTest(output=output), patch.object(sys, "stderr", io.StringIO()):
+                code, trial = self.run_cli(output)
+                self.assertNotEqual(code, 0)
+                trial.assert_not_called()
+                self.assertFalse(Path("source/nested").exists())
+
+
 class Metrics(unittest.TestCase):
+    def test_auto_discovered_empty_replay_log_keeps_quality_metrics(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "data2/unified/projects/test"
+            (root / "summary-2.json").write_text('{"run":"run"}', encoding="utf-8")
+            log = root / "calls.json"
+            for content in ("[]", '[{"stage":"trial1"}]', ""):
+                log.write_text(content, encoding="utf-8")
+                with self.subTest(content=content), patch.object(metrics, "load", return_value=data()), \
+                        patch.object(sys, "argv", ["metrics", str(project), "run"]), \
+                        patch.object(sys, "stdout", io.StringIO()) as output:
+                    metrics.main()
+                    self.assertEqual(json.loads(output.getvalue()), metrics.metrics(data()))
+            log.write_text("[]", encoding="utf-8")
+            with patch.object(metrics, "load", return_value=data()), \
+                    patch.object(sys, "argv", ["metrics", str(project), "run", "--calls", str(log)]):
+                with self.assertRaisesRegex(ValueError, "No calls match"):
+                    metrics.main()
+
+
     def test_numbers_and_coverage_use_the_pipeline_checks(self):
         evidence = {EID: row(EID), OTHER: row(OTHER, summary="另一事实", quote="机构甲预计2027年增长4.0%。",
                                                value_literal="4.0%")}

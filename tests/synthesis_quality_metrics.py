@@ -287,6 +287,7 @@ def main():
     args = parser.parse_args()
     data = load(args.project, args.run)
     source = args.project.resolve().parent.parent.parent
+    auto_timing = args.calls is None and args.stage is None
     match = re.fullmatch(r"data(\d+)", source.name)
     if match:
         number = match[1]
@@ -302,8 +303,12 @@ def main():
         recorded_inputs(args.cassette, data)
     calls = None
     if args.calls:
-        calls = json.loads(args.calls.read_text(encoding="utf-8"))
-        calls = [row for row in calls if args.stage is None or row.get("stage") == args.stage]
+        raw = args.calls.read_text(encoding="utf-8")
+        # An offline replay can share a log with other trials but has no timed calls of its own.
+        if raw.strip() or not auto_timing:
+            calls = [row for row in json.loads(raw) if args.stage is None or row.get("stage") == args.stage]
+            if auto_timing and not calls:
+                calls = None
     print(json.dumps(metrics(data, calls), ensure_ascii=False, indent=2))
 
 

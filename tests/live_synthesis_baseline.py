@@ -1,8 +1,8 @@
 """Real Synthesize run (ChatGPT, gpt-6-luna low) on a sealed selection, recorded for byte-exact offline replay.
 
 Usage: python tests/live_synthesis_baseline.py SOURCE_DATA OUTPUT --seal sha256:... [--trials N] [--cap N]
-SOURCE_DATA is a data directory holding unified/ with the sealed selection. Every trial copies it to a fresh
-OUTPUT/data<N>, records every model call to OUTPUT/cassette-<N>.jsonl (RESEARCH_MODEL_CASSETTE=record:<path> unless
+SOURCE_DATA holds unified/ with the sealed selection. OUTPUT must be outside SOURCE_DATA.
+Every trial copies the source to a fresh OUTPUT/data<N>, records every model call to OUTPUT/cassette-<N>.jsonl (RESEARCH_MODEL_CASSETTE=record:<path> unless
 the variable is already set), logs per-call timing to OUTPUT/calls.json, and writes OUTPUT/summary-<N>.json. The call cap counts all
 trials together; a 401/402/429 or usage-limit message kills the running call and stops the batch.
 Replay a trial offline with RESEARCH_MODEL_CASSETTE=replay:<cassette> and no API calls.
@@ -136,8 +136,9 @@ def trial(number, args, recorder):
     os.environ.update(RESEARCH_DATA_DIR=str(data), RESEARCH_LOCAL_DEV="1", RESEARCH_LOCAL_KEY=secrets.token_hex(32))
     if not args.preset_cassette:
         os.environ["RESEARCH_MODEL_CASSETTE"] = "record:" + str(args.output / f"cassette-{number}.jsonl")
-    root = app.data_root() / "unified"
-    assert str(root).startswith(str(data)), root
+    root = (app.data_root() / "unified").resolve()
+    if not root.is_relative_to(data):
+        raise SystemExit(f"{root} is outside the trial directory {data}")
     project = args.project or next(path.name for path in (root / "projects").iterdir() if path.is_dir())
     with closing(storage.open_library(root / "research.db")) as db:
         state = lp.read_state(db, project)
@@ -172,6 +173,10 @@ def main():
     parser.add_argument("--first", type=int, default=1, help="number of the first trial (for resuming a batch)")
     parser.add_argument("--cap", type=int, default=150)
     args = parser.parse_args()
+    args.source = args.source.resolve()
+    args.output = args.output.resolve()
+    if args.output.is_relative_to(args.source):
+        parser.error("output must be outside the source directory")
     args.preset_cassette = "RESEARCH_MODEL_CASSETTE" in os.environ
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ROOT))
