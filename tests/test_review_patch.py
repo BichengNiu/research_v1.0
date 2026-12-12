@@ -112,6 +112,15 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(again, first)
         self.assertFalse(any(prompt.startswith("COLLABORATION main") for prompt, _ in log))
 
+    def test_repeated_rejection_on_the_same_checkpoint_does_not_crash(self):
+        checkpoint = Path(self.temp.name) / "collaboration"
+        for _ in range(2):  # a failed step is not stored, so the second run asks and is rejected again
+            with self.assertRaises(c.ReviewFormatError):
+                c.run(lambda prompt, data: {"issues": "bad"}, "synthesize", {"evidence": self.evidence},
+                      stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+                      expected={"title": "str", "blocks": "list", "abstract": "list"},
+                      invalid_output=app.host.InvalidModelOutput)
+
     def test_unlocated_finding_is_disclosed_without_adjudication(self):
         log, audit = [], {}
         result = self.run_review(self.model(verdicts=[], found=[issue()], log=log), audit)

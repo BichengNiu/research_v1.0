@@ -199,7 +199,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 detail = feedback(error)
                 if root is not None and snapshot is not None:
                     # Diagnostic only, never read back: the rejected reply and why, for offline replay.
-                    save_record(root / "rejected" / f"{name}-{retry}.json", {"reason": detail[:2000], "response": snapshot})
+                    save_record(root / "rejected" / f"{name}-{retry}.json", {"reason": detail[:2000], "response": snapshot},
+                                overwrite=True)  # latest attempt wins; never let a diagnostic file break a resume
                 # A retry must carry new, specific rejection feedback; the same request is never sent twice.
                 if retry + 1 == limit or detail == request.get("validation_feedback"):
                     raise error
