@@ -2656,6 +2656,8 @@ UNRESOLVED_OMISSION = {True: "程序判定为重要证据，有界修正后仍�
                        False: "Program found important evidence still absent after bounded correction: "}
 OMISSION_UNWRITTEN = {True: "程序按事实级覆盖比对，正文未写入该事实。",
                       False: "Program fact-level coverage found the body does not state this fact."}
+SUGGESTED_OMISSION = {True: "模型自报为重要证据，仅作建议（非程序必写）：",
+                      False: "Self-reported by the model as important, a suggestion only (not program-required): "}
 OMISSION_COVERED = {True: "正文已由等价事实覆盖，未重复引用。",
                     False: "An equivalent fact already covers this item in the body."}
 # Retained for the evidence payload contract; omission judgments are now program-only.
@@ -2666,10 +2668,11 @@ OMISSION_FIELDS = ("quote", "summary", "source", "original_institution", "value"
 class SynthesisDefect(ValueError):
     """A program validation failure located to draft blocks or missing evidence for bounded repair."""
 
-    def __init__(self, message, *, blocks=None, missing=(), documents=(), sentences=None):
+    def __init__(self, message, *, blocks=None, missing=(), suggested=(), documents=(), sentences=None):
         super().__init__(message)
         self.blocks = dict(blocks or {})
-        self.missing = list(missing)
+        self.missing = list(missing)  # hard: program-required evidence the body does not state
+        self.suggested = list(suggested)  # the model's own important_evidence the body does not state
         self.documents = list(documents)
         self.sentences = dict(sentences or {})
 
@@ -2682,12 +2685,17 @@ class EmptySectionDraft(SynthesisDefect):
                          missing=sorted(required))
 
 
-def program_omissions(evidence, used, covered, important, zh):
-    """Omission reasons derived from fact-level coverage; no model judgment is involved."""
+def program_omissions(evidence, used, covered, important, zh, required=None):
+    """Omission reasons derived from fact-level coverage; no model judgment is involved.
+
+    Important evidence the program itself requires is reported as unresolved after bounded correction; important
+    evidence only the model reported is a suggestion and is labelled as such.
+    """
     reasons = {}
     for eid in sorted(set(evidence) - set(used)):
         if eid in important and eid not in covered:
-            reasons[eid] = UNRESOLVED_OMISSION[zh] + OMISSION_UNWRITTEN[zh]
+            suggestion = required is not None and eid not in required
+            reasons[eid] = (SUGGESTED_OMISSION if suggestion else UNRESOLVED_OMISSION)[zh] + OMISSION_UNWRITTEN[zh]
         elif eid in covered:
             reasons[eid] = OMISSION_COVERED[zh]
         else:
@@ -2807,7 +2815,8 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     revision["limitations"] = list(limitations)
     revision["important_evidence"] = list(importance)
     covered = synthesize.covered_evidence(body["units"], evidence)
-    missing = sorted((set(importance) | required) - covered)
+    missing = sorted(required - covered)  # hard: the program's own floor
+    suggested = sorted(set(importance) - required - covered)  # the model's own report: advice, never a block
     if retained:
         lost = sorted(eid for eid in retained["included"] - covered
                       if eid in retained["important"] or eid in set(importance) | required)
@@ -2816,7 +2825,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
                 "The revision removed important evidence that the accepted body included. "
                 "Keep each item in the body with its attribution: "
                 + "; ".join(f"{eid}: {evidence[eid]['summary']}" for eid in lost), missing=lost)
-    revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh)
+    revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh, required)
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
@@ -2828,11 +2837,11 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     except (ValueError, KeyError, TypeError) as exc:
         defect = locate_defect(exc, revision, task, body=body,
                                abstract=isinstance(exc, synthesize.InvalidAbstract))
-        # One bounded repair handles the located blocks and every missing important item together.
-        defect.missing = missing
+        # One bounded repair handles the located blocks and the missing required items together.
+        defect.missing, defect.suggested = missing, suggested
         raise defect from exc
     if missing and not allow_open_omissions:
-        raise SynthesisDefect("重要证据未写入正文：" + ", ".join(missing), missing=missing)
+        raise SynthesisDefect("重要证据未写入正文：" + ", ".join(missing), missing=missing, suggested=suggested)
     return candidate, markdown, revision, list(importance), list(limitations)
 
 
@@ -2878,14 +2887,18 @@ def stored_draft(generate, checkpoint, instructions, payload, expected, *, valid
     raise ValueError("综合草稿校验失败：" + error)
 
 
-def save_rejected(checkpoint, stage, response, reason):
+def save_rejected(checkpoint, stage, response, reason, request=None):
     """Keep a response the program refused, with the reason, content-addressed for offline replay.
 
     It is a diagnostic record only: nothing reads it back as a reusable result, and it holds model output, never keys.
+    A repair also records a summary of its request, so two requests that drew the same response stay distinct.
     """
-    path = Path(checkpoint) / "rejected-repairs" / (common.key([stage, response]) + ".json")
+    path = Path(checkpoint) / "rejected-repairs" / (common.key([stage, response] + ([request] if request else [])) + ".json")
     if not path.is_file():
-        common.save_record(path, dict(stage=stage, reason=str(reason)[:2000], response=response))
+        record = dict(stage=stage, reason=str(reason)[:2000], response=response)
+        if request:
+            record["request"] = request
+        common.save_record(path, record)
 
 
 def repair_support(evidence, messages, cited):
@@ -3144,12 +3157,70 @@ class ReviewPatch:
         return revised
 
 
+# A request that names no failing sentence and asks for this many required items or more is not sent: in the batch N runs
+# no such first request (0/5 with 14 or more items) and no retry (0/7 with 8 or more) drew a usable response, so the
+# call only repeated the disclosure. The figure rests on five events in two runs; confirm it with later runs.
+SYNTHESIS_REPAIR_SKIP_MISSING = 14
+# Required plus suggested items one repair request carries: batch N retries with at most six items all succeeded.
+SYNTHESIS_REPAIR_SUGGESTED_LIMIT = 6
+SKIP_LARGE_MISSING = "large_missing_set"
+SKIP_EMPTY_RETRY = "empty_response_not_retried"
+
+
+class RepairSkipped(ValueError):
+    """The bounded repair is not (or no longer) attempted; the missing items are disclosed instead."""
+
+
+def locate_missing(draft, evidence, missing):
+    """Sentences that state a missing item's complete value literal and name its institution, found by literal match.
+
+    Only a mechanical comparison: the same value-boundary, unit and institution-name checks the compiler uses.
+    Qualitative items have no value literal and are never located.
+    """
+    found = {}
+    for eid in missing:
+        row = evidence[eid]
+        if not synthesize.known(row.get("value_literal")):
+            continue
+        institution = synthesize.known(row.get("original_institution"))
+        for index, block in enumerate(draft["blocks"]):
+            slots = claim_slots(block)
+            for ordinal, (group, position) in enumerate(slots or ()):
+                text = claim_sentence(group[position])
+                if synthesize.stated_values(text, row) and (
+                        not institution or synthesize.names_institution(text, institution, row.get("quote", ""))):
+                    found.setdefault(eid, []).append((index, ordinal))
+    return found
+
+
+def skip_repair(generate, checkpoint, identity, reason):
+    """Record a skipped repair in the audit once, however often the same request is met again on resume."""
+    path = Path(checkpoint) / "skipped-repairs" / (identity + ".json")
+    if not path.is_file():
+        common.save_record(path, dict(reason=reason))
+        progress = getattr(generate, "run_progress", None)
+        if isinstance(progress, JobProgress):
+            progress.record_skipped_repair(reason)
+    return RepairSkipped(reason)
+
+
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt):
     """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence."""
     zh = task["language"].lower().startswith("zh")
     indices = sorted(defect.blocks)
-    failing, sentence_targets, required = [], {}, {}
+    failing, sentence_targets, required, optional = [], {}, {}, set()
     cited = set()
+    # The required items the request must write, then the model's own suggestions the request may also carry.
+    requested = list(defect.missing)
+    suggested = [eid for eid in defect.suggested if eid not in requested][
+        :max(0, SYNTHESIS_REPAIR_SUGGESTED_LIMIT - len(requested))]
+
+    def claim_rows(block, slots):
+        return [dict(claim=ordinal, text=claim_sentence(group[position]),
+                     **(dict(cells=group[position]["cells"], headers=block.get("headers"))
+                        if "cells" in group[position] else {}))
+                for ordinal, (group, position) in enumerate(slots)]
+
     for index in indices:
         block = draft["blocks"][index]
         cited |= block_evidence(block)
@@ -3175,10 +3246,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             # A defect found only at block level (for example an AI finding) lets any sentence of the block change.
             sentence_targets[index] = set(located) or set(range(len(slots)))
             entry.update(mode="sentences", patchable_claims=sorted(sentence_targets[index]),
-                         claims=[dict(claim=ordinal, text=claim_sentence(group[position]),
-                                      **(dict(cells=group[position]["cells"], headers=block.get("headers"))
-                                         if "cells" in group[position] else {}))
-                                 for ordinal, (group, position) in enumerate(slots)],
+                         claims=claim_rows(block, slots),
                          failing_sentences=[dict(row, statement=row.get("statement",
                                                  claim_sentence(slots[ordinal][0][slots[ordinal][1]])),
                                                  evidence_ids=row.get("evidence_ids",
@@ -3186,8 +3254,29 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                                             for ordinal, row in sorted(located.items())])
         failing.append(entry)
     block_mode = {entry["index"] for entry in failing if entry["mode"] == "block"}
-    missing = {eid: evidence[eid]["summary"] for eid in defect.missing}
-    cited |= set(defect.missing)
+    missing = {eid: evidence[eid]["summary"] for eid in requested}
+    optional_items = {eid: evidence[eid]["summary"] for eid in suggested}
+    cited |= set(requested) | set(suggested)
+    matched, locations, outline = [], {}, []
+    if not indices:
+        # Nothing failed: the model has no sentence to fix and no body to see. Give it the body and, for each item
+        # the body already states literally, the sentence that can take the missing citation.
+        located = locate_missing(draft, evidence, requested + suggested)
+        locations = {eid: [dict(block=block, claim=claim) for block, claim in places] for eid, places in located.items()}
+        for index in sorted({block for places in located.values() for block, _ in places}):
+            block, slots = draft["blocks"][index], claim_slots(draft["blocks"][index])
+            ordinals = sorted({claim for places in located.values() for at, claim in places if at == index})
+            sentence_targets[index] = set(ordinals)
+            optional.add(index)
+            cited |= block_evidence(block)
+            matched.append(dict(index=index, block=block, errors=[], mode="sentences", patchable_claims=ordinals,
+                                claims=claim_rows(block, slots), failing_sentences=[]))
+        for index, block in enumerate(draft["blocks"]):
+            slots = claim_slots(block)
+            text = (" ".join(claim_sentence(group[position]) for group, position in slots) if slots
+                    else str(block.get("text", "")) if isinstance(block, dict) else "")
+            outline.append(dict(index=index, kind=block.get("kind") if isinstance(block, dict) else None,
+                                text=text[:80]))
     messages = [message for index in indices for message in defect.blocks[index]]
     support = repair_support(evidence, messages, cited)
     # A malformed ID or an empty citation list leaves nothing the model can cite; supply the section's evidence.
@@ -3212,13 +3301,24 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
         "sentence must cite supplied evidence IDs. Use additions only to "
         "write missing important evidence; cite the supplied evidence IDs and keep each institution's claim "
-        "separately attributed. Do not return a complete article. "
+        "separately attributed. suggested_evidence lists the model's own earlier important items; they are optional, "
+        "write them only when they fit and never at the cost of a required item. When failing_blocks is empty, "
+        "nothing failed: missing_important_evidence must be written. body_outline lists every block with its index; "
+        "matched_blocks give the sentences of blocks that already state a missing item's value and institution "
+        "literally (missing_locations names them), and only those listed in patchable_claims may be patched, to "
+        "cite the missing evidence too while keeping the sentence otherwise as it is. Otherwise return additions "
+        "(after = the index of the block to follow, -1 for the start). "
+        "Do not return a complete article. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
     payload = dict(task=task, section=section_title, failing_blocks=failing,
-                   missing_important_evidence=missing, evidence=rows, total_blocks=len(draft["blocks"]),
+                   missing_important_evidence=missing, suggested_evidence=optional_items,
+                   matched_blocks=matched, missing_locations=locations, body_outline=outline,
+                   evidence=rows, total_blocks=len(draft["blocks"]),
                    supporting_evidence=sorted(support), validation_feedback="")
     identity = common.key(["targeted-repair", collaboration.execution_key(generate), prompt, payload, attempt])
     path = checkpoint / "repairs" / (identity + ".json")
+    if not indices and len(requested) >= SYNTHESIS_REPAIR_SKIP_MISSING and not path.is_file():
+        raise skip_repair(generate, checkpoint, identity, SKIP_LARGE_MISSING)
 
     def checked(response):
         if (not isinstance(response, dict) or not response
@@ -3244,7 +3344,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                                  + ", ".join(f"{index}:{claim}" for claim in unpatched))
             if not any(block == index for block, _ in named):
                 raise ValueError(f"repair must patch a sentence of failing block {index}")
-        for index in sentence_targets.keys() - required.keys():
+        for index in sentence_targets.keys() - required.keys() - optional:
             if not any(block == index for block, _ in named):
                 raise ValueError(f"repair must patch a sentence of failing block {index}")
         seen = set()
@@ -3275,9 +3375,15 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                               for entry in failing if entry["mode"] == "sentences"
                               for row in entry["failing_sentences"])
         blocks = ", ".join(str(entry["index"]) for entry in failing if entry["mode"] == "block")
-        return ("Your previous response contained no patches, replacements or additions. You must return at least "
-                "one patch for each failing sentence (block:claim) " + (sentences or "-")
+        items = "; ".join(f"{eid}: {summary}" for eid, summary in missing.items())
+        return ("Your previous response contained no patches, replacements or additions. "
+                + ("You must return at least one patch for each failing sentence (block:claim) " + sentences
+                   if sentences else "No sentence is named as failing")
                 + ("; replace block(s) " + blocks if blocks else "")
+                + (". Missing important evidence to write: " + items
+                   + (". Also write them with additions" if indices else
+                      ". Return additions (new blocks after a block index of body_outline) or patches of sentences"
+                      " listed in patchable_claims that add the missing citation") if items else "")
                 + ". Cite only the supplied evidence IDs " + ", ".join(sorted(rows))
                 + " (supporting_evidence lists those containing the reported numbers).")
 
@@ -3300,10 +3406,16 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             try:
                 patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
-                save_rejected(checkpoint, "repair", response, exc)
+                summary = dict(failing_blocks=indices, missing_count=len(requested), suggested_count=len(suggested),
+                               feedback_hash=common.key(error))
+                save_rejected(checkpoint, "repair", response, exc, summary)
                 if isinstance(response, dict) and not any(response.get(key) for key in ("patches", "replacements", "additions")):
                     if live:
                         note_empty_repair(generate)
+                    if not indices:
+                        # Nothing was reported failing: a second identical question drew no answer in the batch N
+                        # runs, so the items are disclosed instead.
+                        raise skip_repair(generate, checkpoint, identity, SKIP_EMPTY_RETRY) from exc
                     error = empty_feedback()
                 else:
                     error = collaboration.feedback(exc)
@@ -3678,6 +3790,8 @@ def synthesis_request_fits(instructions, payload):
 # Calibrated against the step-3 material (482 atoms -> 11 sections) and the offline 11-section
 # profile; refined by the two required real runs. It is a planning estimate, not a provider guarantee.
 SYNTHESIS_EVIDENCE_PER_SECTION = 44
+# Expected targeted-repair calls per section: a missing program-required item or a located failing sentence starts one;
+# a model-reported important item no longer does, and an empty answer to a nothing-failed request is not retried.
 SYNTHESIS_SECTION_REPAIR_RATE = 0.5
 # Located AI semantic findings are repaired in at most SEMANTIC_REPAIR_SECTIONS calls; this is the expected count.
 SYNTHESIS_SEMANTIC_REPAIRS = 1
@@ -4797,6 +4911,8 @@ def synthesis_job(folder, state, generate):
                  model_call_counts=dict(counts),
                  empty_repair_responses=state.get("empty_repair_responses", 0)
                  + (progress.empty_repairs if progress else 0),
+                 skipped_repairs=dict(Counter(state.get("skipped_repairs", {}))
+                                      + (progress.skipped_repairs if progress else Counter())),
                  reused_steps=state.get("reused_steps", 0) + (progress.reused if progress else 0))
     common.save_record(work / "usage.json", usage, overwrite=True)
     save(work / "candidate.json", candidate)
@@ -4818,6 +4934,7 @@ def publish(folder, state, _generate):
                                        model_calls=state.get("model_calls", 0),
                                        model_call_counts=state.get("model_call_counts", {}),
                                        empty_repair_responses=state.get("empty_repair_responses", 0),
+                                       skipped_repairs=state.get("skipped_repairs", {}),
                                        reused_steps=state.get("reused_steps", 0))]
     clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
@@ -5118,6 +5235,7 @@ class JobProgress:
         self.step = ""
         self.reused = 0
         self.empty_repairs = 0
+        self.skipped_repairs = Counter()
         self.counts = Counter()
         self.response_dir = None
         self.response_namespace = None
@@ -5143,6 +5261,10 @@ class JobProgress:
     def record_empty_repair(self):
         with self._lock:
             self.empty_repairs += 1
+
+    def record_skipped_repair(self, reason):
+        with self._lock:
+            self.skipped_repairs[reason] += 1
 
     def counted(self, transport, *, phase):
         @wraps(transport)
@@ -5259,7 +5381,7 @@ def reset_execution(state, phase, updates):
     ):
         return
     for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
-                  "reused_steps"):
+                  "skipped_repairs", "reused_steps"):
         state.pop(field, None)
 
 
@@ -5350,6 +5472,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 state["model_calls"] = state.get("model_calls", 0) + progress.calls
                 state["model_call_counts"] = dict(Counter(state.get("model_call_counts", {})) + progress.counts)
                 state["empty_repair_responses"] = state.get("empty_repair_responses", 0) + progress.empty_repairs
+                state["skipped_repairs"] = dict(Counter(state.get("skipped_repairs", {})) + progress.skipped_repairs)
                 state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
             state["revision"] += 1
             save(path, state)
