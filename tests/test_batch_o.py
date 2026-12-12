@@ -266,5 +266,113 @@ class SkipAudit(unittest.TestCase):
         self.assertNotIn("skipped_repairs", state)
 
 
+class FailingAndMissingRequest(unittest.TestCase):
+    """Batch Q: failing sentences and missing items travel in one request that can place both."""
+
+    def test_request_with_failing_sentences_also_carries_the_outline_and_one_response_fixes_both(self):
+        seen = []
+        responses = [{"patches": [dict(block=0, claim=0, text=sentence(0), evidence_ids=[IDS[0]]),
+                                  dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])],
+                      "additions": [{"after": 1, "block": dict(kind="paragraph", claims=[claim(3)])}]}]
+
+        def generate(prompt, payload):
+            seen.append((prompt, payload))
+            return responses.pop(0)
+
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      missing=[IDS[3]])
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft(), failure, EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(len(seen), 1)
+        prompt, payload = seen[0]
+        self.assertEqual(payload["failing_blocks"][0]["index"], 0)
+        self.assertEqual([(row["index"], row["kind"]) for row in payload["body_outline"]],
+                         [(0, "paragraph"), (1, "heading")])
+        self.assertEqual(list(payload["missing_important_evidence"]), [IDS[3]])
+        self.assertIn("also write every missing_important_evidence item in this same response as additions", prompt)
+        self.assertEqual(len(repaired["blocks"]), 3)
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [IDS[0]])
+
+
+class RepeatedFailedPatch(unittest.TestCase):
+    """Batch Q: a sentence that still fails after a patch is not patched again with the same text and citations."""
+
+    def failure(self):
+        rows = [dict(claim=i, statement=sentence(i), evidence_ids=[IDS[2]]) for i in (0, 1)]
+        return app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                   sentences={0: rows})
+
+    def test_support_covers_the_numbers_of_every_failing_sentence(self):
+        message = ("S002: unsupported numbers in cited sentence: 91, 2027; "
+                   "S008: unsupported numbers in cited sentence: 5, 6")
+        evidence = {IDS[0]: dict(EVIDENCE[IDS[0]], quote="其中2027年为91。"),
+                    IDS[1]: dict(EVIDENCE[IDS[1]], quote="贡献约5个百分点，另一项超过6个百分点。")}
+        self.assertEqual(sorted(app.repair_support(evidence, [message], set())), sorted(evidence))
+
+    def test_repeat_is_rejected_marked_and_the_changed_patch_is_accepted(self):
+        same = dict(block=0, claim=0, text=sentence(0), evidence_ids=[IDS[2]])
+        tried = {app.patch_key(same)}
+        seen = []
+        responses = [{"patches": [same, dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])]},
+                     {"patches": [dict(same, evidence_ids=[IDS[0]]),
+                                  dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])]}]
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return responses.pop(0)
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft(), self.failure(), EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 2)
+        marked = [row.get("previous_patch_failed") for row in seen[0]["failing_blocks"][0]["failing_sentences"]]
+        self.assertEqual(marked, [True, None])
+        self.assertIn("repeats a sentence", seen[1]["validation_feedback"])
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [IDS[0]])
+        self.assertIn(app.patch_key(dict(block=0, claim=1, text=sentence(1), evidence_ids=[IDS[1]])), tried)
+
+    def test_one_unit_shares_the_tried_patches_across_its_attempts(self):
+        from unittest.mock import patch
+        sets = []
+
+        def repair(generate, checkpoint, current, exc, evidence, task, *, section_title, attempt, tried):
+            sets.append(tried)
+            return current
+
+        failure = self.failure()
+        with patch.object(app, "stored_draft", return_value=draft()),                 patch.object(app, "validate_draft", side_effect=failure),                 patch.object(app, "targeted_repair", side_effect=repair):
+            with self.assertRaises(app.SynthesisDefect):
+                app.build_unit(None, Path("."), synthesis_fixture.TASK, EVIDENCE, {}, "", {}, section_title="测试")
+        self.assertEqual(len(sets), app.SYNTHESIS_MAX_REPAIRS)
+        self.assertTrue(all(item is sets[0] for item in sets))
+
+    def test_table_patches_with_different_cells_are_different_patches(self):
+        first = dict(block=0, claim=0, cells=["机构A", "1.5%"], evidence_ids=[IDS[1]])
+        self.assertNotEqual(app.patch_key(first), app.patch_key(dict(first, cells=["机构A", "2.5%"])))
+        self.assertEqual(app.patch_key(first), app.patch_key(dict(first)))
+
+    def test_changed_table_row_with_the_same_evidence_is_not_a_repeat(self):
+        table = {"blocks": [dict(kind="table", headers=["机构", "预测"],
+                                 rows=[dict(cells=["机构A", "0.5%"], evidence_ids=[IDS[2]])])]}
+        failed = dict(block=0, claim=0, cells=["机构A", "0.5%"], evidence_ids=[IDS[2]])
+        tried = {app.patch_key(failed)}
+        rows = [dict(claim=0, statement="机构A 0.5%", evidence_ids=[IDS[2]])]
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      sentences={0: rows})
+        seen = []
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return {"patches": [dict(failed, cells=["机构A", "预测值未列示"])]}
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), table, failure, EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0]["failing_blocks"][0]["failing_sentences"][0]["previous_patch_failed"])
+        self.assertEqual(repaired["blocks"][0]["rows"][0]["cells"], ["机构A", "预测值未列示"])
+
+
 if __name__ == "__main__":
     unittest.main()
