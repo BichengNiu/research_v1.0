@@ -119,21 +119,6 @@ def withdraw_atom(db, version, reason):
         revision(db, version, None, reason)
 
 
-def restore_atom(db, version, reason):
-    require_reason(reason)
-    with storage.transaction(db):
-        atom = read_atom(db, version)
-        if db.execute("SELECT 1 FROM atoms WHERE claim_id=?", (atom["claim_id"],)).fetchone():
-            raise ValueError("claim already has an active version")
-        latest = db.execute(
-            "SELECT old_hash,new_hash FROM atom_revisions WHERE old_hash=? OR new_hash=? "
-            "ORDER BY changed_at DESC,rowid DESC LIMIT 1", (version, version)).fetchone()
-        if latest != (version, None):
-            raise ValueError("only explicitly withdrawn evidence can be restored")
-        db.execute("INSERT INTO atoms VALUES (?,?)", (atom["claim_id"], version))
-        revision(db, None, version, reason)
-
-
 def evidence_map(db, versions):
     if not isinstance(versions, (list, tuple)) or len(set(versions)) != len(versions):
         raise ValueError("duplicate evidence versions")

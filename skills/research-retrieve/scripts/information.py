@@ -384,28 +384,3 @@ def restrict_context(context, evidence):
                      | row["contradicting_evidence"].keys()) <= evidence.keys()}
     origins = {eid: row for eid, row in context["origins"].items() if eid in evidence}
     return {"judgments": judgments, "origins": origins} if judgments or origins else {}
-
-
-def source_books(project, evidence):
-    """Use accepted version-specific metadata rather than live editable drafts."""
-    path = safe_path(project_root(project) / "library/sources.json")
-    if not path.exists():
-        return {}
-    entries = load_record(path)["sources"]
-    books = {}
-    for atom in evidence.values():
-        source = atom["source"]
-        if source in books:
-            continue
-        entry = entries.get(source_id(source), {})
-        version = entry.get("versions", {}).get(atom["source_hash"])
-        if version is None:
-            continue
-        web = version.get("web", {})
-        fields = {key: value for key, value in (("title", web.get("title")),
-                   ("publisher", web.get("publisher")), ("date", web.get("publication_date")),
-                   ("url", web.get("url")), ("language", web.get("language"))) if nonempty(value)}
-        fields = {k: {"value": v} for k, v in fields.items()}
-        fields.update(version.get("bibliography", {}))
-        books[source] = {"fields": fields}
-    return books

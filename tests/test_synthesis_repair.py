@@ -1,0 +1,1088 @@
+"""Synthesis repair and review: sentence patches, semantic findings, global audit, abstract and missing-evidence repair."""
+from collections import Counter
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from research_app import workflow as app
+import test_synthesize as synthesis_fixture
+
+c = app.collaboration
+
+IDS = [f"E{i:024x}" for i in range(4)]
+EVIDENCE = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
+                      quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
+                      original_institution="机构A", value=None, information_type="分析解释")
+            for i, eid in enumerate(IDS)}
+HEADINGS = dict(zip(IDS, ["油气产量与出口通道约束", "财政收支与外部缓冲路径", "银行体系资本与流动性", "非油产业传导与就业"]))
+REVISED = "机构A关于研究事项 0 的来源陈述（该数值来自另一版本报告，证据未给出报告日期）。"
+
+BOOKS = {"sources/a.txt": {"fields": {}}}
+
+
+def claim(i, **fields):
+    return dict(text=f"机构A关于研究事项 {i} 的来源陈述", evidence_ids=[IDS[i]], **fields)
+
+
+def paragraph(*claims):
+    return {"kind": "paragraph", "claims": list(claims)}
+
+
+def broken(i):
+    """A claim that cites nothing: the compilation reports it only as 'invalid string list: claim'."""
+    return dict(claim(i), evidence_ids=[])
+
+
+def sentence_fix(block, ordinal, i, **fields):
+    return dict(block=block, claim=ordinal, text=claim(i)["text"], evidence_ids=[IDS[i]], **fields)
+
+
+class Run:
+    """One two-section synthesis under a scripted model; overrides decide the semantic findings."""
+
+    def __init__(self, test, *, issues=None, repair=None, stale=None):
+        self.calls, self.payloads = Counter(), {}
+        self.test, self.issues, self.repair, self.stale = test, issues, repair, stale
+        self.evidence = EVIDENCE
+
+    def model(self, prompt, data):
+        if prompt.startswith("COLLABORATION independent"):
+            self.payloads.setdefault("unit_review", data)
+            return {"issues": []}
+        if prompt.startswith("Plan one coherent"):
+            return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
+        if prompt.startswith("Assign each supplied atom"):
+            return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+        if prompt.startswith("Audit reviewed sections"):
+            self.calls["audit"] += 1
+            self.payloads["audit"] = data
+            self.audit_prompt = prompt
+            return {"issues": self.issues(data) if self.issues else []}
+        if prompt.startswith("Each limitation was written"):
+            self.calls["limitations"] += 1
+            self.payloads["limitations"] = data
+            return {"stale": self.stale(data) if self.stale else {}}
+        if prompt.startswith("Synthesize global abstract"):
+            claim = next(block for block in data["sections"][0]["blocks"] if block["kind"] == "paragraph")["claims"][0]
+            return {"abstract": [{k: v for k, v in claim.items() if k in {"text", "evidence_ids"}}]}
+        if prompt.startswith("Repair only the supplied failing blocks"):
+            self.calls["repair"] += 1
+            return self.repair(data)
+        self.calls["section"] += 1
+        blocks, extra = [], {}
+        for n, (eid, row) in enumerate(data["evidence"].items()):
+            candidate, markdown = synthesis_fixture.candidate({eid: row})
+            part = synthesis_fixture.model_draft(candidate, markdown)
+            blocks += [dict(kind="heading", level=2, text=HEADINGS[eid]), *part["blocks"]]
+            extra = part
+        return {k: v for k, v in dict(extra, blocks=blocks).items() if k not in ("title", "abstract")}
+
+    def run(self, directory=None):
+        with TemporaryDirectory() as temp:
+            self.root = Path(directory or temp)
+            self.candidate, self.markdown = app.large_synthesis(
+                synthesis_fixture.TASK, self.evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
+                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": self.evidence, "feedback": []},
+                app.collaboration.bounded(self.model), self.root)
+        return self
+
+    @staticmethod
+    def sentence_location(data, eid):
+        for section in data["sections"]:
+            for index, block in enumerate(section["blocks"]):
+                if any(eid in claim["evidence_ids"] for claim in block.get("claims", [])):
+                    return section["section_index"], index
+        raise AssertionError(eid)
+
+
+def patch_first_claim(failing, text=None):
+    claim = failing["block"]["claims"][0]
+    return {"block": failing["index"], "claim": 0, "text": claim["text"] if text is None else text,
+            "evidence_ids": claim["evidence_ids"]}
+
+
+def replace_cited(test, eid, text):
+    def repair(data):
+        (failing,) = data["failing_blocks"]
+        test.assertEqual(failing["mode"], "sentences")
+        test.assertEqual(failing["patchable_claims"], [0])
+        return {"patches": [patch_first_claim(failing, text)]}
+    return repair
+
+
+class SentencePatch(unittest.TestCase):
+    def repair(self, draft, defect, responses, *, evidence=EVIDENCE, directory=None):
+        seen, queue = [], list(responses)
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return queue.pop(0)
+
+        with TemporaryDirectory() as temp:
+            root = Path(directory or temp)
+            try:
+                repaired = app.targeted_repair(generate, root, draft, defect, evidence,
+                                               synthesis_fixture.TASK, section_title="测试", attempt=0)
+            except ValueError:
+                repaired = None
+                self.rejected = sorted((root / "rejected-repairs").glob("*.json"))
+                self.saved = sorted((root / "repairs").glob("*.json"))
+                raise
+            finally:
+                self.payloads = seen
+        return repaired
+
+    def test_only_the_failing_sentence_changes_and_the_others_stay_verbatim(self):
+        draft = {"blocks": [paragraph(claim(0, note="保留附注"), broken(1), claim(2))]}
+        defect = app.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: invalid string list: claim"]})
+        original = deepcopy(draft)
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 1, 1)]}])
+        self.assertEqual(draft, original)
+        (entry,) = self.payloads[0]["failing_blocks"]
+        self.assertEqual((entry["mode"], entry["patchable_claims"]), ("sentences", [1]))
+        self.assertEqual([row["claim"] for row in entry["failing_sentences"]], [1])
+        # A claim without citations leaves nothing to cite: the section's evidence is supplied.
+        self.assertEqual(set(self.payloads[0]["evidence"]), set(IDS))
+        claims = repaired["blocks"][0]["claims"]
+        self.assertEqual(claims[0], original["blocks"][0]["claims"][0])
+        self.assertEqual(claims[2], original["blocks"][0]["claims"][2])
+        self.assertEqual(claims[1], claim(1))
+
+    def test_patch_of_an_unnamed_sentence_is_rejected_and_requested_again(self):
+        draft = {"blocks": [paragraph(claim(0), broken(1), claim(2))]}
+        defect = app.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: x"]})
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 3)]}, {"patches": [sentence_fix(0, 1, 1)]}])
+        self.assertIn("patch must name a supplied failing sentence", self.payloads[1]["validation_feedback"])
+        self.assertEqual(repaired["blocks"][0]["claims"][0], claim(0))
+
+    def test_patch_that_cannot_be_located_is_rejected_and_the_response_is_kept_for_diagnosis(self):
+        draft = {"blocks": [paragraph(claim(0), broken(1))]}
+        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        bad = [{"patches": [sentence_fix(5, 0, 1)]}, {"patches": [sentence_fix(0, 9, 1)]}]
+        with TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "定向修复响应无效"):
+                self.repair(draft, defect, bad, directory=temp)
+            self.assertEqual(len(self.rejected), 2)
+            self.assertEqual(self.saved, [])
+
+    def test_several_failing_sentences_of_one_block_each_need_their_own_patch(self):
+        draft = {"blocks": [paragraph(broken(0), claim(1), broken(2))]}
+        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]},
+                                               {"patches": [sentence_fix(0, 0, 0), sentence_fix(0, 2, 2)]}])
+        self.assertIn("repair must patch every failing sentence: 0:2", self.payloads[1]["validation_feedback"])
+        self.assertEqual(repaired["blocks"][0]["claims"], [claim(0), claim(1), claim(2)])
+
+    def test_a_patch_may_not_name_one_sentence_twice(self):
+        draft = {"blocks": [paragraph(broken(0), claim(1))]}
+        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0), sentence_fix(0, 0, 0)]}, {"patches": [sentence_fix(0, 0, 0)]}])
+        self.assertIn("exactly once", self.payloads[1]["validation_feedback"])
+
+    def test_merge_refuses_a_patch_that_would_change_an_unnamed_sentence(self):
+        draft = {"blocks": [paragraph(claim(0), broken(1))]}
+        with self.assertRaisesRegex(ValueError, "outside the failing sentences"):
+            app.apply_patches(draft, [sentence_fix(0, 0, 3)], {0: {1}})
+        merged = app.apply_patches(draft, [sentence_fix(0, 1, 1)], {0: {1}})
+        self.assertEqual(merged["blocks"][0]["claims"][0], draft["blocks"][0]["claims"][0])
+
+    def test_list_items_and_table_rows_are_addressed_by_reading_order(self):
+        items = {"kind": "ul", "items": [[claim(0)], [broken(1), claim(2)]]}
+        table = {"kind": "table", "headers": ["机构", "内容"],
+                 "rows": [dict(cells=["机构A", "甲"], evidence_ids=[IDS[0]]), dict(cells=["机构A", "乙"], evidence_ids=[])]}
+        self.assertEqual(len(app.claim_slots(items)), 3)
+        self.assertEqual(app.failing_claims(items, EVIDENCE, True), [1])
+        self.assertEqual(app.failing_claims(table, EVIDENCE, True), [1])
+        defect = app.SynthesisDefect("x", blocks={0: ["block:0: x"], 1: ["block:1: x"]})
+        repaired = self.repair({"blocks": [items, table]}, defect, [{"patches": [
+            sentence_fix(0, 1, 1), dict(block=1, claim=1, cells=["机构A", "乙"], evidence_ids=[IDS[1]])]}])
+        self.assertEqual(repaired["blocks"][0]["items"], [[claim(0)], [claim(1), claim(2)]])
+        self.assertEqual(repaired["blocks"][1]["rows"][0], table["rows"][0])
+        self.assertEqual(repaired["blocks"][1]["rows"][1]["evidence_ids"], [IDS[1]])
+        # A table row is shown to the model as its cells under the table headers, the shape a patch must return.
+        row = self.payloads[0]["failing_blocks"][1]["claims"][1]
+        self.assertEqual((row["cells"], row["headers"]), (["机构A", "乙"], ["机构", "内容"]))
+
+    def test_a_malformed_block_is_replaced_whole_and_cannot_be_patched(self):
+        draft = {"blocks": [{"kind": "invalid"}, paragraph(claim(0))]}
+        defect = app.SynthesisDefect("block:0: invalid draft block kind", blocks={0: ["block:0: invalid draft block kind"]})
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]}, {"replacements": [
+            {"index": 0, "block": paragraph(claim(1))}]}])
+        self.assertEqual(self.payloads[0]["failing_blocks"][0]["mode"], "block")
+        self.assertEqual(repaired["blocks"], [paragraph(claim(1)), paragraph(claim(0))])
+
+    def test_a_fault_in_a_block_level_field_replaces_the_block_as_no_sentence_is_at_fault(self):
+        draft = {"blocks": [dict(paragraph(claim(0), claim(1)), note="")]}
+        defect = app.SynthesisDefect("block:0: invalid plain text: note", blocks={0: ["block:0: invalid plain text: note"]})
+        repaired = self.repair(draft, defect, [{"replacements": [{"index": 0, "block": paragraph(claim(0), claim(1))}]}])
+        self.assertEqual(self.payloads[0]["failing_blocks"][0]["mode"], "block")
+        self.assertNotIn("note", repaired["blocks"][0])
+
+    def test_a_block_level_finding_lets_any_sentence_of_the_block_change(self):
+        draft = {"blocks": [paragraph(claim(0), claim(1), claim(2))]}
+        defect = app.SynthesisDefect("AI semantic review findings", blocks={0: ["同一机构两个数值未说明版本"]})
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 1, 3, note="版本说明")]}])
+        (entry,) = self.payloads[0]["failing_blocks"]
+        self.assertEqual(entry["patchable_claims"], [0, 1, 2])
+        self.assertEqual(repaired["blocks"][0]["claims"][0::2], [claim(0), claim(2)])
+        self.assertEqual(repaired["blocks"][0]["claims"][1], dict(claim(3), note="版本说明"))
+
+    def test_located_unit_carries_the_claim_order_of_its_draft_block(self):
+        draft = {"title": "t", "abstract": [], "blocks": [paragraph(claim(0), dict(claim(1), text="机构A预计增长 999.9%"))]}
+        with self.assertRaises(app.SynthesisDefect) as raised:
+            app.validate_draft(draft, EVIDENCE, synthesis_fixture.TASK, BOOKS, section_title="测试",
+                               importance=[IDS[0]], allow_open_omissions=True)
+        (row,) = raised.exception.sentences[0]
+        self.assertEqual(row["claim"], 1)
+
+    def test_unchanged_patch_is_a_repair_that_changes_nothing(self):
+        draft = {"blocks": [paragraph(claim(0), claim(1))]}
+        defect = app.SynthesisDefect("AI semantic review findings", blocks={0: ["finding"]})
+        repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]}])
+        self.assertEqual(repaired, draft)  # the caller treats an unchanged block as a failed repair
+
+
+class SemanticReview(unittest.TestCase):
+    def finding(self, data, eid, **fields):
+        section, block = Run.sentence_location(data, eid)
+        return dict(sections=[section], block=block, type="forecast_versions", evidence_ids=[eid],
+                    problem="同一机构同一期间的两个数值未说明版本或报告日期缺失", suggestion="补充版本说明", **fields)
+
+    def test_located_finding_is_revised_through_the_bounded_repair_and_not_disclosed(self):
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=None)
+        run.repair = replace_cited(self, IDS[0], REVISED)
+        run.run()
+        self.assertEqual(run.calls["repair"], 1)
+        self.assertIn(REVISED.rstrip("。"), run.markdown)
+        self.assertFalse([text for text in run.candidate["limitations"] if "版本" in text and "AI 复核" in text])
+        self.assertEqual(set(run.candidate["dispositions"]), set(IDS))
+        # The audit saw the sentences, the quote of every cited evidence item and the other candidates.
+        self.assertIn("quote", run.payloads["audit"]["evidence"][IDS[0]])
+        self.assertIn("检查", run.audit_prompt.replace("Semantic checks", "检查"))
+
+    def test_repair_failing_program_validation_keeps_original_and_discloses_finding(self):
+        def bad(data):
+            (failing,) = data["failing_blocks"]
+            # number absent from the evidence
+            return {"patches": [patch_first_claim(failing, "机构A称增长 999.9%。")]}
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=bad).run()
+        self.assertEqual(run.calls["repair"], 1)
+        self.assertNotIn("999.9", run.markdown)
+        self.assertIn(EVIDENCE[IDS[0]]["quote"].rstrip("。"), run.markdown)
+        texts = run.candidate["limitations"]
+        self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+        self.assertTrue(any("定向修改未通过程序校验" in text for text in texts), texts)
+
+    def test_unchanged_repair_does_not_resolve_the_finding(self):
+        def echo(data):
+            return {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
+        self.assertEqual(run.calls["repair"], 1)
+        texts = run.candidate["limitations"]
+        self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+        self.assertTrue(any("未改动任何正文块" in text for text in texts), texts)
+
+    def test_finding_without_location_is_disclosed_without_repair(self):
+        run = Run(self, issues=lambda data: [dict(sections=[0], problem="正文覆盖不足")]).run()
+        self.assertEqual(run.calls["repair"], 0)
+        self.assertTrue(any("正文覆盖不足" in text for text in run.candidate["limitations"]))
+
+    def test_repair_calls_are_bounded_by_the_section_limit(self):
+        many = lambda data: [self.finding(data, eid) for eid in IDS]
+        run = Run(self, issues=many)
+        run.repair = replace_cited(self, IDS[0], REVISED)
+        run.repair = lambda data: {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
+        run.run()
+        self.assertLessEqual(run.calls["repair"], app.SEMANTIC_REPAIR_SECTIONS)
+        self.assertEqual(run.calls["repair"], 2)  # two sections, one call each
+
+    def test_invalid_finding_location_is_requested_again(self):
+        attempts = []
+        def issues(data):
+            attempts.append(data["validation_feedback"])
+            return [dict(sections=[0], block="3", problem="位置无效")] if len(attempts) == 1 else []
+        run = Run(self, issues=issues).run()
+        self.assertEqual(run.calls["audit"], 2)
+        self.assertIn("block", attempts[1])
+
+    def test_unknown_evidence_or_type_in_a_finding_is_rejected(self):
+        attempts = []
+        def issues(data):
+            attempts.append(data["validation_feedback"])
+            if len(attempts) == 1:
+                return [dict(sections=[0], problem="x", evidence_ids=["E" + "f" * 24])]
+            if len(attempts) == 2:
+                return [dict(sections=[0], problem="x", type="invented_rule")]
+            return []
+        Run(self, issues=issues).run()
+        self.assertEqual(len(attempts), 3)
+
+    def test_false_positive_opinion_is_verified_and_dropped_before_disclosure(self):
+        def stale(data):
+            body = {row["id"]: row for row in data["body"]}
+            (key,) = [k for k, text in data["limitations"].items() if "缺少可比依据" in text]
+            self.assertTrue(all({"id", "text", "evidence_ids"} <= set(row) for row in body.values()))
+            self.assertTrue(all("quote" in row for row in data["evidence"].values()))
+            return {key: "所引证据原文已给出跨期比较"}
+        run = Run(self, issues=lambda data: [dict(sections=[0], problem="某句缺少可比依据")], stale=stale).run()
+        self.assertFalse(any("缺少可比依据" in text for text in run.candidate["limitations"]))
+        self.assertEqual(run.calls["limitations"], 1)  # the check shares the existing consistency call
+
+    def test_confirmed_opinion_stays_disclosed(self):
+        run = Run(self, issues=lambda data: [dict(sections=[0], problem="某句缺少可比依据")]).run()
+        self.assertTrue(any("缺少可比依据" in text for text in run.candidate["limitations"]))
+
+    def test_no_opinion_keeps_the_plain_limitation_check(self):
+        run = Run(self).run()
+        self.assertNotIn("evidence", run.payloads["limitations"])
+        self.assertEqual(run.calls["repair"], 0)
+
+    def test_unit_review_receives_semantic_checks_and_related_candidates(self):
+        values = {eid: dict(row, value_literal="5%") for eid, row in EVIDENCE.items()}
+        related = app.related_candidates({IDS[0]: values[IDS[0]]}, values)
+        self.assertEqual(set(related), set(IDS[1:]))
+        self.assertNotIn("quote", related[IDS[1]])
+        self.assertEqual(app.related_candidates({IDS[0]: EVIDENCE[IDS[0]]}, EVIDENCE), {})
+        many = {f"E{i:024x}": dict(EVIDENCE[IDS[0]], value_literal="5%") for i in range(60)}
+        self.assertEqual(len(app.related_candidates({IDS[0]: many[IDS[0]]}, many)), app.RELATED_CANDIDATE_LIMIT)
+
+    def test_estimate_reserves_the_expected_semantic_repair(self):
+        self.assertEqual(app.SYNTHESIS_SEMANTIC_REPAIRS, 1)
+        self.assertLessEqual(app.SYNTHESIS_SEMANTIC_REPAIRS, app.SEMANTIC_REPAIR_SECTIONS)
+
+
+ABSTRACT_EVIDENCE = deepcopy(EVIDENCE)
+ABSTRACT_EVIDENCE[IDS[0]].update(quote="机构A预计2027年增长7.7%。", summary="机构A预计2027年增长7.7%。")
+SUPPORTED = {"text": "机构A预计2027年增长7.7%", "evidence_ids": [IDS[0]]}
+UNSUPPORTED = {"text": "机构A预计2027年增长7.7%", "evidence_ids": [IDS[1]]}
+
+
+class Scripted(Run):
+    """Run with a scripted abstract, global audit and recorded prompts; keeps its checkpoint directory."""
+
+    def __init__(self, test, *, abstract=None, **kwargs):
+        super().__init__(test, **kwargs)
+        self.evidence = ABSTRACT_EVIDENCE
+        self.abstract, self.prompts = abstract, []
+
+    def model(self, prompt, data):
+        self.prompts.append((prompt, data))
+        if prompt.startswith("Synthesize global abstract") and self.abstract:
+            self.calls["abstract"] += 1
+            return {"abstract": self.abstract(data)}
+        if prompt.startswith("Repair only the abstract"):
+            self.calls["abstract_repair"] += 1
+            return self.abstract_repair(data)
+        return super().model(prompt, data)
+
+    def attempt(self, directory):
+        """Run to the end; keep the checkpoint files and report the blocking error, if any."""
+        self.error = None
+        try:
+            self.run(directory)
+        except ValueError as exc:
+            self.error = exc
+        return self
+
+    def rejected(self):
+        return [app.common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
+
+
+
+class GlobalReviewBlock(unittest.TestCase):
+    def issue(self, **fields):
+        return {**dict(sections=[0], problem="同一事实在两节重复叙述"), **fields}
+
+    def test_out_of_range_block_is_unlocated_but_the_finding_is_kept_and_disclosed(self):
+        for block in (99, -1):
+            run = Scripted(self, issues=lambda data: [self.issue(block=block, type="repeated_fact")]).run()
+            self.assertEqual(run.calls["repair"], 0)
+            self.assertEqual(run.calls["audit"], 1)
+            self.assertTrue(any("同一事实在两节重复叙述" in text for text in run.candidate["limitations"]),
+                            run.candidate["limitations"])
+
+    def test_valid_block_still_drives_the_located_repair(self):
+        def finding(data):
+            section, block = Run.sentence_location(data, IDS[1])
+            return [self.issue(sections=[section], block=block, type="forecast_versions", evidence_ids=[IDS[1]])]
+        run = Scripted(self, issues=finding, repair=lambda data: {"patches": [
+            patch_first_claim(data["failing_blocks"][0], "机构A关于研究事项 1 的来源陈述（已补充版本说明）。")]}).run()
+        self.assertEqual(run.calls["repair"], 1)
+
+    def test_a_non_integer_block_or_missing_field_is_still_rejected_and_kept_for_diagnosis(self):
+        for bad in (dict(sections=[0], block="3", problem="x"), dict(sections=[0])):
+            with TemporaryDirectory() as temp:
+                run = Scripted(self, issues=lambda data: [bad]).attempt(temp)
+                self.assertIsInstance(run.error, ValueError)
+                self.assertEqual(run.calls["audit"], 3)
+                records = run.rejected()
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]["stage"], "global-audit")
+                self.assertEqual(records[0]["response"], {"issues": [bad]})
+                self.assertTrue(records[0]["reason"])
+
+
+class AbstractRepair(unittest.TestCase):
+    def test_number_supported_by_body_evidence_is_repaired_by_one_sentence_patch(self):
+        run = Scripted(self, abstract=lambda data: [UNSUPPORTED])
+
+        def repair(data):
+            (failing,) = data["failing_sentences"]
+            self.assertEqual((failing["claim"], failing["text"]), (0, UNSUPPORTED["text"]))
+            self.assertEqual(failing["evidence_ids"], [IDS[1]])
+            self.assertIn("7.7", failing["error"])
+            self.assertEqual(data["supporting_evidence"], [IDS[0]])
+            self.assertIn(IDS[0], data["evidence"])
+            return {"patches": [dict(claim=0, **SUPPORTED)]}
+        run.abstract_repair = repair
+        run.run()
+        self.assertEqual(run.calls["abstract_repair"], 1)
+        self.assertEqual(run.calls["abstract"], 1)
+        self.assertIn(IDS[0], run.candidate["abstract"])
+
+    def test_number_without_body_support_still_blocks_after_the_bounded_attempts(self):
+        run = Scripted(self, abstract=lambda data: [dict(UNSUPPORTED, text="机构A预计2027年增长88.8%")])
+        run.abstract_repair = lambda data: {"patches": [dict(claim=0, text="机构A预计2027年增长88.8%",
+                                                             evidence_ids=[IDS[0]])]}
+        with TemporaryDirectory() as temp:
+            run.attempt(temp)
+            self.assertIsInstance(run.error, ValueError)
+            self.assertIn("unsupported numbers", str(run.error))
+            self.assertLessEqual(run.calls["abstract_repair"], 1)
+            self.assertEqual(run.calls["abstract"], 3)
+            reasons = [row["reason"] for row in run.rejected() if row["stage"] == "abstract"]
+            self.assertTrue(reasons and all("unsupported numbers" in reason for reason in reasons), reasons)
+            self.assertTrue(all("response" in row for row in run.rejected()))
+
+    def test_patch_naming_an_unfailing_sentence_is_rejected_and_kept(self):
+        good = {"text": "机构A关于研究事项 1 的来源陈述", "evidence_ids": [IDS[1]]}
+        run = Scripted(self, abstract=lambda data: [good, UNSUPPORTED])
+        changed = dict(good, text="机构A关于研究事项 1 的来源陈述（改写）")
+        run.abstract_repair = lambda data: {"patches": [dict(claim=0, **changed), dict(claim=1, **SUPPORTED)]}
+        with TemporaryDirectory() as temp:
+            run.attempt(temp)
+            self.assertIsInstance(run.error, ValueError)
+            stages = [row["stage"] for row in run.rejected()]
+            self.assertIn("abstract-repair", stages)
+
+
+class MalformedAbstract(unittest.TestCase):
+    def test_non_list_citations_are_retried_not_crashed(self):
+        for bad in (None, "E1", 5):
+            answers = iter([[dict(UNSUPPORTED, evidence_ids=bad)], [SUPPORTED]])
+            run = Scripted(self, abstract=lambda data: next(answers))
+            run.abstract_repair = lambda data: self.fail("malformed claim must not be patched")
+            run.run()
+            self.assertEqual(run.calls["abstract"], 2)
+            self.assertEqual(run.calls["abstract_repair"], 0)
+
+
+class RejectedLimitations(unittest.TestCase):
+    def test_rejected_consistency_response_is_kept_with_its_reason(self):
+        run = Scripted(self, stale=lambda data: {"99": "不存在的条目"})
+        run.issues = lambda data: [dict(sections=[0], problem="正文覆盖不足")]
+        with TemporaryDirectory() as temp:
+            run.attempt(temp)
+            self.assertIsInstance(run.error, ValueError)
+            rows = [row for row in run.rejected() if row["stage"] == "limitations"]
+            self.assertTrue(rows)
+            self.assertEqual(rows[0]["response"], {"stale": {"99": "不存在的条目"}})
+            self.assertIn("stale", rows[0]["reason"])
+
+
+class EmptyRepairFeedback(unittest.TestCase):
+    def repair(self, responses, *, replayed=False):
+        draft = {"blocks": [paragraph(claim(0), broken(1))]}
+        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        seen, queue, empties = [], list(responses), []
+
+        class Progress(app.JobProgress):
+            def record_empty_repair(self):
+                super().record_empty_repair()
+                empties.append(1)
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            if not replayed:
+                progress.record("repair", "repair")  # a replayed cache hit records no model call
+            return queue.pop(0)
+
+        progress = Progress()
+        generate.run_progress = progress
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+            rejected = list((Path(temp) / "rejected-repairs").glob("*.json"))
+            records = [app.common.load_record(path) for path in rejected]
+        return repaired, seen, progress, records
+
+    def test_empty_response_gets_explicit_feedback_and_is_counted(self):
+        for empty in ({}, {"patches": []}, {"patches": [], "replacements": [], "additions": []}):
+            repaired, seen, progress, records = self.repair([empty, {"patches": [sentence_fix(0, 1, 1)]}])
+            feedback = seen[1]["validation_feedback"]
+            self.assertIn("at least one patch", feedback)
+            self.assertIn("0:1", feedback)  # the failing sentence is named
+            self.assertIn(IDS[0], feedback)  # and the evidence it may cite
+            self.assertEqual(progress.empty_repairs, 1)
+            self.assertEqual(repaired["blocks"][0]["claims"][1], claim(1))
+            self.assertEqual([row["stage"] for row in records], ["repair"])
+            self.assertEqual(records[0]["response"], empty)
+
+    def test_an_empty_response_replayed_from_the_cache_is_not_counted_again(self):
+        _, seen, progress, _ = self.repair([{}, {"patches": [sentence_fix(0, 1, 1)]}], replayed=True)
+        self.assertIn("at least one patch", seen[1]["validation_feedback"])
+        self.assertEqual((progress.calls, progress.empty_repairs), (0, 0))
+
+    def test_non_empty_rejection_is_not_counted_as_empty(self):
+        _, seen, progress, _ = self.repair([{"patches": [sentence_fix(5, 0, 1)]}, {"patches": [sentence_fix(0, 1, 1)]}])
+        self.assertNotIn("at least one patch", seen[1]["validation_feedback"])
+        self.assertEqual(progress.empty_repairs, 0)
+
+    def test_the_count_is_exposed_next_to_the_call_counts(self):
+        progress = app.JobProgress()
+        progress.record_empty_repair()
+        progress.record_empty_repair()
+        self.assertEqual(progress.empty_repairs, 2)
+
+
+WIDE_COUNT = 16
+WIDE_IDS = [f"E{i:024x}" for i in range(WIDE_COUNT)]
+
+
+def wide_row(i, **fields):
+    return dict(id=WIDE_IDS[i], source="sources/a.txt", location=f"line {i}", quote=f"机构A预计2027年指标{i}为{i}.5%。",
+                summary=f"机构A预计2027年指标{i}为{i}.5%。", original_institution="机构A", value=f"{i}.5", unit="%",
+                value_literal=f"{i}.5%", reference_period="2027", indicator=f"指标{i}", geography="示例经济体",
+                relevance="direct", information_type="预测/估计数据", **fields)
+
+
+WIDE_EVIDENCE = {eid: wide_row(i) for i, eid in enumerate(WIDE_IDS)}
+
+
+def wide_sentence(i):
+    return f"机构A预计2027年指标{i}为{i}.5%"
+
+
+def wide_claim(i, cite=None):
+    return dict(text=wide_sentence(i), evidence_ids=[WIDE_IDS[i if cite is None else cite]])
+
+
+def wide_draft():
+    """Block 0 states facts 0 and 1 citing the wrong evidence IDs; block 1 is a heading."""
+    return {"blocks": [dict(kind="paragraph", claims=[wide_claim(0, cite=2), wide_claim(1, cite=2)]),
+                       dict(kind="heading", level=3, text="小结")]}
+
+
+def defect(missing, suggested=()):
+    result = app.SynthesisDefect("重要证据未写入正文", missing=missing)
+    result.suggested = list(suggested)
+    return result
+
+
+class Progress(app.JobProgress):
+    pass
+
+
+class Repair:
+    """targeted_repair under a scripted model that records every request."""
+
+    def __init__(self, test, responses, *, missing=(0,), suggested=(), body=None, evidence=WIDE_EVIDENCE):
+        self.seen, self.queue = [], list(responses)
+        self.progress = Progress()
+
+        def generate(prompt, payload):
+            self.seen.append((prompt, payload))
+            self.progress.record("repair", "repair")
+            return self.queue.pop(0)
+
+        generate.run_progress = self.progress
+        with TemporaryDirectory() as temp:
+            self.root = Path(temp)
+            try:
+                self.repaired = app.targeted_repair(
+                    generate, self.root, body or wide_draft(), defect([WIDE_IDS[i] for i in missing], [WIDE_IDS[i] for i in suggested]),
+                    evidence, synthesis_fixture.TASK, section_title="测试", attempt=0)
+                self.error = None
+            except ValueError as exc:
+                self.repaired, self.error = None, exc
+            self.rejected = [app.common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
+
+
+class MissingOnlyRequest(unittest.TestCase):
+    def test_request_carries_body_and_literal_locations(self):
+        run = Repair(self, [{"patches": [dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[2], WIDE_IDS[0]])]}])
+        self.assertIsNone(run.error)
+        payload = run.seen[0][1]
+        self.assertEqual(payload["failing_blocks"], [])
+        matched = payload["matched_blocks"]
+        self.assertEqual([entry["index"] for entry in matched], [0])
+        self.assertEqual(matched[0]["patchable_claims"], [0])
+        self.assertEqual([claim["text"] for claim in matched[0]["claims"]], [wide_sentence(0), wide_sentence(1)])
+        self.assertEqual(payload["missing_locations"], {WIDE_IDS[0]: [{"block": 0, "claim": 0}]})
+        self.assertEqual([(row["index"], row["kind"]) for row in payload["body_outline"]],
+                         [(0, "paragraph"), (1, "heading")])
+        self.assertEqual(payload["missing_important_evidence"], {WIDE_IDS[0]: WIDE_EVIDENCE[WIDE_IDS[0]]["summary"]})
+
+    def test_literal_match_patch_adds_the_citation_and_keeps_other_sentences(self):
+        run = Repair(self, [{"patches": [dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[2], WIDE_IDS[0]])]}])
+        blocks = run.repaired["blocks"]
+        self.assertEqual(blocks[0]["claims"][0]["evidence_ids"], [WIDE_IDS[2], WIDE_IDS[0]])
+        self.assertEqual(blocks[0]["claims"][1], wide_draft()["blocks"][0]["claims"][1])
+        self.assertEqual(blocks[1], wide_draft()["blocks"][1])
+
+    def test_patch_of_an_unmatched_sentence_is_rejected(self):
+        patch = {"patches": [dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])]}
+        run = Repair(self, [patch, patch])
+        self.assertIsInstance(run.error, ValueError)
+        self.assertEqual(len(run.seen), 2)
+
+    def test_matching_is_literal_not_numeric_substring(self):
+        body = {"blocks": [dict(kind="paragraph", claims=[dict(text="机构A预计2027年指标0为10.5%", evidence_ids=[WIDE_IDS[2]])])]}
+        run = Repair(self, [{"additions": [{"after": 0, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}], body=body)
+        self.assertEqual(run.seen[0][1]["matched_blocks"], [])
+        self.assertEqual(run.seen[0][1]["missing_locations"], {})
+        self.assertEqual(len(run.repaired["blocks"]), 2)
+
+    def test_other_institution_is_not_a_match(self):
+        body = {"blocks": [dict(kind="paragraph", claims=[dict(text="机构B预计2027年指标0为0.5%", evidence_ids=[WIDE_IDS[2]])])]}
+        run = Repair(self, [{"additions": [{"after": 0, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}], body=body)
+        self.assertEqual(run.seen[0][1]["matched_blocks"], [])
+
+    def test_additions_alone_are_a_valid_response(self):
+        run = Repair(self, [{"additions": [{"after": 1, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}])
+        self.assertEqual(len(run.repaired["blocks"]), 3)
+
+    def test_empty_response_is_not_retried_and_is_counted_as_skipped(self):
+        run = Repair(self, [{"patches": [], "replacements": [], "additions": []}, {"additions": []}])
+        self.assertIsInstance(run.error, ValueError)
+        self.assertEqual(len(run.seen), 1)
+        self.assertEqual(run.progress.empty_repairs, 1)
+        self.assertEqual(dict(run.progress.skipped_repairs), {"empty_response_not_retried": 1})
+        self.assertEqual(len(run.rejected), 1)
+
+    def test_large_missing_set_is_skipped_without_a_call(self):
+        run = Repair(self, [], missing=range(app.SYNTHESIS_REPAIR_SKIP_MISSING))
+        self.assertIsInstance(run.error, ValueError)
+        self.assertEqual(run.seen, [])
+        self.assertEqual(run.progress.calls, 0)
+        self.assertEqual(dict(run.progress.skipped_repairs), {"large_missing_set": 1})
+
+    def test_just_below_the_threshold_still_calls(self):
+        run = Repair(self, [{"additions": [{"after": 1, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}],
+                     missing=range(app.SYNTHESIS_REPAIR_SKIP_MISSING - 1))
+        self.assertEqual(len(run.seen), 1)
+        self.assertEqual(dict(run.progress.skipped_repairs), {})
+
+    def test_a_skip_is_counted_once_across_a_resumed_run(self):
+        progress = Progress()
+
+        def generate(prompt, payload):
+            raise AssertionError("no call expected")
+
+        generate.run_progress = progress
+        with TemporaryDirectory() as temp:
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    app.targeted_repair(generate, Path(temp), wide_draft(), defect(WIDE_IDS[:app.SYNTHESIS_REPAIR_SKIP_MISSING]),
+                                        WIDE_EVIDENCE, synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(dict(progress.skipped_repairs), {"large_missing_set": 1})
+
+    def test_suggested_evidence_is_optional_and_capped(self):
+        run = Repair(self, [{"additions": [{"after": 1, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}],
+                     missing=[0], suggested=range(3, 15))
+        payload = run.seen[0][1]
+        self.assertEqual(len(payload["suggested_evidence"]) + len(payload["missing_important_evidence"]),
+                         app.SYNTHESIS_REPAIR_SUGGESTED_LIMIT)
+        self.assertEqual(list(payload["missing_important_evidence"]), [WIDE_IDS[0]])
+        self.assertFalse(set(payload["suggested_evidence"]) & set(payload["missing_important_evidence"]))
+
+    def test_request_summary_is_kept_with_the_rejected_response(self):
+        run = Repair(self, [{"patches": [], "replacements": [], "additions": []}], missing=[0, 1])
+        summary = run.rejected[0]["request"]
+        self.assertEqual(summary["failing_blocks"], [])
+        self.assertEqual(summary["missing_count"], 2)
+        self.assertEqual(len(summary["feedback_hash"]), 64)
+
+    def test_distinct_requests_with_the_same_empty_response_keep_distinct_records(self):
+        empty = {"patches": [], "replacements": [], "additions": []}
+        first = Repair(self, [empty], missing=[0]).rejected
+        second_root = Repair(self, [empty], missing=[0, 1]).rejected
+        self.assertNotEqual(first[0]["request"], second_root[0]["request"])
+
+
+class EmptyFeedback(unittest.TestCase):
+    def test_feedback_lists_missing_ids_and_names_additions_and_patches(self):
+        body = {"blocks": [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]}
+        defect_ = app.SynthesisDefect("AI findings", blocks={0: ["同一事实重复"]})
+        defect_.missing, defect_.suggested = [WIDE_IDS[2]], []
+        seen = []
+        responses = [{}, {"patches": [dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[0]])],
+                          "additions": [{"after": 0, "block": dict(kind="paragraph", claims=[wide_claim(2)])}]}]
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return responses.pop(0)
+
+        with TemporaryDirectory() as temp:
+            app.targeted_repair(generate, Path(temp), body, defect_, WIDE_EVIDENCE, synthesis_fixture.TASK,
+                                section_title="测试", attempt=0)
+        feedback = seen[1]["validation_feedback"]
+        self.assertIn(WIDE_IDS[2], feedback)
+        self.assertIn(WIDE_EVIDENCE[WIDE_IDS[2]]["summary"], feedback)
+        self.assertIn("additions", feedback)
+        self.assertNotIn(") -", feedback)
+
+
+class Importance(unittest.TestCase):
+    def setUp(self):
+        self.evidence = {eid: dict(row, relevance="direct", information_type="预测/估计数据") for eid, row in WIDE_EVIDENCE.items()}
+        self.books = {"sources/a.txt": {"fields": {}}}
+
+    def validate(self, body, *, importance, evidence=None, allow_open=False):
+        evidence = evidence or self.evidence
+        return app.validate_draft(dict(title="t", blocks=body, abstract=[], important_evidence=list(importance),
+                                       omissions={}, limitations=[]),
+                                  evidence, synthesis_fixture.TASK, self.books, section_title="测试",
+                                  allow_open_omissions=allow_open)
+
+    def explanation_evidence(self):
+        evidence = {eid: dict(row, relevance="direct", information_type="预测/估计数据")
+                    for eid, row in list(WIDE_EVIDENCE.items())[:2]}
+        evidence[WIDE_IDS[2]] = dict(WIDE_EVIDENCE[WIDE_IDS[2]], information_type="分析解释", value_literal=None, value=None, unit=None)
+        return evidence
+
+    def test_self_reported_importance_is_not_a_hard_requirement(self):
+        evidence = self.explanation_evidence()
+        body = [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]
+        candidate, _, revision, importance, limitations = self.validate(
+            body, importance=[WIDE_IDS[2]], evidence=evidence)
+        self.assertEqual(candidate["dispositions"][WIDE_IDS[2]]["status"], "omitted")
+        notice = [text for text in candidate["limitations"] if text.startswith("未纳入重要证据")]
+        self.assertEqual(len(notice), 1)
+        self.assertIn("模型自报", notice[0])
+
+    def test_program_required_missing_still_raises_with_only_required_ids(self):
+        evidence = self.explanation_evidence()
+        body = [dict(kind="paragraph", claims=[wide_claim(0)])]
+        with self.assertRaises(app.SynthesisDefect) as raised:
+            self.validate(body, importance=[WIDE_IDS[2]], evidence=evidence)
+        self.assertEqual(raised.exception.missing, [WIDE_IDS[1]])
+        self.assertEqual(raised.exception.suggested, [WIDE_IDS[2]])
+
+    def test_required_omission_disclosure_keeps_the_existing_wording(self):
+        evidence = self.explanation_evidence()
+        body = [dict(kind="paragraph", claims=[wide_claim(0)])]
+        candidate, *_ = self.validate(body, importance=[], evidence=evidence, allow_open=True)
+        reason = app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True]
+        self.assertIn(app.synthesize.omission_notice(evidence[WIDE_IDS[1]], reason, True), candidate["limitations"])
+
+    def test_audit_reports_required_and_suggested_separately(self):
+        evidence = self.explanation_evidence()
+        body = [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]
+        candidate, markdown, *_ = self.validate(body, importance=[WIDE_IDS[2]], evidence=evidence)
+        stats = app.synthesize.validate_candidate(
+            candidate, app.synthesize.parse_document(markdown, zh=True), evidence, synthesis_fixture.TASK,
+            body_only=True, finalizing=True)
+        self.assertEqual((stats["required_important_count"], stats["required_important_included_count"],
+                          stats["required_inclusion_rate"]), (2, 2, 1.0))
+        self.assertEqual((stats["suggested_important_count"], stats["suggested_important_included_count"],
+                          stats["suggested_inclusion_rate"]), (1, 0, 0.0))
+        self.assertEqual(stats["important_count"], 3)
+
+
+class SkipAudit(unittest.TestCase):
+    def test_progress_counts_skips_by_reason(self):
+        progress = app.JobProgress()
+        progress.record_skipped_repair("large_missing_set")
+        progress.record_skipped_repair("large_missing_set")
+        progress.record_skipped_repair("empty_response_not_retried")
+        self.assertEqual(dict(progress.skipped_repairs), {"large_missing_set": 2, "empty_response_not_retried": 1})
+
+    def test_skips_are_reset_with_the_other_execution_counters(self):
+        state = {"skipped_repairs": {"large_missing_set": 1}, "model_calls": 3, "phase": "x"}
+        app.reset_execution(state, "synthesis_queued", {})
+        self.assertNotIn("skipped_repairs", state)
+
+
+class FailingAndMissingRequest(unittest.TestCase):
+    """Batch Q: failing sentences and missing items travel in one request that can place both."""
+
+    def test_request_with_failing_sentences_also_carries_the_outline_and_one_response_fixes_both(self):
+        seen = []
+        responses = [{"patches": [dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[0]]),
+                                  dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])],
+                      "additions": [{"after": 1, "block": dict(kind="paragraph", claims=[wide_claim(3)])}]}]
+
+        def generate(prompt, payload):
+            seen.append((prompt, payload))
+            return responses.pop(0)
+
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      missing=[WIDE_IDS[3]])
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), wide_draft(), failure, WIDE_EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=0)
+        self.assertEqual(len(seen), 1)
+        prompt, payload = seen[0]
+        self.assertEqual(payload["failing_blocks"][0]["index"], 0)
+        self.assertEqual([(row["index"], row["kind"]) for row in payload["body_outline"]],
+                         [(0, "paragraph"), (1, "heading")])
+        self.assertEqual(list(payload["missing_important_evidence"]), [WIDE_IDS[3]])
+        self.assertIn("also write every missing_important_evidence item in this same response as additions", prompt)
+        self.assertEqual(len(repaired["blocks"]), 3)
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [WIDE_IDS[0]])
+
+
+class RepeatedFailedPatch(unittest.TestCase):
+    """Batch Q: a sentence that still fails after a patch is not patched again with the same text and citations."""
+
+    def failure(self):
+        rows = [dict(claim=i, statement=wide_sentence(i), evidence_ids=[WIDE_IDS[2]]) for i in (0, 1)]
+        return app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                   sentences={0: rows})
+
+    def test_support_covers_the_numbers_of_every_failing_sentence(self):
+        message = ("S002: unsupported numbers in cited sentence: 91, 2027; "
+                   "S008: unsupported numbers in cited sentence: 5, 6")
+        evidence = {WIDE_IDS[0]: dict(WIDE_EVIDENCE[WIDE_IDS[0]], quote="其中2027年为91。"),
+                    WIDE_IDS[1]: dict(WIDE_EVIDENCE[WIDE_IDS[1]], quote="贡献约5个百分点，另一项超过6个百分点。")}
+        self.assertEqual(sorted(app.repair_support(evidence, [message], set())), sorted(evidence))
+
+    def test_repeat_is_rejected_marked_and_the_changed_patch_is_accepted(self):
+        same = dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[2]])
+        tried = {app.patch_key(same)}
+        seen = []
+        responses = [{"patches": [same, dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])]},
+                     {"patches": [dict(same, evidence_ids=[WIDE_IDS[0]]),
+                                  dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])]}]
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return responses.pop(0)
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), wide_draft(), self.failure(), WIDE_EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 2)
+        marked = [row.get("previous_patch_failed") for row in seen[0]["failing_blocks"][0]["failing_sentences"]]
+        self.assertEqual(marked, [True, None])
+        self.assertIn("repeats a sentence", seen[1]["validation_feedback"])
+        self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [WIDE_IDS[0]])
+        self.assertIn(app.patch_key(dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])), tried)
+
+    def test_one_unit_shares_the_tried_patches_across_its_attempts(self):
+        from unittest.mock import patch
+        sets = []
+
+        def repair(generate, checkpoint, current, exc, evidence, task, *, section_title, attempt, tried):
+            sets.append(tried)
+            return current
+
+        failure = self.failure()
+        with patch.object(app, "stored_draft", return_value=wide_draft()),                 patch.object(app, "validate_draft", side_effect=failure),                 patch.object(app, "targeted_repair", side_effect=repair):
+            with self.assertRaises(app.SynthesisDefect):
+                app.build_unit(None, Path("."), synthesis_fixture.TASK, WIDE_EVIDENCE, {}, "", {}, section_title="测试")
+        self.assertEqual(len(sets), app.SYNTHESIS_MAX_REPAIRS)
+        self.assertTrue(all(item is sets[0] for item in sets))
+
+    def test_table_patches_with_different_cells_are_different_patches(self):
+        first = dict(block=0, claim=0, cells=["机构A", "1.5%"], evidence_ids=[WIDE_IDS[1]])
+        self.assertNotEqual(app.patch_key(first), app.patch_key(dict(first, cells=["机构A", "2.5%"])))
+        self.assertEqual(app.patch_key(first), app.patch_key(dict(first)))
+
+    def test_changed_table_row_with_the_same_evidence_is_not_a_repeat(self):
+        table = {"blocks": [dict(kind="table", headers=["机构", "预测"],
+                                 rows=[dict(cells=["机构A", "0.5%"], evidence_ids=[WIDE_IDS[2]])])]}
+        failed = dict(block=0, claim=0, cells=["机构A", "0.5%"], evidence_ids=[WIDE_IDS[2]])
+        tried = {app.patch_key(failed)}
+        rows = [dict(claim=0, statement="机构A 0.5%", evidence_ids=[WIDE_IDS[2]])]
+        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+                                      sentences={0: rows})
+        seen = []
+
+        def generate(prompt, payload):
+            seen.append(payload)
+            return {"patches": [dict(failed, cells=["机构A", "预测值未列示"])]}
+
+        with TemporaryDirectory() as temp:
+            repaired = app.targeted_repair(generate, Path(temp), table, failure, WIDE_EVIDENCE,
+                                           synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0]["failing_blocks"][0]["failing_sentences"][0]["previous_patch_failed"])
+        self.assertEqual(repaired["blocks"][0]["rows"][0]["cells"], ["机构A", "预测值未列示"])
+
+
+def issue(**location):
+    return dict(severity="major", target="一句", problem="归因不明", evidence="来源", suggestion="改写", **location)
+
+
+class ReviewPatchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        folder = synthesis_fixture.project(Path(self.temp.name) / "project")
+        synthesis_fixture.retrieval(folder, "r")
+        _, self.evidence = app.synthesize.upstream(folder, "r")
+        candidate, markdown = synthesis_fixture.candidate(self.evidence)
+        self.draft = synthesis_fixture.model_draft(candidate, markdown)
+        books = {row["source"]: {"fields": {}} for row in self.evidence.values()}
+        self.patch = app.ReviewPatch(self.evidence, books, True)
+        self.first = self.draft["blocks"][0]["claims"][0]
+        self.second = self.draft["blocks"][1]["claims"][0]
+
+    def model(self, *, verdicts, found=None, log=None):
+        """Scripted review, adjudication (the next response of verdicts) and verification."""
+        queue = list(verdicts)
+        found = [issue(block=0, claim=0)] if found is None else found
+
+        def generate(prompt, data):
+            if log is not None:
+                log.append((prompt, deepcopy(data)))
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": found}
+            if prompt.startswith("COLLABORATION main"):
+                return queue.pop(0)
+            if prompt.startswith("COLLABORATION targeted"):
+                return {"checks": {key: {"status": "resolved", "reason": "已核对"} for key in data["issues"]},
+                        "regressions": []}
+            raise AssertionError(prompt)
+        return generate
+
+    def good(self, text=None):
+        return {"patches": [dict(block=0, claim=0, text=text or self.first["text"],
+                                 evidence_ids=self.first["evidence_ids"])]}
+
+    def run_review(self, generate, audit=None):
+        return c.run(generate, "synthesize", {"evidence": self.evidence}, stage="synthesis", audit=audit,
+                     initial=deepcopy(self.draft), patch=self.patch,
+                     expected={"title": "str", "blocks": "list", "abstract": "list"},
+                     invalid_output=app.host.InvalidModelOutput)
+
+    def test_adjudication_and_verification_see_only_the_located_block(self):
+        log = []
+        result = self.run_review(self.model(verdicts=[self.good("改写后的句子。")], log=log))
+        self.assertEqual(result["blocks"][0]["claims"][0]["text"], "改写后的句子。")
+        self.assertEqual(result["blocks"][1], self.draft["blocks"][1])
+        main = next(data for prompt, data in log if prompt.startswith("COLLABORATION main"))
+        self.assertNotIn("draft", main)
+        self.assertNotIn("input", main)
+        self.assertEqual([row["block"] for row in main["focus"]["blocks"]], [0])
+        self.assertEqual(set(main["focus"]["evidence"]), app.block_evidence(self.draft["blocks"][0]))
+        # The reviewer still reads the whole draft with all its evidence.
+        review = next(data for prompt, data in log if prompt.startswith("COLLABORATION independent"))
+        self.assertEqual(len(review["draft"]["blocks"]), 2)
+        verify = next(data for prompt, data in log if prompt.startswith("COLLABORATION targeted"))
+        self.assertNotIn("draft", verify)
+        self.assertEqual(verify["focus"]["blocks"][0]["claims"][0]["text"], "改写后的句子。")
+
+    def test_patch_naming_an_unlisted_sentence_is_rejected_with_a_concrete_reason(self):
+        log = []
+        wrong = {"patches": [dict(block=1, claim=0, text="别处。", evidence_ids=self.second["evidence_ids"])]}
+        result = self.run_review(self.model(verdicts=[wrong, self.good("改写后的句子。")], log=log))
+        self.assertEqual(result["blocks"][1], self.draft["blocks"][1])
+        mains = [data for prompt, data in log if prompt.startswith("COLLABORATION main")]
+        self.assertEqual(len(mains), 2)
+        self.assertIn("one of section:block:claim -:0:0", mains[1]["validation_feedback"])
+
+    def test_patched_sentence_must_pass_the_program_check(self):
+        log = []
+        bad = {"patches": [dict(block=0, claim=0, text="改写。", evidence_ids=["E" + "0" * 24])]}  # not supplied
+        self.run_review(self.model(verdicts=[bad, self.good("改写后的句子。")], log=log))
+        mains = [data for prompt, data in log if prompt.startswith("COLLABORATION main")]
+        self.assertIn("rejected by the program check", mains[1]["validation_feedback"])
+
+    def test_identical_rejection_is_not_retried_and_the_finding_is_disclosed(self):
+        log, audit = [], {}
+        result = self.run_review(self.model(verdicts=[{"patches": []}] * 3, log=log), audit)
+        self.assertEqual(result, self.draft)
+        mains = [(prompt, data) for prompt, data in log if prompt.startswith("COLLABORATION main")]
+        self.assertEqual(len(mains), 2)  # the second call carries new feedback; a third would repeat it
+        self.assertNotEqual(mains[0], mains[1])
+        self.assertEqual(list(audit["open_issues"]), ["A1"])
+        self.assertEqual(c.open_notes(audit), [c.OPEN_PREFIX + "一句：归因不明"])
+
+    def test_terminal_refusal_is_replayed_on_resume(self):
+        checkpoint = Path(self.temp.name) / "collaboration"
+        kwargs = dict(stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+                      expected={"title": "str", "blocks": "list", "abstract": "list"},
+                      invalid_output=app.host.InvalidModelOutput)
+        first = c.run(self.model(verdicts=[{"patches": []}] * 3), "synthesize", {"evidence": self.evidence}, **kwargs)
+        log = []
+        # A valid patch offered on resume must not replace the stored outcome or break the receipt.
+        again = c.run(self.model(verdicts=[self.good("改写后的句子。")], log=log), "synthesize",
+                      {"evidence": self.evidence}, **kwargs)
+        self.assertEqual(again, first)
+        self.assertFalse(any(prompt.startswith("COLLABORATION main") for prompt, _ in log))
+
+    def test_repeated_rejection_on_the_same_checkpoint_does_not_crash(self):
+        checkpoint = Path(self.temp.name) / "collaboration"
+        for _ in range(2):  # a failed step is not stored, so the second run asks and is rejected again
+            with self.assertRaises(c.ReviewFormatError):
+                c.run(lambda prompt, data: {"issues": "bad"}, "synthesize", {"evidence": self.evidence},
+                      stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+                      expected={"title": "str", "blocks": "list", "abstract": "list"},
+                      invalid_output=app.host.InvalidModelOutput)
+
+    def test_unlocated_finding_is_disclosed_without_adjudication(self):
+        log, audit = [], {}
+        result = self.run_review(self.model(verdicts=[], found=[issue()], log=log), audit)
+        self.assertEqual(result, self.draft)
+        self.assertFalse(any(prompt.startswith("COLLABORATION main") for prompt, _ in log))
+        self.assertEqual(list(audit["open_issues"]), ["A1"])
+
+    def test_apply_replaces_only_named_sentences(self):
+        revised = self.patch.apply(self.draft, self.good("改写后的句子。"), {"A1": issue(block=0, claim=0)})
+        self.assertEqual(revised["blocks"][0]["claims"][1], self.draft["blocks"][0]["claims"][1])
+        self.assertEqual(revised["blocks"][1], self.draft["blocks"][1])
+        self.assertEqual(self.draft["blocks"][0]["claims"][0]["text"], self.first["text"])  # input untouched
+
+    def test_a_neighbouring_sentence_of_the_located_block_may_be_patched(self):
+        neighbour = self.draft["blocks"][0]["claims"][1]
+        response = {"patches": [dict(block=0, claim=1, text="相邻句改写。", evidence_ids=neighbour["evidence_ids"])]}
+        revised = self.patch.apply(self.draft, response, {"A1": issue(block=0, claim=0)})
+        self.assertEqual(revised["blocks"][0]["claims"][0], self.first)
+        self.assertEqual(revised["blocks"][0]["claims"][1]["text"], "相邻句改写。")
+        self.assertEqual(self.patch.focus(self.draft, {"A1": issue(block=0, claim=0)})["blocks"][0]["issue_claims"], [0])
+
+    def test_rejected_reply_is_kept_for_offline_diagnosis(self):
+        from common import load_record
+        wrong = {"patches": [dict(block=1, claim=0, text="别处。", evidence_ids=self.second["evidence_ids"])]}
+        checkpoint = Path(self.temp.name) / "collaboration"
+        c.run(self.model(verdicts=[wrong, self.good("改写后的句子。")]), "synthesize", {"evidence": self.evidence},
+              stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+              expected={"title": "str", "blocks": "list", "abstract": "list"},
+              invalid_output=app.host.InvalidModelOutput)
+        record = load_record(next(checkpoint.glob("*/rejected/verdict-0.json")))
+        self.assertEqual(record["response"], wrong)
+        self.assertIn("one of section:block:claim", record["reason"])
+
+    def test_location_fields_are_optional_and_malformed_ones_are_dropped(self):
+        row = c._issues({"issues": [issue(block="0", claim=1, section=None)]})[0]
+        self.assertNotIn("block", row)
+        self.assertEqual(row["claim"], 1)
+        self.assertNotIn("section", row)
+
+
+class NoIdenticalRetryTests(unittest.TestCase):
+    def test_same_rejection_feedback_is_not_sent_twice(self):
+        prompts = []
+
+        def generate(prompt, data):
+            prompts.append((prompt, data.get("validation_feedback")))
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": []}
+            return {"title": 1}  # always rejected for the same reason
+
+        def reject(response):
+            raise app.host.InvalidModelOutput("title must be text")
+        with self.assertRaises(c.ReviewFormatError):
+            c.run(generate, "produce", {"x": 1}, stage="synthesis", validate_result=reject,
+                  invalid_output=app.host.InvalidModelOutput)
+        self.assertEqual(len(prompts), 2)  # the first attempt and one retry with new feedback
+        self.assertNotEqual(prompts[0], prompts[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import host, library_admin, library_changes, library_increments, storage
+from research_app import host, library_changes, library_increments, storage
 
 
 class SharedIncrements(unittest.TestCase):
@@ -407,78 +407,6 @@ class SharedIncrements(unittest.TestCase):
             self.assess(second, meta, generate)
         self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
         self.assertFalse(list((self.root / "checkpoint").glob("*.json")))
-
-    def test_history_audit_preserves_frozen_records(self):
-        first, meta = self.atom("one", "BEA GDP decreased 0.5%", period="2025Q1", value="0.5")
-        first.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
-        second, meta2 = self.atom("two", first["summary"], period="2025Q1", value="0.5")
-        second.update(original_institution="BEA", publication_date="2025-06-26", basis="annualized rate", unit="%")
-        with storage.transaction(self.db):
-            old = self.add(first, meta)
-            new = self.add(second, meta2)
-            for version, atom, relation, compared, eligible, coverage in (
-                    (old, first, "new", 0, 0, "all"), (new, second, "new", 0, 1, "partial")):
-                library_increments.save(self.db, {version: dict(
-                    evidence_hash=library_increments.increments.evidence_version(atom), relation=relation,
-                    related_ids=[], increment=atom["summary"], reason="历史判断", compared=compared,
-                    eligible=eligible, coverage=coverage, method="model")})
-            self.db.execute("INSERT INTO projects VALUES ('P','project','question')")
-            storage.freeze_selection(self.db, "P", "R", [new])
-        before = self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall()
-        head = library_changes.head(self.db)
-        self.db.execute("PRAGMA query_only=ON")
-        report = library_increments.audit_history(self.db)
-        self.assertEqual(report["checked"], 2)
-        rows = {row["target_hash"]: row for row in report["findings"]}
-        self.assertIn("novelty_scope_requires_review", rows[new]["reasons"])
-        self.assertIn("same_release_assertion_in_retained_history", rows[new]["reasons"])
-        self.assertEqual(rows[new]["matching_versions"], [old])
-        self.assertEqual(self.db.execute("SELECT * FROM increments ORDER BY target_hash").fetchall(), before)
-        self.assertEqual(library_changes.head(self.db), head)
-        self.assertEqual(storage.selected_atoms(self.db, "P", "R"), [second])
-
-    def test_history_audit_batches_reference_queries(self):
-        with storage.transaction(self.db):
-            refs = []
-            for i in range(8):
-                atom, meta = self.atom(str(i), "Claim " + str(i))
-                version = self.add(atom, meta)
-                refs.append({"version_hash": version, "evidence_id": atom["id"]})
-            target, meta = self.atom("target", "Additional context")
-            version = self.add(target, meta)
-            library_increments.save(self.db, {version: dict(
-                evidence_hash=library_increments.increments.evidence_version(target),
-                relation="supplement", related_ids=refs, increment="Additional context",
-                reason="Relevant detail", compared=8, eligible=8, coverage="all", method="model")})
-        statements = []
-        self.db.execute("PRAGMA query_only=ON")
-        self.db.set_trace_callback(statements.append)
-        try:
-            report = library_increments.audit_history(self.db)
-        finally:
-            self.db.set_trace_callback(None)
-        self.assertEqual(report, {"checked": 1, "flagged": 0, "findings": []})
-        self.assertEqual(sum(query.lstrip().upper().startswith("SELECT") for query in statements), 2)
-
-    def test_history_audit_reads_later_documented_origin_without_mutation(self):
-        first, meta = self.atom("one", "GDP increased 6.5%")
-        second, meta2 = self.atom("two", "Our own survey found GDP increased 6.5%")
-        with storage.transaction(self.db):
-            old = self.add(first, meta)
-            new = self.add(second, meta2)
-            library_increments.save(self.db, {new: dict(
-                evidence_hash=library_increments.increments.evidence_version(second),
-                relation="corroboration", related_ids=[{"version_hash": old, "evidence_id": first["id"]}],
-                increment=second["summary"], reason='Source states "Our own survey"',
-                compared=1, eligible=1, coverage="all", method="model")})
-        library_admin.record_origin(self.db, [old, new], "Shared original report", "Researcher traced common source")
-        before = self.db.execute("SELECT * FROM increments").fetchall()
-        self.db.execute("PRAGMA query_only=ON")
-        report = library_increments.audit_history(self.db)
-        row, = report["findings"]
-        self.assertEqual(row["target_hash"], new)
-        self.assertTrue(any("not independent corroboration" in reason for reason in row["reasons"]))
-        self.assertEqual(self.db.execute("SELECT * FROM increments").fetchall(), before)
 
     def test_large_corpus_does_not_claim_complete_coverage(self):
         with storage.transaction(self.db):

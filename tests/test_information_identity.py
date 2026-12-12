@@ -33,15 +33,6 @@ class InformationIdentity(unittest.TestCase):
             self.assertEqual(atom["id"], validate.evidence_id(atom))
         self.assertEqual(len({e["claim_id"] for e in self.atoms.values()}), len(self.atoms))
 
-    def test_accepted_bibliography_preserves_provenance(self):
-        doc = retrieve.read_parse(self.lib, self.job)
-        source = doc["source"]
-        metadata = {"fields": {"title": {"value": "Original title", "source": "line 1", "status": "已确认"}},
-                    "confirmed": True, "source_type": "report"}
-        information.register_sources(self.lib, self.plan["inventory"], {source: doc}, books={source: metadata})
-        books = information.source_books(self.root, self.atoms)
-        self.assertEqual(books[source]["fields"]["title"], metadata["fields"]["title"])
-
     def test_source_quote_survives_registration_and_synthesis(self):
         doc = retrieve.read_parse(self.lib, self.job)
         source = doc["source"]
@@ -51,7 +42,9 @@ class InformationIdentity(unittest.TestCase):
                      status="原件提取", quote=quote)
         book = dict(fields={"publisher": field}, confirmed=True, source_type="report")
         information.register_sources(self.lib, self.plan["inventory"], {source: doc}, books={source: book})
-        books = information.source_books(self.root, self.atoms)
+        directory = common.load_record(self.lib / "sources.json")["sources"]
+        books = {atom["source"]: {"fields": directory[atom["source_id"]]["versions"][atom["source_hash"]]
+                                  .get("bibliography", {})} for atom in self.atoms.values()}
         self.assertEqual(books[source]["fields"]["publisher"], field)
         self.assertEqual(workflow.synthesis_source_context(self.atoms, books),
                          {source: {"publisher": {"value": publisher, "quote": quote}}})

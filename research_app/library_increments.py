@@ -2,7 +2,7 @@
 import json
 import re
 
-from research_app import library_admin, search, storage, workflow
+from research_app import search, storage, workflow
 
 increments = workflow.increments
 POOL = 4 * increments.MAX_CANDIDATES
@@ -126,105 +126,3 @@ def save(db, assessments):
             if not db.execute("SELECT 1 FROM atom_versions WHERE hash=?", (ref,)).fetchone():
                 raise ValueError("increment references missing evidence")
         db.execute("INSERT INTO increments VALUES (?,?)", (version, storage.encode(row)))
-
-
-def audit_history(db):
-    """Read-only review queue, including inactive versions; not a reclassification."""
-    findings = []
-    checked = 0
-    for version, payload, atom_payload, source_metadata in db.execute(
-            "SELECT i.target_hash,i.payload,v.payload,s.metadata FROM increments i "
-            "JOIN atom_versions v ON v.hash=i.target_hash "
-            "JOIN source_versions s ON s.hash=v.source_hash ORDER BY i.target_hash"):
-        checked += 1
-        row, atom = json.loads(payload), json.loads(atom_payload)
-        reasons, candidates, entries = [], {}, {}
-        related = []
-        refs = row.get("related_ids", [])
-        linked = {}
-        if refs:
-            linked = {version_hash: (json.loads(other), json.loads(metadata))
-                      for version_hash, other, metadata in db.execute(
-                          "SELECT v.hash,v.payload,s.metadata FROM atom_versions v "
-                          "JOIN source_versions s ON s.hash=v.source_hash "
-                          "WHERE v.hash IN (SELECT value FROM json_each(?))",
-                          (json.dumps([ref["version_hash"] for ref in refs]),))}
-        for ref in refs:
-            candidate = linked.get(ref["version_hash"])
-            if candidate is None:
-                reasons.append("missing_reference")
-                continue
-            other, metadata = candidate
-            k = ref["version_hash"]
-            if k == version or ref["evidence_id"] != other["id"]:
-                reasons.append("invalid_reference_identity")
-                continue
-            candidates[k] = (k, other)
-            related.append(k)
-            entries.setdefault(other["source_id"], {"versions": {}})["versions"][other["source_hash"]] = metadata
-        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = json.loads(source_metadata)
-        if row.get("evidence_hash") != increments.evidence_version(atom):
-            reasons.append("target_version_mismatch")
-        coverage = row.get("coverage")
-        compared, eligible = row.get("compared"), row.get("eligible")
-        complete = type(compared) is int and type(eligible) is int and (
-            compared == eligible or coverage == "retrieved")
-        if (type(compared) is not int or type(eligible) is not int
-                or not len(related) <= compared <= eligible):
-            reasons.append("invalid_comparison_count")
-        if row.get("relation") == "new" and (not complete or coverage not in {"all", "retrieved"}):
-            reasons.append("novelty_scope_requires_review")
-        origins = {}
-        if row.get("relation") == "corroboration" and related:
-            records = library_admin.records_for(db, [version, *related])
-            # Each lookup is version-specific, even if history includes two
-            # versions with the same evidence ID.
-            for member in [atom, *(other for _, other in candidates.values())]:
-                context = workflow.information._context(records, {member["id"]: member})
-                if origin := context.get("origins", {}).get(member["id"]):
-                    origins[member["id"], member["source_hash"]] = origin
-        try:
-            increments.decision({**{k: row[k] for k in ("relation", "increment", "reason")},
-                                 "related_ids": related}, candidates, complete, target=atom,
-                                candidates=candidates, entries=entries, origins=origins)
-        except (ValueError, KeyError, TypeError) as exc:
-            reasons.append(str(exc))
-        if row.get("relation") in {"duplicate", "corroboration"} and atom.get("value") is not None:
-            for _, other in candidates.values():
-                if other.get("value") is None:
-                    continue
-                first, second = map(workflow.validate.numeric_meaning, (atom, other))
-                if first is None or second is None or first != second:
-                    reasons.append("numeric_direction_or_type_requires_review")
-        # Same-release matches elsewhere in retained history are review hints,
-        # not proof that the match existed at the original assessment date.
-        matches = []
-        if row.get("relation") in {"new", "correction", "update"}:
-            for other_version, other_payload in db.execute(
-                    "SELECT hash,payload FROM atom_versions WHERE json_extract(payload,'$.summary')=? AND hash<>?",
-                    (atom["summary"], version)):
-                if increments.same_statement(atom, json.loads(other_payload)):
-                    matches.append(other_version)
-            if matches:
-                reasons.append("same_release_assertion_in_retained_history")
-        if reasons:
-            findings.append(dict(target_hash=version, evidence_id=atom["id"], relation=row.get("relation"),
-                                 related_versions=related, matching_versions=sorted(matches),
-                                 reasons=list(dict.fromkeys(reasons))))
-    return dict(checked=checked, flagged=len(findings), findings=findings)
-
-
-if __name__ == "__main__":
-    import argparse
-    from contextlib import closing
-    from pathlib import Path
-    import sqlite3
-    from common import print_cli_json
-
-    parser = argparse.ArgumentParser(description="Read-only historical increment review")
-    parser.add_argument("database", type=Path)
-    args = parser.parse_args()
-    with closing(sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("BEGIN")
-        print_cli_json(audit_history(db), indent=2)

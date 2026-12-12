@@ -1,16 +1,13 @@
 """Real Synthesize acceptance against an already sealed shared selection."""
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
-import sys
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import monotonic
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from research_app import workflow as app
+from live_common import app, ai_settings, observe_posts, require_key
 
 
 def main():
@@ -20,33 +17,17 @@ def main():
     parser.add_argument("--trials", type=int, default=1)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    key = os.environ["DEEPSEEK_API_KEY"]
-    if not key or args.trials < 1:
+    key = require_key("Configured model key and positive trial count required")
+    if args.trials < 1:
         raise ValueError("Configured model key and positive trial count required")
-    original = app.host.requests.Session.post
     lock = Lock()
     calls = []
 
-    def observe(session, url, *pos, **kwargs):
-        if url != app.host.API_URL:
-            return original(session, url, *pos, **kwargs)
-        request = kwargs["json"]
-        start = monotonic()
-        row = {"prompt": request["messages"][0]["content"][:100]}
-        try:
-            response = original(session, url, *pos, **kwargs)
-            row["http"] = response.status_code
-            if response.status_code == 200:
-                data = response.json()
-                row["usage"] = data.get("usage", {})
-                row["finish"] = data.get("choices", [{}])[0].get("finish_reason")
-            return response
-        finally:
-            row["seconds"] = monotonic() - start
-            with lock:
-                calls.append(row)
+    def record(row):
+        with lock:
+            calls.append(row)
 
-    app.host.requests.Session.post = observe
+    original = observe_posts(lambda kwargs: {"prompt": kwargs["json"]["messages"][0]["content"][:100]}, record)
     failed = 0
     try:
         for trial in range(1, args.trials + 1):
@@ -68,7 +49,7 @@ def main():
                     state = dict(retrieve_run=final.name, synth_run="live-synthesis",
                                  task=task, feedback=[], frozen_books=plan["books"], history=[],
                                  phase="synthesis_queued", provider="deepseek",
-                                 ai_settings={"model_name": app.host.MODEL, "reasoning_effort": "none"})
+                                 ai_settings=ai_settings())
                     app.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
                     assert state["phase"] == "draft_review", state.get("error")
                     result["generation_seconds"] = monotonic() - begin
