@@ -106,11 +106,13 @@ def profile_model(calls, located=False):
         if name == "limitations":
             return {"stale": {}}
         if name == "repair" and payload.get("failing_blocks"):
-            return {"replacements": [{"index": row["index"], "block": row["block"]} for row in payload["failing_blocks"]]}
+            return {"patches": [{"block": row["index"], "claim": claim, "text": row["claims"][claim]["text"],
+                                 "evidence_ids": row["block"]["claims"][claim]["evidence_ids"]}
+                                for row in payload["failing_blocks"] for claim in row["patchable_claims"]]}
         if name == "repair":
             # The first draft leaves out one item; the bounded repair writes only that block back.
             missing = payload.get("missing_important_evidence", {})
-            return {"replacements": [], "additions": [
+            return {"additions": [
                 {"after": payload["total_blocks"] - 1,
                  "block": {"kind": "paragraph", "claims": [{"text": summary, "evidence_ids": [eid]}]}}
                 for eid, summary in missing.items()]}
