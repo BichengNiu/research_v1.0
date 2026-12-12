@@ -388,7 +388,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                         '{"issue_id":{"status":"accept|partial|reject","reason":"specific justification"}}}. '
                         "Critical issues must be fully corrected. ") +
                        "Do not invent evidence or hide disagreement." + review_rules)
+        refused = root / ("verdict-refused" + suffix + ".json") if root is not None else None
         try:
+            if refused is not None and refused.exists():
+                _read(refused)  # a refusal already recorded is replayed, never asked again
+                raise ReviewFormatError("裁决补丁此前已被拒收", step="verdict")
             verdict = step("verdict" + suffix, verdict_prompt,
                            focus_data if patch is not None else
                            dict(review_context if stage == "synthesis" else context,
@@ -397,7 +401,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             if patch is None:
                 raise
             # The adjudicator could not produce an acceptable patch after concrete feedback: keep the
-            # last accepted text and disclose the findings.
+            # last accepted text and disclose the findings. The outcome is stored so a resume replays it.
+            if refused is not None and not refused.exists():
+                save_record(refused, {"refused": True})
             return disclose(draft, {**unpatched, **material})
 
         def verify(role):

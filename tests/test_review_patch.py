@@ -99,6 +99,19 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(list(audit["open_issues"]), ["A1"])
         self.assertEqual(c.open_notes(audit), [c.OPEN_PREFIX + "一句：归因不明"])
 
+    def test_terminal_refusal_is_replayed_on_resume(self):
+        checkpoint = Path(self.temp.name) / "collaboration"
+        kwargs = dict(stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
+                      expected={"title": "str", "blocks": "list", "abstract": "list"},
+                      invalid_output=app.host.InvalidModelOutput)
+        first = c.run(self.model(verdicts=[{"patches": []}] * 3), "synthesize", {"evidence": self.evidence}, **kwargs)
+        log = []
+        # A valid patch offered on resume must not replace the stored outcome or break the receipt.
+        again = c.run(self.model(verdicts=[self.good("改写后的句子。")], log=log), "synthesize",
+                      {"evidence": self.evidence}, **kwargs)
+        self.assertEqual(again, first)
+        self.assertFalse(any(prompt.startswith("COLLABORATION main") for prompt, _ in log))
+
     def test_unlocated_finding_is_disclosed_without_adjudication(self):
         log, audit = [], {}
         result = self.run_review(self.model(verdicts=[], found=[issue()], log=log), audit)
