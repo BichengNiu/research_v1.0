@@ -30,6 +30,8 @@ def rate(part, whole):
 
 def normal(text):
     """A limitation or finding without internal wording and without renumbered section references."""
+    text = re.sub(rf"^{re.escape(collaboration.OPEN_PREFIX + synthesize.TRACKED_FINDING)}\d+】",
+                  collaboration.OPEN_PREFIX, text)
     return re.sub(r"第\d+节", "", synthesize.without_internal(text))
 
 
@@ -49,10 +51,16 @@ def load_review(folder):
         return None
     issues = {}
     for path in sorted(receipt.parent.glob("review-*.json")):
+        if path.stem.endswith("-refused"):
+            continue
         letter = path.stem.removeprefix("review-")
         for number, issue in enumerate(common.load_record(path)["issues"], 1):
             issues[f"{letter}{number}"] = issue
+    for path in sorted(receipt.parent.glob("review-*-refused.json")):
+        issues.update(common.load_record(path).get("issues", {}))
     for path in sorted(receipt.parent.glob("verify-*.json")):
+        if path.stem.endswith("-refused"):
+            continue
         role, dash, round_id = path.stem.removeprefix("verify-").partition("-")
         for number, issue in enumerate(common.load_record(path)["regressions"], 1):
             issues[f"{role}-new-{number}{dash}{round_id}"] = issue
@@ -71,11 +79,13 @@ def load(project, run):
     outline = load_dir(large, "outline.json")
     global_audit = load_dir(large, "global-issues.json")
     limitation_check = load_dir(large, "limitations.json")
+    resolution = load_dir(large, "global-resolution.json")
     return dict(
         candidate=candidate, evidence=evidence, task=request["task"], usage=load_dir(folder, "usage.json"),
         titles=[row["title"] for row in outline["sections"]] if outline else [],
         units=[load_review(path) for path in units], abstract=load_review(large / "abstract-review"),
         global_issues=global_audit["issues"] if global_audit else [],
+        resolved_global=set(resolution["resolved"]) if resolution is not None else None,
         stale=limitation_check["result"]["stale"] if limitation_check else {},
         repaired_sections={int(path.name.rsplit("-", 1)[1]) for path in large.glob("semantic-repair-*")
                            if any(path.glob("repairs/*.json"))})
@@ -168,13 +178,17 @@ def global_status(data):
     """Disposition of every global audit finding: repaired, disclosed in the final limitations, or lost."""
     limitations = [normal(text) for text in data["candidate"]["limitations"]]
     rows = []
-    for issue in data["global_issues"]:
+    for number, issue in enumerate(data["global_issues"]):
         index = issue["sections"][0]
         title = normal(data["titles"][index]) if index < len(data["titles"]) else None
         failed = any(title and title in text and FAILED_REPAIR in text for text in limitations)
         repaired = (issue.get("block") is not None and index in data["repaired_sections"] and not failed)
+        if (resolved := data.get("resolved_global")) is not None:
+            repaired = number in resolved
         disclosed = normal(collaboration.open_note(issue)) in limitations
-        rows.append(dict(type=issue.get("type", "other"), located=issue.get("block") is not None,
+        rows.append(dict(type=issue.get("type", "other"),
+                         located=issue.get("block") is not None and
+                         (data.get("resolved_global") is None or issue.get("claim") is not None),
                          status="repaired" if repaired else "disclosed" if disclosed else "lost"))
     return rows
 
@@ -201,10 +215,13 @@ def m4_disclosure(data):
     reasons = [row.get("reason", "") if isinstance(row, dict) else row for row in stale.values()]
     duplicates = [row for row in stale.values() if isinstance(row, dict) and row.get("kind") == "duplicate"]
     inputs = data.get("inputs")
+    input_keys = {str(i) for i in range(1, len(inputs) + 1)} if inputs is not None else None
     return dict(entered=len(inputs) if inputs is not None else None, stale=len(stale), highest_key=max(map(int, stale), default=0), final_limitations=len(
         data["candidate"]["limitations"]), stale_by_kind=dict(kinds),
         stale_reason_mentions_duplicate=sum(bool(DUPLICATE_WORDS.search(text)) for text in reasons),
-        duplicates_without_kept_key=sum(not row.get("of") or row["of"] in stale for row in duplicates))
+        duplicates_without_kept_key=sum(
+            not row.get("of") or row["of"] in stale or (input_keys is not None and row["of"] not in input_keys)
+            for row in duplicates))
 
 
 def m5_repeats(data):

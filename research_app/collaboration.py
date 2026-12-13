@@ -12,7 +12,7 @@ from .host import ModelTransportError, OutputTruncated
 
 VERSION = 6
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
-_PROTOCOL = "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59"
+_PROTOCOL = "68a1e9bb5972fdd86d5998bb83cdd44c59c0f45b4839648c00a7fcbaa84c39be"
 
 
 def model_call_slots():
@@ -104,7 +104,7 @@ def _read(path):
         raise CheckpointCorrupt("协作审查断点校验失败") from exc
 
 
-def _issues(response):
+def _issues(response, *, normalize_locations=True):
     if not isinstance(response, dict) or set(response) != {"issues"} or not isinstance(response["issues"], list):
         raise ReviewBlocked("审查响应必须包含 issues 数组")
     fields = {"severity", "target", "problem", "evidence", "suggestion"}
@@ -115,9 +115,10 @@ def _issues(response):
         for name in {"evidence", "suggestion"} - set(row):
             row[name] = "未提供"
         # Optional sentence location; a malformed one leaves the finding unlocated, not rejected.
-        for name in LOCATION & set(row):
-            if row[name] is None or type(row[name]) is not int:
-                del row[name]
+        if normalize_locations:
+            for name in LOCATION & set(row):
+                if row[name] is None or type(row[name]) is not int:
+                    del row[name]
         extra = set(row) - fields - LOCATION
         if extra or fields - set(row):
             raise ReviewBlocked(f"审查意见 {index + 1} 字段无效：缺少 {sorted(fields - set(row))}，"
@@ -182,20 +183,23 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
 
     step_hashes = {}
 
-    def step(name, prompt, data, check):
+    def step(name, prompt, data, check, *, attempts=None):
         path = root / (name + ".json") if root is not None else None
         # Advisory failures are disclosed. Mandatory stages remain retryable.
         refusal = (root / (name + "-refused.json")
-                   if root is not None and patch is not None and not name.startswith("verdict") else None)
+                   if root is not None and stage == "synthesis"
+                   and (name.startswith("verify") or patch is not None and name.startswith("review")) else None)
         if refusal is not None and refusal.exists():
-            raise ReviewFormatError(_read(refusal)["error"], step=name)
+            record = _read(refusal)
+            raise ReviewFormatError(record["error"], step=name, issues=record.get("issues"))
         if path is not None and path.exists():
             response = _read(path)
             checked = check(response)
         else:
             request = deepcopy(data)
             request_prompt = prompt
-            limit = 3 if stage == "synthesis" else 1
+            limit = attempts or (3 if stage == "synthesis" else 1)
+            findings = {}
             for retry in range(limit):
                 snapshot = None
                 try:
@@ -212,7 +216,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     error = ReviewFormatError(str(exc), step=name)
                 else:
                     break
-                detail = feedback(error)
+                findings = error.issues or findings
+                detail = feedback(error) if not error.issues else str(error)
                 if root is not None and snapshot is not None:
                     # Diagnostic only, never read back: the rejected reply and why, for offline replay.
                     save_record(root / "rejected" / f"{name}-{retry}.json", {"reason": detail[:2000], "response": snapshot},
@@ -220,10 +225,16 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 # A retry must carry new, specific rejection feedback; the same request is never sent twice.
                 if retry + 1 == limit or detail == request.get("validation_feedback"):
                     if refusal is not None:
-                        save_record(refusal, {"error": str(error)})
+                        save_record(refusal, {"error": str(error), "issues": findings})
+                    error.issues = findings
                     raise error
                 request["validation_feedback"] = detail
                 request_prompt = prompt + "\nCorrect the rejected response contract in validation_feedback. Return one valid JSON object."
+                if name.startswith("review-") and error.issues:
+                    request["previous_issues"] = [{key: value for key, value in issue.items() if key != "reviewer"}
+                                                  for issue in error.issues.values()]
+                    request_prompt += (" Return every previous_issues entry in the same order. "
+                                       "Copy each entry verbatim except for section, block and claim.")
             if path is not None:
                 save_record(path, snapshot)
         step_hashes[name] = key(response)
@@ -245,6 +256,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 save_record(path, receipt)
         if audit is not None:
             audit.update(receipt_hash=key(receipt), **receipt)
+            audit["material_issues"] = {name: row for name, row in issues.items() if row["severity"] in MATERIAL}
             if open_issues:
                 audit["open_issues"] = open_issues
         return result
@@ -297,9 +309,31 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             raise ReviewFormatError("业务单元修订未通过校验：" + str(exc), step=name) from exc
 
     def review(role):
+        original = None
+
         def validate(response):
+            nonlocal original
             try:
-                return _issues(response)
+                findings = _issues(response, normalize_locations=patch is None)
+                if patch is not None:
+                    issues = {f"{role}{i}": dict(row, reviewer=role) for i, row in enumerate(findings, 1)}
+                    if original is not None:
+                        signature = lambda rows: [{key: value for key, value in row.items() if key not in LOCATION}
+                                                  for row in rows.values()]
+                        if signature(issues) != signature(original):
+                            raise ReviewFormatError("位置重答必须保留原审查意见的条数、顺序和内容",
+                                                    step="review-" + role, issues=original)
+                    malformed = [f"{name}: " + error for name, row in issues.items()
+                                 if row["severity"] in MATERIAL and (error := patch.location_error(draft, row))]
+                    if malformed:
+                        if original is None:
+                            original = issues
+                        raise ReviewFormatError(
+                            "; ".join(malformed) + ". Use these supplied section/block and claim ranges: "
+                            + repr(patch.locations(draft)), step="review-" + role, issues=original)
+                return findings
+            except ReviewFormatError:
+                raise
             except ReviewBlocked as exc:
                 if stage == "synthesis":
                     raise ReviewFormatError(str(exc), step="review-" + role) from exc
@@ -318,13 +352,20 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             prompt += " Report findings only; do not write or revise the draft."
             if patch is not None:
                 prompt += " " + patch.rule
+                data = dict(data, locations=patch.locations(draft))
             if program_issues:
                 data = dict(data, program_issues=program_issues)
-        return step("review-" + role, prompt + review_rules, data, validate)
+        return step("review-" + role, prompt + review_rules, data, validate, attempts=2 if patch else None)
 
-    reviews = parallel(review, ("A",) if stage == "synthesis" else tuple(ROLES))
-    issues = {f"{role}{i + 1}": dict(row, reviewer=role) for role, result in reviews.items()
-              for i, row in enumerate(result)}
+    try:
+        reviews = parallel(review, ("A",) if stage == "synthesis" else tuple(ROLES))
+    except ReviewFormatError as exc:
+        if not exc.issues:
+            raise
+        issues = exc.issues
+    else:
+        issues = {f"{role}{i + 1}": dict(row, reviewer=role) for role, result in reviews.items()
+                  for i, row in enumerate(result)}
     issues.update(program_issues)
     material = {key: row for key, row in issues.items() if row["severity"] in MATERIAL}
     if not material:
@@ -386,7 +427,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     for round_index in range(2 if stage == "synthesis" else 1):
         suffix = "" if round_index == 0 else f"-{round_index + 1}"
         if patch is not None:
-            adjudicated = {k: row for k, row in material.items() if patch.locatable(draft, row)}
+            adjudicated = {k: row for k, row in material.items() if patch.location_error(draft, row) is None}
             unpatched.update({k: row for k, row in material.items() if k not in adjudicated})
             material = decision_issues = adjudicated
             if not adjudicated:
@@ -419,9 +460,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                            dict(review_context if stage == "synthesis" else context,
                                 issues=decision_issues, debate=debate), decision)
         except ReviewFormatError:
-            if patch is None:
+            if stage != "synthesis":
                 raise
-            # The adjudicator could not produce an acceptable patch after concrete feedback: keep the
+            # The adjudicator could not produce an acceptable revision after concrete feedback: keep the
             # last accepted text and disclose the findings. The outcome is stored so a resume replays it.
             if refused is not None and not refused.exists():
                 save_record(refused, {"refused": True})
@@ -440,7 +481,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                               "focus": patch.focus(verdict["result"], material)}
                 scope = ("Read only focus as the current text of the revised blocks (the sentences named in issues "
                          "were revised; the others are unchanged context). Check the revised sentences against their "
-                         "cited evidence for new material defects; do not reopen valid wording. " + patch.rule)
+                         "cited evidence for new material defects; do not reopen valid wording. Give section, block "
+                         "and claim for new defects using focus.blocks.")
             else:
                 check_data = {"stage": stage, "task": review_context["task"], "input": payload,
                               "issues": material, "verdict": {"result": verdict["result"],
@@ -463,7 +505,12 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         if stage == "synthesis" and not any(
                 row["severity"] == "critical" for row in material.values()):
             verify_roles = ("A",)
-        checks = parallel(verify, verify_roles)
+        try:
+            checks = parallel(verify, verify_roles)
+        except ReviewFormatError:
+            if stage != "synthesis":
+                raise
+            return disclose(draft, material | unpatched)
         all_decisions.update(verdict["decisions"])
         regressions = {f"{role}-new-{index}{suffix}": dict(issue, reviewer=role)
                        for role, result in checks.items()

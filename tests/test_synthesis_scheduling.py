@@ -39,10 +39,12 @@ class ReviewUnits(unittest.TestCase):
                 time.sleep(.3)  # the first unit finishes last, yet is reported first
             if unit == 1:
                 raise collaboration.ReviewBlocked("unit one blocked")
-            audit.update(open_issues={"x": {"problem": f"opinion {unit}"}})
+            finding = {"problem": f"opinion {unit}"}
+            audit.update(open_issues={"x": finding}, material_issues={"x": finding})
             return {"sections": [{"index": unit, "title": f"S{unit}", "blocks": []}]}
 
-        _, notes, opinions = self.review(run)
+        _, notes, opinions, material = self.review(run)
+        self.assertEqual(opinions, material)
         self.assertEqual([text.rsplit("：", 1)[-1] for text in opinions], ["opinion 0", "opinion 2"])
         self.assertEqual([text.split("「")[1].split("」")[0] if "「" in text else "blocked" for text in notes],
                          ["S0", "blocked", "S2"])
@@ -130,8 +132,8 @@ class LargeSynthesisSchedule(unittest.TestCase):
         def audit(model):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "block": 0, "problem": "first problem"},
-                                       {"sections": [1], "block": 0, "problem": "second problem"}]}
+                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "problem": "first problem"},
+                                       {"sections": [1], "block": 0, "claim": 0, "problem": "second problem"}]}
                 return model(prompt, payload)
             return wrapped
 
@@ -151,8 +153,8 @@ class LargeSynthesisSchedule(unittest.TestCase):
         def audit(model):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "block": 0, "problem": "first problem"},
-                                       {"sections": [1], "block": 0, "problem": "second problem"}]}
+                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "problem": "first problem"},
+                                       {"sections": [1], "block": 0, "claim": 0, "problem": "second problem"}]}
                 return model(prompt, payload)
             return wrapped
 
@@ -172,7 +174,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
 
         def wrap(model):
             def wrapped(prompt, payload):
-                if prompt.startswith("Each limitation was written") or prompt.startswith("Synthesize global abstract"):
+                if prompt.startswith("Check the supplied editable limitations") or prompt.startswith("Synthesize global abstract"):
                     seen[prompt[:12]] += 1
                     barrier.wait()  # the check and the abstract must be in flight together
                 return model(prompt, payload)
@@ -188,10 +190,10 @@ class LargeSynthesisSchedule(unittest.TestCase):
             return wrapped
 
         candidate = self.synthesize(limited)
-        self.assertEqual(seen, Counter({"Each limitat": 1, "Synthesize g": 1}))
+        self.assertEqual(seen, Counter({"Check the su": 1, "Synthesize g": 1}))
         self.assertTrue(any(text.startswith(OPEN) for text in candidate["limitations"]))
 
-    def test_abstract_open_notes_get_their_own_check_with_retained_entries_as_context(self):
+    def test_global_and_abstract_open_findings_survive_the_draft_limitation_check(self):
         requests = []
         real_run = collaboration.run
 
@@ -205,24 +207,18 @@ class LargeSynthesisSchedule(unittest.TestCase):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
                     return {"issues": [{"sections": [0], "problem": "未定位的意见"}]}
-                if prompt.startswith("Each limitation was written"):
+                if prompt.startswith("Check the supplied editable limitations"):
                     requests.append(dict(payload["limitations"]))
-                    # Flag the first entry (a retained one on the second request) and the abstract opinion.
-                    last = str(len(payload["limitations"]))
-                    return {"stale": {"1": "已不适用", last: "正文已覆盖"} if len(requests) > 1 else {}}
+                    return {"stale": {key: {"kind": "absent", "reason": "正文已修复"}
+                                      for key in payload["limitations"]}}
                 return model(prompt, payload)
             return wrapped
 
         candidate = self.synthesize(wrap, patches=[patch.object(collaboration, "run", run_with_open_abstract)])
-        self.assertEqual(len(requests), 2)
-        first, second = requests
-        self.assertFalse(any("摘要意见" in text for text in first.values()))
-        # The retained entries lead the second request, followed by the abstract opinion.
-        self.assertEqual(list(second.values())[:len(first)], list(first.values()))
-        self.assertIn("摘要意见", list(second.values())[-1])
-        # A retained entry flagged in the second request is context only: it stays. The abstract opinion goes.
-        self.assertEqual(candidate["limitations"][:len(first)], list(first.values()))
-        self.assertFalse(any("摘要意见" in text for text in candidate["limitations"]))
+        self.assertEqual(len(requests), 1)
+        self.assertFalse(any("意见" in text for text in requests[0].values()))
+        self.assertTrue(any("摘要意见" in text for text in candidate["limitations"]))
+        self.assertTrue(any("未定位的意见" in text for text in candidate["limitations"]))
 
 
 class RetainedLimitations(unittest.TestCase):
@@ -231,13 +227,29 @@ class RetainedLimitations(unittest.TestCase):
 
         def model(prompt, payload):
             seen.append(payload["limitations"])
-            return {"stale": {"1": "旧条目", "2": "新条目重复"}}
+            return {"stale": {"2": {"kind": "duplicate", "of": "1", "reason": "同一局限"}}}
 
         with TemporaryDirectory() as temp:
             kept = app.current_limitations([OPEN + "新意见", "另一条"], ["正文"], model, Path(temp) / "l.json",
                                            retained=["旧局限"])
         self.assertEqual(seen, [{"1": "旧局限", "2": OPEN + "新意见", "3": "另一条"}])
         self.assertEqual(kept, ["另一条"])
+
+    def test_rejects_duplicate_without_a_kept_target(self):
+        for target in (None, "2", "3", "99"):
+            with self.subTest(target=target), TemporaryDirectory() as temp:
+                stale = {"2": {"kind": "duplicate", "reason": "同一局限"},
+                         "3": {"kind": "absent", "reason": "正文已修复"}}
+                if target is not None:
+                    stale["2"]["of"] = target
+                requests = []
+                def model(prompt, payload):
+                    requests.append(payload["validation_feedback"])
+                    return {"stale": stale if len(requests) == 1 else {}}
+                kept = app.current_limitations(["当前一", "当前二"], ["正文"], model,
+                                               Path(temp) / "l.json", retained=["既有"])
+                self.assertEqual(kept, ["当前一", "当前二"])
+                self.assertIn("stale[2].of", requests[1])
 
     def test_no_new_entries_makes_no_call(self):
         with TemporaryDirectory() as temp:

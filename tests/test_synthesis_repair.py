@@ -59,7 +59,7 @@ class Run:
             self.payloads["audit"] = data
             self.audit_prompt = prompt
             return {"issues": self.issues(data) if self.issues else []}
-        if prompt.startswith("Each limitation was written"):
+        if prompt.startswith("Check the supplied editable limitations"):
             self.calls["limitations"] += 1
             self.payloads["limitations"] = data
             return {"stale": self.stale(data) if self.stale else {}}
@@ -285,7 +285,7 @@ class SemanticReview(unittest.TestCase):
 
     def finding(self, data, eid, **fields):
         section, block = Run.sentence_location(data, eid)
-        return dict(sections=[section], block=block, type="forecast_versions", evidence_ids=[eid],
+        return dict(sections=[section], block=block, claim=0, type="forecast_versions", evidence_ids=[eid],
                     problem="同一机构同一期间的两个数值未说明版本或报告日期缺失", suggestion="补充版本说明", **fields)
 
     def test_located_finding_is_revised_through_the_bounded_repair_and_not_disclosed(self):
@@ -327,13 +327,12 @@ class SemanticReview(unittest.TestCase):
         self.assertEqual(run.calls["repair"], 0)
         self.assertTrue(any("正文覆盖不足" in text for text in run.candidate["limitations"]))
 
-    def test_repair_calls_are_bounded_by_the_section_limit(self):
+    def test_repair_calls_batch_located_findings_by_section(self):
         many = lambda data: [self.finding(data, eid) for eid in IDS]
         run = Run(self, issues=many)
         run.repair = replace_cited(self, IDS[0], REVISED)
         run.repair = lambda data: {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
         run.run()
-        self.assertLessEqual(run.calls["repair"], app.SEMANTIC_REPAIR_SECTIONS)
         self.assertEqual(run.calls["repair"], 2)  # two sections, one call each
 
     def test_invalid_finding_location_is_requested_again(self):
@@ -357,16 +356,13 @@ class SemanticReview(unittest.TestCase):
         Run(self, issues=issues).run()
         self.assertEqual(len(attempts), 3)
 
-    def test_false_positive_opinion_is_verified_and_dropped_before_disclosure(self):
-        def stale(data):
-            body = {row["id"]: row for row in data["body"]}
-            (key,) = [k for k, text in data["limitations"].items() if "缺少可比依据" in text]
-            self.assertTrue(all({"id", "text", "evidence_ids"} <= set(row) for row in body.values()))
-            self.assertTrue(all("quote" in row for row in data["evidence"].values()))
-            return {key: "所引证据原文已给出跨期比较"}
-        run = Run(self, issues=lambda data: [dict(sections=[0], problem="某句缺少可比依据")], stale=stale).run()
-        self.assertFalse(any("缺少可比依据" in text for text in run.candidate["limitations"]))
-        self.assertEqual(run.calls["limitations"], 1)  # the check shares the existing consistency call
+    def test_open_findings_are_disclosed_individually_even_with_identical_text(self):
+        problem = "正文未列出任何可比依据"
+        run = Run(self, issues=lambda data: [dict(sections=[0], problem=problem)] * 2).run()
+        notes = [text for text in run.candidate["limitations"] if problem in text]
+        self.assertEqual(len(notes), 2)
+        self.assertEqual(len(set(notes)), 2)
+        self.assertFalse(any(problem in text for text in run.payloads.get("limitations", {}).get("limitations", {}).values()))
 
     def test_confirmed_opinion_stays_disclosed(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="某句缺少可比依据")]).run()
@@ -374,7 +370,7 @@ class SemanticReview(unittest.TestCase):
 
     def test_no_opinion_keeps_the_plain_limitation_check(self):
         run = Run(self).run()
-        self.assertNotIn("evidence", run.payloads["limitations"])
+        self.assertIn("evidence", run.payloads["limitations"])
         self.assertEqual(run.calls["repair"], 0)
 
     def test_unit_review_receives_semantic_checks_and_related_candidates(self):
@@ -388,7 +384,6 @@ class SemanticReview(unittest.TestCase):
 
     def test_estimate_reserves_the_expected_semantic_repair(self):
         self.assertEqual(app.SYNTHESIS_SEMANTIC_REPAIRS, 1)
-        self.assertLessEqual(app.SYNTHESIS_SEMANTIC_REPAIRS, app.SEMANTIC_REPAIR_SECTIONS)
 
 
 ABSTRACT_EVIDENCE = deepcopy(EVIDENCE)
@@ -444,7 +439,7 @@ class GlobalReviewBlock(unittest.TestCase):
     def test_valid_block_still_drives_the_located_repair(self):
         def finding(data):
             section, block = Run.sentence_location(data, IDS[1])
-            return [self.issue(sections=[section], block=block, type="forecast_versions", evidence_ids=[IDS[1]])]
+            return [self.issue(sections=[section], block=block, claim=0, type="forecast_versions", evidence_ids=[IDS[1]])]
         run = Scripted(self, issues=finding, repair=lambda data: {"patches": [
             patch_first_claim(data["failing_blocks"][0], "机构A关于研究事项 1 的来源陈述（已补充版本说明）。")]}).run()
         self.assertEqual(run.calls["repair"], 1)
@@ -1090,12 +1085,47 @@ class ReviewPatchTests(unittest.TestCase):
                       expected={"title": "str", "blocks": "list", "abstract": "list"},
                       invalid_output=app.host.InvalidModelOutput)
 
-    def test_unlocated_finding_is_disclosed_without_adjudication(self):
+    def test_unlocated_finding_retries_once_then_is_disclosed_without_adjudication(self):
         log, audit = [], {}
         result = self.run_review(self.model(verdicts=[], found=[issue()], log=log), audit)
         self.assertEqual(result, self.draft)
         self.assertFalse(any(prompt.startswith("COLLABORATION main") for prompt, _ in log))
         self.assertEqual(list(audit["open_issues"]), ["A1"])
+        self.assertEqual(len(log), 2)
+        self.assertIn("invalid section/block/claim", log[1][1]["validation_feedback"])
+
+    def test_location_retry_cannot_drop_the_first_reviews_finding(self):
+        requests = []
+        def model(prompt, data):
+            self.assertTrue(prompt.startswith("COLLABORATION independent"))
+            requests.append(data)
+            return {"issues": [issue()]} if len(requests) == 1 else {"issues": []}
+
+        audit = {}
+        self.assertEqual(self.run_review(model, audit), self.draft)
+        self.assertEqual(requests[1]["previous_issues"], [issue()])
+        self.assertEqual(list(audit["open_issues"]), ["A1"])
+
+    def test_invalid_section_ordinal_is_retried_with_supplied_indices(self):
+        sections = {"sections": [{"index": 6, "blocks": self.draft["blocks"]}]}
+        self.patch = app.ReviewPatch(self.evidence, self.patch.books, True,
+                                     section_evidence={6: set(self.evidence)})
+        self.draft = sections
+        reviews = []
+        def model(prompt, data):
+            if prompt.startswith("COLLABORATION independent"):
+                reviews.append(data)
+                return {"issues": [issue(section=0 if len(reviews) == 1 else 6, block=0, claim=0)]}
+            if prompt.startswith("COLLABORATION main"):
+                return {"patches": [dict(section=6, block=0, claim=0, text=self.first["text"],
+                                         evidence_ids=self.first["evidence_ids"])]}
+            return {"checks": {"A1": dict(status="resolved", reason="checked")}, "regressions": []}
+        audit = {}
+        c.run(model, "synthesize", {}, stage="synthesis", initial=sections, patch=self.patch,
+              audit=audit, expected={"sections": "list"})
+        self.assertEqual(len(reviews), 2)
+        self.assertIn("'section': 6", reviews[1]["validation_feedback"])
+        self.assertEqual(audit["decisions"], {"A1": "accept"})
 
     def test_apply_replaces_only_named_sentences(self):
         revised = self.patch.apply(self.draft, self.good("改写后的句子。"), {"A1": issue(block=0, claim=0)})
@@ -1110,6 +1140,18 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(revised["blocks"][0]["claims"][0], self.first)
         self.assertEqual(revised["blocks"][0]["claims"][1]["text"], "相邻句改写。")
         self.assertEqual(self.patch.focus(self.draft, {"A1": issue(block=0, claim=0)})["blocks"][0]["issue_claims"], [0])
+
+    def test_invalid_abstract_verdict_discloses_the_original_finding(self):
+        audit = {}
+        initial = {"abstract": [self.first]}
+        def model(prompt, payload):
+            if prompt.startswith("COLLABORATION independent"):
+                return {"issues": [issue()]}
+            return {"incorrect_field": []}
+        result = c.run(model, "synthesize", {}, stage="synthesis", initial=initial, audit=audit,
+                       expected={"abstract": "list"})
+        self.assertEqual(result, initial)
+        self.assertEqual(list(audit["open_issues"]), ["A1"])
 
     def test_rejected_reply_is_kept_for_offline_diagnosis(self):
         from common import load_record

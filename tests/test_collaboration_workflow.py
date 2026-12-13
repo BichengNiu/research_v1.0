@@ -286,10 +286,10 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(disputed["phase"], "draft_review")
             self.assertFalse((folder / "output/disputed").exists())
             candidate = app.read(folder / "output/.synthesize-disputed/candidate.json")
-            self.assertIn(app.collaboration.OPEN_PREFIX + "draft：预测性质不清楚", candidate["limitations"])
+            self.assertTrue(any(text.endswith("draft：预测性质不清楚") for text in candidate["limitations"]))
             app.publish(folder, disputed, None)
             published = app.read(folder / "output/disputed/synthesis.json")
-            self.assertEqual(published["review"]["unresolved"], ["draft：预测性质不清楚"])
+            self.assertEqual(published["review"]["unresolved"], ["【意见 1】draft：预测性质不清楚"])
 
     def test_compilation_reports_are_separate_references(self):
         source = "sources/compilation.docx"
@@ -885,9 +885,9 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_stale_limitations_are_removed_against_final_body(self):
         limitations = ["材料未覆盖财政赤字与政府债务。", "迪拜数据不能等同于全国。"]
         def model(prompt, data):
-            self.assertTrue(prompt.startswith("Each limitation was written"))
+            self.assertTrue(prompt.startswith("Check the supplied editable limitations"))
             self.assertEqual(data["limitations"], {"1": limitations[0], "2": limitations[1]})
-            return {"stale": {"1": "正文写明一季度赤字0.7%与债务率22.8%"}}
+            return {"stale": {"1": {"kind": "contradicted", "reason": "正文写明一季度赤字0.7%与债务率22.8%"}}}
         with TemporaryDirectory() as temp:
             path = Path(temp) / "limitations.json"
             body = ["一季度财政赤字占GDP的0.7%。", "政府合并债务率为22.8%。"]
@@ -1436,7 +1436,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Audit reviewed sections"):
                 calls["audit"] += 1
                 return {"issues": []}
-            if prompt.startswith("Each limitation was written"):
+            if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 calls["abstract"] += 1
@@ -1477,7 +1477,7 @@ class CollaborationWorkflow(unittest.TestCase):
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
-    def run_merged_repeat(self, *, always, same_title=False):
+    def run_merged_repeat(self, *, always, same_title=False, mixed=False):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
                     quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
@@ -1503,17 +1503,28 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
             if prompt.startswith("Audit reviewed sections"):
                 return {"issues": []}
-            if prompt.startswith("Each limitation was written"):
+            if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [{k: v for k, v in data["sections"][0]["blocks"][0]["claims"][0].items()
                                       if k in {"text", "evidence_ids"}}]}
+            if prompt.startswith("Repair only the supplied failing blocks"):
+                calls["repair"] += 1
+                (block,) = data["failing_blocks"]
+                self.assertEqual(block["patchable_claims"], [0])
+                self.assertIn(ids[3], block["errors"][0])
+                return {"patches": [dict(block=block["index"], claim=0, text=evidence[ids[3]]["quote"],
+                                         evidence_ids=[ids[3]])]}
             calls["section"] += 1
             blocks = []
             for eid, row in data["evidence"].items():
                 candidate, markdown = synthesis_fixture.candidate({eid: row})
                 part = synthesis_fixture.model_draft(candidate, markdown)
                 blocks += part["blocks"]
+            if mixed and ids[2] in data["evidence"]:
+                blocks = [{"kind": "paragraph", "claims": [
+                    {"text": evidence[ids[2]]["quote"].rstrip("。") + "，另有" + evidence[ids[3]]["quote"],
+                     "evidence_ids": ids[2:]}]}]
             return {k: v for k, v in dict(part, blocks=blocks).items() if k not in ("title", "abstract")}
 
         outlines = patch.object(app, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
@@ -1542,6 +1553,12 @@ class CollaborationWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "repeated quantitative fact across sections"):
             self.run_merged_repeat(always=True)
 
+    def test_merged_repeat_patch_preserves_unique_evidence_in_the_same_sentence(self):
+        (candidate, _), calls, ids = self.run_merged_repeat(always=False, mixed=True)
+        self.assertEqual(calls, {"section": 2, "repair": 1})
+        self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
+        self.assertEqual(candidate["dispositions"][ids[3]]["status"], "included")
+
     def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
@@ -1559,7 +1576,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
             if prompt.startswith("Audit reviewed sections"):
                 return {"issues": []}
-            if prompt.startswith("Each limitation was written"):
+            if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 claim = next(block for block in data["sections"][0]["blocks"] if block["kind"] == "paragraph")["claims"][0]
@@ -1611,7 +1628,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["audit"] += 1
                     return {"issues": []}
-                if prompt.startswith("Each limitation was written"):
+                if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
@@ -1749,7 +1766,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
                     return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
-                if prompt.startswith("Each limitation was written"):
+                if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     calls["abstract"] += 1
@@ -1763,7 +1780,7 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesis_job(folder, state, model)
             first = app.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
-            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组跨节逻辑", first["limitations"])
+            self.assertTrue(any(text.endswith("修正第一组跨节逻辑") for text in first["limitations"]))
             app.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
@@ -1794,7 +1811,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls["global"] += 1
                 return {"issues": [{"sections": [0], "problem": "第一组与第二组重复陈述，应删除重复"}]
                         if calls["global"] == 1 else []}
-            if prompt.startswith("Each limitation was written"):
+            if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items()
@@ -1836,7 +1853,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     return {"issues": []}
-                if prompt.startswith("Each limitation was written"):
+                if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items()
@@ -1898,7 +1915,7 @@ class CollaborationWorkflow(unittest.TestCase):
                          [(i, i + 1) for i in range(6)])
         self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
 
-    def test_persistent_global_audit_finding_is_verified_then_disclosed_not_blocking(self):
+    def test_persistent_global_audit_finding_is_disclosed_without_blocking(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1919,12 +1936,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
                     return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
-                if prompt.startswith("Each limitation was written"):
-                    # The open finding is verified against the body and its evidence; a confirmed one stays.
+                if prompt.startswith("Check the supplied editable limitations"):
                     checked.extend(payload["limitations"].values())
                     self.assertIn("evidence", payload)
-                    return {"stale": {key: "正文已不含此问题" for key, text in payload["limitations"].items()
-                                      if not text.startswith(app.collaboration.OPEN_PREFIX)}}
+                    return {"stale": {key: {"kind": "absent", "reason": "正文已不含此问题"}
+                                      for key in payload["limitations"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     self.assertNotIn("evidence", payload)
                     calls["abstract"] += 1
@@ -1939,10 +1955,10 @@ class CollaborationWorkflow(unittest.TestCase):
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
             report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
-            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", report["limitations"])
-            self.assertIn(app.collaboration.OPEN_PREFIX + "修正第一组", checked)
+            self.assertTrue(any(text.endswith("修正第一组") for text in report["limitations"]))
+            self.assertFalse(any("修正第一组" in text for text in checked))
 
-    def test_open_abstract_finding_is_verified_then_disclosed(self):
+    def test_open_abstract_finding_is_disclosed(self):
         with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
@@ -1967,18 +1983,19 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     return {"issues": []}
-                if prompt.startswith("Each limitation was written"):
+                if prompt.startswith("Check the supplied editable limitations"):
                     checked.extend(payload["limitations"].values())
-                    return {"stale": {key: "正文已不含此问题" for key, text in payload["limitations"].items()
-                                      if not text.startswith(app.collaboration.OPEN_PREFIX)}}
+                    return {"stale": {key: {"kind": "absent", "reason": "正文已不含此问题"}
+                                      for key in payload["limitations"]}}
                 if prompt.startswith("Synthesize global abstract"):
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + payload["section"]))
             app.synthesis_job(folder, state, model)
-            note = app.collaboration.OPEN_PREFIX + "abstract：摘要数值无正文支持"
-            self.assertIn(note, checked)
-            self.assertIn(note, app.read(folder / "output/.synthesize-s/candidate.json")["limitations"])
+            note = "abstract：摘要数值无正文支持"
+            self.assertFalse(any(note in text for text in checked))
+            self.assertTrue(any(text.endswith(note) for text in
+                                app.read(folder / "output/.synthesize-s/candidate.json")["limitations"]))
 
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}

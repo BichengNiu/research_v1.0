@@ -1565,6 +1565,7 @@ def validate_publication(candidate, markdown, evidence, included):
 
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
+TRACKED_FINDING = '【意见 '
 # Publications marked with this format mirror their open review findings in review.unresolved.
 REVIEW_DISCLOSURE = 'reconciled'
 ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?P<kind>数据|证据)')
@@ -1575,7 +1576,7 @@ MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没�
 
 def without_internal(text):
     """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
-    if not INTERNAL_PROSE.search(text):
+    if text.startswith(REVIEW_PREFIX + TRACKED_FINDING) or not INTERNAL_PROSE.search(text):
         return text
     # Zero-width cuts keep each English sentence's leading space, so dropping one keeps the others spaced.
     return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])(?=\s)', text)
@@ -1610,7 +1611,7 @@ def reconcile_review(limitations, review, covered, evidence):
             continue
         if text.startswith(REVIEW_PREFIX):
             finding = text.removeprefix(REVIEW_PREFIX)
-            if MISSING_ASSERTION.search(finding):
+            if not finding.startswith(TRACKED_FINDING) and MISSING_ASSERTION.search(finding):
                 # The identified omission precedes any comparison with what was already in the body.
                 omission = re.split(r'[；;。]|虽然|但正文', finding, maxsplit=1)[0]
                 refs = set(re.findall(EID, omission))
