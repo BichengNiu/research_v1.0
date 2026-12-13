@@ -4613,8 +4613,13 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                 if sentences:
                     defect = SynthesisDefect("Repeated facts in sentences with unique evidence",
                                             blocks=messages, sentences=sentences)
-                    part = targeted_repair(generate, root / f"merge-repair-{index}", part, defect, subset,
-                                           task, section_title=later, attempt=attempt, advisory=True)
+                    try:
+                        part = targeted_repair(generate, root / f"merge-repair-{index}", part, defect, subset,
+                                               task, section_title=later, attempt=attempt, advisory=True)
+                    except (host.ModelTransportError, host.OutputTruncated):
+                        raise
+                    except ValueError:
+                        return None
                     blocks = part["blocks"]
                 kept = []
                 for b, block in enumerate(blocks):
@@ -4630,12 +4635,17 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                                                               and kept[n + 1]["level"] <= block["level"])))]
                 if not any(block.get("kind") != "heading" for block in pruned):
                     return None
-                candidate, markdown, normalized, _, _ = validate_draft(
-                    dict(part, blocks=pruned), subset, task, books, section_title=later,
-                    importance=part.get("important_evidence"), limitations=part.get("limitations", []),
-                    allow_open_omissions=True)
+                try:
+                    candidate, markdown, normalized, _, _ = validate_draft(
+                        dict(part, blocks=pruned), subset, task, books, section_title=later,
+                        importance=part.get("important_evidence"), limitations=part.get("limitations", []),
+                        allow_open_omissions=True)
+                except SynthesisDefect:
+                    if not sentences:
+                        raise
+                    return None
                 if preserve - synthesize.covered_evidence(candidate["units"], subset):
-                    raise ValueError("去重修订丢失原句中的其他证据")
+                    return None
                 updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
             if pending:
                 return None
@@ -4654,6 +4664,8 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
 
     try:
         sections, merged = merge_with_repairs(sections)
+    except (host.ModelTransportError, host.OutputTruncated):
+        raise
     except ValueError as exc:
         if sections == before_review:
             raise

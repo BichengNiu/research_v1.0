@@ -1477,7 +1477,7 @@ class CollaborationWorkflow(unittest.TestCase):
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
-    def run_merged_repeat(self, *, always, same_title=False, mixed=False):
+    def run_merged_repeat(self, *, always, same_title=False, mixed=False, repair_response=None):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
                     quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
@@ -1513,6 +1513,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 (block,) = data["failing_blocks"]
                 self.assertEqual(block["patchable_claims"], [0])
                 self.assertIn(ids[3], block["errors"][0])
+                if repair_response is not None:
+                    return repair_response(block["index"], evidence, ids)
                 return {"patches": [dict(block=block["index"], claim=0, text=evidence[ids[3]]["quote"],
                                          evidence_ids=[ids[3]])]}
             calls["section"] += 1
@@ -1558,6 +1560,40 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(calls, {"section": 2, "repair": 1})
         self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
         self.assertEqual(candidate["dispositions"][ids[3]]["status"], "included")
+
+    def test_merged_repeat_rejected_patch_leaves_the_original_validation_error(self):
+        requests = []
+
+        def rejected(block, evidence, ids):
+            requests.append(block)
+            return {"patches": []}
+
+        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
+            self.run_merged_repeat(always=True, mixed=True, repair_response=rejected)
+        self.assertEqual(requests, [0, 0])
+
+    def test_merged_repeat_patch_that_loses_unique_evidence_leaves_the_original_validation_error(self):
+        def loses_unique(block, evidence, ids):
+            return {"patches": [dict(block=block, claim=0, text=evidence[ids[2]]["quote"],
+                                     evidence_ids=[ids[2]])]}
+
+        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
+            self.run_merged_repeat(always=True, mixed=True, repair_response=loses_unique)
+
+    def test_merged_repeat_patch_that_fails_validation_leaves_the_original_error(self):
+        def unsupported(block, evidence, ids):
+            return {"patches": [dict(block=block, claim=0, text="机构A预计增长999%。",
+                                     evidence_ids=[ids[3]])]}
+
+        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
+            self.run_merged_repeat(always=True, mixed=True, repair_response=unsupported)
+
+    def test_merged_repeat_repair_propagates_a_model_quota_error(self):
+        def quota_error(block, evidence, ids):
+            raise app.host.ModelQuotaError("quota exhausted")
+
+        with self.assertRaisesRegex(app.host.ModelQuotaError, "quota exhausted"):
+            self.run_merged_repeat(always=False, mixed=True, repair_response=quota_error)
 
     def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
         ids = [f"E{i:024x}" for i in range(4)]
