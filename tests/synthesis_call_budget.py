@@ -11,7 +11,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 from research_app import jobs as jobs_mod
-from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import context as context_mod, pipeline as pipeline_mod
 from research_app import calls as calls_mod
 
 # Selection calls precede synthesis; the synthesis categories are the application's own.
@@ -139,9 +139,11 @@ def run_profile(root, *, located=False):
 
     evidence, calls = profile_evidence(), Counter()
     with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
-        pipeline_mod.large_synthesis(fixture.TASK, evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                            {"task": fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                            calls_mod.bounded(profile_model(calls, located)), Path(root))
+        pipeline_mod.run(context_mod.SynthesisContext(
+            task=fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
+            instructions="Synthesize all evidence",
+            payload={"task": fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+            generate=calls_mod.bounded(profile_model(calls, located)), root=Path(root)))
     return calls
 
 

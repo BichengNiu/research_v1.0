@@ -92,10 +92,9 @@ class Run:
     def run(self, directory=None):
         with TemporaryDirectory() as temp:
             self.root = Path(directory or temp)
-            self.candidate, self.markdown = pipeline_mod.large_synthesis(
-                synthesis_fixture.TASK, self.evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": self.evidence, "feedback": []},
-                calls_mod.bounded(self.model), self.root)
+            self.candidate, self.markdown = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=self.evidence, books={"sources/a.txt": {"fields": {}}},
+                instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": self.evidence, "feedback": []},
+                generate=calls_mod.bounded(self.model), root=self.root))
         return self
 
     @staticmethod
@@ -257,10 +256,9 @@ class SentencePatch(unittest.TestCase):
 class SemanticReview(unittest.TestCase):
     def replay_split(self, run):
         def synthesize(root, model):
-            return pipeline_mod.large_synthesis(
-                synthesis_fixture.TASK, EVIDENCE, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
-                calls_mod.bounded(model), root)
+            return pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=EVIDENCE, books={"sources/a.txt": {"fields": {}}},
+                instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
+                generate=calls_mod.bounded(model), root=root))
 
         with TemporaryDirectory() as temp:
             root = Path(temp)

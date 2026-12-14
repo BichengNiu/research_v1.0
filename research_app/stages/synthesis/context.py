@@ -1,7 +1,10 @@
 """Synthesis context: evidence views, source paragraphs, capacity and call estimates."""
 from collections import defaultdict
+from dataclasses import dataclass
 from itertools import islice
+from pathlib import Path
 import re
+from typing import Callable
 
 import common
 import increments
@@ -11,6 +14,27 @@ from research_app import host
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+
+@dataclass(frozen=True)
+class SynthesisContext:
+    """What every synthesis stage shares: the frozen task and sources, the request and the model call."""
+    task: dict
+    evidence: dict
+    books: dict
+    instructions: str
+    payload: dict
+    generate: Callable
+    root: Path
+    previous_large: Path | None = None
+
+    @property
+    def ids(self):
+        return list(self.evidence)
+
+    @property
+    def zh(self):
+        return self.task["language"].lower().startswith("zh")
+
 
 def restricted_context(payload, subset):
     """The frozen verification and increments context limited to ``subset``, in request order."""

@@ -34,6 +34,12 @@ import test_synthesize as synthesis_fixture
 import test_analyze as analysis_fixture
 
 
+
+def outline_context(evidence, payload, generate):
+    return context_mod.SynthesisContext(task=payload["task"], evidence=evidence, books={}, instructions="",
+                                        payload=payload, generate=generate, root=Path("."))
+
+
 class CollaborationWorkflow(unittest.TestCase):
     def test_successful_model_response_is_cached_before_validation_and_reused(self):
         with TemporaryDirectory() as temp:
@@ -675,15 +681,15 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
-            outline = plan_mod.synthesis_outline(evidence, payload, model, path)
+            outline = plan_mod.synthesis_outline(outline_context(evidence, payload, model), path)
             self.assertGreater(len(outline["sections"]), 1)
             self.assertEqual({section["title"] for section in outline["sections"]}, {"主题"})
             self.assertEqual([i for section in outline["sections"] for i in section["items"]], list(range(474)))
             costs = [context_mod.synthesis_atom_cost(row) for row in evidence.values()]
             self.assertTrue(all(context_mod.synthesis_fits(costs[i] for i in section["items"])
                                 for section in outline["sections"]))
-            self.assertEqual(plan_mod.synthesis_outline(evidence, payload,
-                lambda *_: self.fail("accepted outline must be reused"), path), outline)
+            self.assertEqual(plan_mod.synthesis_outline(outline_context(evidence, payload,
+                lambda *_: self.fail("accepted outline must be reused")), path), outline)
         self.assertEqual(len(calls), 1)
 
     def test_outline_assignments_cover_every_atom_in_bounded_batches(self):
@@ -714,7 +720,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
-            outline = plan_mod.synthesis_outline(evidence, payload, model, path)
+            outline = plan_mod.synthesis_outline(outline_context(evidence, payload, model), path)
             self.assertGreater(len(batches), 1)
             self.assertEqual(sorted(i for batch in batches for i in batch), list(range(493)))
             self.assertGreater(peak, 1)
@@ -722,8 +728,8 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(sorted(i for section in outline["sections"] for i in section["items"]), list(range(493)))
             for section in outline["sections"]:
                 self.assertEqual(len({i % 2 for i in section["items"]}), 1)
-            self.assertEqual(plan_mod.synthesis_outline(evidence, payload,
-                lambda *_: self.fail("accepted outline must be reused"), path), outline)
+            self.assertEqual(plan_mod.synthesis_outline(outline_context(evidence, payload,
+                lambda *_: self.fail("accepted outline must be reused")), path), outline)
 
     def test_outline_keeps_one_stated_fact_in_one_topic(self):
         """A value stated in text and again in a table belongs to one section, not two."""
@@ -745,7 +751,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
             return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2, 8) else "T2") for row in data["atoms"]}}
         with TemporaryDirectory() as temp:
-            outline = plan_mod.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+            outline = plan_mod.synthesis_outline(outline_context(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model),
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2, 8]), ("财政", [3, 4, 5, 6, 7])])
@@ -763,7 +769,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
             return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 3) else "T2") for row in data["atoms"]}}
         with TemporaryDirectory() as temp:
-            outline = plan_mod.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+            outline = plan_mod.synthesis_outline(outline_context(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model),
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 3]), ("财政", [2])])
@@ -811,10 +817,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 with lock:
                     active -= 1
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
-            candidate, markdown = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
-                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                calls_mod.bounded(model), Path(temp))
+            candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
+                instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                generate=calls_mod.bounded(model), root=Path(temp)))
             self.assertEqual(set(candidate["dispositions"]), set(evidence))
             self.assertEqual(len(candidate["units"]), 70)
             self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
@@ -886,10 +891,9 @@ class CollaborationWorkflow(unittest.TestCase):
         outlines = patch.object(plan_mod, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
             dict(title="同一主题", items=[0, 1]), dict(title="同一主题", items=[2, 3])])) if same_title             else patch.dict(os.environ)
         with TemporaryDirectory() as temp, outlines, patch.object(synthesize, "validate_sections", validate):
-            result = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
-                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                calls_mod.bounded(model), Path(temp))
+            result = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
+                instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                generate=calls_mod.bounded(model), root=Path(temp)))
         return result, calls, ids
 
     def test_merged_repeated_fact_is_removed_once_by_program_from_the_later_section(self):
@@ -990,10 +994,9 @@ class CollaborationWorkflow(unittest.TestCase):
             return {k: v for k, v in dict(extra, blocks=blocks).items() if k not in ("title", "abstract")}
 
         with TemporaryDirectory() as temp:
-            candidate, markdown = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
-                {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
-                {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                calls_mod.bounded(model), Path(temp))
+            candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
+                instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
+                generate=calls_mod.bounded(model), root=Path(temp)))
         self.assertEqual(calls, {"section": 2, "repair": 1})
         self.assertIn("石油出口通道的具体约束", markdown)
         self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 1)
