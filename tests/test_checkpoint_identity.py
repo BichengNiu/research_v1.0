@@ -14,7 +14,7 @@ import test_collaboration as reviews
 
 from research_app import jobs as jobs_mod
 from research_core import common
-from research_core import synthesize
+from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod, projects as projects_mod
@@ -61,7 +61,7 @@ class CheckpointIdentity(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis.project(Path(temp) / "project")
             synthesis.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", phase="synthesis_queued", task=synthesis.TASK,
                          feedback=[], frozen_books=books, provider="deepseek", ai_settings={"model_name": "mock"})

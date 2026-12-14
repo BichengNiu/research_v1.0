@@ -21,7 +21,7 @@ from research_app import host
 from research_core import analyze
 from research_core import ingest
 from research_core import selection
-from research_core import synthesize
+from research_core import document
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
@@ -255,7 +255,7 @@ class BusinessProfile(unittest.TestCase):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "fixed")
         timed("fixture_catalog_and_selection", lambda: synthesis_fixture.retrieval(folder, "r"),
               model_calls=0)
-        _, evidence = synthesize.upstream(folder, "r")
+        _, evidence = document.upstream(folder, "r")
         gold = {"机构A预计2026年石油GDP增长6.5%。", "机构B预计2026年石油GDP增长7.2%。",
                 "机构A认为石油增产是增长动力。", "机构B认为生产配额放宽促进产出增长。"}
         self.assertEqual({row["quote"] for row in evidence.values()}, gold)

@@ -13,7 +13,7 @@ from research_core import common
 from research_app import host
 from research_core import analyze
 from research_core import selection
-from research_core import synthesize
+from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
@@ -65,12 +65,12 @@ class SharedProjects(unittest.TestCase):
         library_admin.update_book(self.db,original["source_hash"],{"title":"新书目"},"report","核对")
         self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
         task = dict(TASK,objective=plan["objective"])
-        synthesize.prepare(folder,run,"S",task)
+        document.prepare(folder,run,"S",task)
         _,work = common.run_paths(folder,"S","synthesize")
         c,md = candidate(evidence)
         projects_mod.save(work/"candidate.json",c)
         (work/"candidate.md").write_text(md,encoding="utf-8")
-        self.assertEqual(synthesize.finish(folder,"S")["status"],"provisional")
+        self.assertEqual(document.finish(folder,"S")["status"],"provisional")
         analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
         _,_,analysis_evidence = analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
@@ -315,7 +315,7 @@ class SharedProjects(unittest.TestCase):
         restored = projects.restore_project(self.root,self.project)
         self.assertEqual(restored,state)
         self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
-        self.assertEqual(synthesize.reuse(folder,run,synth_run,task)["status"],"provisional")
+        self.assertEqual(document.reuse(folder,run,synth_run,task)["status"],"provisional")
         self.assertEqual(dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),before)
 
     def test_reuses_exact_review_without_model_calls(self):

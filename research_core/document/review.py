@@ -1,0 +1,190 @@
+"""Document review: reconciliation of review findings with the draft and reader-facing finding text."""
+import re
+
+from research_core.common import nonempty
+from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, strings
+from research_core.document.values import known, period_conflict
+from research_core.document.attribution import INTERNAL_PROSE, clause_around
+
+
+REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
+
+
+TRACKED_FINDING = '【意见 '
+
+
+# Publications marked with this format mirror their open review findings in review.unresolved.
+REVIEW_DISCLOSURE = 'reconciled'
+
+
+ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?P<kind>数据|证据)')
+
+
+# Evidence that itself reports the gap (资本充足率数据尚未公布) does not supply what is missing.
+UNAVAILABLE = re.compile(r'未公布|尚未(?:公布|发布|披露)|未披露|未发布|没有(?:公布|数据)|缺乏数据|无法获得|不可得')
+
+
+MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
+
+
+def without_internal(text):
+    """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
+    if text.startswith(REVIEW_PREFIX + TRACKED_FINDING) or not INTERNAL_PROSE.search(text):
+        return text
+    # Zero-width cuts keep each English sentence's leading space, so dropping one keeps the others spaced.
+    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])(?=\s)', text)
+                   if sentence and not INTERNAL_PROSE.search(sentence)).strip()
+
+
+def supplies(row, topic, kind):
+    """The covered row answers a disclosed gap: any finding on the topic for missing evidence, but for
+    missing data a figure bound to that topic, by its indicator or by the quote clause stating the value."""
+    if kind != '数据':
+        return topic in row['summary'] or topic in row['quote']
+    literal = row.get('value_literal')
+    # A qualitative cell (小幅增长) keeps its literal but has no validated number to supply.
+    if not nonempty(literal) or row.get('value') is None:
+        return False
+    if indicator := known(row.get('indicator')):
+        return topic in indicator
+    # The atom's own anchor picks the occurrence; without a verifiable anchor the gap stays disclosed.
+    if not (isinstance(row.get('value_start'), int) and isinstance(row.get('quote_start'), int)):
+        return False
+    at = row['value_start'] - row['quote_start']
+    if row['quote'][at:at + len(literal)] != literal:
+        return False
+    return topic in clause_around(row['quote'], at, at + len(literal))
+
+
+def reconcile_review(limitations, review, covered, evidence):
+    """Derive current advisory findings from the same disclosures the review page reads."""
+    kept, unresolved = [], []
+    for text in strings(limitations, 'limitations', allow_empty=True):
+        if not (text := without_internal(text)):
+            continue
+        if text.startswith(REVIEW_PREFIX):
+            finding = text.removeprefix(REVIEW_PREFIX)
+            if not finding.startswith(TRACKED_FINDING) and MISSING_ASSERTION.search(finding):
+                # The identified omission precedes any comparison with what was already in the body.
+                omission = re.split(r'[；;。]|虽然|但正文', finding, maxsplit=1)[0]
+                refs = set(re.findall(EID, omission))
+                if not refs:
+                    refs = set(re.findall(EID, finding))
+                if refs and refs <= covered:
+                    continue
+            unresolved.append(finding)
+        elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
+            subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
+            topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
+            relevant = [row for eid, row in evidence.items()
+                        if eid in covered and row.get('relevance') in {'direct', 'necessary_context'}
+                        and not period_conflict(gap[1], row)
+                        and not UNAVAILABLE.search(row['summary'] + row['quote'])]
+            if topics and all(any(supplies(row, topic, gap['kind']) for row in relevant) for topic in topics):
+                continue
+        kept.append(text)
+    return list(dict.fromkeys(kept)), {**review, 'unresolved': list(dict.fromkeys(unresolved))}
+
+
+# Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
+READER_TERMS = (
+    (re.compile(r'peer_sections'), '同主题段落'),
+    (re.compile(r'(?<![A-Za-z_])claims?(?![A-Za-z_])'), '论断'),
+    (re.compile(r'(?<![A-Za-z_])notes?(?![A-Za-z_])'), '附注'),
+    (re.compile(r'(?<![A-Za-z0-9_])A(\d+)(?![A-Za-z0-9_])'), r'原文核对意见\1'),
+    (re.compile(r'(?<![A-Za-z0-9_])B(\d+)(?![A-Za-z0-9_])'), r'推理审查意见\1'),
+    (re.compile(r'(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])'), r'第\1段'),
+)
+
+
+# Quoted source text is reproduced verbatim, never rewritten.
+QUOTED = re.compile(r'(“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*")')
+
+
+PRESCRIPTION = re.compile(r'^(?:应当?|建议|需要|需|须|宜|请|可改为|改为|Should|Recommend)')
+
+
+# A trailing repair clause: "…，属口径矛盾，应统一为…" keeps the defect and drops the instruction.
+PRESCRIPTION_CLAUSE = re.compile(r'[，；,;]\s*(?:应当?|建议|需要|需|须|宜|请|可改为|改为)')
+
+
+# Reader-facing limitation topics, matched in order; unmatched limitations are data gaps.
+LIMITATION_TOPICS = (
+    (re.compile(r'^(?:本节|本稿|本文|本报告|本综合|「[^」]+」一节)(?:仅|只)|仅依据|冻结(?:的)?(?:资料|材料)|only the supplied|frozen', re.I),
+     ('范围说明', 'Scope')),
+    (re.compile(r'口径|可比|比较|合并|平均|排序|换算|裁决|并列|compar|averag|combin', re.I),
+     ('口径与可比性', 'Comparability')),
+    (re.compile(r'年份|时点|期间|月度|季度|发布时间|日期|未标明|未注明|period|date|year', re.I),
+     ('时间与期间', 'Periods and dates')),
+    (re.compile(r'转引|署名|作者|归属|引文|节选|attribut|quot', re.I),
+     ('来源与归属', 'Sources and attribution')),
+)
+
+
+OTHER_TOPIC = ('数据缺口与不确定性', 'Data gaps and uncertainty')
+
+
+OMITTED_TOPIC = ('未纳入的重要证据', 'Important evidence omitted')
+
+
+REVIEW_TOPIC = ('AI 复核未决意见（研究者确认交付时已知）', 'Open AI review findings (known at delivery)')
+
+
+PROCESS_TOPIC = ('综合过程说明', 'Synthesis process')
+
+
+def reader_terms(text):
+    """Replace contract and reviewer terms outside quoted source text."""
+    pieces = QUOTED.split(text)
+    for index in range(0, len(pieces), 2):
+        for pattern, replacement in READER_TERMS:
+            pieces[index] = pattern.sub(replacement, pieces[index])
+    return ''.join(pieces)
+
+
+def finding_text(text):
+    """The defect a review finding describes, without the reviewer's repair instructions."""
+    sentences = [s for s in re.split(r'(?<=[。！？])', text) if s.strip()]
+    kept = [defect_clauses(s) for s in sentences if not PRESCRIPTION.match(s.strip())]
+    return ''.join(kept or sentences).strip()
+
+
+def defect_clauses(sentence):
+    """The sentence up to its first repair clause outside quoted source text."""
+    pieces = QUOTED.split(sentence)
+    offset = 0
+    for index, piece in enumerate(pieces):
+        if index % 2 == 0 and (match := PRESCRIPTION_CLAUSE.search(piece)):
+            end = re.search(r'[。！？]\s*$', sentence)
+            return sentence[:offset + match.start()] + (end[0].strip() if end else '')
+        offset += len(piece)
+    return sentence
+
+
+def located(text, locate):
+    """Reader text with each run of evidence IDs replaced by its distinct source positions."""
+    def positions(run):
+        return '、'.join(dict.fromkeys(locate(eid) for eid in re.findall(EID, run[0])))
+    return ID_RUN.sub(positions, text)
+
+
+def limitation_groups(limitations, notices, locate, zh):
+    """Group limitations by topic for the reader; evidence IDs become source positions."""
+    language = 0 if zh else 1
+    groups = {}
+    for text in limitations:
+        if text.startswith(OMISSION_PREFIX[zh]):
+            topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
+        elif text.startswith(REVIEW_PREFIX):
+            topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
+            if zh:
+                text = reader_terms(text)
+        else:
+            topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
+        text = located(text, locate)
+        groups.setdefault(topic, []).append(text if text.endswith(('。', '！', '？', '.', '!', '?'))
+                                            else text + ('。' if zh else '.'))
+    if notices:
+        groups[PROCESS_TOPIC] = list(notices)
+    order = [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
+    return [dict(topic=topic[language], items=list(dict.fromkeys(groups[topic]))) for topic in order if topic in groups]

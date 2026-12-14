@@ -24,7 +24,7 @@ from research_core import analyze
 from research_core import increments
 from research_core import ingest
 from research_core import selection
-from research_core import synthesize
+from research_core import document
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -1018,7 +1018,7 @@ def synthesis_setup_form(folder, state):
                 elif not methods:
                     st.error("请至少选择一种综合方法。")
                 else:
-                    task = synthesize.task_config(dict(objective=objective, language=language, methods=methods,
+                    task = document.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                retrieve_run=catalog,
@@ -1059,7 +1059,7 @@ def readable_review(text, numbers, by_id, language):
     text = readable_text(text, numbers, by_id)
     if not language.lower().startswith("zh"):
         return text
-    return synthesize.reader_terms(text)
+    return document.reader_terms(text)
 
 
 def paragraph_label(pid):

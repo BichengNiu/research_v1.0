@@ -22,7 +22,7 @@ class RetrievalCase(unittest.TestCase):
 class AuditFixes(RetrievalCase):
     def synthesis(self):
         snap,es=self.baseline(); c,md=candidate(es)
-        s.prepare(self.root,'R','S',TASK); _,work=s.run_paths(self.root,'S','synthesize')
+        s.prepare(self.root,'R','S',TASK); _,work=common.run_paths(self.root,'S','synthesize')
         common.write_json(work/'candidate.json',c); (work/'candidate.md').write_text(md, encoding='utf-8')
         s.finish(self.root,'S'); return c,md,es
     def bundle(self,j): return common.load_record(self.root/'library/atoms'/(j['key']+'.json'))

@@ -15,11 +15,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT)]
-from research_core import synthesize  # noqa: E402
+from research_core import document  # noqa: E402
+from research_core import retrieve  # noqa: E402
 from research_app.stages.synthesis import collaboration  # noqa: E402
 from synthesis_call_budget import category  # noqa: E402
 
-from research_core import common  # noqa: E402  (path added by synthesize)
+from research_core import common  # noqa: E402  (the repository root is on the path)
 FAILED_REPAIR = "定向修改未通过程序校验"  # review note the pipeline appends when a semantic repair is rejected
 DUPLICATE_WORDS = re.compile(r"重复|duplicate", re.I)
 
@@ -30,9 +31,9 @@ def rate(part, whole):
 
 def normal(text):
     """A limitation or finding without internal wording and without renumbered section references."""
-    text = re.sub(rf"^{re.escape(collaboration.OPEN_PREFIX + synthesize.TRACKED_FINDING)}\d+】",
+    text = re.sub(rf"^{re.escape(collaboration.OPEN_PREFIX + document.TRACKED_FINDING)}\d+】",
                   collaboration.OPEN_PREFIX, text)
-    return re.sub(r"第\d+节", "", synthesize.without_internal(text))
+    return re.sub(r"第\d+节", "", document.without_internal(text))
 
 
 def load_dir(folder, name):
@@ -73,7 +74,7 @@ def load(project, run):
     folder = work if (work / "candidate.json").is_file() else final
     candidate = json.loads((folder / "candidate.json").read_text(encoding="utf-8"))
     request = common.load_record(folder / "request.json")
-    evidence = synthesize.read_publication(project, request["input"]["retrieve_run"])[2]
+    evidence = retrieve.read_publication(project, request["input"]["retrieve_run"])[2]
     large = Path(project) / "checkpoints" / run / "large"
     units = sorted(large.glob("review-unit-*"), key=lambda path: int(path.name.rsplit("-", 1)[1]))
     outline = load_dir(large, "outline.json")
@@ -117,12 +118,12 @@ def recorded_inputs(path, data):
 def m1_coverage(candidate, evidence, task):
     zh = task["language"].lower().startswith("zh")
     dispositions = candidate["dispositions"]
-    covered = synthesize.covered_evidence(candidate["units"], evidence)
+    covered = document.covered_evidence(candidate["units"], evidence)
     important = {eid for eid, d in dispositions.items() if d["important"]}
-    required = {eid for eid in important if synthesize.required_importance(evidence[eid])}
+    required = {eid for eid in important if document.required_importance(evidence[eid])}
     uncovered = {eid for eid in important if dispositions[eid]["status"] == "omitted" and eid not in covered}
     limitations = set(candidate["limitations"])
-    undisclosed = sorted(eid for eid in uncovered if synthesize.omission_notice(
+    undisclosed = sorted(eid for eid in uncovered if document.omission_notice(
         evidence[eid], dispositions[eid]["reason"], zh) not in limitations)
     return dict(evidence=len(evidence), important=len(important), important_covered=len(important & covered),
                 important_coverage=rate(len(important & covered), len(important)),
@@ -138,9 +139,9 @@ def m2_numbers(candidate, evidence):
         failures = []
         for label, text, refs in sentences:
             total += 1
-            numeric += bool(synthesize.amount_tokens(text))
+            numeric += bool(document.amount_tokens(text))
             try:
-                synthesize.validate_claim_support(text, refs, evidence, label)
+                document.validate_claim_support(text, refs, evidence, label)
             except ValueError as exc:
                 if "unsupported numbers" in str(exc):
                     unsupported += 1
@@ -150,10 +151,10 @@ def m2_numbers(candidate, evidence):
         return dict(sentences=total, with_numbers=numeric, unsupported_number_sentences=unsupported,
                     other_support_failures=other, number_support_rate=rate(numeric - unsupported, numeric),
                     failures=failures)
-    body = [(unit["id"], synthesize.markdown_text(unit["statement"].strip().rstrip("。！？；;!?.，,：:").rstrip())
+    body = [(unit["id"], document.markdown_text(unit["statement"].strip().rstrip("。！？；;!?.，,：:").rstrip())
              .replace("**", ""), set(unit["evidence_ids"])) for unit in candidate["units"]]
     abstract = [("abstract", statement, cited) for paragraph in candidate["abstract"].split("\n\n")
-                for statement, cited in synthesize.claim_groups(paragraph, "abstract")] if candidate["abstract"] else []
+                for statement, cited in document.claim_groups(paragraph, "abstract")] if candidate["abstract"] else []
     return dict(body=measure(body), abstract=measure(abstract))
 
 

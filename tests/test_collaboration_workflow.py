@@ -14,7 +14,7 @@ from research_app import host
 from research_core import analyze
 from research_core import ingest
 from research_core import selection
-from research_core import synthesize
+from research_core import document
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -98,7 +98,7 @@ class CollaborationWorkflow(unittest.TestCase):
             decisions, reviewed = selection_mod.review_selection(folder,request,model,atoms,{},policy)
             selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
                                   catalog_hash=catalog_hash,review_receipts=reviewed,policy=policy)
-            _, evidence = synthesize.upstream(folder, request["run"])
+            _, evidence = document.upstream(folder, request["run"])
             self.assertEqual(len(evidence), 1)
             plan, _, _, _ = retrieve.read_publication(folder, request["run"])
             receipts = plan["selection"]["review_receipts"]
@@ -121,7 +121,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books)
@@ -361,7 +361,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
@@ -372,7 +372,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             pipeline_mod.synthesis_job(folder, state, generate)
-            synthesize.finish(folder, "s")
+            document.finish(folder, "s")
             audit = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))["audit"]
             self.assertEqual(audit["model_calls"], 7)
             self.assertEqual(audit["model_call_counts"],
@@ -384,7 +384,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
             first = next(iter(evidence))
@@ -414,7 +414,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             draft = synthesis_fixture.model_draft(candidate, markdown)
@@ -614,7 +614,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -824,7 +824,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(candidate["units"]), 70)
             self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
             self.assertEqual(peak, 3)
-            self.assertEqual(len(synthesize.parse_document(markdown, zh=True)["tree"]), 4)
+            self.assertEqual(len(document.parse_document(markdown, zh=True)["tree"]), 4)
 
     def test_assembled_body_never_aliases_section_drafts(self):
         block = {"kind": "paragraph", "claims": [{"text": "机构A陈述。", "evidence_ids": ["E" + "0" * 24]}]}
@@ -843,7 +843,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     original_institution="机构A", value=None, information_type="分析解释")
                     for i, eid in enumerate(ids)}
         calls = Counter()
-        real_validate = synthesize.validate_sections
+        real_validate = document.validate_sections
         raised = []
 
         def validate(document, paragraphs, units, rows, *, body_only=False):
@@ -890,7 +890,7 @@ class CollaborationWorkflow(unittest.TestCase):
 
         outlines = patch.object(plan_mod, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
             dict(title="同一主题", items=[0, 1]), dict(title="同一主题", items=[2, 3])])) if same_title             else patch.dict(os.environ)
-        with TemporaryDirectory() as temp, outlines, patch.object(synthesize, "validate_sections", validate):
+        with TemporaryDirectory() as temp, outlines, patch.object(document, "validate_sections", validate):
             result = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
                 instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 generate=calls_mod.bounded(model), root=Path(temp)))
@@ -1004,9 +1004,9 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_unsectioned_draft_feedback_requires_a_new_synthesis(self):
         with TemporaryDirectory() as temp:
             folder, evidence, state = self.large_synthesis_state(temp)
-            snapshot, _ = synthesize.upstream(folder, state["retrieve_run"])
+            snapshot, _ = document.upstream(folder, state["retrieve_run"])
             old_run = "legacy"
-            synthesize.prepare_snapshot(folder, old_run, state["task"], snapshot)
+            document.prepare_snapshot(folder, old_run, state["task"], snapshot)
             _, work = common.run_paths(folder, old_run, "synthesize")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             projects_mod.save(work / "candidate.json", candidate)
@@ -1029,7 +1029,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1073,7 +1073,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1151,7 +1151,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def large_synthesis_state(self, temp):
         folder = synthesis_fixture.project(Path(temp) / "project")
         synthesis_fixture.retrieval(folder, "r")
-        _, evidence = synthesize.upstream(folder, "r")
+        _, evidence = document.upstream(folder, "r")
         books = {row["source"]: {"fields": {}} for row in evidence.values()}
         return folder, evidence, dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                                       feedback=[], frozen_books=books, history=[])
@@ -1245,7 +1245,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1288,7 +1288,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = synthesize.upstream(folder, "r")
+            _, evidence = document.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1430,7 +1430,7 @@ class CollaborationWorkflow(unittest.TestCase):
             state.update(synth_run="new")
             def forbidden(*args):
                 self.fail("identical task must not call AI")
-            with patch.object(synthesize, "upstream", wraps=synthesize.upstream) as upstream:
+            with patch.object(document, "upstream", wraps=document.upstream) as upstream:
                 pipeline_mod.synthesis_job(folder, state, forbidden)
                 upstream.assert_called_once()
             self.assertEqual((state["phase"], state["synth_run"]), ("published", "s"))

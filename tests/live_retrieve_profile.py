@@ -12,7 +12,7 @@ from live_common import ai_settings, data_dir, observe_posts, require_key
 from research_app import jobs as jobs_mod
 from research_core import common
 from research_app import host
-from research_core import synthesize
+from research_core import document
 from research_core import retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
@@ -232,7 +232,7 @@ def run():
             results["selection"] = dict(candidates=len(atoms), selected=len(selected_atoms), reuse_calls=0)
             shutil.copytree(project_folder / "output" / selected_run, out / "publications" / "selection")
             phase = "synthesis"
-            task = synthesize.task_config(dict(objective=objective, language="zh-CN",
+            task = document.task_config(dict(objective=objective, language="zh-CN",
                 methods=["thematic", "comparative"], scope_confirmation=confirmation))
             def job(stage, expected, **updates):
                 result = projects.run_job(root, pid, project_state()["revision"], stage,
@@ -253,8 +253,8 @@ def run():
             before = len(calls)
             shutil.rmtree(project_folder)
             step("restore", lambda: projects.restore_project(root, pid))
-            snapshot, evidence = synthesize.upstream(project_folder, selected_run)
-            verified = synthesize._reuse(project_folder, selected_run, synthesis_run, task, verified=(snapshot, evidence))
+            snapshot, evidence = document.upstream(project_folder, selected_run)
+            verified = document._reuse(project_folder, selected_run, synthesis_run, task, verified=(snapshot, evidence))
             assert verified["status"] in {"passed", "provisional"} and len(calls) == before
             results["restore_calls"] = 0
             status = "completed"

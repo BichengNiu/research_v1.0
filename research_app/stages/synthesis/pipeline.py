@@ -9,7 +9,7 @@ import re
 from research_core import common
 from research_core import information
 from research_core import increments
-from research_core import synthesize
+from research_core import document
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
@@ -92,12 +92,12 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             section_title=section["title"], section_number=index + 1)
         result = dict(candidate=candidate, draft=draft)
     if cached or inherited:
-        candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,
+        candidate, markdown = document.compile_draft(result["draft"], subset, task,
                                                         result["candidate"]["review"], max_heading_level=3)
         candidate["references"] = references.reference_rows(candidate, subset, books)
         if cached and candidate != result["candidate"]:
             raise ValueError("分节结构化内容与已验收证据映射不一致")
-        synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
+        document.validate_candidate(candidate, document.parse_document(markdown,
             zh=task["language"].lower().startswith("zh")), subset, task, body_only=True)
         calls.note_reused(generate)
         if inherited:
@@ -122,8 +122,8 @@ def merged_validation(ctx, candidate_sections, outline):
     evidence, task, zh = ctx.evidence, ctx.task, ctx.zh
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
     # The program validator, not the advisory review, blocks cross-section defects.
-    body, markdown, _ = synthesize.compile_body(draft, evidence, task)
-    synthesize.validate_sections(synthesize.parse_document(markdown, zh=zh), body["paragraphs"],
+    body, markdown, _ = document.compile_body(draft, evidence, task)
+    document.validate_sections(document.parse_document(markdown, zh=zh), body["paragraphs"],
         {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
     return draft, dispositions, mapping, summaries, body, markdown
 
@@ -193,7 +193,7 @@ def repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt):
                     for c, claim in enumerate(claims):
                         grown = deepcopy(claim)
                         try:
-                            synthesize.cite_quoted_values(grown, claim["text"], evidence)
+                            document.cite_quoted_values(grown, claim["text"], evidence)
                         except (KeyError, TypeError, ValueError):
                             continue
                         if eid in grown["evidence_ids"]:
@@ -208,7 +208,7 @@ def repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt):
             messages, sentences = defaultdict(list), defaultdict(list)
             other_units = [unit for i, row in enumerate(updated) if i != index
                            for unit in row["candidate"]["units"]]
-            elsewhere = synthesize.covered_evidence(other_units, evidence)
+            elsewhere = document.covered_evidence(other_units, evidence)
             for (block, claim), duplicated in sorted(repeats.items()):
                 ids = set(blocks[block]["claims"][claim]["evidence_ids"])
                 unique = ids - duplicated - elsewhere
@@ -252,7 +252,7 @@ def repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt):
                 if not sentences:
                     raise
                 return None
-            if preserve - synthesize.covered_evidence(revised["candidate"]["units"], subset):
+            if preserve - document.covered_evidence(revised["candidate"]["units"], subset):
                 return None
             updated[index] = revised
         if pending:
@@ -318,7 +318,7 @@ def check_abstract(result, *, ctx, abstract_repairs, included):
     evidence, generate, root, zh = ctx.evidence, ctx.generate, ctx.root, ctx.zh
     raw = deepcopy(result)
     try:
-        synthesize.draft_fields(result, ("abstract",), label="global abstract")
+        document.draft_fields(result, ("abstract",), label="global abstract")
         repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh)
     except ValueError as error:
         failure = error
@@ -560,10 +560,10 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
                   fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])
-    candidate, markdown = synthesize.compile_draft(draft, evidence, task, review)
+    candidate, markdown = document.compile_draft(draft, evidence, task, review)
     context_mod.check_finding_disclosures(candidate["limitations"], disclosures)
     candidate["references"] = references.reference_rows(candidate, evidence, books)
-    synthesize.validate_candidate(candidate, synthesize.parse_document(markdown, zh=zh), evidence, task)
+    document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)
     receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
                    section_paths=section_paths, section_hashes=[common.key(section) for section in sections])
     receipt_path = root / "mapping.json"
@@ -589,7 +589,7 @@ def run(ctx):
 
 def synthesis_job(folder, state, generate):
     retrieval, synth_run = state["retrieve_run"], state["synth_run"]
-    snapshot, evidence = synthesize.upstream(folder, retrieval)
+    snapshot, evidence = document.upstream(folder, retrieval)
     task = state["task"]
     verification = information.verification_context(folder, evidence, run=retrieval)
     delta = increments.context(folder, retrieval, evidence)
@@ -599,14 +599,14 @@ def synthesis_job(folder, state, generate):
         for row in reversed(state.get("history", [])):
             if (row["retrieve_run"] == retrieval and row["task"] == task
                     and row.get("books_hash") == books_hash):
-                reused = synthesize._reuse(folder, retrieval, row["synth_run"], task,
+                reused = document._reuse(folder, retrieval, row["synth_run"], task,
                                           verified=(snapshot, evidence))
                 if reused["status"] in {"passed", "provisional"}:
                     state.update(synth_run=row["synth_run"], phase="published")
                     return
     _, work = common.run_paths(folder, synth_run, "synthesize")
     if not work.exists():
-        synthesize.prepare_snapshot(folder, synth_run, task, snapshot, verification=verification, increment_context=delta,
+        document.prepare_snapshot(folder, synth_run, task, snapshot, verification=verification, increment_context=delta,
                                     source_context=source_context)
     else:
         frozen = common.load_record(work / "request.json")
@@ -672,7 +672,7 @@ def synthesis_job(folder, state, generate):
 def publish(folder, state, _generate):
     final, _ = common.run_paths(folder, state["synth_run"], "synthesize")
     if not final.exists():
-        synthesize.finish(folder, state["synth_run"])
+        document.finish(folder, state["synth_run"])
     result = projects.read(final / "synthesis.json")
     previous = [row for row in state["history"] if row["synth_run"] != state["synth_run"]]
     state["history"] = previous + [dict(retrieve_run=state["retrieve_run"],

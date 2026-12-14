@@ -79,7 +79,7 @@ ROUTES = {
     "research_core/local_sources.py": ATOM + ("test_master_integration", "test_publication_integrity"),
     "research_core/report.py": ATOM + ("test_master_integration", "test_publication_integrity"),
     "research_core/retrieve.py": ATOM + ("test_master_integration", "test_publication_integrity"),
-    "research_core/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
+    "research_core/document/": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "research_core/analyze.py": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     "research_core/__init__.py": ("test_dependencies",),
     "tests/fixtures/": ("test_master_integration", "test_analysis_word", "test_synthesize"),

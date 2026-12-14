@@ -6,7 +6,7 @@ from time import monotonic
 
 from research_core import analyze
 from research_core import information
-from research_core import synthesize
+from research_core import document
 from research_app.stages import analysis as analysis_mod
 from research_app.search import related_candidates
 from test_synthesize import project, retrieval
@@ -220,7 +220,7 @@ class InformationIncrements(TestCase):
                                    lambda *_: self.fail("unchanged catalog must not call AI"), related_candidates)
         self.assertEqual(second["decisions"], {})
         self.assertEqual(increments.context(self.root, "unchanged", self.current)["decisions"], first["decisions"])
-        synthesize.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
+        document.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
                                scope_confirmation="Confirmed", methods=["thematic"]))
         analyze.prepare(self.root, "unchanged", None, "a", dict(objective="Oil", language="en",
                             scope_confirmation="Confirmed"))
