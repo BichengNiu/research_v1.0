@@ -280,7 +280,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(any(b.label == "情报分析" for b in ui.button))
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
-            from test_synthesize import candidate, model_draft
+            from test_synthesize import candidate
             _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
             next(b for b in ui.button if b.label == "情报分析").click().run()
             self.assertFalse(ui.exception)
@@ -290,7 +290,7 @@ class SharedCatalogUI(unittest.TestCase):
             next(b for b in ui.button if b.label == "信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
-            with patch.object(app, "reviewed_synthesis", return_value=(compiled, markdown, model_draft(compiled, markdown))), patch.object(
+            with patch.object(app, "large_synthesis", return_value=(compiled, markdown)), patch.object(
                     app, "job_generator", return_value=model):
                 next(w for w in ui.button if w.label == "开始综合").click().run()
             self.assertFalse(ui.exception)
@@ -298,11 +298,23 @@ class SharedCatalogUI(unittest.TestCase):
                 draft = library_projects.read_state(db, pid)
                 self.assertEqual(draft["phase"], "draft_review", draft.get("error"))
             self.assertDraftIsReadable(ui, folder, draft["synth_run"], evidence)
+            _, work = app.common.run_paths(folder, draft["synth_run"], "synthesize")
+            draft_files = {name: (work / name).read_bytes() for name in ("candidate.json", "candidate.md")}
+            next(w for w in ui.text_area if w.label == "修订意见").set_value("补充本段说明")
+            with patch.object(app.BackgroundWorker, "submit") as submit:
+                next(w for w in ui.button if w.label == "退回综合稿").click().run()
+                submit.assert_not_called()
+            self.assertFalse(ui.exception)
+            self.assertIn("旧版未分节草稿不支持段落修订，请重新综合", [row.value for row in ui.warning])
+            with closing(storage.open_library(root/"research.db")) as db:
+                self.assertEqual(library_projects.read_state(db, pid), draft)
+            self.assertEqual({name: (work / name).read_bytes() for name in draft_files}, draft_files)
             next(w for w in ui.button if w.label == "确认交付").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
                 done = library_projects.read_state(db, pid)
                 self.assertEqual(done["phase"], "published", done.get("error"))
+                self.assertEqual(done["synth_run"], draft["synth_run"])
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
             # Delivered results come first, in Chinese; the raw audit and new-synthesis form are folded below.
             delivered = next(w for w in ui.selectbox if w.label == "已交付综合")

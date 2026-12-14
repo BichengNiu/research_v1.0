@@ -254,7 +254,7 @@ class BusinessProfile(unittest.TestCase):
                 return peer(prompt, data)
             self.assertIn("Synthesize all evidence", prompt)
             return synthesis_fixture.model_draft(candidate, markdown)
-        transport = SimulatedModel(writer)
+        transport = SimulatedModel(synthesis_fixture.section_model(writer))
         timed("synthesis_draft", lambda: app.synthesis_job(folder, state, app.collaboration.bounded(transport)),
               transport, evidence_count=4)
         actual = {row["statement"] for row in app.read(folder / "output/.synthesize-s/candidate.json")["units"]}

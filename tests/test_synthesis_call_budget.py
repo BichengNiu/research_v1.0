@@ -14,7 +14,7 @@ CALL_BUDGET = 50
 class SynthesisCallBudget(unittest.TestCase):
     def test_categories_follow_instruction_prefixes(self):
         self.assertEqual(budget.category("COLLABORATION targeted verification. Check x"), "verify")
-        self.assertEqual(budget.category("Repair only the abstract. Return"), "repair")
+        self.assertEqual(budget.category("Repair only the supplied failing blocks"), "repair")
         self.assertEqual(budget.category("Synthesize global abstract from"), "abstract")
         self.assertEqual(budget.category("Synthesize all evidence under this task."), "draft")
         self.assertEqual(budget.category("unknown"), "other")

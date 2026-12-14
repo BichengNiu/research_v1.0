@@ -112,6 +112,24 @@ def candidate(es):
     return {'abstract': (blocks[0].split('\n',1)[1] if blocks else ''),'units':units,'dispositions':dispositions,'paragraphs':ps,'review':{'method':'same_context','origin':'合成测试夹具对照，非独立模型复查','coverage_note':'检查全部测试记录的处置及映射','fidelity_note':'按测试原句组织，未改变预测性质','unresolved':[]},'limitations':['合成测试数据，非真实经济数据。'],'notes':[],'references':[{'author':a,'date':None,'title':None,'description':'合成测试原件 '+a,'provenance':'合成测试原件','evidence_ids':[e['id'] for e in es.values() if e['original_institution']==a]} for a in sorted({e['original_institution'] for e in es.values()})]}, '# 测试材料\n\n'+'\n\n'.join(blocks)+'\n'
 
 
+
+def section_model(model, *, title="测试材料", topic="石油经济"):
+    """Supply the standard one-topic planning and finalization responses for a small fixture."""
+    def generate(prompt, payload, **options):
+        if prompt.startswith("Plan one coherent"):
+            return {"title": title, "topics": [topic]}
+        if prompt.startswith("Audit reviewed sections"):
+            return {"issues": []}
+        if prompt.startswith("Check the supplied editable limitations"):
+            return {"stale": {}}
+        if prompt.startswith("Synthesize global abstract"):
+            blocks = payload["sections"][0]["blocks"]
+            claims = next(block["claims"] for block in blocks if block["kind"] == "paragraph")
+            return {"abstract": [{key: claim[key] for key in ("text", "evidence_ids")} for claim in claims]}
+        return model(prompt, payload, **options)
+    return generate
+
+
 def abstract_claims(text):
     result, previous = [], 0
     for group in s.GROUP.finditer(text):
