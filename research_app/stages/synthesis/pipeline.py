@@ -413,8 +413,18 @@ def review_and_merge(ctx, outline, sections):
         review_opinions = review_material
         review_notes.append("复核修订引用了本节证据集之外的证据，已保留复核前原稿："
                             + ", ".join(map(str, reverted)))
+    repair_note_start = len(review_notes)
     try:
-        sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
+        revised, merged = merge_with_repairs(ctx, sections, outline, review_notes)
+        if merged[-1] and sections != before_review:
+            original, *_ = plan_mod.assemble_sections(outline, before_review)
+            body, markdown, _ = document.compile_body(original, ctx.evidence, ctx.task)
+            before_repeats = cross_section_repeats(document.parse_document(markdown, zh=ctx.zh), body["paragraphs"],
+                {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, ctx.evidence)
+            if merged[-1].keys() - before_repeats.keys():
+                del review_notes[repair_note_start:]
+                raise ValueError("复核修订引入新的跨节定量重复")
+        sections = revised
     except (host.ModelTransportError, host.OutputTruncated):
         raise
     except ValueError as exc:
@@ -524,11 +534,14 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 raise ValueError("定向修改未改动任何正文块")
             trial = list(sections)
             trial[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
-            merged = merged_validation(ctx, trial, outline)
+            trial_merged = merged_validation(ctx, trial, outline)
+            if trial_merged[-1].keys() - merged[-1].keys():
+                raise ValueError("定向修改引入新的跨节定量重复")
         except ValueError as exc:
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + str(exc)[:200])
             continue
         sections = trial
+        merged = trial_merged
         for number in located[index]:
             block, claim = (issues[number][field] for field in ("block", "claim"))
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]

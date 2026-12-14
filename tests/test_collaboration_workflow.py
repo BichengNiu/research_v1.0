@@ -968,6 +968,59 @@ class CollaborationWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(host.ModelQuotaError, "quota exhausted"):
             self.run_merged_repeat(always=False, mixed=True, repair_response=quota_error)
 
+    def test_revisions_fall_back_only_for_new_cross_section_repeats(self):
+        first, unique, duplicate = (f"E{i:024x}" for i in range(3))
+        fact = "机构A预计2026年石油GDP增长6.5%。"
+        explanation = "机构A认为石油增产是增长动力。"
+        evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
+                             original_institution="机构A", quote=text, summary=text, value=None)
+                    for i, (eid, text) in enumerate(((first, fact), (unique, explanation), (duplicate, fact)))}
+        for eid in (first, duplicate):
+            evidence[eid].update(indicator="石油GDP增速", reference_period="2026",
+                                 value="6.5", value_literal="6.5%", unit="%")
+        outline = dict(title="研究材料", sections=[dict(title="石油产量"), dict(title="财政收入")])
+        task = synthesis_fixture.TASK
+        books = {"sources/a.txt": {"fields": {}}}
+
+        def section(index, *cited):
+            title = outline["sections"][index]["title"]
+            allowed = (first,) if index == 0 else (unique, duplicate)
+            claims = [dict(text=evidence[eid]["quote"], evidence_ids=[eid]) for eid in cited]
+            draft = dict(blocks=[dict(kind="paragraph", claims=claims)], important_evidence=[allowed[0]])
+            candidate, markdown, normalized, *_ = draft_mod.validate_draft(
+                draft, {eid: evidence[eid] for eid in allowed}, task, books, section_title=title)
+            return dict(candidate=candidate, markdown=markdown, draft=normalized)
+
+        revised = section(1, duplicate, unique)
+        for stage in ("section_review", "global_audit"):
+            for existing in (False, True):
+                with self.subTest(stage=stage, existing=existing), TemporaryDirectory() as temp:
+                    ctx = context_mod.SynthesisContext(task=task, evidence=evidence, books=books,
+                        instructions="", payload={}, generate=Mock(side_effect=AssertionError("unexpected model call")),
+                        root=Path(temp))
+                    original = [section(0, first), section(1, unique, duplicate) if existing else section(1, unique)]
+                    before = pipeline_mod.merged_validation(ctx, original, outline)
+                    notes = []
+                    if stage == "section_review":
+                        review = ([original[0], revised], notes, [], ["原复核意见"])
+                        with patch.object(review_mod, "review_sections", return_value=review), \
+                                patch.object(pipeline_mod, "repeated_fact_repair", return_value=None):
+                            sections, merged, _, opinions = pipeline_mod.review_and_merge(ctx, outline, original)
+                        self.assertEqual(opinions, [] if existing else ["原复核意见"])
+                    else:
+                        with patch.object(pipeline_mod, "generate_repair", return_value=revised["draft"]):
+                            sections, merged, resolved = pipeline_mod.apply_audit(
+                                ctx, outline, original, before, [dict(sections=[1], block=0, claim=0)], notes)
+                        self.assertEqual(resolved, {0} if existing else set())
+                    self.assertEqual(merged[-1].keys(), before[-1].keys())
+                    if existing:
+                        self.assertTrue(merged[-1])
+                        self.assertEqual(sections[1]["draft"]["blocks"], revised["draft"]["blocks"])
+                        self.assertEqual(notes, [])
+                    else:
+                        self.assertEqual((sections, merged), (original, before))
+                        self.assertRegex(notes[0], "引入新的跨节定量重复")
+
     def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
