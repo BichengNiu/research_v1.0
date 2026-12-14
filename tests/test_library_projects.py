@@ -8,6 +8,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
+from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 from test_synthesize import retrieval, candidate, section_model, TASK
 from test_atom_workflow import AtomWorkflow, word_document
@@ -433,7 +434,7 @@ class EndToEndLibrary(unittest.TestCase):
             self.assertEqual(duplicates, [])
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            timed("shared_intake_extract", lambda: workflow.retrieve_job(folder, state, transport), transport)
+            timed("shared_intake_extract", lambda: batches_mod.retrieve_job(folder, state, transport), transport)
             self.assertEqual(state["phase"], "evidence_review")
             projects_mod.save(folder/"state.json", state)
             def no_model(*_):
@@ -448,7 +449,7 @@ class EndToEndLibrary(unittest.TestCase):
             copy, _ = initialize([("copy.docx", altered.getvalue())])
             state = projects_mod.read_project(copy)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            workflow.retrieve_job(copy, state, transport)
+            batches_mod.retrieve_job(copy, state, transport)
             projects_mod.save(copy/"state.json", state)
             self.assertEqual(library_ingest.publish_batch(root, copy, no_model), 1)
             library_ingest.finish_batch(root, copy)

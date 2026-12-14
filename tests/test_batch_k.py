@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app import workflow
+import validate
 
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -67,7 +68,7 @@ class StepThreeRegressions(unittest.TestCase):
         for atom in saved["atoms"]:
             with self.subTest(evidence=atom["id"], period=atom["reference_period"]):
                 expected = {"e": "估计数据", "f": "预测数据"}.get(atom["reference_period"][-1])
-                edited = workflow.validate.host_context(atom, tail, [header, tail])
+                edited = validate.host_context(atom, tail, [header, tail])
                 self.assertEqual(edited["relation_anchors"][0]["chunk_id"], header["chunk_id"])
                 self.assertEqual(edited["reference_period"], atom["reference_period"])
                 if expected:
@@ -79,5 +80,5 @@ class StepThreeRegressions(unittest.TestCase):
         estimate = next(atom for atom in saved["atoms"] if atom["reference_period"] == "2026e")
         mislabeled = dict(estimate, reference_period="2025", information_type="预测/估计数据",
                           information_subtype="预测数据")
-        corrected = workflow.validate.host_context(mislabeled, tail, [header, tail])
+        corrected = validate.host_context(mislabeled, tail, [header, tail])
         self.assertEqual((corrected["reference_period"], corrected["information_subtype"]), ("2026e", "估计数据"))

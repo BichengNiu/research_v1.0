@@ -13,7 +13,7 @@ from research_app import library_changes, library_increments, storage, workflow
 from research_app import projects as projects_mod
 
 common = workflow.common
-retrieve = workflow.retrieve
+import retrieve
 information = workflow.information
 
 

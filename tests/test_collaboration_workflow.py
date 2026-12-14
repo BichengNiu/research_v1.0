@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 from collections import Counter
 
 from research_app import workflow as app
+import retrieve
+from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod, references as references_mod
 import test_atom_workflow as atoms_fixture
 import test_synthesize as synthesis_fixture
@@ -60,9 +62,9 @@ class CollaborationWorkflow(unittest.TestCase):
             state = projects_mod.read_project(folder)
             intake_mod.bibliography(folder, state, model)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            app.retrieve_job(folder, state, model)
+            batches_mod.retrieve_job(folder, state, model)
             self.assertEqual(state["phase"], "evidence_review")
-            _, catalog_audit, atoms, catalog_hash = app.retrieve.read_publication(folder, "catalog")
+            _, catalog_audit, atoms, catalog_hash = retrieve.read_publication(folder, "catalog")
             self.assertEqual(len(atoms), 4)
             atom_receipts = catalog_audit["profiles"][0]["coverage"]["review_receipts"]
             self.assertTrue(atom_receipts)
@@ -75,7 +77,7 @@ class CollaborationWorkflow(unittest.TestCase):
                                   catalog_hash=catalog_hash,review_receipts=reviewed,policy=policy)
             _, evidence = app.synthesize.upstream(folder, request["run"])
             self.assertEqual(len(evidence), 1)
-            plan, _, _, _ = app.retrieve.read_publication(folder, request["run"])
+            plan, _, _, _ = retrieve.read_publication(folder, request["run"])
             receipts = plan["selection"]["review_receipts"]
             app.selection.validate_receipts(receipts, plan["selection"]["decisions"])
             self.assertEqual(set(receipts[0]["ids"]), set(atoms))
@@ -88,7 +90,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(app.review_selection(folder,request,lambda *_: self.fail("Selection should be reused"),
                                  atoms,{},policy),(decisions,reviewed))
             state.update(retrieve_run="catalog-next")
-            app.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
+            batches_mod.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
 
     def test_synthesis_dialogue_and_analysis_reviewed_before_publication(self):
         stages = []
@@ -165,8 +167,8 @@ class CollaborationWorkflow(unittest.TestCase):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            app.retrieve_job(folder, state, model)
-            _, audit, evidence, _ = app.retrieve.read_publication(folder, "catalog")
+            batches_mod.retrieve_job(folder, state, model)
+            _, audit, evidence, _ = retrieve.read_publication(folder, "catalog")
             self.assertEqual(len(evidence), 4)
             self.assertIn(omitted, {row["quote"] for row in evidence.values()})
             self.assertEqual(calls, ["extract"])
@@ -188,8 +190,8 @@ class CollaborationWorkflow(unittest.TestCase):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="missing", feedback=[], correct=[])
-            app.retrieve_job(folder, state, model)
-            self.assertEqual(len(app.retrieve.read_publication(folder, "missing")[2]), 4)
+            batches_mod.retrieve_job(folder, state, model)
+            self.assertEqual(len(retrieve.read_publication(folder, "missing")[2]), 4)
         self.assertEqual(feedback[1:], ["no review was returned for this block; return exactly one review per target block"])
 
     def test_failed_review_retries_only_unaccepted_blocks(self):
@@ -207,7 +209,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     result["reviews"][cid]["reason"] = ""
                 return result
             with self.assertRaisesRegex(ValueError, "待解决原文块"):
-                app.retrieve_job(folder, state, bad)
+                batches_mod.retrieve_job(folder, state, bad)
             self.assertEqual(len(failed), 3)
             self.assertEqual(len(set(failed)), 1)
             calls = []
@@ -215,9 +217,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertNotIn("extraction pass", prompt)
                 calls.append([row["chunk_id"] for row in payload["chunks"]])
                 return fixture.extraction(prompt, payload)
-            app.retrieve_job(folder, state, repaired)
+            batches_mod.retrieve_job(folder, state, repaired)
             self.assertEqual(calls, [[failed[0]]])
-            self.assertEqual(len(app.retrieve.read_publication(folder, "retry")[2]), 4)
+            self.assertEqual(len(retrieve.read_publication(folder, "retry")[2]), 4)
 
     def test_atom_review_unresolved_note_is_disclosed_without_retry(self):
         fixture = atoms_fixture.AtomWorkflow()
@@ -234,8 +236,8 @@ class CollaborationWorkflow(unittest.TestCase):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            app.retrieve_job(folder, state, model)
-            _, audit, evidence, _ = app.retrieve.read_publication(folder, "catalog")
+            batches_mod.retrieve_job(folder, state, model)
+            _, audit, evidence, _ = retrieve.read_publication(folder, "catalog")
             self.assertEqual(len(evidence), 4)
             self.assertEqual(feedback, [])
             self.assertEqual(audit["status"], "provisional")
@@ -295,9 +297,9 @@ class CollaborationWorkflow(unittest.TestCase):
             state = projects_mod.read_project(folder)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature parse")):
                 intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
-            self.assertEqual(app.retrieve.plan(folder, "first")["metrics"]["parsed"], 1)
+            self.assertEqual(retrieve.plan(folder, "first")["metrics"]["parsed"], 1)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
-                self.assertEqual(app.retrieve.plan(folder, "cached")["metrics"]["parse_reused"], 1)
+                self.assertEqual(retrieve.plan(folder, "cached")["metrics"]["parse_reused"], 1)
 
     def test_clean_batch_needs_only_extraction_and_direct_review(self):
         fixture = atoms_fixture.AtomWorkflow()
@@ -312,7 +314,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     self.assertIn("first", data)
                 return fixture.extraction(prompt, data)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            app.retrieve_job(folder, state, model)
+            batches_mod.retrieve_job(folder, state, model)
             self.assertEqual(len(calls), 2)
             self.assertEqual(sum("extraction pass" in p for p in calls), 1)
             self.assertFalse(list((folder / "checkpoints" / "catalog").rglob("draft.json")))
@@ -329,7 +331,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return fixture.extraction(prompt, data)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             with self.assertRaisesRegex(ValueError, "待解决原文块"):
-                app.retrieve_job(folder, state, model)
+                batches_mod.retrieve_job(folder, state, model)
             self.assertFalse((folder / "output" / "catalog").exists())
 
     def test_synthesis_audit_records_actual_call_counts_by_category(self):
@@ -519,13 +521,13 @@ class CollaborationWorkflow(unittest.TestCase):
             if len(ids) > 2:
                 raise app.host.OutputTruncated("output limit")
             return {cid: cid for cid in ids}
-        result = app.complete_blocks(chunks, evaluate, lambda *_: None, "failed",
+        result = passes_mod.complete_blocks(chunks, evaluate, lambda *_: None, "failed",
                                      save_partial=lambda data: snapshots.append(dict(data)))
         self.assertEqual(calls, [["0", "1", "2", "3"], ["0", "1"], ["2", "3"]])
         self.assertEqual(snapshots, [{"0": "0", "1": "1"}])
         self.assertEqual(set(result), {"0", "1", "2", "3"})
         calls.clear()
-        app.complete_blocks(chunks, evaluate, lambda *_: None, "failed", accepted=snapshots[0])
+        passes_mod.complete_blocks(chunks, evaluate, lambda *_: None, "failed", accepted=snapshots[0])
         self.assertEqual(calls, [["2", "3"]])
 
     def test_first_pass_partial_success_is_persisted_across_interruption(self):
@@ -545,13 +547,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 completed.update(result["reasons"])
                 return result
             with self.assertRaisesRegex(ValueError, "interrupted"):
-                app.retrieve_job(folder, state, first)
+                batches_mod.retrieve_job(folder, state, first)
             def resumed(prompt, payload):
                 if "extraction pass" in prompt:
                     self.assertFalse(completed & {row["chunk_id"] for row in payload["target"]})
                 return fixture.extraction(prompt, payload)
-            app.retrieve_job(folder, state, resumed)
-            self.assertEqual(len(app.retrieve.read_publication(folder, "catalog")[2]), 4)
+            batches_mod.retrieve_job(folder, state, resumed)
+            self.assertEqual(len(retrieve.read_publication(folder, "catalog")[2]), 4)
 
     def test_selection_batches_are_concurrent_and_reviewed_twice(self):
         import time
@@ -577,7 +579,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 with lock:
                     active -= 1
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
-                patch.object(app, "ATOM_OUTPUT_TOKENS", 24 * 80):
+                patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 24 * 80):
             request = dict(run="sel",objective="Research")
             decisions, receipts = app.review_selection(Path(temp),request,calls_mod.bounded(model),
                                                        atoms,{},app.selection_policy(None))
@@ -615,7 +617,7 @@ class CollaborationWorkflow(unittest.TestCase):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
             cache = {}
-            with patch.object(app.retrieve, "read_publication", wraps=app.retrieve.read_publication) as read:
+            with patch.object(retrieve, "read_publication", wraps=retrieve.read_publication) as read:
                 first = references_mod.publication_view(folder, "r", cache)
                 self.assertIs(references_mod.publication_view(folder, "r", cache), first)
                 initial_reads = read.call_count
@@ -1394,7 +1396,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, _, evidence, _ = app.retrieve.read_publication(folder, "r")
+            _, _, evidence, _ = retrieve.read_publication(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -1416,11 +1418,11 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_document_first_capacity_and_heading(self):
         rows = [dict(chunk_id=str(i), kind="paragraph", text="Publication credits", location=str(i))
                 for i in range(65)]
-        groups = list(app.batch_context(rows))
+        groups = list(batches_mod.batch_context(rows))
         self.assertEqual([(start, end) for start, end, _, _ in groups], [(0, 65)])
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Publication credits"}, 0)):
+        with patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)):
             rows[15]["kind"] = "heading"
-            groups = list(app.batch_context(rows))
+            groups = list(batches_mod.batch_context(rows))
         self.assertEqual(groups[0][1], 15)
         self.assertEqual([r["chunk_id"] for _, _, group, _ in groups for r in group],
                          [r["chunk_id"] for r in rows])
@@ -1466,13 +1468,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 state = projects_mod.read_project(folder)
                 state.update(retrieve_run="catalog", feedback=[], correct=[])
                 start = time.perf_counter()
-                app.retrieve_job(folder, state, calls_mod.bounded(model))
+                batches_mod.retrieve_job(folder, state, calls_mod.bounded(model))
                 elapsed = time.perf_counter() - start
                 self.assertEqual(state["phase"], "evidence_review")
                 return peak, calls, round(elapsed, 3)
         short = measure([(f"{i}.txt", f"Oil output increased in region {letter}.".encode())
                          for i, letter in enumerate("ABCD")])
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 20 * app.atom_output_estimate({"text": "Oil output increased in region A."}, 0)):
+        with patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Oil output increased in region A."}, 0)):
             long = measure([("long.txt", "\n".join(
                 f"Oil output increased in region {chr(65 + i % 26)}." for i in range(80)).encode())])
         print("CONCURRENCY_PROFILE short_files=%s multi_batch=%s" % (short, long), flush=True)

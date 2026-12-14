@@ -58,6 +58,7 @@ ROUTES = {
     "research_app/projects.py": WORKFLOW,
     "research_app/intake.py": WORKFLOW,
     "research_app/references.py": WORKFLOW,
+    "research_app/stages/": WORKFLOW,
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),

@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import closing
 from uuid import uuid4
 from live_common import app, ai_settings, data_dir, observe_posts, require_key
+import retrieve
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import storage, library_ingest as intake, library_projects as projects
 from streamlit.testing.v1 import AppTest
@@ -88,7 +89,7 @@ def run():
             def extract():
                 app.work_once(folder,key,expected_revision=state["revision"])
                 verified=check(projects_mod.read_project(folder),"evidence_review")
-                plan,audit,atoms,_=app.retrieve.read_publication(folder,verified["catalog_run"],allow_selection=False)
+                plan,audit,atoms,_=retrieve.read_publication(folder,verified["catalog_run"],allow_selection=False)
                 assert atoms and audit["status"] in {"passed","provisional"}
                 print("LIVE_EVIDENCE "+json.dumps({"batch":label,"atoms":len(atoms),"audit":audit["status"],"documents":len(plan["jobs"])},ensure_ascii=False),flush=True)
                 shutil.copytree(folder/"output"/verified["catalog_run"],out/label)
