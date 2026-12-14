@@ -214,6 +214,88 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in tasks))
 
 
+class DispatchStopped(RuntimeError):
+    pass
+
+
+def check_stop(*, stopped):
+    if stopped.is_set():
+        raise DispatchStopped("提取已暂停")
+
+
+def report_batches(work, *, on_progress):
+    on_progress(work["job"], "batches",
+        completed_batches=work["completed_batches"],
+        batches=len(work["tasks"]), blocks=len(work["document"]["chunks"]),
+        batch_ranges=[dict(batch=task["number"], block_start=task["offset"] + 1, block_end=task["end"])
+                      for task in work["tasks"]],
+        verified_batches=[task["number"] for task in work["tasks"]
+                          if len(task["record"]["accepted"]) == len(task["group"])],
+        failed_batches=sorted(work["failed_batches"]),
+        active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
+
+
+def finish_document(work, *, on_done, on_progress):
+    if work.get("done") or work["active"] or work["completed_batches"] != len(work["tasks"]):
+        return
+    blocks = dict(work["retained"])
+    for task in work["tasks"]:
+        blocks.update(task["record"]["accepted"])
+    for row in work["document"]["chunks"]:
+        result = blocks[row["chunk_id"]]
+        work["bundle"]["evidence"].extend(result["evidence"])
+        work["bundle"]["reviews"].extend(result["reviews"])
+    report_batches(work, on_progress=on_progress)
+    work["bundle"] = passes.inherit_document_context(work["document"], work["bundle"])
+    on_done(work["job"], work["bundle"])
+    work["done"] = True
+
+
+def run_batch(work, task, *, call, events, stopped):
+    def stage(name, **details):
+        events.put(("stage", work, task, dict(stage=name, **details)))
+    def checkpoint(record):
+        events.put(("checkpoint", work, task, deepcopy(record)))
+    group, adjacent, record = task["group"], task["adjacent"], task["record"]
+    try:
+        if "first" in record:
+            stage("first_reused")
+            first = record["first"]
+        else:
+            stage("first_pass")
+            candidates, reasons = passes.candidate_pass(work["document"], group, adjacent, work["feedback"], call,
+                report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
+                on_timeout_split=lambda count, part: stage(
+                    "extract_timeout_split", split_blocks=count, split_part=part),
+                accepted=record.get("first_partial"), spans=task["spans"],
+                save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
+            first = dict(candidates=candidates, reasons=reasons)
+            checkpoint(dict(first=first, accepted=record["accepted"]))
+        return {"accepted": passes.review_atoms(work["document"], group, adjacent, first["candidates"],
+            first["reasons"], work["bundle"], work["feedback"], call,
+            report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
+            save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
+    except DispatchStopped:
+        raise
+    except passes.BatchReviewError as exc:
+        raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}") from exc
+    except ValueError as exc:
+        stopped.set()
+        raise ValueError(f"第 {task['number']} 批：{exc}") from exc
+    except Exception:
+        stopped.set()
+        raise
+
+
+def persist_batch(work, task, record):
+    if task["path"].is_file() and task["record"] == record:
+        return
+    common.save_record(task["path"], record, overwrite=task["path"].exists())
+    if len(task["record"]["accepted"]) < len(task["group"]) == len(record["accepted"]):
+        work["completed_batches"] += 1
+    task["record"] = record
+
+
 def extract_documents(requests, generate, on_progress, on_done, *, flush_progress=None):
     """One project-level dispatcher, bounded workers, one checkpoint writer."""
     works = [prepare_atom_work(*request[:4], generate, *request[4:]) for request in requests]
@@ -221,14 +303,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     stopped = Event()
     waiting = deque()
 
-    class DispatchStopped(RuntimeError):
-        pass
-
-    def check_stop():
-        if stopped.is_set():
-            raise DispatchStopped("提取已暂停")
-
-    call = calls.bounded(generate, before_call=check_stop)
+    call = calls.bounded(generate, before_call=partial(check_stop, stopped=stopped))
     for index in range(max((len(work["tasks"]) for work in works), default=0)):
         for work in works:
             if index < len(work["tasks"]):
@@ -244,75 +319,6 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             atom_output_estimate(row, len(pair[1]["spans"][row["chunk_id"]]))
             for row in pair[1]["group"] if row["chunk_id"] not in pair[1]["record"]["accepted"])))
 
-    def report(work):
-        on_progress(work["job"], "batches",
-            completed_batches=work["completed_batches"],
-            batches=len(work["tasks"]), blocks=len(work["document"]["chunks"]),
-            batch_ranges=[dict(batch=task["number"], block_start=task["offset"] + 1, block_end=task["end"])
-                          for task in work["tasks"]],
-            verified_batches=[task["number"] for task in work["tasks"]
-                              if len(task["record"]["accepted"]) == len(task["group"])],
-            failed_batches=sorted(work["failed_batches"]),
-            active_batches=[dict(work["active"][k]) for k in sorted(work["active"])])
-
-    def finish(work):
-        if work.get("done") or work["active"] or work["completed_batches"] != len(work["tasks"]):
-            return
-        blocks = dict(work["retained"])
-        for task in work["tasks"]:
-            blocks.update(task["record"]["accepted"])
-        for row in work["document"]["chunks"]:
-            result = blocks[row["chunk_id"]]
-            work["bundle"]["evidence"].extend(result["evidence"])
-            work["bundle"]["reviews"].extend(result["reviews"])
-        report(work)
-        work["bundle"] = passes.inherit_document_context(work["document"], work["bundle"])
-        on_done(work["job"], work["bundle"])
-        work["done"] = True
-
-    def run(work, task):
-        def stage(name, **details):
-            events.put(("stage", work, task, dict(stage=name, **details)))
-        def checkpoint(record):
-            events.put(("checkpoint", work, task, deepcopy(record)))
-        group, adjacent, record = task["group"], task["adjacent"], task["record"]
-        try:
-            if "first" in record:
-                stage("first_reused")
-                first = record["first"]
-            else:
-                stage("first_pass")
-                candidates, reasons = passes.candidate_pass(work["document"], group, adjacent, work["feedback"], call,
-                    report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
-                    on_timeout_split=lambda count, part: stage(
-                        "extract_timeout_split", split_blocks=count, split_part=part),
-                    accepted=record.get("first_partial"), spans=task["spans"],
-                    save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
-                first = dict(candidates=candidates, reasons=reasons)
-                checkpoint(dict(first=first, accepted=record["accepted"]))
-            return {"accepted": passes.review_atoms(work["document"], group, adjacent, first["candidates"],
-                first["reasons"], work["bundle"], work["feedback"], call,
-                report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
-                save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
-        except DispatchStopped:
-            raise
-        except passes.BatchReviewError as exc:
-            raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}") from exc
-        except ValueError as exc:
-            stopped.set()
-            raise ValueError(f"第 {task['number']} 批：{exc}") from exc
-        except Exception:
-            stopped.set()
-            raise
-
-    def persist(work, task, record):
-        if task["path"].is_file() and task["record"] == record:
-            return
-        common.save_record(task["path"], record, overwrite=task["path"].exists())
-        if len(task["record"]["accepted"]) < len(task["group"]) == len(record["accepted"]):
-            work["completed_batches"] += 1
-        task["record"] = record
-
     active, failure = 0, None
     batch_failures = []
     workers = calls.retrieval_worker_count()
@@ -325,16 +331,16 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             work["active"][task["offset"]] = dict(stage="pending", batch=task["number"],
                 batches=len(work["tasks"]), block_start=task["offset"]+1, block_end=task["end"],
                 blocks=len(work["document"]["chunks"]))
-            future = pool.submit(run, work, task)
+            future = pool.submit(partial(run_batch, call=call, events=events, stopped=stopped), work, task)
             future.add_done_callback(lambda result: events.put(("finished", work, task, result)))
             active += 1
         for work in works:
-            finish(work)
+            finish_document(work, on_done=on_done, on_progress=on_progress)
         for _ in range(workers):
             start_next()
         for work in works:
             if not work.get("done"):
-                report(work)
+                report_batches(work, on_progress=on_progress)
         while active:
             try:
                 event, work, task, value = events.get(timeout=.25) if flush_progress else events.get()
@@ -342,7 +348,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 flush_progress()
                 continue
             if event == "checkpoint":
-                persist(work, task, value)
+                persist_batch(work, task, value)
                 continue
             if event == "stage":
                 detail = work["active"][task["offset"]]
@@ -354,8 +360,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 active -= 1
                 del work["active"][task["offset"]]
                 try:
-                    persist(work, task, value.result())
-                    finish(work)
+                    persist_batch(work, task, value.result())
+                    finish_document(work, on_done=on_done, on_progress=on_progress)
                 except DispatchStopped:
                     pass
                 except passes.BatchReviewError as exc:
@@ -369,11 +375,11 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 if failure is None:
                     start_next()
             if not work.get("done"):
-                report(work)
+                report_batches(work, on_progress=on_progress)
             if event == "finished":
                 for other in works:
                     if other is not work and other["active"]:
-                        report(other)
+                        report_batches(other, on_progress=on_progress)
     if failure is not None:
         raise failure
     if batch_failures:

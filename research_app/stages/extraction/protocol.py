@@ -8,6 +8,164 @@ from research_app import chatgpt, host
 from research_app.stages.extraction import contracts
 
 
+def compact_blocks(rows, *, excerpt_ranges, excerpts, short_ids):
+    return {short_ids[row["chunk_id"]]: {"kind": row["kind"],
+            "excerpts": {key: excerpts[key]["quote"] for _, _, key in excerpt_ranges[row["chunk_id"]]}}
+            for row in rows}
+
+
+def atom_block(row, *, excerpts, numeric_tokens, short_ids):
+    source_id = row.get("source_id")
+    token = numeric_tokens.get(str(source_id))
+    if token is not None:
+        return short_ids[token["chunk_id"]]
+    excerpt = excerpts.get(str(source_id))
+    return excerpt["block"] if excerpt else None
+
+
+def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_tokens, original_ids, short_ids, source_blocks):
+    if not isinstance(row, dict) or {"block", "quote", "number"} & row.keys():
+        raise ValueError("source_id is the only primary source locator")
+    # Project semantic fields explicitly. Review envelope fields have no
+    # place in an evidence record and cannot become persisted atom metadata.
+    atom = {key: row[key] for key in ("source_id", "claim", "subjects", "class", "why",
+                                      "details", "relation_anchors") if key in row}
+    block_key = atom_block(atom, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids)
+    if block_key not in compact["target"] or (block is not None and block_key != block):
+        raise ValueError(f"atom must belong to its target block, not {block_key!r}")
+    cid = original_ids[block_key]
+    class_code = atom.pop("class")
+    subtype = contracts.COMPACT_SUBTYPES.get(class_code, class_code)
+    source_id = atom.pop("source_id")
+    if not isinstance(source_id, str):
+        raise ValueError("source_id is the only primary source locator")
+    number = source_id if source_id in numeric_tokens else None
+    excerpt = anchor_sources.get(source_id)
+    if excerpt is not None:
+        atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
+    for detail in atom.pop("details", []):
+        if (not isinstance(detail, dict) or not {"field", "value"} <= detail.keys()
+                or (detail.keys() - {"field", "value"}).difference(contracts.COMPACT_ATOM_DETAILS)):
+            raise ValueError('details entries must be {"field":"allowed name","value":"source-supported value"}')
+        # Sibling fields are additional details, applied after the primary field.
+        siblings = ((key, value) for key, value in detail.items() if key not in ("field", "value"))
+        for field, value in ((detail["field"], detail["value"]), *siblings):
+            if field not in contracts.COMPACT_ATOM_DETAILS:
+                raise ValueError("invalid or duplicate atom detail")
+            if field not in atom:
+                atom[field] = value
+            elif atom[field] != value:
+                if (field not in ("geography", "attribution", "original_institution")
+                        or not (common.nonempty(atom[field]) and common.nonempty(value))):
+                    raise ValueError("invalid or duplicate atom detail")
+                atom[field] += "、" + value
+    atom.update(chunk_id=cid, information_type=contracts.ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
+                summary=atom.pop("claim"), classification_reason=atom.pop("why"))
+    if number is None and atom.get("value") is not None and not common.nonempty(atom.get("value_literal")):
+        # Restore a missing numeric anchor only from a unique exact occurrence
+        # in the candidate's source quotation; never choose among ambiguous values.
+        value = validate.normalize_number(str(atom["value"]))
+        quote = atom.get("quote")
+        start = exact_offset(source_blocks[cid]["text"], quote, atom.get("quote_start"))
+        end = start + len(quote)
+        matches = []
+        for key, token in numeric_tokens.items():
+            if token["chunk_id"] != cid or not start <= token["start"] <= end-len(token["token"]):
+                continue
+            literal = token["token"]
+            printed, unit = validate.printed_value(literal)
+            if literal in validate.FRACTIONS:
+                printed, unit = validate.FRACTIONS[literal], "比例"
+            if printed is not None and validate.normalize_number(printed) == value:
+                matches.append((key, unit))
+        if len(matches) > 1:
+            same_unit = [pair for pair in matches if pair[1] == atom.get("unit")]
+            if len(same_unit) == 1:
+                matches = same_unit
+        if len(matches) == 1:
+            number = matches[0][0]
+        elif matches:
+            raise ValueError("ambiguous numeric occurrence; select its exact number ID")
+        else:
+            bare = [match for match in validate.VALUE.finditer(quote)
+                    if validate.normalize_number(match.group()) == value]
+            if len(bare) != 1:
+                raise ValueError("numeric claim requires an exact source number ID or value_literal")
+            match = bare[0]
+            literal = match.group()
+            unit = atom.get("unit")
+            if common.nonempty(unit) and unit != "unknown" and quote[match.end():].startswith(unit):
+                literal += unit
+            atom.update(value_literal=literal, value_start=start + match.start())
+    if number is None and excerpt is not None and common.nonempty(atom.get("value_literal")) \
+            and "value_start" not in atom and excerpt["quote"].count(atom["value_literal"]) > 1:
+        # Which occurrence the claim means is semantic; name the candidates instead of guessing.
+        literal, start = atom["value_literal"], excerpt["start"]
+        ids = [key for key, token in numeric_tokens.items() if token["chunk_id"] == cid
+               and token["token"] == literal and start <= token["start"] <= start + len(excerpt["quote"])]
+        raise ValueError(f"value_literal {literal!r} occurs more than once in excerpt {source_id}; "
+                         f"use its exact number ID{' (' + ' or '.join(ids) + ')' if ids else ''} as source_id")
+    if number is not None:
+        token = numeric_tokens[number]
+        if token["chunk_id"] != cid:
+            raise ValueError("numeric token belongs to a different block")
+        literal = token["token"]
+        atom.update(value_literal=literal, value_start=token["start"])
+        # The selected numeric occurrence determines its exact source excerpt.
+        matching = anchor_sources.get(number)
+        if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
+                                     excerpt["start"] + len(excerpt["quote"]) - len(literal)):
+            atom.update(quote=matching["quote"], quote_start=matching["start"])
+        if literal in validate.FRACTIONS:
+            atom.update(value=validate.FRACTIONS[literal], unit="比例")
+        else:
+            value, unit = validate.printed_value(literal)
+            if value is None:
+                raise ValueError("unsupported numeric token")
+            atom["value"] = value
+            if unit.casefold() == "percent":
+                unit = "%"
+            # The printed unit of a listed number is source data; a model unit may only extend it (e.g. 美元/桶).
+            if unit in validate.UNITS and not str(atom.get("unit") or "").startswith(unit):
+                atom["unit"] = unit
+    if number is None and atom.get("value") is None:
+        # Credit ratings, qualitative labels and other codes stay in the
+        # claim and verbatim quote, not in the quantitative value anchor.
+        atom.pop("value_literal", None)
+    if type(atom.get("value")) in (int, float):
+        atom["value"] = str(atom["value"])
+    if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
+        year = atom.get("reference_period")
+        atom["reference_period"] = str(year) if type(year) is int else "unknown"
+    anchors = []
+    for anchor in atom.get("relation_anchors", []):
+        if isinstance(anchor, str):
+            # A candidate ID stands for that candidate's own source excerpt.
+            anchor = next((row["quote"] for row in compact.get("first", [])
+                           if row["id"] == anchor and isinstance(row["quote"], str)), anchor)
+            if anchor not in anchor_sources:
+                raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
+            excerpt = anchor_sources[anchor]
+            resolved = dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
+                            quote_start=excerpt["start"])
+            if resolved not in anchors:
+                anchors.append(resolved)
+        else:
+            anchors.append(dict(anchor, chunk_id=original_ids[anchor["chunk_id"]]))
+    if anchors:
+        atom["relation_anchors"] = anchors
+    block = source_blocks[cid]
+    if number is not None and not common.nonempty(atom.get("quote")):
+        anchor_number_sentence(atom, block["text"])
+    if block["kind"] == "visual_transcription":
+        anchor_visual_quote(atom, block["text"])
+    # Optional metadata must not block a faithful source claim. Never store a date
+    # that cannot be located in the model-selected source excerpts.
+    if "event_time" in atom and not validate.anchored_event_time(atom):
+        del atom["event_time"]
+    return atom
+
+
 def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, progress=None,
                       **options):
     extracting = instructions == contracts.EXTRACT_PROMPT
@@ -32,12 +190,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             excerpt_ids[cid, start, quote] = key
             excerpt_ranges[cid].append((start, start + len(quote), key))
 
-    def compact_blocks(rows):
-        return {short_ids[row["chunk_id"]]: {"kind": row["kind"],
-                "excerpts": {key: excerpts[key]["quote"] for _, _, key in excerpt_ranges[row["chunk_id"]]}}
-                for row in rows}
-
-    compact = dict(target=compact_blocks(targets.values()), context=compact_blocks(context.values()),
+    compact = dict(target=compact_blocks(targets.values(), excerpt_ranges=excerpt_ranges, excerpts=excerpts, short_ids=short_ids), context=compact_blocks(context.values(), excerpt_ranges=excerpt_ranges, excerpts=excerpts, short_ids=short_ids),
                    taxonomy=contracts.COMPACT_SUBTYPES)
     if payload["human_feedback"]:
         compact["feedback"] = payload["human_feedback"]
@@ -172,156 +325,6 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
     if progress is not None:
         progress.record()
 
-    def atom_block(row):
-        source_id = row.get("source_id")
-        token = numeric_tokens.get(str(source_id))
-        if token is not None:
-            return short_ids[token["chunk_id"]]
-        excerpt = excerpts.get(str(source_id))
-        return excerpt["block"] if excerpt else None
-
-    def expand_atom(row, block=None):
-        if not isinstance(row, dict) or {"block", "quote", "number"} & row.keys():
-            raise ValueError("source_id is the only primary source locator")
-        # Project semantic fields explicitly. Review envelope fields have no
-        # place in an evidence record and cannot become persisted atom metadata.
-        atom = {key: row[key] for key in ("source_id", "claim", "subjects", "class", "why",
-                                          "details", "relation_anchors") if key in row}
-        block_key = atom_block(atom)
-        if block_key not in compact["target"] or (block is not None and block_key != block):
-            raise ValueError(f"atom must belong to its target block, not {block_key!r}")
-        cid = original_ids[block_key]
-        class_code = atom.pop("class")
-        subtype = contracts.COMPACT_SUBTYPES.get(class_code, class_code)
-        source_id = atom.pop("source_id")
-        if not isinstance(source_id, str):
-            raise ValueError("source_id is the only primary source locator")
-        number = source_id if source_id in numeric_tokens else None
-        excerpt = anchor_sources.get(source_id)
-        if excerpt is not None:
-            atom.update(quote=excerpt["quote"], quote_start=excerpt["start"])
-        for detail in atom.pop("details", []):
-            if (not isinstance(detail, dict) or not {"field", "value"} <= detail.keys()
-                    or (detail.keys() - {"field", "value"}).difference(contracts.COMPACT_ATOM_DETAILS)):
-                raise ValueError('details entries must be {"field":"allowed name","value":"source-supported value"}')
-            # Sibling fields are additional details, applied after the primary field.
-            siblings = ((key, value) for key, value in detail.items() if key not in ("field", "value"))
-            for field, value in ((detail["field"], detail["value"]), *siblings):
-                if field not in contracts.COMPACT_ATOM_DETAILS:
-                    raise ValueError("invalid or duplicate atom detail")
-                if field not in atom:
-                    atom[field] = value
-                elif atom[field] != value:
-                    if (field not in ("geography", "attribution", "original_institution")
-                            or not (common.nonempty(atom[field]) and common.nonempty(value))):
-                        raise ValueError("invalid or duplicate atom detail")
-                    atom[field] += "、" + value
-        atom.update(chunk_id=cid, information_type=contracts.ATOM_PRIMARY_TYPES[subtype], information_subtype=subtype,
-                    summary=atom.pop("claim"), classification_reason=atom.pop("why"))
-        if number is None and atom.get("value") is not None and not common.nonempty(atom.get("value_literal")):
-            # Restore a missing numeric anchor only from a unique exact occurrence
-            # in the candidate's source quotation; never choose among ambiguous values.
-            value = validate.normalize_number(str(atom["value"]))
-            quote = atom.get("quote")
-            start = exact_offset(source_blocks[cid]["text"], quote, atom.get("quote_start"))
-            end = start + len(quote)
-            matches = []
-            for key, token in numeric_tokens.items():
-                if token["chunk_id"] != cid or not start <= token["start"] <= end-len(token["token"]):
-                    continue
-                literal = token["token"]
-                printed, unit = validate.printed_value(literal)
-                if literal in validate.FRACTIONS:
-                    printed, unit = validate.FRACTIONS[literal], "比例"
-                if printed is not None and validate.normalize_number(printed) == value:
-                    matches.append((key, unit))
-            if len(matches) > 1:
-                same_unit = [pair for pair in matches if pair[1] == atom.get("unit")]
-                if len(same_unit) == 1:
-                    matches = same_unit
-            if len(matches) == 1:
-                number = matches[0][0]
-            elif matches:
-                raise ValueError("ambiguous numeric occurrence; select its exact number ID")
-            else:
-                bare = [match for match in validate.VALUE.finditer(quote)
-                        if validate.normalize_number(match.group()) == value]
-                if len(bare) != 1:
-                    raise ValueError("numeric claim requires an exact source number ID or value_literal")
-                match = bare[0]
-                literal = match.group()
-                unit = atom.get("unit")
-                if common.nonempty(unit) and unit != "unknown" and quote[match.end():].startswith(unit):
-                    literal += unit
-                atom.update(value_literal=literal, value_start=start + match.start())
-        if number is None and excerpt is not None and common.nonempty(atom.get("value_literal")) \
-                and "value_start" not in atom and excerpt["quote"].count(atom["value_literal"]) > 1:
-            # Which occurrence the claim means is semantic; name the candidates instead of guessing.
-            literal, start = atom["value_literal"], excerpt["start"]
-            ids = [key for key, token in numeric_tokens.items() if token["chunk_id"] == cid
-                   and token["token"] == literal and start <= token["start"] <= start + len(excerpt["quote"])]
-            raise ValueError(f"value_literal {literal!r} occurs more than once in excerpt {source_id}; "
-                             f"use its exact number ID{' (' + ' or '.join(ids) + ')' if ids else ''} as source_id")
-        if number is not None:
-            token = numeric_tokens[number]
-            if token["chunk_id"] != cid:
-                raise ValueError("numeric token belongs to a different block")
-            literal = token["token"]
-            atom.update(value_literal=literal, value_start=token["start"])
-            # The selected numeric occurrence determines its exact source excerpt.
-            matching = anchor_sources.get(number)
-            if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
-                                         excerpt["start"] + len(excerpt["quote"]) - len(literal)):
-                atom.update(quote=matching["quote"], quote_start=matching["start"])
-            if literal in validate.FRACTIONS:
-                atom.update(value=validate.FRACTIONS[literal], unit="比例")
-            else:
-                value, unit = validate.printed_value(literal)
-                if value is None:
-                    raise ValueError("unsupported numeric token")
-                atom["value"] = value
-                if unit.casefold() == "percent":
-                    unit = "%"
-                # The printed unit of a listed number is source data; a model unit may only extend it (e.g. 美元/桶).
-                if unit in validate.UNITS and not str(atom.get("unit") or "").startswith(unit):
-                    atom["unit"] = unit
-        if number is None and atom.get("value") is None:
-            # Credit ratings, qualitative labels and other codes stay in the
-            # claim and verbatim quote, not in the quantitative value anchor.
-            atom.pop("value_literal", None)
-        if type(atom.get("value")) in (int, float):
-            atom["value"] = str(atom["value"])
-        if atom.get("value") is not None and not common.nonempty(atom.get("reference_period")):
-            year = atom.get("reference_period")
-            atom["reference_period"] = str(year) if type(year) is int else "unknown"
-        anchors = []
-        for anchor in atom.get("relation_anchors", []):
-            if isinstance(anchor, str):
-                # A candidate ID stands for that candidate's own source excerpt.
-                anchor = next((row["quote"] for row in compact.get("first", [])
-                               if row["id"] == anchor and isinstance(row["quote"], str)), anchor)
-                if anchor not in anchor_sources:
-                    raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
-                excerpt = anchor_sources[anchor]
-                resolved = dict(chunk_id=original_ids[excerpt["block"]], quote=excerpt["quote"],
-                                quote_start=excerpt["start"])
-                if resolved not in anchors:
-                    anchors.append(resolved)
-            else:
-                anchors.append(dict(anchor, chunk_id=original_ids[anchor["chunk_id"]]))
-        if anchors:
-            atom["relation_anchors"] = anchors
-        block = source_blocks[cid]
-        if number is not None and not common.nonempty(atom.get("quote")):
-            anchor_number_sentence(atom, block["text"])
-        if block["kind"] == "visual_transcription":
-            anchor_visual_quote(atom, block["text"])
-        # Optional metadata must not block a faithful source claim. Never store a date
-        # that cannot be located in the model-selected source excerpts.
-        if "event_time" in atom and not validate.anchored_event_time(atom):
-            del atom["event_time"]
-        return atom
-
     try:
         if numeric_only:
             rows = response["numbers"]
@@ -341,7 +344,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                             raise ValueError("unresolved or invalid numeric exclusion: " + str(result.get("reason")))
                         row["numbers"][number_keys[number]] = result
                     elif "claim" in result and "source_id" not in result:
-                        row["add"].append(expand_atom(dict(result, source_id=number), short_ids[cid]))
+                        row["add"].append(expand_atom(dict(result, source_id=number), short_ids[cid], anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
                     else:
                         raise ValueError("return direct atom fields or decision/reason")
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -353,14 +356,14 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             evidence, issues = [], {}
             unassigned = 0
             for row in response["evidence"]:
-                block = atom_block(row)
+                block = atom_block(row, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids)
                 if block not in compact["target"]:
                     # Extra context-only records cannot enter the catalog.
                     if block not in compact["context"]:
                         unassigned += 1
                     continue
                 try:
-                    evidence.append(expand_atom(row))
+                    evidence.append(expand_atom(row, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
                     issues[original_ids[block]] = f"invalid atom in this block: {exc}"
             if unassigned:
@@ -380,7 +383,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     owner = key
                     if isinstance(edit, dict):
                         if edit.get("op") == "add" and isinstance(edit.get("atom"), dict):
-                            block = atom_block(edit["atom"])
+                            block = atom_block(edit["atom"], excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids)
                             owner = block if block in review_keys else key
                         elif edit.get("op") in ("reject", "exclude_number") and isinstance(edit.get("id"), str):
                             owner = owners.get(edit.get("id"), key)
@@ -406,7 +409,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                         atom = edit["atom"]
                         # Context is outside this review's evidence scope, as in extraction.
                         # Never move its claim to a target or invalidate valid target edits.
-                        if isinstance(atom, dict) and atom_block(atom) in compact["context"]:
+                        if isinstance(atom, dict) and atom_block(atom, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids) in compact["context"]:
                             continue
                         additions.append(atom)
                     elif op == "unresolved":
@@ -428,7 +431,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                         indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
                 reviews[original_ids[key]] = dict(reason=reason,
-                                                  add=[expand_atom(atom, key) for atom in additions],
+                                                  add=[expand_atom(atom, key, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks) for atom in additions],
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()},
                                                   unresolved=unresolved)
