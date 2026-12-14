@@ -3,7 +3,7 @@ import json
 
 import common
 import selection
-from research_app import calls, host, workflow
+from research_app import calls, host
 from research_app.stages.extraction import contracts as contracts_mod
 
 SELECTION_PROMPT = (
@@ -89,10 +89,10 @@ def review_selection(folder, request, generate, atoms, prior, policy):
             result, receipt = previous["decisions"], previous["receipt"]
             selection.validate_decisions(result, actual)
             selection.validate_receipts([receipt], result)
-            workflow.note_reused(generate)
+            calls.note_reused(generate)
             return [(result, receipt)]
         if first_path.is_file():
-            workflow.note_reused(generate)
+            calls.note_reused(generate)
 
         payload = {"objective": request["objective"], "atoms": batch}
 

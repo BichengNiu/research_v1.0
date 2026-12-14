@@ -11,7 +11,9 @@ import synthesis_call_budget as budget
 import test_synthesize as synthesis
 import test_atom_workflow as atoms
 import test_collaboration as reviews
-from research_app import workflow as app
+
+from research_app import jobs as jobs_mod
+import common
 import synthesize
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
@@ -31,7 +33,7 @@ def checkpoints(root):
         calls["extract" if "extraction pass" in prompt else "check"] += 1
         return extract(prompt, payload)
 
-    atoms.extract_bundle(document, dict(parse_checksum=app.common.key(document)), [], root / "extract",
+    atoms.extract_bundle(document, dict(parse_checksum=common.key(document)), [], root / "extract",
                          model, report_label="Report", on_progress=lambda *args, **kwargs: None)
     prompts = []
     factory = budget.profile_model
@@ -49,9 +51,9 @@ def checkpoints(root):
         counts = budget.run_profile(root / "synthesis", located=True)
     records = {}
     for path in sorted(root.rglob("*.json")):
-        record = app.common.load_record(path)
+        record = common.load_record(path)
         records[path.relative_to(root).as_posix()] = record.get("identity") if isinstance(record, dict) else None
-    return records, calls, counts, app.common.key(sorted(prompts))
+    return records, calls, counts, common.key(sorted(prompts))
 
 
 class CheckpointIdentity(unittest.TestCase):
@@ -70,7 +72,7 @@ class CheckpointIdentity(unittest.TestCase):
                     return {"issues": []}
                 return synthesis.model_draft(candidate, markdown)
 
-            identity = app.job_generator(state, "offline").execution_identity
+            identity = jobs_mod.job_generator(state, "offline").execution_identity
             pipeline_mod.synthesis_job(folder, state, calls_mod.bounded(synthesis.section_model(model), identity=identity))
             projects_mod.save(folder / "state.json", state)
             before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}

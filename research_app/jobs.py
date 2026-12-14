@@ -1,24 +1,19 @@
-"""Persistent, per-project Streamlit workflow around the existing Skills."""
+"""Background jobs: the job table, call accounting, the model transport and the single project worker."""
 from collections import Counter
 from time import monotonic, sleep
 from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor
 import os
-import re
 import sys
 from pathlib import Path
 from threading import Lock
 
 from filelock import Timeout
 
+import common
 from research_app import chatgpt, host
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
-sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
-import common
-sys.path.insert(0, str(ROOT / "skills" / "research-analyze" / "scripts"))
 from research_app import calls, intake, projects
 from research_app.stages import analysis as analysis_mod
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, protocol as protocol_mod
@@ -30,8 +25,6 @@ WORKER_VERSION = tuple(
     for path in sorted(ROOT.glob(pattern))
 )
 
-UUID = re.compile(r"[a-f0-9]{32}")
-
 
 JOBS = {"bibliography_queued": intake.bibliography,
         "retrieve_queued": batches_mod.retrieve_job,
@@ -42,7 +35,7 @@ JOBS = {"bibliography_queued": intake.bibliography,
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
-class JobProgress:
+class JobProgress(calls.RunProgress):
     """In-memory activity of one running background job, shown by the status panel."""
 
     def __init__(self):
@@ -118,18 +111,6 @@ class JobProgress:
                     return response
         call.run_progress = self
         return call
-
-
-def note_empty_repair(generate):
-    progress = getattr(generate, "run_progress", None)
-    if isinstance(progress, JobProgress):
-        progress.record_empty_repair()
-
-
-def note_reused(generate):
-    progress = getattr(generate, "run_progress", None)
-    if isinstance(progress, JobProgress):
-        progress.record_reuse()
 
 
 SYNTHESIS_CALL_CATEGORIES = (

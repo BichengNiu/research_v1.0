@@ -5,7 +5,7 @@ import re
 
 import common
 import synthesize
-from research_app import calls, host, workflow
+from research_app import calls, host
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
 
@@ -79,12 +79,12 @@ def synthesis_outline(evidence, payload, generate, path):
         outline = validate_outline(common.load_record(path))
         if fit_sections(outline) != outline:
             raise ValueError("已保存综合分节超出容量")
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         return outline
     def checked(checkpoint, prompt, data, validate, call=generate):
         if checkpoint.is_file():
             result = validate(common.load_record(checkpoint))
-            workflow.note_reused(call)
+            calls.note_reused(call)
             return result
         error = ""
         for _ in range(3):

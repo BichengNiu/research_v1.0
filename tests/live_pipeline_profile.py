@@ -3,7 +3,9 @@ import argparse,json,threading,time,secrets,shutil
 from pathlib import Path
 from contextlib import closing
 from uuid import uuid4
-from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from live_common import ai_settings, data_dir, observe_posts, require_key
+from research_app import jobs as jobs_mod
+import common
 import analyze
 import synthesize
 import retrieve
@@ -89,7 +91,7 @@ def run():
             state.update(phase="retrieve_queued",retrieve_run=uuid4().hex,feedback=[],correct=[],frozen_books=state["books"])
             projects_mod.save(folder/"state.json",state)
             def extract():
-                app.work_once(folder,key,expected_revision=state["revision"])
+                jobs_mod.work_once(folder,key,expected_revision=state["revision"])
                 verified=check(projects_mod.read_project(folder),"evidence_review")
                 plan,audit,atoms,_=retrieve.read_publication(folder,verified["catalog_run"],allow_selection=False)
                 assert atoms and audit["status"] in {"passed","provisional"}
@@ -98,7 +100,7 @@ def run():
                 return verified
             verified=step(label+"/extract-and-review",extract)
             def publish():
-                count=intake.publish_batch(root,folder,app.job_generator(verified,key,compact=False))
+                count=intake.publish_batch(root,folder,jobs_mod.job_generator(verified,key,compact=False))
                 assert count==len(uploads),(count,len(uploads))
                 intake.finish_committed_batches(root)
                 assert not folder.exists()
@@ -130,7 +132,7 @@ def run():
             with closing(storage.open_library(root/"research.db")) as db:
                 return projects.read_state(db,pid)
         def select():
-            run,verified=projects.select(root,pid,{},"测试研究者确认全库范围",app.job_generator(state(),key,compact=False))
+            run,verified=projects.select(root,pid,{},"测试研究者确认全库范围",jobs_mod.job_generator(state(),key,compact=False))
             plan,audit,atoms,_=verified
             assert plan["scope"]=={} and atoms
             assert all("control" not in atom["summary"].lower() and "blue chairs" not in atom["quote"].lower() and "opens on Monday" not in atom["quote"] for atom in atoms.values())
@@ -145,7 +147,7 @@ def run():
         run=step("full-library-semantic-selection",select)
         def reuse():
             before=len(calls)
-            second,verified=projects.select(root,pid,{},"测试研究者确认全库范围",app.job_generator(state(),key,compact=False))
+            second,verified=projects.select(root,pid,{},"测试研究者确认全库范围",jobs_mod.job_generator(state(),key,compact=False))
             assert len(calls)==before and second==run
             return second
         run=step("selection-reuse-no-ai",reuse)
@@ -156,7 +158,7 @@ def run():
         step("synthesis-generate-and-review",lambda:job("synthesis_queued","draft_review",synth_run=sr,task=task,retrieve_run=run,feedback=[]))
         step("synthesis-publish",lambda:job("publish_queued","published"))
         def verify_synthesis():
-            report=app.common.unseal(app.common.read_json(folder/"output"/sr/"synthesis.json"))
+            report=common.unseal(common.read_json(folder/"output"/sr/"synthesis.json"))
             _,_,selected,_=projects.read_selection(root,pid,run)
             used={eid for unit in report["units"] for eid in unit["evidence_ids"]}
             for value in ("0.3","0.2"):
@@ -199,7 +201,7 @@ def run():
                 assert synthesize._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
             else:
                 assert analyze.verify(folder,ar)==checked
-            ui=AppTest.from_file(str(app.ROOT/"streamlit_app.py"),default_timeout=30).run()
+            ui=AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"),default_timeout=30).run()
             assert not ui.exception
             ui.button(key="shared-open-"+pid).click().run()
             assert not ui.exception

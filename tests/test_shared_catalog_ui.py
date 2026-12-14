@@ -7,7 +7,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from research_app import library_projects, storage, workflow as app
+from research_app import library_projects, storage
+from research_app import jobs as jobs_mod
+from research_app import chatgpt
+import common
+from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import projects as projects_mod
@@ -19,7 +23,7 @@ UI_SECRET = None if sys.platform == "win32" else "fixture-secret"
 
 def run_inline(worker, folder, work):
     """Run the background job inside the click so AppTest sees its saved result deterministically."""
-    work(progress=app.JobProgress())
+    work(progress=jobs_mod.JobProgress())
 
 
 class SharedCatalogUI(unittest.TestCase):
@@ -41,7 +45,7 @@ class SharedCatalogUI(unittest.TestCase):
                                                           quote="| 房地产业 | -2.5% | 5.4% |"))
                 db.execute("INSERT INTO increments VALUES (?,?)",
                            (row, storage.encode({"relation": "new", "increment": "增速"})))
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("房地产").run()
@@ -69,7 +73,7 @@ class SharedCatalogUI(unittest.TestCase):
     def test_empty_library_shows_only_the_intake_prompt_named_like_its_button(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             self.assertFalse(ui.exception)
             # No search, filter or page controls before anything was committed.
@@ -78,7 +82,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.number_input)
             self.assertIn("请点击上方「添加资料」", ui.info[0].value)
             from research_app import library_ingest
-            with patch.object(app.host, "model", return_value={"fields": {}}):
+            with patch.object(host, "model", return_value={"fields": {}}):
                 library_ingest.initialize_batch(Path(scratch)/"unified", [("first.txt", "石油".encode())],
                                                 provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             ui.run()
@@ -90,7 +94,7 @@ class SharedCatalogUI(unittest.TestCase):
     def test_new_project_entry_and_effort_labels_match_across_pages(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertEqual(ui.button(key="nav-new").label, "新建研究项目")
             self.assertIn("「新建研究项目」", ui.info[0].value)
             ui.button(key="nav-new").click().run()
@@ -118,7 +122,7 @@ class SharedCatalogUI(unittest.TestCase):
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertFalse(ui.exception)
@@ -136,7 +140,7 @@ class SharedCatalogUI(unittest.TestCase):
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
             root = Path(scratch) / "unified"
             pid = library_projects.create(root, "研究", "能源")
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="shared-open-"+pid).click().run()
             ui.button(key="project-add-material").click().run()
             self.assertFalse(ui.exception)
@@ -153,7 +157,7 @@ class SharedCatalogUI(unittest.TestCase):
     def test_cloud_session_cannot_open_shared_local_library(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"))
             ui.session_state["route"] = "shared-library"
             ui.run()
             self.assertFalse(ui.exception)
@@ -167,11 +171,11 @@ class SharedCatalogUI(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
             root = Path(scratch) / "unified"
-            with patch.object(app.host, "model", return_value={"fields": {}}):
+            with patch.object(host, "model", return_value={"fields": {}}):
                 folder, _ = library_ingest.initialize_batch(root, [
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             self.assertEqual(ui.button(key="nav-shared-intake").label, "继续处理资料")
             ui.button(key="nav-shared-intake").click().run()
@@ -191,7 +195,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
-            with patch.object(app, "job_generator", return_value=lambda p,x: {
+            with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
                 eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                 for eid in x["targets"]}):
                 next(b for b in ui.button if b.label == "确认入库").click().run()
@@ -214,9 +218,9 @@ class SharedCatalogUI(unittest.TestCase):
         from test_synthesize import retrieval
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(app.BackgroundWorker, "submit", run_inline):
+                patch.object(jobs_mod.BackgroundWorker, "submit", run_inline):
             root = Path(scratch) / "unified"
-            with patch.object(app.host, "model", return_value={"fields": {}}):
+            with patch.object(host, "model", return_value={"fields": {}}):
                 batch, _ = library_ingest.initialize_batch(root, [
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
@@ -225,7 +229,7 @@ class SharedCatalogUI(unittest.TestCase):
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
             projects_mod.save(batch/"state.json", state)
             library_ingest.publish_batch(root, batch, lambda *_: {})
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
             next(w for w in ui.text_input if w.label == "项目名称").set_value("石油研究")
@@ -234,7 +238,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(next(w for w in ui.text_input if w.label == "项目名称").value, "石油研究")
             self.assertEqual(next(w for w in ui.text_area if w.label == "研究问题").value, "石油GDP")
             ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
-            with patch.object(app.host, "model", side_effect=AssertionError("creation must not call AI")):
+            with patch.object(host, "model", side_effect=AssertionError("creation must not call AI")):
                 next(b for b in ui.button if b.label == "创建研究项目").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
@@ -246,7 +250,7 @@ class SharedCatalogUI(unittest.TestCase):
                 return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
                         {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
             next(w for w in ui.checkbox if w.label == "确认研究范围").check()
-            with patch.object(app, "job_generator", return_value=model):
+            with patch.object(jobs_mod, "job_generator", return_value=model):
                 next(b for b in ui.button if b.label == "开始查找相关信息").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
@@ -294,17 +298,17 @@ class SharedCatalogUI(unittest.TestCase):
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
             with patch.object(pipeline_mod, "large_synthesis", return_value=(compiled, markdown)), patch.object(
-                    app, "job_generator", return_value=model):
+                    jobs_mod, "job_generator", return_value=model):
                 next(w for w in ui.button if w.label == "开始综合").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
                 draft = library_projects.read_state(db, pid)
                 self.assertEqual(draft["phase"], "draft_review", draft.get("error"))
             self.assertDraftIsReadable(ui, folder, draft["synth_run"], evidence)
-            _, work = app.common.run_paths(folder, draft["synth_run"], "synthesize")
+            _, work = common.run_paths(folder, draft["synth_run"], "synthesize")
             draft_files = {name: (work / name).read_bytes() for name in ("candidate.json", "candidate.md")}
             next(w for w in ui.text_area if w.label == "修订意见").set_value("补充本段说明")
-            with patch.object(app.BackgroundWorker, "submit") as submit:
+            with patch.object(jobs_mod.BackgroundWorker, "submit") as submit:
                 next(w for w in ui.button if w.label == "退回综合稿").click().run()
                 submit.assert_not_called()
             self.assertFalse(ui.exception)
@@ -336,7 +340,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertLess(order.index("Selectbox:已交付综合"), order.index("Expander:新综合设置"))
 
     def assertDraftIsReadable(self, ui, folder, run, evidence):
-        _, work = app.common.run_paths(folder, run, "synthesize")
+        _, work = common.run_paths(folder, run, "synthesize")
         original = projects_mod.read(work / "candidate.json")
         eid = next(iter(evidence))
         note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
@@ -370,7 +374,7 @@ class SharedCatalogUI(unittest.TestCase):
         with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
             current = library_projects.read_state(db, pid)
             library_projects.save_state(db, pid, current | state)
-        ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+        ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
         ui.session_state["route"] = "shared-project/" + pid
         return ui.run(), folder
 
@@ -405,7 +409,7 @@ class SharedCatalogUI(unittest.TestCase):
                        error="ChatGPT 订阅额度已用完", error_type="ModelQuotaError")
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(app.chatgpt, "quota_available", side_effect=[False, None, True]):
+                patch.object(chatgpt, "quota_available", side_effect=[False, None, True]):
             ui, _ = self.shared_project(scratch, **blocked)
             for available in (False, False, True):
                 self.assertTrue(next(button for button in ui.button if button.label == "继续此运行").proto.disabled)
@@ -415,14 +419,14 @@ class SharedCatalogUI(unittest.TestCase):
                     next(button for button in ui.button if button.label == "继续此运行").proto.disabled, not available)
 
     def test_running_shared_job_shows_progress_instead_of_stale_block(self):
-        progress = app.JobProgress()
+        progress = jobs_mod.JobProgress()
         progress.calls = 4
         progress.step = "分节复核 · 财政"
         progress.reused = 2
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(app.BackgroundWorker, "submit") as submit, \
-                patch.object(app.BackgroundWorker, "progress", return_value=progress):
+                patch.object(jobs_mod.BackgroundWorker, "submit") as submit, \
+                patch.object(jobs_mod.BackgroundWorker, "progress", return_value=progress):
             root = Path(scratch) / "unified"
             ui, folder = self.shared_project(scratch, phase="synthesis_queued", catalog_run="fixture",
                                              retry="synthesis_queued", model_calls=10)
@@ -448,7 +452,7 @@ class SharedCatalogUI(unittest.TestCase):
     def test_running_selection_opens_its_tab_despite_stale_retry_marker(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(app.BackgroundWorker, "submit"):
+                patch.object(jobs_mod.BackgroundWorker, "submit"):
             # A synthesis resumed earlier leaves retry behind; the queued selection must still be visible.
             ui, _ = self.shared_project(scratch, phase=library_projects.SELECTION_JOB, retry="synthesis_queued",
                                         selection_request=dict(scope={}, confirmation="确认", return_phase="new"))
@@ -461,9 +465,9 @@ class SharedCatalogUI(unittest.TestCase):
     def test_intake_reuses_saved_key_and_warns_about_chatgpt_quota(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(app.BackgroundWorker, "submit"), \
-                patch.object(app.host, "model", return_value={"fields": {}}) as generate:
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+                patch.object(jobs_mod.BackgroundWorker, "submit"), \
+                patch.object(host, "model", return_value={"fields": {}}) as generate:
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertTrue(any("只用于本批资料的书目识别和信息提取" in row.value for row in ui.caption))
@@ -491,7 +495,7 @@ class SharedCatalogUI(unittest.TestCase):
         from research_app import library_ingest
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             next(w for w in ui.text_input if w.label == "项目名称").set_value("已保存项目")
             next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
@@ -513,7 +517,7 @@ class SharedCatalogUI(unittest.TestCase):
                     "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
                     "RESEARCH_DATA_REPO": repository, "RESEARCH_DATA_TOKEN": token}), patch.object(
                         library_host, "github_remote", side_effect=AssertionError("incomplete config")) as connect:
-                ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
                 self.assertFalse(ui.exception)
                 self.assertFalse(any(b.key == "nav-new" for b in ui.button))
                 self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
@@ -539,7 +543,7 @@ class SharedCatalogUI(unittest.TestCase):
             git(checkout, "push", "origin", "HEAD:main")
             client = library_sync.GitLibrary(checkout)
             with patch.object(library_host, "github_remote", return_value=client):
-                ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20).run()
                 self.assertFalse(ui.exception)
                 base = client.incoming()
                 self.assertIsNotNone(base)
@@ -548,7 +552,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 local = root/"first"/"unified"
-                with patch.object(app.host, "model", return_value={"fields": {}}):
+                with patch.object(host, "model", return_value={"fields": {}}):
                     folder, _ = library_ingest.initialize_batch(local, [
                         ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                         provider="deepseek", api_key="fixture-key", credential_secret="fixture-token")
@@ -558,7 +562,7 @@ class SharedCatalogUI(unittest.TestCase):
                 projects_mod.save(folder/"state.json", state)
                 ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
-                with patch.object(app, "job_generator", return_value=lambda p,x: {
+                with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
                     eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
                     for eid in x["targets"]}):
                     next(b for b in ui.button if b.label == "确认入库").click().run()
@@ -604,7 +608,7 @@ class SharedCatalogUI(unittest.TestCase):
             git(checkout, "push", "origin", "HEAD:main")
             store = library_sync.GitLibrary(checkout)
             with patch.object(library_host, "github_remote", return_value=store):
-                ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20).run()
                 library_sync.promote(store, store.incoming())
                 next(b for b in ui.button if b.label == "检查发布结果").click().run()
                 self.assertFalse(ui.exception)
@@ -641,7 +645,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertNotIn(b"fixture-ai-key", (folder/".deepseek-key").read_bytes())
                 self.assertNotIn(".deepseek-key", git(remote, "ls-tree", "-r", "--name-only", "main"))
                 with patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch+"/cold"}):
-                    restored = AppTest.from_file(str(app.ROOT/"streamlit_app.py"), default_timeout=20)
+                    restored = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20)
                     restored.run()
                     self.assertFalse(restored.exception)
                     self.assertTrue(any(x.value == "持久项目" for x in restored.subheader))

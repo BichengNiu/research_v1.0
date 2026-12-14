@@ -3,6 +3,7 @@ import io
 import unittest
 from zipfile import ZipFile
 
+import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod, passes as passes_mod

@@ -8,7 +8,8 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 from uuid import uuid4
 
-from research_app import workflow as app
+import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
+import common
 import analyze
 import ingest
 import selection
@@ -59,8 +60,8 @@ def word_document():
 def fixture_collaboration(generate, prompt, data, **options):
     result = generate(prompt, data)
     if options.get("audit") is not None:
-        options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
-                                result_hash=app.common.key(result))
+        options["audit"].update(receipt_hash=common.key(["synthetic fixture", result]),
+                                result_hash=common.key(result))
     return result
 
 
@@ -448,6 +449,6 @@ class AtomWorkflow(unittest.TestCase):
             _, corrected_audit, revised, _ = retrieve.read_publication(folder, "correction")
             self.assertEqual(corrected_audit["profiles"][0]["supersedes_record_checksum"], checksum)
             archive = folder / "library" / "atom-revisions" / (checksum.split(":")[1] + ".json")
-            self.assertEqual(app.common.read_record(archive)[1], checksum)
+            self.assertEqual(common.read_record(archive)[1], checksum)
             self.assertEqual(len(original.keys() & revised.keys()), len(original) - 1)
             self.assertEqual(retrieve.read_publication(folder, "catalog")[2], original)

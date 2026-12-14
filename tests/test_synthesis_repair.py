@@ -5,7 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import workflow as app
+from research_app import jobs as jobs_mod
+import common
+from research_app import host
 import synthesize
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
@@ -262,7 +264,7 @@ class SemanticReview(unittest.TestCase):
 
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            app.common.save_record(root / "outline.json", {"title": "研究材料", "sections": [
+            common.save_record(root / "outline.json", {"title": "研究材料", "sections": [
                 {"title": "同一主题", "items": [0, 1]}, {"title": "同一主题", "items": [2, 3]}]})
             first = synthesize(root, run.model)
             second = synthesize(root, lambda prompt, data: self.fail(prompt[:100]))
@@ -429,7 +431,7 @@ class Scripted(Run):
         return self
 
     def rejected(self):
-        return [app.common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
+        return [common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
 
 
 
@@ -548,7 +550,7 @@ class EmptyRepairFeedback(unittest.TestCase):
         defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         seen, queue, empties = [], list(responses), []
 
-        class Progress(app.JobProgress):
+        class Progress(jobs_mod.JobProgress):
             def record_empty_repair(self):
                 super().record_empty_repair()
                 empties.append(1)
@@ -565,7 +567,7 @@ class EmptyRepairFeedback(unittest.TestCase):
             repaired = repair_mod.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE,
                                            synthesis_fixture.TASK, section_title="测试", attempt=0)
             rejected = list((Path(temp) / "rejected-repairs").glob("*.json"))
-            records = [app.common.load_record(path) for path in rejected]
+            records = [common.load_record(path) for path in rejected]
         return repaired, seen, progress, records
 
     def test_empty_response_gets_explicit_feedback_and_is_counted(self):
@@ -591,7 +593,7 @@ class EmptyRepairFeedback(unittest.TestCase):
         self.assertEqual(progress.empty_repairs, 0)
 
     def test_the_count_is_exposed_next_to_the_call_counts(self):
-        progress = app.JobProgress()
+        progress = jobs_mod.JobProgress()
         progress.record_empty_repair()
         progress.record_empty_repair()
         self.assertEqual(progress.empty_repairs, 2)
@@ -631,7 +633,7 @@ def defect(missing, suggested=()):
     return result
 
 
-class Progress(app.JobProgress):
+class Progress(jobs_mod.JobProgress):
     pass
 
 
@@ -657,7 +659,7 @@ class Repair:
                 self.error = None
             except ValueError as exc:
                 self.repaired, self.error = None, exc
-            self.rejected = [app.common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
+            self.rejected = [common.load_record(path) for path in sorted((self.root / "rejected-repairs").glob("*.json"))]
 
 
 class MissingOnlyRequest(unittest.TestCase):
@@ -858,7 +860,7 @@ class Importance(unittest.TestCase):
 
 class SkipAudit(unittest.TestCase):
     def test_progress_counts_skips_by_reason(self):
-        progress = app.JobProgress()
+        progress = jobs_mod.JobProgress()
         progress.record_skipped_repair("large_missing_set")
         progress.record_skipped_repair("large_missing_set")
         progress.record_skipped_repair("empty_response_not_retried")
@@ -1041,7 +1043,7 @@ class ReviewPatchTests(unittest.TestCase):
         return c.run(generate, "synthesize", {"evidence": self.evidence}, stage="synthesis", audit=audit,
                      initial=deepcopy(self.draft), patch=self.patch,
                      expected={"title": "str", "blocks": "list", "abstract": "list"},
-                     invalid_output=app.host.InvalidModelOutput)
+                     invalid_output=host.InvalidModelOutput)
 
     def test_adjudication_and_verification_see_only_the_located_block(self):
         log = []
@@ -1090,7 +1092,7 @@ class ReviewPatchTests(unittest.TestCase):
         checkpoint = Path(self.temp.name) / "collaboration"
         kwargs = dict(stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
                       expected={"title": "str", "blocks": "list", "abstract": "list"},
-                      invalid_output=app.host.InvalidModelOutput)
+                      invalid_output=host.InvalidModelOutput)
         first = c.run(self.model(verdicts=[{"patches": []}] * 3), "synthesize", {"evidence": self.evidence}, **kwargs)
         log = []
         # A valid patch offered on resume must not replace the stored outcome or break the receipt.
@@ -1106,7 +1108,7 @@ class ReviewPatchTests(unittest.TestCase):
                 c.run(lambda prompt, data: {"issues": "bad"}, "synthesize", {"evidence": self.evidence},
                       stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
                       expected={"title": "str", "blocks": "list", "abstract": "list"},
-                      invalid_output=app.host.InvalidModelOutput)
+                      invalid_output=host.InvalidModelOutput)
 
     def test_unlocated_finding_retries_once_then_is_disclosed_without_adjudication(self):
         log, audit = [], {}
@@ -1183,7 +1185,7 @@ class ReviewPatchTests(unittest.TestCase):
         c.run(self.model(verdicts=[wrong, self.good("改写后的句子。")]), "synthesize", {"evidence": self.evidence},
               stage="synthesis", initial=deepcopy(self.draft), patch=self.patch, checkpoint=checkpoint,
               expected={"title": "str", "blocks": "list", "abstract": "list"},
-              invalid_output=app.host.InvalidModelOutput)
+              invalid_output=host.InvalidModelOutput)
         record = load_record(next(checkpoint.glob("*/rejected/verdict-0.json")))
         self.assertEqual(record["response"], wrong)
         self.assertIn("one of section:block:claim", record["reason"])
@@ -1206,10 +1208,10 @@ class NoIdenticalRetryTests(unittest.TestCase):
             return {"title": 1}  # always rejected for the same reason
 
         def reject(response):
-            raise app.host.InvalidModelOutput("title must be text")
+            raise host.InvalidModelOutput("title must be text")
         with self.assertRaises(c.ReviewFormatError):
             c.run(generate, "produce", {"x": 1}, stage="synthesis", validate_result=reject,
-                  invalid_output=app.host.InvalidModelOutput)
+                  invalid_output=host.InvalidModelOutput)
         self.assertEqual(len(prompts), 2)  # the first attempt and one retry with new feedback
         self.assertNotEqual(prompts[0], prompts[1])
 

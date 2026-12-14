@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin as admin, library_changes, library_ingest, search, storage, workflow
+from research_app import library_admin as admin, library_changes, library_ingest, search, storage
+from research_app import host
 from research_app import projects as projects_mod
 from test_synthesize import retrieval
 
@@ -15,7 +16,7 @@ class SharedAdministration(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        with patch.object(workflow.host, "model", return_value={"fields": {}}):
+        with patch.object(host, "model", return_value={"fields": {}}):
             folder, _ = library_ingest.initialize_batch(self.root, [
                 ("a.txt", "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。".encode()),
                 ("b.txt", "机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。".encode()),

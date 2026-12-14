@@ -10,7 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from live_common import app, observe_posts, require_key
+from live_common import observe_posts, require_key
+from research_app import host
 from research_app.stages.extraction import passes as passes_mod
 from research_app.search import related_candidates
 import common
@@ -98,9 +99,9 @@ def main():
         _, _, atoms, _ = retrieve.read_publication(root, "after")
         start = monotonic()
         def generate(prompt, payload):
-            return app.host.model(prompt, payload, api_key=api_key, model_name=app.host.MODEL)
+            return host.model(prompt, payload, api_key=api_key, model_name=host.MODEL)
         result = increments.assess(root, "before", "after", generate, related_candidates,
-                          invalid_output=(app.host.InvalidModelOutput,))
+                          invalid_output=(host.InvalidModelOutput,))
         elapsed = monotonic()-start
         records = []
         for eid, row in result["decisions"].items():
@@ -113,7 +114,7 @@ def main():
         correct = sum(row["expected"] == row["actual"] for row in records)
         before = len(usage)
         increments.assess(root, "before", "after", generate, related_candidates,
-                          invalid_output=(app.host.InvalidModelOutput,))
+                          invalid_output=(host.InvalidModelOutput,))
         assert len(usage) == before, "assessment reuse called the model"
         print("INCREMENT_LIVE " + json.dumps(dict(records=records, correct=correct, total=len(records),
               accuracy=correct/len(records), seconds=elapsed, model_calls=len(usage),

@@ -9,7 +9,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from research_app import workflow as app, library_projects
+from research_app import library_projects
+from research_app import jobs as jobs_mod
+from research_app import chatgpt
+import common
+from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import repair as repair_mod
 from research_app import calls as calls_mod, projects as projects_mod
@@ -22,13 +26,13 @@ def diagnostic_repairs(replayed):
     def repair(generate, checkpoint, *args, **kwargs):
         if not checkpoint.name.startswith("semantic-repair-") or (checkpoint / "repairs").exists():
             return original(generate, checkpoint, *args, **kwargs)
-        rows = [app.common.load_record(path) for path in (checkpoint / "rejected-repairs").glob("*.json")]
+        rows = [common.load_record(path) for path in (checkpoint / "rejected-repairs").glob("*.json")]
 
         def recorded(prompt, data):
             summary = dict(failing_blocks=[block["index"] for block in data["failing_blocks"]],
                            missing_count=len(data["missing_important_evidence"]),
                            suggested_count=len(data["suggested_evidence"]),
-                           feedback_hash=app.common.key(data["validation_feedback"]))
+                           feedback_hash=common.key(data["validation_feedback"]))
             matches = [row for row in rows if row["stage"] == "repair" and row.get("request") == summary]
             if len(matches) != 1:
                 raise AssertionError(f"{checkpoint.name}: expected one rejected response for {summary}")
@@ -53,13 +57,13 @@ def replay(project, run, *, diagnose=False):
     calls, replayed = [], []
 
     def reject(prompt, payload, **kwargs):
-        step = app.model_step(state["phase"], prompt, payload)
+        step = jobs_mod.model_step(state["phase"], prompt, payload)
         calls.append(f"{step} ({prompt[:90]})")
         raise AssertionError(f"Checkpoint miss: {calls[-1]}")
 
     with TemporaryDirectory() as temp:
         folder = shutil.copytree(project, Path(temp) / "project")
-        _, work = app.common.run_paths(folder, run, "synthesize")
+        _, work = common.run_paths(folder, run, "synthesize")
         expected = {name: (work / name).read_bytes() for name in ("candidate.json", "candidate.md")}
         for path in work.glob("candidate.*"):
             path.unlink()
@@ -67,14 +71,14 @@ def replay(project, run, *, diagnose=False):
         # parts of a split section and reviews need the original statements.
         # Rebuild from raw draft checkpoints and also check every section key.
         large = folder / "checkpoints" / run / "large"
-        sections = {path: app.common.load_record(path)["identity"]
+        sections = {path: common.load_record(path)["identity"]
                     for path in large.glob("section-*.json")} if diagnose else {}
         for path in sections:
             path.unlink()
-        with (patch.object(app.chatgpt, "local_mode", return_value=True),
-              patch.object(app.chatgpt, "check_login", return_value=None),
-              patch.object(app.chatgpt, "generate", reject), patch.object(app.host, "model", reject)):
-            identity = app.job_generator(state, "offline").execution_identity
+        with (patch.object(chatgpt, "local_mode", return_value=True),
+              patch.object(chatgpt, "check_login", return_value=None),
+              patch.object(chatgpt, "generate", reject), patch.object(host, "model", reject)):
+            identity = jobs_mod.job_generator(state, "offline").execution_identity
         generate = calls_mod.bounded(reject, identity=identity)
         with diagnostic_repairs(replayed) if diagnose else nullcontext():
             try:
@@ -83,7 +87,7 @@ def replay(project, run, *, diagnose=False):
                 if calls:
                     raise AssertionError(f"{len(calls)} checkpoint misses: {calls}")
         for path, identity in sections.items():
-            if app.common.load_record(path)["identity"] != identity:
+            if common.load_record(path)["identity"] != identity:
                 raise AssertionError(f"{path.name} identity changed")
         for name, original in expected.items():
             if (work / name).read_bytes() != original:

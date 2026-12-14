@@ -18,7 +18,7 @@ UPSTREAM = (
     "test_analyze.AnalyzeContracts.test_reject_tampered_output_and_upstream",
     "test_analyze.AnalyzeContracts.test_publish_verify_and_exact_reuse",
 )
-WORKFLOW = COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing")
+WORKFLOW = COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing", "test_dependencies")
 ROUTES = {
     ".gitattributes": ("test_checksum_checkout",),
     "SHA256SUMS.txt": ("test_checksum_checkout",),
@@ -41,7 +41,7 @@ ROUTES = {
     ".github/workflows/retrieve-live-profile.yml": ATOM + ("test_initialization",),
     ".github/workflows/library-publish.yml": ("test_library_sync", "test_library_host"),
     ".streamlit/config.toml": UI + ("test_shared_catalog_ui",),
-    "research_app/__init__.py": ("test_initialization",),
+    "research_app/__init__.py": WORKFLOW,
     "research_app/library_publish.py": ("test_library_sync", "test_library_host"),
     "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_sync", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects"),
     "research_app/library_changes.py": ("test_shared_library", "test_library_changes", "test_library_sync"),
@@ -53,7 +53,7 @@ ROUTES = {
     "research_app/library_artifacts.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
     "research_app/stages/synthesis/collaboration.py": COLLAB,
-    "research_app/workflow.py": WORKFLOW,
+    "research_app/jobs.py": WORKFLOW,
     "research_app/calls.py": WORKFLOW,
     "research_app/projects.py": WORKFLOW,
     "research_app/intake.py": WORKFLOW,

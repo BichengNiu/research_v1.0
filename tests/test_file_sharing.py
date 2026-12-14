@@ -9,7 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from research_app import library_ingest, workflow
+from research_app import library_ingest
+from research_app import host
 from research_app import projects as projects_mod
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,8 +155,8 @@ class PublicationRetry(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.enterContext(patch.object(workflow.host, "model", return_value={"fields": {}}))
-        self.enterContext(patch.object(workflow.host, "public_html", return_value=(WEB_HTML, WEB_URL, {})))
+        self.enterContext(patch.object(host, "model", return_value={"fields": {}}))
+        self.enterContext(patch.object(host, "public_html", return_value=(WEB_HTML, WEB_URL, {})))
 
     def publish_project(self):
         return projects_mod.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],

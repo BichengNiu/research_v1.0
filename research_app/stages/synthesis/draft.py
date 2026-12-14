@@ -6,7 +6,7 @@ from pathlib import Path
 
 import common
 import synthesize
-from research_app import host, references, workflow
+from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
 from research_app.stages.synthesis import repair as repair_mod
@@ -199,7 +199,7 @@ def stored_draft(generate, checkpoint, instructions, payload, expected, *, valid
     path = checkpoint / "drafts" / (identity + ".json")
     if path.is_file():
         response = common.load_record(path)
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         return response
 
     def shape(response):

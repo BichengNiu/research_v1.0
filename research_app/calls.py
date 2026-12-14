@@ -102,3 +102,19 @@ def fan_out(items, worker, generate):
                 raise failures[0]
             raise
     return results
+
+
+class RunProgress:
+    """Marker base of the per-run progress object attached to a model call as ``run_progress``."""
+
+
+def note_empty_repair(generate):
+    progress = getattr(generate, "run_progress", None)
+    if isinstance(progress, RunProgress):
+        progress.record_empty_repair()
+
+
+def note_reused(generate):
+    progress = getattr(generate, "run_progress", None)
+    if isinstance(progress, RunProgress):
+        progress.record_reuse()

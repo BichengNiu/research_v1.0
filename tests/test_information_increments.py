@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from time import monotonic
 
+import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
 import analyze
 import information
 import synthesize

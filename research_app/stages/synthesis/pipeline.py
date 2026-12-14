@@ -9,23 +9,10 @@ import common
 import information
 import increments
 import synthesize
-from research_app import calls, host, projects, references, workflow
-from research_app.stages.extraction import batches as batches_mod
+from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod, repair as repair_mod, review as review_mod
-
-def check_synthesis_feedback(folder, feedback):
-    """Check that paragraph feedback can use the source draft's section mapping."""
-    if feedback and (source_run := feedback[-1].get("source_run")):
-        common.run_paths(folder, source_run, "synthesize")
-        require_synthesis_mapping(folder / "checkpoints" / source_run / "large")
-
-
-def require_synthesis_mapping(section_root):
-    if section_root is None or not (mapping := section_root / "mapping.json").is_file():
-        raise ValueError("旧版未分节草稿不支持段落修订，请重新综合")
-    return mapping
 
 
 def previous_section(index, *, previous_large, previous_receipt):
@@ -100,7 +87,7 @@ def build_section(item, generate, prior=None, *, affected, books, evidence, ids,
             raise ValueError("分节结构化内容与已验收证据映射不一致")
         synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
             zh=task["language"].lower().startswith("zh")), subset, task, body_only=True)
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         if inherited:
             result = dict(result, candidate=candidate)
     if not cached:
@@ -339,7 +326,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     previous_mapping, affected = {}, None
     previous_receipt = None
     if "previous_candidate" in payload:
-        previous_receipt = common.load_record(require_synthesis_mapping(previous_large))
+        previous_receipt = common.load_record(projects.require_synthesis_mapping(previous_large))
         if previous_receipt["draft_hash"] != common.key(payload["previous_candidate"]):
             raise ValueError("原分节映射与冻结候选稿不一致")
         previous_mapping = previous_receipt["paragraphs"]
@@ -415,7 +402,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if record["identity"] != identity:
             raise ValueError("全局审查断点与当前分节不一致")
         issues = record["issues"]
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
     else:
         error = ""
         for _ in range(3):
@@ -651,5 +638,5 @@ def publish(folder, state, _generate):
                                        empty_repair_responses=state.get("empty_repair_responses", 0),
                                        skipped_repairs=state.get("skipped_repairs", {}),
                                        reused_steps=state.get("reused_steps", 0))]
-    batches_mod.clear_run_checkpoints(folder, state["synth_run"])
+    projects.clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"

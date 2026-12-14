@@ -7,7 +7,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
+from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage
+from research_app import jobs as jobs_mod
+import common
+from research_app import host
 import analyze
 import selection
 import synthesize
@@ -25,7 +28,7 @@ class SharedProjects(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        with patch.object(workflow.host,"model",return_value={"fields":{}}):
+        with patch.object(host,"model",return_value={"fields":{}}):
             folder,_ = library_ingest.initialize_batch(self.root,[
                 ("a.txt","机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。".encode()),
                 ("b.txt","机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。".encode()),
@@ -63,7 +66,7 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
         task = dict(TASK,objective=plan["objective"])
         synthesize.prepare(folder,run,"S",task)
-        _,work = workflow.common.run_paths(folder,"S","synthesize")
+        _,work = common.run_paths(folder,"S","synthesize")
         c,md = candidate(evidence)
         projects_mod.save(work/"candidate.json",c)
         (work/"candidate.md").write_text(md,encoding="utf-8")
@@ -208,7 +211,7 @@ class SharedProjects(unittest.TestCase):
         message = "x" * 3990 + key
         def fail(*args):
             raise ValueError(message)
-        with patch.dict(workflow.JOBS, {"synthesis_queued": fail}):
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": fail}):
             blocked = projects.run_job(self.root, self.project, state["revision"], "synthesis_queued",
                                        api_key=key, generate=self.model, retrieve_run=run)
         self.assertEqual(blocked["phase"], "blocked")
@@ -219,8 +222,8 @@ class SharedProjects(unittest.TestCase):
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
         state = projects.read_state(self.db, self.project)
         def offline(*args):
-            raise workflow.host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
-        with patch.dict(workflow.JOBS, {"synthesis_queued": offline}):
+            raise host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": offline}):
             blocked = projects.run_job(self.root, self.project, state["revision"], "synthesis_queued",
                                        generate=self.model, retrieve_run=run)
         self.assertEqual((blocked["phase"], blocked["error_type"]), ("blocked", "ModelTransportError"))
@@ -229,10 +232,10 @@ class SharedProjects(unittest.TestCase):
         stored = projects.read_state(self.db, self.project)
         self.assertEqual(stored, queued)
         self.assertEqual((stored["phase"], stored["revision"]), ("synthesis_queued", blocked["revision"] + 1))
-        self.assertFalse(set(workflow.ERROR_FIELDS) & stored.keys())
+        self.assertFalse(set(jobs_mod.ERROR_FIELDS) & stored.keys())
         # A stale submission is a no-op; only the queued revision runs.
         self.assertEqual(projects.execute_job(self.root, self.project, blocked["revision"], generate=self.model), stored)
-        with patch.dict(workflow.JOBS, {"synthesis_queued": lambda folder, state, generate: state.update(phase="draft_review")}):
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": lambda folder, state, generate: state.update(phase="draft_review")}):
             done = projects.execute_job(self.root, self.project, queued["revision"], generate=self.model)
         self.assertEqual((done["phase"], done["revision"]), ("draft_review", queued["revision"] + 1))
         self.assertEqual(projects.read_state(self.db, self.project), done)
@@ -242,7 +245,7 @@ class SharedProjects(unittest.TestCase):
         queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
         self.assertEqual(projects.read_state(self.db, self.project)["phase"], projects.SELECTION_JOB)
         def offline(prompt, payload):
-            raise workflow.host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
+            raise host.ModelTransportError("无法连接 DeepSeek（已尝试 3 次）") from ConnectionError("reset by peer")
         blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=offline)
         self.assertEqual((blocked["phase"], blocked["retry"]), ("blocked", projects.SELECTION_JOB))
         self.assertIn("ConnectionError: reset by peer", blocked["error_detail"])
@@ -264,7 +267,7 @@ class SharedProjects(unittest.TestCase):
         queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
         def review_offline(prompt, payload):
             if "first" in payload:
-                raise workflow.host.ModelTransportError("无法连接 DeepSeek")
+                raise host.ModelTransportError("无法连接 DeepSeek")
             return self.model(prompt, payload)
         blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=review_offline)
         self.assertEqual(blocked["phase"], "blocked")
@@ -284,11 +287,11 @@ class SharedProjects(unittest.TestCase):
         state = projects.read_state(self.db, self.project)
         queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
         def offline(prompt, payload):
-            raise workflow.host.ModelTransportError("无法连接 DeepSeek")
+            raise host.ModelTransportError("无法连接 DeepSeek")
         blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=offline)
         back = projects.queue_job(self.root, self.project, blocked["revision"], "new")
         self.assertEqual(back["phase"], "new")
-        self.assertFalse(set(workflow.ERROR_FIELDS) & back.keys())
+        self.assertFalse(set(jobs_mod.ERROR_FIELDS) & back.keys())
 
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
@@ -431,7 +434,7 @@ class EndToEndLibrary(unittest.TestCase):
                 return fixture.extraction(prompt, data)
             transport = SimulatedModel(extract, delay=0)
             def initialize(uploads):
-                with patch.object(workflow.host, "model", return_value={"fields": {}}):
+                with patch.object(host, "model", return_value={"fields": {}}):
                     return library_ingest.initialize_batch(root, uploads, provider="deepseek",
                         api_key="test", credential_secret="test")
             folder, duplicates = initialize([("first.docx", raw)])

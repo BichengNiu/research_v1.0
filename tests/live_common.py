@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from research_app import workflow as app
+
+from research_app import host
 
 
 def require_key(message="Missing API secret"):
@@ -19,7 +20,7 @@ def require_key(message="Missing API secret"):
 
 
 def ai_settings():
-    return {"model_name": app.host.MODEL, "reasoning_effort": "none"}
+    return {"model_name": host.MODEL, "reasoning_effort": "none"}
 
 
 @contextmanager
@@ -37,12 +38,12 @@ def observe_posts(begin_row, record, on_data=None):
     `begin_row(kwargs)` starts the call's row, `on_data(row, data, kwargs)` adds fields from a 200 body and
     `record(row)` receives the finished row (http, usage, finish, error_type, seconds) in every case.
     """
-    session = app.host.requests.Session
+    session = host.requests.Session
     original = session.post
 
     @wraps(original)
     def post(self, url, *args, **kwargs):
-        if url != app.host.API_URL:
+        if url != host.API_URL:
             return original(self, url, *args, **kwargs)
         started = monotonic()
         row = begin_row(kwargs)

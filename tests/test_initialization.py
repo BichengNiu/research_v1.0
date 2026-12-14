@@ -9,7 +9,9 @@ from time import perf_counter, sleep
 import unittest
 from unittest.mock import patch
 
-from research_app import workflow as app
+from research_app import chatgpt
+import common
+from research_app import host
 import ingest
 from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
@@ -22,7 +24,7 @@ class Initialization(unittest.TestCase):
     def test_initialization_logs_stages_and_writes_only_final_state(self):
         terminal = StringIO()
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
-                patch.object(app.host, "model", return_value={"fields": {}}), \
+                patch.object(host, "model", return_value={"fields": {}}), \
                 patch.object(projects_mod, "save", wraps=projects_mod.save) as save, redirect_stderr(terminal):
             folder = projects_mod.initialize_workspace(Path(scratch) / "private-owner", "private-project", [("private-file.txt", b"private text")],
                                     provider="deepseek", api_key="private-key", credential_secret="private-secret")
@@ -64,13 +66,13 @@ class Initialization(unittest.TestCase):
                     with lock:
                         events.append(("pair", start, perf_counter()))
                     return "第三张图", "第四张图"
-                with patch.object(app.chatgpt, "check_login") as login, patch.object(app.host, "model", side_effect=model), patch.object(
-                    app.chatgpt, "generate", side_effect=model
-                ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
-                    app.chatgpt, "transcribe_image_pair", side_effect=pair
+                with patch.object(chatgpt, "check_login") as login, patch.object(host, "model", side_effect=model), patch.object(
+                    chatgpt, "generate", side_effect=model
+                ), patch.object(chatgpt, "transcribe_image", side_effect=picture), patch.object(
+                    chatgpt, "transcribe_image_pair", side_effect=pair
                 ), patch.object(
                     ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
-                ), patch.object(app.host, "lookup", side_effect=AssertionError("Unexpected lookup")), patch.object(
+                ), patch.object(host, "lookup", side_effect=AssertionError("Unexpected lookup")), patch.object(
                     collaboration_mod, "run", side_effect=AssertionError("Unexpected peer review")
                 ):
                     start = perf_counter()
@@ -104,9 +106,9 @@ class Initialization(unittest.TestCase):
         from test_streamlit_workflow import StreamlitWorkflow
         raw = StreamlitWorkflow.image_document()
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
-                patch.object(app.host, "model", return_value={"fields": {}}) as model, \
-                patch.object(app.chatgpt, "transcribe_image") as vision, \
-                patch.object(app.chatgpt, "transcribe_image_pair") as pair:
+                patch.object(host, "model", return_value={"fields": {}}) as model, \
+                patch.object(chatgpt, "transcribe_image") as vision, \
+                patch.object(chatgpt, "transcribe_image_pair") as pair:
             folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Manual charts", [("report.docx", raw)], provider="deepseek",
                                     api_key="deepseek-test", credential_secret="test")
             state = projects_mod.read_project(folder)
@@ -140,8 +142,8 @@ class Initialization(unittest.TestCase):
                 with lock:
                     active -= 1
                 return {"fields": {}, "source_type": "report"}
-            with patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=call) as books, patch.object(
-                app.chatgpt, "transcribe_image", return_value="transcription"
+            with patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=call) as books, patch.object(
+                chatgpt, "transcribe_image", return_value="transcription"
             ) as images:
                 folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
                     ("c.txt", b"third report"), ("d.txt", b"fourth report")], provider="chatgpt",
@@ -247,7 +249,7 @@ class Initialization(unittest.TestCase):
         ET.SubElement(root, ingest.A + "blip", {ingest.R + "embed": "r1"})
         with ZipFile(stream) as archive, patch.object(archive, "read", wraps=archive.read) as read:
             pictures = list(ingest.image_occurrences(archive, {"word/document.xml": root}, include_data=False))
-            self.assertEqual(pictures[0][0]["media_hash"], app.common.digest(b"test image"))
+            self.assertEqual(pictures[0][0]["media_hash"], common.digest(b"test image"))
             self.assertIsNone(pictures[0][1])
             self.assertFalse(any(call.args[0] == "word/media/image.png" for call in read.call_args_list))
 
@@ -324,9 +326,9 @@ class Initialization(unittest.TestCase):
         raw = word_fixture()[1]
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-            app.chatgpt, "transcribe_image", side_effect=ValueError("image failure")
-        ), patch.object(app.chatgpt, "transcribe_image_pair", side_effect=ValueError("image failure")
+        ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(
+            chatgpt, "transcribe_image", side_effect=ValueError("image failure")
+        ), patch.object(chatgpt, "transcribe_image_pair", side_effect=ValueError("image failure")
         ):
             with self.assertRaisesRegex(ValueError, "image failure"):
                 projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)], provider="chatgpt",
@@ -336,7 +338,7 @@ class Initialization(unittest.TestCase):
     def test_malformed_bibliography_retries_once_then_succeeds(self):
         malformed = {"title": {"value": "Report"}}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
-                patch.object(app.host, "model", side_effect=[malformed, {"fields": {}, "source_type": "report"}]) as model:
+                patch.object(host, "model", side_effect=[malformed, {"fields": {}, "source_type": "report"}]) as model:
             folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
                                               provider="deepseek", api_key="test-key", credential_secret="test")
             state = projects_mod.read_project(folder)
@@ -346,8 +348,8 @@ class Initialization(unittest.TestCase):
 
     def test_malformed_bibliography_blocks_after_bounded_retry(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
-                patch.object(app.host, "model", return_value={"title": "Report"}) as model:
-            with self.assertRaisesRegex(app.host.InvalidModelOutput, "书目字段格式错误"):
+                patch.object(host, "model", return_value={"title": "Report"}) as model:
+            with self.assertRaisesRegex(host.InvalidModelOutput, "书目字段格式错误"):
                 projects_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
                                          provider="deepseek", api_key="test-key", credential_secret="test")
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
@@ -355,22 +357,22 @@ class Initialization(unittest.TestCase):
 
     def test_malformed_image_transcription_retries_without_voiding_siblings(self):
         raw = word_fixture()[1]
-        original = app.chatgpt.transcribe_image
+        original = chatgpt.transcribe_image
         calls = []
         lock = Lock()
 
         def picture(image, **_):
             with lock:
-                calls.append(app.common.digest(image))
+                calls.append(common.digest(image))
                 first = len(calls) == 1
             # The real parser rejects the generator's fields-only JSON as a malformed transcription.
             return original(image) if first else "图表转录"
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), \
-                patch.object(app.chatgpt, "transcribe_image_pair", return_value=("第三张图", "第四张图")) as pair, \
-                patch.object(app.chatgpt, "transcribe_image", side_effect=picture):
+        ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), \
+                patch.object(chatgpt, "transcribe_image_pair", return_value=("第三张图", "第四张图")) as pair, \
+                patch.object(chatgpt, "transcribe_image", side_effect=picture):
             folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
                                               provider="chatgpt", api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
@@ -388,20 +390,20 @@ class Initialization(unittest.TestCase):
         lock = Lock()
 
         def picture(image, **_):
-            digest = app.common.digest(image)
+            digest = common.digest(image)
             with lock:
                 calls.append(digest)
                 first = calls.count(digest) == 1
             if digest == malformed and first:
-                raise app.host.InvalidModelOutput("GPT 返回的图片转录格式有误，请重试。")
+                raise host.InvalidModelOutput("GPT 返回的图片转录格式有误，请重试。")
             return expected[digest]
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), \
-                patch.object(app.chatgpt, "transcribe_image_pair",
-                             side_effect=app.host.InvalidModelOutput("incomplete")) as pair, \
-                patch.object(app.chatgpt, "transcribe_image", side_effect=picture):
+        ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), \
+                patch.object(chatgpt, "transcribe_image_pair",
+                             side_effect=host.InvalidModelOutput("incomplete")) as pair, \
+                patch.object(chatgpt, "transcribe_image", side_effect=picture):
             folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
                                               provider="chatgpt", api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
@@ -415,9 +417,9 @@ class Initialization(unittest.TestCase):
         expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(ingest.images(raw), 1)}
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-            app.chatgpt, "transcribe_image_pair", side_effect=app.host.InvalidModelOutput("incomplete")
-        ) as pair, patch.object(app.chatgpt, "transcribe_image", side_effect=lambda image, **_: expected[app.common.digest(image)]) as single:
+        ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(
+            chatgpt, "transcribe_image_pair", side_effect=host.InvalidModelOutput("incomplete")
+        ) as pair, patch.object(chatgpt, "transcribe_image", side_effect=lambda image, **_: expected[common.digest(image)]) as single:
             folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)], provider="chatgpt",
                                     api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
@@ -427,16 +429,16 @@ class Initialization(unittest.TestCase):
 
     def test_image_pair_rejects_missing_or_empty_transcriptions(self):
         for result in ({"first": "First"}, {"first": "First", "second": "  "}):
-            with self.subTest(result=result), patch.object(app.chatgpt, "generate", return_value=result):
-                with self.assertRaises(app.host.InvalidModelOutput):
-                    app.chatgpt.transcribe_image_pair(b"first", b"second")
+            with self.subTest(result=result), patch.object(chatgpt, "generate", return_value=result):
+                with self.assertRaises(host.InvalidModelOutput):
+                    chatgpt.transcribe_image_pair(b"first", b"second")
 
     def test_login_failure_rolls_back_before_model_calls(self):
         terminal = StringIO()
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.chatgpt, "check_login", side_effect=ValueError("请登录")) as login, patch.object(
-            app.chatgpt, "generate"
+        ), patch.object(chatgpt, "check_login", side_effect=ValueError("请登录")) as login, patch.object(
+            chatgpt, "generate"
         ) as generate, redirect_stderr(terminal):
             with self.assertRaisesRegex(ValueError, "请登录"):
                 projects_mod.initialize_workspace(Path(scratch) / "intake", "Login", [("test.txt", b"Report")], provider="chatgpt",

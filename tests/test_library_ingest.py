@@ -5,9 +5,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_changes, library_ingest, storage, workflow
-import ingest
+from research_app import library_changes, library_ingest, storage
 from research_app import projects as projects_mod
+import common
+from research_app import host
+import ingest
 from test_synthesize import retrieval
 
 
@@ -16,7 +18,7 @@ class SharedIntake(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.enterContext(patch.object(workflow.host, "model", return_value={"fields": {}}))
+        self.enterContext(patch.object(host, "model", return_value={"fields": {}}))
 
     def initialize(self, uploads):
         return library_ingest.initialize_batch(self.root, uploads, provider="deepseek",
@@ -78,7 +80,7 @@ class SharedIntake(unittest.TestCase):
             changed, _ = library_ingest.initialize_batch(Path(other) / "changed", uploads[:1],
                         provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
             self.assertNotEqual(changed.name, first.name)
-        self.assertTrue(workflow.UUID.fullmatch(first.name))
+        self.assertTrue(projects_mod.UUID.fullmatch(first.name))
         with self.assertRaisesRegex(ValueError, "入库批次已存在"):
             projects_mod.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
                 api_key="fixture-key", credential_secret="fixture-secret", scoped_sources=True)
@@ -86,7 +88,7 @@ class SharedIntake(unittest.TestCase):
     def test_web_intake_scoped_capture_and_duplicate(self):
         url = "https://example.org/research"
         raw = b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers increase investment and improve the reliability of electricity supplies across the region.</p></article></body></html>"
-        with patch.object(workflow.host, "public_html", return_value=(raw, url, {})):
+        with patch.object(host, "public_html", return_value=(raw, url, {})):
             folder, duplicates = library_ingest.initialize_web_batch(self.root, url,
                 provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
         self.assertEqual(duplicates, [])
@@ -96,7 +98,7 @@ class SharedIntake(unittest.TestCase):
         source = state["sources"][0]
         captures = ingest.capture_receipts(folder / "library/web",
             [{"source": source["source"], "source_hash": source["hash"]}])
-        self.assertEqual(captures[0]["raw_hash"], workflow.common.digest(raw))
+        self.assertEqual(captures[0]["raw_hash"], common.digest(raw))
         self.assertFalse((self.root / "artifacts").exists())
         self.assertFalse((self.root / source["source"]).exists())
 

@@ -9,7 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from research_app import workflow as app
+from research_app import jobs as jobs_mod
+from research_app import host
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
@@ -58,11 +59,11 @@ class ReviewUnits(unittest.TestCase):
     def test_failing_unit_stops_the_batch_with_its_error(self):
         def run(generate, *args, checkpoint, **kwargs):
             if checkpoint.name.endswith("1"):
-                raise app.host.ModelTransportError("network down")
+                raise host.ModelTransportError("network down")
             time.sleep(.1)
             return {"sections": []}
 
-        with self.assertRaises(app.host.ModelTransportError):
+        with self.assertRaises(host.ModelTransportError):
             self.review(run)
 
     def test_review_roles_do_not_share_a_pool_with_the_units(self):
@@ -166,7 +167,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
 
         def repair(generate, checkpoint, draft, *args, **kwargs):
             if checkpoint.name.endswith("0"):
-                raise app.host.ModelTimeoutError("slow")
+                raise host.ModelTimeoutError("slow")
             return draft
 
         candidate = self.synthesize(audit, patches=[patch.object(repair_mod, "targeted_repair", repair)])
@@ -278,7 +279,7 @@ class CallTimeouts(unittest.TestCase):
             seen[instructions] = options.get("timeout")
             return {}
 
-        generate = app.JobProgress().counted(transport, phase=phase)
+        generate = jobs_mod.JobProgress().counted(transport, phase=phase)
         for prompt in self.CATEGORY_PROMPTS.values():
             generate(prompt, {}, **kwargs)
         return {name: seen[prompt] for name, prompt in self.CATEGORY_PROMPTS.items()}
@@ -286,13 +287,13 @@ class CallTimeouts(unittest.TestCase):
     def test_each_category_has_its_own_limit_and_draft_keeps_the_transport_default(self):
         limits = self.timeouts()
         self.assertEqual(limits, {"repair": 90, "review": 180, "verify": 60, "global_audit": 180, "draft": None})
-        self.assertTrue(all(limit < 300 for limit in app.CALL_TIMEOUTS.values()))
+        self.assertTrue(all(limit < 300 for limit in jobs_mod.CALL_TIMEOUTS.values()))
 
     def test_limits_cover_the_baseline_calls_with_margin(self):
         slowest = {"repair": 18.8, "verify": 9.8, "outline": 10.9, "assignment": 20.2, "limitations": 36.5,
                    "abstract": 33.5, "verdict": 35.6, "review": 54.6, "global_audit": 55.1}
         for category, seconds in slowest.items():
-            self.assertGreaterEqual(app.CALL_TIMEOUTS[category], 2.5 * seconds, category)
+            self.assertGreaterEqual(jobs_mod.CALL_TIMEOUTS[category], 2.5 * seconds, category)
 
     def test_other_phases_are_untouched(self):
         self.assertEqual(set(self.timeouts(phase="selection_queued").values()), {None})
@@ -306,11 +307,11 @@ class CallTimeouts(unittest.TestCase):
         self.assertEqual((limits["repair"], limits["draft"], limits["review"]), (45, 400, 180))
         for bad in ("0", "1801", "abc", "-5"):
             with patch.dict(os.environ, {"RESEARCH_CALL_TIMEOUT_REPAIR": bad}), self.assertRaises(ValueError):
-                app.category_timeout("repair")
+                jobs_mod.category_timeout("repair")
 
     def test_cached_response_ignores_the_timeout(self):
         with TemporaryDirectory() as temp:
-            progress = app.JobProgress()
+            progress = jobs_mod.JobProgress()
             progress.response_dir, progress.response_namespace = Path(temp), "ns"
             calls = []
             generate = progress.counted(lambda i, p, **o: calls.append(o) or {"ok": 1}, phase="synthesis_queued")
