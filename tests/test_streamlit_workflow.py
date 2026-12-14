@@ -1626,6 +1626,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 args, options = download.call_args
                 self.assertEqual(args[0], "下载提取结果")
                 self.assertEqual(options["type"], "tertiary")
+                self.assertEqual(options["icon"], ":material/download:")
                 self.assertEqual(options["mime"], "application/zip")
                 with ZipFile(BytesIO(args[1]())) as archive:
                     published = folder / "output" / queued["retrieve_run"]
@@ -1708,7 +1709,8 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn("#### 原文", [heading.value for heading in ui.markdown])
+            self.assertIn("原文", [panel.label for panel in ui.expander])
+            self.assertNotIn("原文位置", [select.label for select in ui.selectbox])
             self.assertFalse(any("DOI" in caption.value for caption in ui.caption))
             self.assertNotIn("联网候选", [select.label for select in ui.selectbox])
             self.assertFalse(ui.warning)

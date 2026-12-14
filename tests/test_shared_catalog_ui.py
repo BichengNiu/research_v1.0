@@ -1,5 +1,6 @@
 """Local shared catalog entrypoints, without changing historical project data."""
 from contextlib import closing
+import json
 import os
 import sys
 from pathlib import Path
@@ -58,7 +59,11 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["添加资料"])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
             self.assertEqual([tab.label for tab in ui.tabs], ["信息检索", "资料管理"])
-            self.assertEqual(next(w for w in ui.selectbox if w.label == "信息分类").options, ["全部", "事实事件"])
+            category = next(w for w in ui.selectbox if w.label == "信息分类")
+            self.assertEqual(category.options, ["事实事件"])
+            self.assertEqual(category.proto.placeholder, "信息分类")
+            self.assertIsNone(category.value)
+            self.assertEqual(json.loads(ui.dataframe[0].proto.columns)["原文"]["width"], 240)
             self.assertIn("第 1 / 1 页 · 共 2 条信息", [row.value for row in ui.caption])
             self.assertTrue(next(b for b in ui.button if b.label == "下一页").disabled)
             self.assertFalse(any(b.label == "修订内容" for b in ui.button))
@@ -132,6 +137,8 @@ class SharedCatalogUI(unittest.TestCase):
             next(b for b in ui.button if b.label == "下一页").click().run()
             self.assertIn("第 2 / 2 页 · 共 101 条信息", [row.value for row in ui.caption])
             self.assertEqual(len(ui.dataframe[0].value), 1)
+            nodes = list(ui.get_by_key("shared-catalog"))
+            self.assertLess(nodes.index(ui.dataframe[0]), nodes.index(ui.get_by_key("library-pagination")))
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("观测 1").run()
             self.assertEqual(ui.session_state["library-page"], 1)
             self.assertFalse(ui.exception)
@@ -299,7 +306,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(any(b.label == "开始提取" for b in ui.button))
             self.assertFalse(any(b.label == "添加资料" for b in ui.button))
             # Empty metadata is explained instead of shown as silently blank fields.
-            self.assertTrue(any("不会编造" in row.value for row in ui.info))
+            notice = next(row for row in ui.caption if row.value.startswith("未识别到出版信息"))
+            self.assertIn("不会编造", notice.proto.help)
+            self.assertNotIn("原文位置", [widget.label for widget in ui.selectbox])
             retrieval(folder, "fixture")
             state = projects_mod.read_project(folder)
             source = state["sources"][0]["source"]
@@ -323,11 +332,19 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.current_atoms(db)), 1)
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             self.assertEqual(ui.session_state["route"], "shared-library")
-            self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
-            self.assertIn("新增 1 条 · 补充 0 条 · 重复 0 条", [row.value for row in ui.caption])
-            ui.session_state["library-view"] = "资料管理"
+            banner = ui.get_by_key("completed-intake-banner")
+            self.assertTrue(any("资料已成功入库" in row.value for row in banner.markdown))
+            self.assertEqual([row.value for row in banner.caption], ["新增 1 条 · 补充 0 条 · 重复 0 条"])
+            self.assertIn("1 份资料 · 1 条信息", [row.value for row in ui.caption])
+            self.assertFalse(ui.metric)
+            with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
+                db.execute("UPDATE increments SET payload=json_set(payload,'$.relation','pending')")
             ui.run()
-            next(b for b in ui.button if b.label == "查看入库信息").click().run()
+            banner = ui.get_by_key("completed-intake-banner")
+            self.assertEqual([row.value for row in banner.caption],
+                             ["新增 0 条 · 补充 0 条 · 重复 0 条 · 待判断 1 条"])
+            ui.button(key="close-intake-result").click().run()
+            self.assertNotIn("completed_intake", ui.session_state)
             self.assertEqual(ui.session_state["library-view"], "信息检索")
             self.assertFalse(folder.exists())
             self.assertFalse((root / "sources").exists())
@@ -689,7 +706,7 @@ class SharedCatalogUI(unittest.TestCase):
                     next(b for b in ui.button if b.label == "确认入库").click().run()
                 self.assertFalse(ui.exception)
                 self.assertTrue(folder.exists())
-                self.assertFalse(any("资料已成功入库" in x.value for x in ui.success))
+                self.assertFalse(any("资料已成功入库" in x.value for x in ui.markdown))
                 pending = client.incoming()
                 self.assertIsNotNone(pending)
                 self.assertEqual(git(remote, "rev-parse", "main"), base)
@@ -701,7 +718,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(ui.exception)
                 self.assertFalse(ui.error)
                 self.assertEqual(ui.session_state["route"], "shared-library")
-                self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
+                self.assertTrue(any("资料已成功入库" in x.value for x in ui.markdown))
                 self.assertFalse(folder.exists())
                 self.assertFalse((local/"sources").exists())
                 self.assertFalse(any(b.label == "下载原件" for b in ui.button))
