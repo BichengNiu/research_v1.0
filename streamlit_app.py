@@ -66,20 +66,24 @@ SIDEBAR_STYLE = """
     border: 0;
     border-top: 1px solid #d8e3ec;
 }
-.st-key-jinxuan-nav [data-testid="stVerticalBlock"] { gap: .4rem; }
-.st-key-jinxuan-nav button {
+:is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) [data-testid="stVerticalBlock"] { gap: .4rem; }
+:is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) button {
     justify-content: flex-start;
     min-height: 2.45rem;
     padding: .35rem .7rem;
     border-radius: .5rem;
 }
-.st-key-jinxuan-nav button[kind="secondary"] {
+:is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) button[kind="secondary"] {
     background: #e6f0f9;
     border-color: transparent;
     color: #1a5284;
     font-weight: 600;
 }
-.st-key-jinxuan-nav button[kind="secondary"]:hover { background: #dfeaf6; }
+:is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) button[kind="secondary"]:hover { background: #dfeaf6; }
+.st-key-jinxuan-nav-library .st-key-nav-shared-library button[kind="secondary"] {
+    background: var(--st-primary-color, #1a5284);
+    color: white;
+}
 </style>
 """
 
@@ -232,12 +236,12 @@ def sidebar():
         st.html(SIDEBAR_STYLE +
                 f'<img class="jinxuan-brand" src="data:image/webp;base64,{brand}" alt="金轩写作">'
                 '<hr class="jinxuan-brand-divider">')
-        with st.container(key="jinxuan-nav"):
-            library = route == "shared-library" or route == "shared-intake" or route.startswith("intake/")
+        library = route in {"shared-library", "shared-intake"} or route.startswith("intake/")
+        with st.container(key="jinxuan-nav-library" if library else "jinxuan-nav"):
             for label, page, key, active in (
                     ("研究项目", "home", "nav-home", not library),
                     ("共享资料库", "shared-library", "nav-shared-library", library)):
-                st.button(label, key=key, width="stretch", type="primary" if active else "secondary",
+                st.button(label, key=key, width="stretch", type="primary" if active and not library else "secondary",
                           on_click=st.session_state.update, kwargs={"route": page})
 
 
@@ -261,7 +265,7 @@ def queue_shared(folder, key, queue, *args):
     sync_and_rerun()
 
 
-def transition(folder, state, phase, *, resume_key=None, **changes):
+def transition(folder, state, phase, *, resume_key=None, on_saved=None, **changes):
     provider = project_provider(dict(state, **changes))
     key = resume_key or credential(provider, folder)
     if phase in AI_RUNNING:
@@ -280,6 +284,8 @@ def transition(folder, state, phase, *, resume_key=None, **changes):
     else:
         if phase in jobs_mod.JOBS:
             submit_job(folder, key, dict(state, revision=state["revision"] + 1))
+        if on_saved:
+            on_saved()
         st.rerun()
 
 
@@ -438,75 +444,105 @@ def live_status(folder, key, shared=False):
         retrieval_progress(state)
 
 
-def upload_materials(key, label="上传资料"):
-    upload_mode = st.radio("上传方式", ("文件", "文件夹"), horizontal=True, key=f"{key}-upload-mode")
-    directory = upload_mode == "文件夹"
-    return st.file_uploader(label, type=list(projects_mod.FORMATS), accept_multiple_files="directory" if directory else True,
-                            key=f"{key}-folder" if directory else f"{key}-files",
+def intake_header(title, step, *, running=False):
+    st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"},
+              help="返回后，已经启动的处理会继续在后台运行。" if running else None)
+    st.title(title)
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        for index, label in enumerate(("添加", "核对", "提取", "入库"), 1):
+            if index > 1:
+                st.caption("→", width="content")
+            st.badge(f"{index} {label}", icon=":material/check:" if index < step else None,
+                     color="green" if index < step else "blue" if index == step else "gray")
+
+
+def intake_upload():
+    mode = st.segmented_control("上传方式", ("选择文件", "选择文件夹"), default="选择文件",
+                                required=True, label_visibility="collapsed", key="project-upload-mode")
+    directory = mode == "选择文件夹"
+    return st.file_uploader(mode, type=list(projects_mod.FORMATS),
+                            accept_multiple_files="directory" if directory else True,
+                            key="project-folder" if directory else "project-files",
+                            label_visibility="collapsed",
                             help="支持 DOCX、PDF、HTML、TXT、XLSX、CSV。"
                                  "每份最多 20 MiB，每批最多 20 份、共 60 MiB。")
 
 
-def new_intake():
-    st.header("添加资料")
-    st.caption("第 1 步：添加资料 → 核对资料 → 信息提取 → 确认入库")
-    st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
-    with st.container(border=True, key="new-project"):
-        name = "资料入库"
-        files = upload_materials("project")
+def intake_web_url():
+    if chatgpt.local_mode():
+        with st.expander("公开资料搜索"):
+            with st.form("shared-public-search"):
+                query = st.text_input("公开搜索词（不得包含私有资料）")
+                approved = st.checkbox("确认仅发送上述公开搜索词")
+                search_public = st.form_submit_button("搜索公开资料")
+            if search_public and approved:
+                state = dict(online=True, provider="chatgpt", analysis_web_query=query,
+                             ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
+                try:
+                    analysis_mod.analysis_search_job(None, state, None)
+                    st.session_state["public_leads"] = state["analysis_web_results"]
+                except (ValueError, OSError, RuntimeError) as exc:
+                    st.error(str(exc))
+            for index, lead in enumerate(st.session_state.get("public_leads", [])):
+                st.write(lead["title"], lead["url"], lead["reason"])
+                st.button("填入网页地址", key=f"public-lead-{index}",
+                          on_click=st.session_state.update,
+                          kwargs={"intake-url": lead["url"], "intake-url-approved": False})
+    url = st.text_input("公开 HTTPS 网页地址", key="intake-url",
+                        on_change=st.session_state.update, kwargs={"intake-url-approved": False})
+    approved = st.checkbox("确认获取该公开网页", key="intake-url-approved")
+    return url, approved
+
+
+def intake_ai_settings(saved_key):
+    provider = st.session_state.get("new-ai-provider", "chatgpt") if chatgpt.local_mode() else "deepseek"
+    service = projects_mod.AI_PROVIDERS[provider]
+    model = st.session_state.get(f"new-ai-{provider}-model", service.MODEL)
+    effort = st.session_state.get(f"new-ai-{provider}-effort", service.DEFAULT_REASONING_EFFORT)
+    summary = "默认设置" if (model, effort) == (service.MODEL, service.DEFAULT_REASONING_EFFORT) else f"{model} · {effort_label(effort)}"
+    with st.expander(f"AI：{AI_LABELS[provider]} · {summary}　更改", expanded=not saved_key,
+                     key="intake-ai-settings"):
         if chatgpt.local_mode():
-            with st.expander("公开资料搜索"):
-                with st.form("shared-public-search"):
-                    query = st.text_input("公开搜索词（不得包含私有资料）")
-                    approved = st.checkbox("确认仅发送上述公开搜索词")
-                    search = st.form_submit_button("搜索公开资料")
-                if search and approved:
-                    state = dict(online=True, provider="chatgpt", analysis_web_query=query,
-                                 ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
-                    try:
-                        analysis_mod.analysis_search_job(None, state, None)
-                        st.session_state["public_leads"] = state["analysis_web_results"]
-                    except (ValueError, OSError, RuntimeError) as exc:
-                        st.error(str(exc))
-                for lead in st.session_state.get("public_leads", []):
-                    st.write(lead["title"], lead["url"], lead["reason"])
-        url = st.text_input("或输入公开 HTTPS 网页地址")
-        approved_url = st.checkbox("确认获取该公开网页")
-        saved_key = shared_deepseek_key()
-        with st.expander("AI 服务及模型设置", expanded=not saved_key):
-            st.caption("这里的设置只用于本批资料的书目识别和信息提取。研究项目的选证、综合和分析使用新建项目时选择的模型。"
-                       + ("DeepSeek API Key 只需填写一次，加密保存在本机，入库和所有研究项目共用。"
-                          if not shared_online() else ""))
-            provider = "deepseek"
-            if chatgpt.local_mode():
-                provider = st.selectbox("项目 AI 服务", list(AI_LABELS), format_func=AI_LABELS.get,
-                                        key="new-ai-provider")
-            else:
-                st.caption("项目 AI 服务 · DeepSeek API")
-            if provider == "deepseek":
-                st.warning("DeepSeek 无法识别资料中的图片。信息提取默认跳过图片；如需纳入图表数据，请在提取前手动转录并保存。")
-            project_key = ""
-            if provider == "chatgpt":
-                chatgpt_connection("new")
-            service = projects_mod.AI_PROVIDERS[provider]
-            with st.form("initialize-project", border=False):
-                model_col, effort_col = st.columns(2)
-                model_name = model_col.selectbox("AI 模型", service.MODELS, key=f"new-ai-{provider}-model")
-                reasoning_effort = effort_col.selectbox(
-                    "推理强度", service.REASONING_EFFORTS,
-                    index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
-                    format_func=effort_label,
-                    key=f"new-ai-{provider}-effort")
-                if provider == "deepseek":
-                    project_key = st.text_input(
-                        "DeepSeek API Key", type="password", max_chars=256,
-                        placeholder="已保存，留空即复用" if saved_key else None).strip()
-                    project_key = project_key or saved_key or ""
-                initialize = st.form_submit_button("开始处理资料", type="primary")
+            st.selectbox("AI 服务", list(AI_LABELS), format_func=AI_LABELS.get, key="new-ai-provider")
+        if provider == "chatgpt":
+            chatgpt_connection("new")
+        else:
+            st.warning("DeepSeek 无法识别资料中的图片。若需纳入图表数据，请在提取前手动转录并保存。")
+        model_col, effort_col = st.columns(2)
+        model = model_col.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
+                                    key=f"new-ai-{provider}-model")
+        effort = effort_col.selectbox("推理强度", service.REASONING_EFFORTS,
+                                      index=service.REASONING_EFFORTS.index(service.DEFAULT_REASONING_EFFORT),
+                                      format_func=effort_label, key=f"new-ai-{provider}-effort")
+        project_key = ""
+        if provider == "deepseek":
+            project_key = st.text_input("DeepSeek API Key", type="password", max_chars=256,
+                                        placeholder="已保存，留空即复用" if saved_key else None).strip()
+            project_key = project_key or saved_key or ""
+    return provider, project_key, {"model_name": model, "reasoning_effort": effort}
+
+
+def new_intake():
+    intake_header("添加资料", 1)
+    uploads_tab, web_tab = st.tabs(["上传文件", "公开网页"], key="intake-source", on_change="rerun")
+    with uploads_tab:
+        uploaded = intake_upload()
+    with web_tab:
+        web_url, approved_url = intake_web_url()
+    files = uploaded if uploads_tab.open else []
+    url = web_url if web_tab.open else ""
+    saved_key = shared_deepseek_key()
+    ai, submit = st.columns([4, 1], vertical_alignment="top")
+    with ai:
+        provider, project_key, settings = intake_ai_settings(saved_key)
+    initialize = submit.button("开始处理", type="primary", width="stretch")
     if initialize:
-        errors = projects_mod.project_input_errors(name, files or ([url] if url else []))
-        if url and (files or not approved_url):
-            errors.append("请单独提交并确认公开网页。")
+        errors = projects_mod.project_input_errors("资料入库", files or ([url] if url else []))
+        if web_tab.open:
+            if not url:
+                errors = ["请输入公开 HTTPS 网页地址。"]
+            elif not approved_url:
+                errors.append("请先确认获取该公开网页。")
         if provider == "deepseek" and not project_key:
             errors.append("请填写 DeepSeek API Key。")
         if project_key and not valid_key(project_key):
@@ -520,7 +556,6 @@ def new_intake():
             secret = credential_secret() if key else None
             with st.spinner("正在初始化入库批次并提取资料信息……"):
                 uploads = [(file.name, file.getvalue()) for file in files]
-                settings = {"model_name": model_name, "reasoning_effort": reasoning_effort}
                 initializer = library_ingest.initialize_web_batch if url else library_ingest.initialize_batch
                 folder, duplicates = initializer(shared_root(), url or uploads,
                     provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
@@ -541,27 +576,33 @@ def new_intake():
         st.rerun()
 
 
-def project_materials(folder, state, *, select=False):
+def project_materials(folder, state):
     source_names = {row["source"]: row["label"] for row in state["sources"]}
-    with st.container(border=True):
-        st.markdown("#### 待核对资料")
-        st.caption(f"{len(source_names)} 份资料")
-        source = None
-        if select:
-            def source_label(source):
-                book = state["books"][source]
-                review = ("自动确认" if book.get("auto_confirmed") else
-                          "已确认" if book.get("confirmed") else "资料信息待确认")
-                return f"{source_names[source]} · {review}"
+    if not source_names:
+        return None
 
-            source = st.radio("选择资料", list(source_names), format_func=source_label,
-                              key=f"bibliography-source-{folder.name}", label_visibility="collapsed", horizontal=True)
-            st.caption("「资料信息待确认」的文件需要人工核对。逐份选中文件，在「资料信息」核对类型、标题和作者等，"
-                       "未知字段可留空。点击「确认资料信息」后，文件显示「已确认」。标为「自动确认」的文件已完成这一步。")
-        elif source_names:
-            with st.container(horizontal=True, gap="medium"):
-                for name in source_names.values():
-                    st.text(name, width="content")
+    def source_label(source):
+        book = state["books"][source]
+        if not intake_mod.bibliography_ready(book):
+            badge = ":orange-badge[待确认]"
+        elif book.get("auto_confirmed"):
+            badge = ":blue-badge[自动确认]"
+        else:
+            badge = ":green-badge[已确认]"
+        return f"{source_names[source]} {badge}"
+
+    key = f"bibliography-source-{folder.name}"
+    if next_source := st.session_state.pop(f"{key}-next", None):
+        st.session_state[key] = next_source
+    auto = {source: dict(book, auto_confirmed=False)
+            for source, book in state["books"].items()
+            if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
+    with st.container(border=True):
+        st.markdown("#### 本批资料")
+        source = st.radio("选择资料", list(source_names), format_func=source_label,
+                          key=key, label_visibility="collapsed")
+        if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
+            transition(folder, state, state["phase"], books=state["books"] | auto)
     return source
 
 
@@ -629,7 +670,7 @@ def paste_table(text, key):
             if (len(original.header), len(original.rows)) != (len(table.header), len(table.rows)):
                 st.warning(f"行列数与原表不符：原表 {len(original.header)} 列 × {len(original.rows)} 行，"
                            f"粘贴的表 {len(table.header)} 列 × {len(table.rows)} 行。请确认是同一张表且没有漏行。")
-        if not st.form_submit_button("确认写入转录", type="primary", key=f"paste-confirm-{key}"):
+        if not st.form_submit_button("确认写入转录", key=f"paste-confirm-{key}"):
             return None
         if pasted != previewed:
             st.warning("粘贴内容在预览后有改动，请先重新预览。")
@@ -730,7 +771,7 @@ def visuals(folder, state, source, *, inline=False, items=None):
                     if text:
                         entry["text"] = text
                     entries.append(entry)
-            if st.form_submit_button("保存图片核对结果", type="primary", width="stretch"):
+            if st.form_submit_button("保存图片核对结果", width="stretch"):
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
                     return
@@ -772,40 +813,39 @@ def bibliography_page(folder, state):
             border: 0;
         }
         </style>""")
-        source = project_materials(folder, state, select=bool(source_names))
+        files, original, metadata = st.columns([1, 2, 2], gap="medium")
+        with files:
+            source = project_materials(folder, state)
         if source is None:
             st.warning("当前项目没有资料。")
             return
 
-        original, metadata = st.columns(2, gap="medium")
         book = state["books"][source]
         if not isinstance(book.get("images"), list) or book.get("source_type") not in SOURCE_FORMS:
             st.error("资料核对记录不完整，请返回共享资料库检查待处理资料；原有交付文件保留。")
             return
         key = f"{folder.name}-{source}-{state['revision']}"
         with original, st.container(border=True):
-            st.markdown("#### 图表转录")
             pictures = source_images(folder, state, source) if book["images"] else []
             if pictures:
+                st.markdown("#### 图表转录")
                 visuals(folder, state, source, inline=True, items=pictures)
                 completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
                 if all(meta["location"] in completed for meta, _ in pictures):
                     st.caption("图片已全部核对")
             else:
-                preview, = st.tabs(["原文"])
-                with preview:
-                    st.caption("出版信息线索预览；正式全文解析在信息提取阶段执行。")
-                    if book.get("preview"):
-                        block = st.selectbox("原文位置", book["preview"],
-                                             format_func=lambda row: row["location"], key="preview-" + key)
-                        st.text(block["text"])
-                    st.download_button("下载原件", (folder / source).read_bytes, file_name=source_names[source],
-                                       key="original-" + key)
+                st.markdown("#### 原文")
+                if book.get("preview"):
+                    block = st.selectbox("原文位置", book["preview"],
+                                         format_func=lambda row: row["location"], key="preview-" + key)
+                    st.text(block["text"])
+                st.download_button("下载原件", (folder / source).read_bytes, file_name=source_names[source],
+                                   key="original-" + key)
         with metadata, st.container(border=True):
             st.markdown("#### 资料信息")
             if not any(row.get("value") for row in book["fields"].values()):
                 st.info("AI 未在原件中找到可确认的标题、作者等出版信息，因此没有自动填写，也不会编造。"
-                        "知道出处的可直接补填；不清楚的字段留空，点击「确认资料信息」即可继续。"
+                        "知道出处的可直接补填；不清楚的字段留空，点击「确认并下一份」即可继续。"
                         "入库后可在共享资料库「资料管理」修订。")
             if state["online"] and (book["fields"].get("title") or book["fields"].get("doi")):
                 if st.button("联网核对出版信息", key="lookup-" + key):
@@ -818,13 +858,16 @@ def bibliography_page(folder, state):
                                       index=list(SOURCE_FORMS).index(book["source_type"]),
                                       format_func=lambda value: SOURCE_FORMS[value][0], key="source-type-" + key)
             _, primary_fields, other_fields, labels = SOURCE_FORMS[source_type]
+            extra_fields = tuple(field for field in (*primary_fields, *other_fields)
+                                 if field not in ("title", "author", "date"))
+            primary_fields = ("title", "author", "date")
             if note and note != "没有足够的 DOI 或标题用于匹配":
                 st.caption(note)
             selected = None
             if candidates:
                 selected = st.selectbox("联网候选", [None, *range(len(candidates))],
-                    format_func=lambda index: "保留当前书目" if index is None else
-                    (candidates[index]["fields"].get("title", "书目") + " · " + candidates[index]["source"]),
+                    format_func=lambda index: "保留当前资料信息" if index is None else
+                    (candidates[index]["fields"].get("title", "资料信息") + " · " + candidates[index]["source"]),
                     key="candidate-" + key)
             initial = {field: row.copy() for field, row in book["fields"].items()}
             if selected is not None:
@@ -842,8 +885,8 @@ def bibliography_page(folder, state):
             with st.form(f"book-{key}-{selected}-{source_type}", border=False):
                 values = {}
                 sections = [(st.container(), primary_fields)]
-                if other_fields:
-                    sections.append((st.expander("更多字段"), other_fields))
+                if extra_fields:
+                    sections.append((st.expander("更多字段"), extra_fields))
                 for section, fields in sections:
                     with section:
                         for field in fields:
@@ -857,12 +900,17 @@ def bibliography_page(folder, state):
                             if value:
                                 values[field] = (previous if value == previous.get("value") else
                                                  dict(value=value, status="人工修订", source="研究者录入"))
-                if st.form_submit_button("确认资料信息", type="primary", width="stretch"):
-                    shown_fields = {*primary_fields, *other_fields}
+                if st.form_submit_button("确认并下一份", width="stretch"):
+                    shown_fields = {*primary_fields, *extra_fields}
                     updated = {field: row for field, row in book["fields"].items() if field not in shown_fields}
                     confirmed = dict(book, fields=updated | values, source_type=source_type,
                                      confirmed=True, auto_confirmed=False)
-                    transition(folder, state, state["phase"], books=state["books"] | {source: confirmed})
+                    sources = list(source_names)
+                    index = sources.index(source)
+                    next_source = sources[min(index + 1, len(sources) - 1)]
+                    transition(folder, state, state["phase"], books=state["books"] | {source: confirmed},
+                               on_saved=partial(st.session_state.update,
+                                                {f"bibliography-source-{folder.name}-next": next_source}))
 
 
 def inline_parse_warnings(folder, state):
@@ -878,7 +926,7 @@ def inline_parse_warnings(folder, state):
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
                   f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
-        location = "下方" if state["phase"] == "blocked" else "「待核对资料」中选中该文件后，在「图表转录」里"
+        location = "下方" if state["phase"] == "blocked" else "「本批资料」中选中该文件后，在「图表转录」里"
         st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
         if state["phase"] == "blocked":
             visuals(folder, state, source, inline=True)
@@ -888,9 +936,6 @@ def inline_parse_warnings(folder, state):
 
 def extraction_form(folder, state):
     pending_books, pending_images = intake_mod.extraction_readiness(state)
-    notice_key = f"pending-bibliography-{folder.name}"
-    if not pending_books:
-        st.session_state.pop(notice_key, None)
     blocked = state["phase"] == "blocked"
     initialization_failed = blocked and state.get("retry") in {"bibliography_queued"}
     show_pause = blocked and not (initialization_failed or pending_images or state.get("parse_issues"))
@@ -904,12 +949,13 @@ def extraction_form(folder, state):
             total = sum(document.get("batches", 0) for document in documents)
             saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
             blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
-        if resumable:
+        if pending_books:
+            st.caption(f"还有 {len(pending_books)} 份待确认")
+        if resumable and not pending_books:
             resume_run(folder, state, label="开始提取")
-        if not resumable and st.button("开始提取", type="primary", disabled=initialization_failed):
-            if pending_books:
-                st.session_state[notice_key] = True
-            elif pending_images and state["provider"] != "deepseek":
+        elif st.button("开始提取", type="primary" if not initialization_failed else "secondary",
+                       disabled=initialization_failed or bool(pending_books)):
+            if pending_images and state["provider"] != "deepseek":
                 st.warning("请先核对并保存全部图片。")
             else:
                 changes = {}
@@ -935,25 +981,6 @@ def extraction_form(folder, state):
             resume_run(folder, state, label="重试资料解析")
         elif show_pause:
             retrieval_progress(state)
-    if pending_books and notice_key in st.session_state:
-        with st.expander("待确认的资料信息", key=notice_key, on_change="rerun"):
-            st.caption("在「待核对资料」逐份选中下列文件，对照原件核对已有信息，再点击「确认资料信息」。"
-                       "暂无记录的字段可留空。")
-            for row in pending_books:
-                book = state["books"].get(row["source"], {})
-                source_type = book.get("source_type")
-                form = SOURCE_FORMS.get(source_type)
-                type_label, primary_fields, _, labels = form or SOURCE_FORMS["other"]
-                fields = book.get("fields", {})
-                type_status = f"{type_label}（待核对）" if form else "待选择"
-                details = [f"资料类型 · {type_status}"]
-                for field in dict.fromkeys((*primary_fields, *fields)):
-                    value = fields.get(field, {}).get("value")
-                    label = labels.get(field, LABELS.get(field, field))
-                    details.append(f"{label} · {value or '暂无记录'}")
-                with st.container(gap="xxsmall"):
-                    st.html(f"<strong>{html.escape(row['label'])}</strong>")
-                    st.text("\n".join(details), width="stretch")
 
 
 def source_titles(state):
@@ -1611,15 +1638,14 @@ def shared_intake_page():
         st.session_state["route"] = "intake/" + batches[0].name
         st.rerun()
     if batches:
-        st.title("继续处理资料")
-        st.info("当前还有未完成的资料处理任务。完成后可继续添加新资料。")
-        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
+        intake_header("继续处理资料", 2)
+        st.info("请先选择要继续处理的批次。")
         for folder in batches:
             state = projects_mod.read_project(folder)
             with st.container(border=True):
                 st.write("、".join(row["label"] for row in state["sources"]))
                 st.caption(PHASES.get(state["phase"], "等待处理"))
-                st.button("继续处理资料", key="resume-" + folder.name, type="primary",
+                st.button("继续处理资料", key="resume-" + folder.name,
                           on_click=st.session_state.update, kwargs={"route": "intake/" + folder.name})
         return
     new_intake()
@@ -1633,15 +1659,36 @@ def result_archive(directory, audit):
     return archive.getvalue()
 
 
+@st.dialog("放弃本批资料？")
+def confirm_discard_batch(folder):
+    st.warning("本批上传文件和中间结果将永久删除。")
+    cancel, confirm = st.columns(2)
+    if cancel.button("取消"):
+        st.rerun()
+    if confirm.button("确认放弃本批"):
+        try:
+            library_ingest.discard_batch(shared_root(), folder)
+        except Timeout:
+            st.warning("本批仍在处理，请稍后重试。")
+        except (ValueError, OSError) as exc:
+            st.error(str(exc))
+        else:
+            st.session_state["route"] = "shared-library"
+            st.rerun()
+
+
 def intake_batch_page(folder):
     state = active_project(folder)
     phase = state["phase"]
-    st.title("添加资料")
-    step = ("确认入库" if phase in {"evidence_review", "library_committed"} else
-            "信息提取" if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else "核对资料")
-    st.caption(f"当前步骤：{step} · 添加资料 → 核对资料 → 信息提取 → 确认入库")
-    if phase not in jobs_mod.JOBS:
-        st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
+    step = (4 if phase in {"evidence_review", "library_committed"} else
+            3 if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else 2)
+    running = phase in jobs_mod.JOBS or background_worker().progress(folder) is not None
+    intake_header(("添加资料", "核对资料", "信息提取", "确认入库")[step - 1], step, running=running)
+    if phase != "library_committed":
+        if st.button("放弃本批", disabled=running, help="请等当前处理结束后再放弃。" if running else None):
+            confirm_discard_batch(folder)
+    if running:
+        st.caption("返回共享资料库后，已经启动的处理会继续在后台运行。")
     if phase == "library_committed":
         if ensure_synced():
             st.session_state["route"] = "shared-library"
@@ -1649,19 +1696,20 @@ def intake_batch_page(folder):
         return
     if phase == "evidence_review":
         _, audit, atoms, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
-        st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
+        st.markdown(f"**{len(state['sources'])} 份资料 · {len(atoms)} 条信息**")
+        st.caption("新增 / 补充 / 重复数量将在入库时计算。")
         titles = source_titles(state)
         st.dataframe([{"信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
-                           "retrieval.zip", mime="application/zip", type="primary")
+                           "retrieval.zip", mime="application/zip", type="tertiary")
         if st.button("确认入库", type="primary"):
             key = credential(state["provider"], folder)
             if state["provider"] == "deepseek" and not key:
                 project_key_dialog(folder)
                 return
             try:
-                with st.spinner("正在评估全库增量并提交……"):
+                with st.spinner("正在对照共享资料库并提交……"):
                     library_ingest.publish_batch(shared_root(), folder, jobs_mod.job_generator(state, key, compact=False))
             except (ValueError, OSError, Timeout) as exc:
                 st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
@@ -1891,123 +1939,148 @@ def shared_project_page(pid):
                 analysis_page(folder, state)
 
 
-def shared_catalog_page():
-    root = shared_root()
-    heading, action = st.columns([4, 1], vertical_alignment="center")
-    heading.title("共享资料库")
-    pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
-    intake_label = "继续处理资料" if pending else "添加资料"
-    action.button(intake_label, key="nav-shared-intake", type="primary",
-                  width="stretch", on_click=st.session_state.update, kwargs={"route": "shared-intake"})
-    st.caption("统一积累、管理和检索研究信息，供所有研究项目使用。")
-    if batch := st.session_state.get("completed_intake"):
-        with closing(storage.open_library(root / "research.db")) as db:
-            prefix = f"sources/{batch}/%"
-            count = db.execute("SELECT count(*) FROM source_versions WHERE path LIKE ?", (prefix,)).fetchone()[0]
-            groups = db.execute(
-                "SELECT coalesce(json_extract(i.payload,'$.relation'),'pending'),count(*) "
-                "FROM atom_versions v JOIN source_versions s ON s.hash=v.source_hash "
-                "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)).fetchall()
-        st.success(f"资料已成功入库：{count} 份资料，{sum(n for _, n in groups)} 条已评估信息。")
-        st.caption("；".join(f"{increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
-        actions = st.columns(2)
-        actions[0].button("查看入库信息", on_click=st.session_state.update,
-                          kwargs={"library-view": "信息检索"})
-        actions[1].button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
-    if project := st.session_state.get("library_return_project"):
-        if st.button("返回原研究项目", type="primary"):
-            st.session_state.pop("library_return_project", None)
-            st.session_state.pop("completed_intake", None)
-            st.session_state["route"] = "shared-project/" + project
-            st.rerun()
-    with closing(storage.open_library(root / "research.db")) as db:
-        source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
-        atom_count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
-        first, second = st.columns(2)
-        first.metric("已启用资料", source_count)
-        second.metric("有效信息", atom_count)
-        manage = st.radio("查看方式", ("信息检索", "资料管理"), horizontal=True,
-                          key="library-view", label_visibility="collapsed") == "资料管理"
-        sql = ("SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
-               "nullif(json_extract(s.metadata,'$.label'),''),s.path),d.current_hash=s.hash "
-               "FROM source_versions s JOIN sources d ON d.id=s.source_id")
-        if not manage:
-            sql += " WHERE d.current_hash=s.hash"
-        sources = db.execute(sql + " ORDER BY s.path").fetchall()
-        if manage:
-            if not sources:
-                st.info(f"资料库尚无资料。请点击上方「{intake_label}」开始。")
-                return
-            counts = dict(db.execute("SELECT source_hash,count(DISTINCT claim_id) FROM atom_versions GROUP BY source_hash"))
-            st.dataframe([{"资料名称": title, "信息条数（含历史）": counts.get(digest, 0),
-                           "状态": "已启用" if active else "已停用"}
-                          for digest, _, title, active in sources], hide_index=True, width="stretch")
-            digest, relative, title, active = st.selectbox("资料版本", sources, format_func=lambda row: row[2])
-            st.caption("已启用" if active else "已停用")
-            source_id, _, metadata = library_admin.source_version(db, digest)
-            st.caption("资料验收入库后仅保留原子信息、引文和来源信息，不再保存或提供原件下载。")
-            st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
-                          for k, v in metadata.get("bibliography", {}).items()],
-                         hide_index=True, width="stretch")
-            with st.expander("修订资料信息"):
-                with st.form("book-revision-" + digest):
-                    types = list(SOURCE_FORMS)
-                    source_type = st.selectbox("资料类型", types,
-                        index=types.index(metadata.get("source_type", "other")) if metadata.get("source_type") in types else types.index("other"),
-                        format_func=lambda k: SOURCE_FORMS[k][0])
-                    fields = metadata.get("bibliography", {})
-                    values = {k: st.text_input(LABELS.get(k, k), value=fields.get(k, {}).get("value", ""))
-                              for k in host.FIELDS}
-                    reason = st.text_input("书目修订依据")
-                    if st.form_submit_button("保存书目"):
-                        library_change(library_admin.update_book, db, digest, values, source_type, reason)
-            with st.form("source-availability-" + digest):
-                confirmed = st.checkbox("确认改变启用状态，已冻结的研究不受影响")
-                if st.form_submit_button("停用资料" if active else "重新启用资料"):
-                    if confirmed:
-                        library_change(library_admin.set_source_active, db, source_id, None if active else digest)
-                    else:
-                        st.warning("请先确认。")
+LIBRARY_RELATIONS = increments.LABELS | {"new": "新增", "supplement": "补充", "duplicate": "重复"}
+
+
+def completed_intake_result(db, batch):
+    prefix = f"sources/{batch}/%"
+    count = db.execute("SELECT count(*) FROM source_versions WHERE path LIKE ?", (prefix,)).fetchone()[0]
+    groups = dict(db.execute(
+        "SELECT coalesce(json_extract(i.payload,'$.relation'),'pending'),count(*) "
+        "FROM atom_versions v JOIN source_versions s ON s.hash=v.source_hash "
+        "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)))
+    st.success(f"资料已成功入库：{count} 份资料，{sum(groups.values())} 条已评估信息。")
+    relations = ("new", "supplement", "duplicate")
+    st.caption(" · ".join(f"{LIBRARY_RELATIONS[relation]} {groups.get(relation, 0)} 条" for relation in relations))
+    other = [f"{LIBRARY_RELATIONS[relation]} {size} 条" for relation, size in groups.items() if relation not in relations]
+    if other:
+        st.caption(" · ".join(other))
+    with st.container(horizontal=True, gap="small"):
+        st.button("查看入库信息", on_click=st.session_state.update, kwargs={"library-view": "信息检索"})
+        st.button("关闭入库结果", on_click=st.session_state.pop, args=("completed_intake", None))
+
+
+def selected_library_row(table, records, identity, key):
+    # A filter, page or version change gives the selection a new row mapping.
+    key += "-" + common.key(identity)
+    selected = st.dataframe(table, hide_index=True, width="stretch", key=key, on_select="rerun",
+                            selection_mode="single-row")["selection"]["rows"]
+    return records[selected[0]] if selected else None
+
+
+def library_sources_page(db, sources, intake_label):
+    if not sources:
+        st.info(f"资料库尚无资料。请点击上方「{intake_label}」开始。")
+        return
+    counts = dict(db.execute("SELECT source_hash,count(DISTINCT claim_id) FROM atom_versions GROUP BY source_hash"))
+    table = [{"资料名称": title, "信息条数（含历史）": counts.get(digest, 0),
+              "状态": "已启用" if active else "已停用"} for digest, _, title, active in sources]
+    selected = selected_library_row(table, sources, sources, "library-sources")
+    if selected is None:
+        return
+    digest, _, title, active = selected
+    source_id, _, metadata = library_admin.source_version(db, digest)
+    with st.container(border=True):
+        st.subheader(title)
+        st.caption("资料验收入库后仅保留原子信息、引文和来源信息。")
+        st.dataframe([{"字段": LABELS.get(k, k), "内容": v.get("value", "")}
+                      for k, v in metadata.get("bibliography", {}).items()],
+                     hide_index=True, width="stretch")
+        with st.expander("修订资料信息"):
+            with st.form("book-revision-" + digest, border=False):
+                types = list(SOURCE_FORMS)
+                source_type = metadata.get("source_type")
+                source_type = st.selectbox("资料类型", types,
+                    index=types.index(source_type if source_type in types else "other"),
+                    format_func=lambda k: SOURCE_FORMS[k][0])
+                fields = metadata.get("bibliography", {})
+                values = {k: st.text_input(LABELS.get(k, k), value=fields.get(k, {}).get("value", ""))
+                          for k in host.FIELDS}
+                reason = st.text_input("资料信息修订依据")
+                if st.form_submit_button("保存资料信息"):
+                    library_change(library_admin.update_book, db, digest, values, source_type, reason)
+        with st.form("source-availability-" + digest, border=False):
+            confirmed = st.checkbox("确认改变启用状态，已冻结的研究不受影响")
+            if st.form_submit_button("停用资料" if active else "重新启用资料"):
+                if confirmed:
+                    library_change(library_admin.set_source_active, db, source_id, None if active else digest)
+                else:
+                    st.warning("请先确认。")
+
+
+def library_search_page(db, sources, atom_count, intake_label):
+    if not atom_count:
+        st.info(f"资料库尚无有效信息。请点击上方「{intake_label}」，入库后可在此检索。")
+        return
+    reset_page = dict(on_change=st.session_state.update, kwargs={"library-page": 1})
+    query = st.text_input("搜索信息", placeholder="输入关键词，查找已入库信息", **reset_page)
+    names = {path: title for _, path, title, _ in sources}
+    categories = [label for label, in db.execute(
+        "SELECT DISTINCT json_extract(v.payload,'$.information_type') " + search.CURRENT + " ORDER BY 1") if label]
+    source_col, category_col, relation_col = st.columns(3)
+    source = source_col.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"), **reset_page)
+    category = category_col.selectbox("信息分类", ["全部", *categories], **reset_page)
+    relation = relation_col.selectbox("信息关系", [None, *LIBRARY_RELATIONS],
+                                      format_func=lambda r: LIBRARY_RELATIONS.get(r, "全部"), **reset_page)
+    filters = dict(query=query, source=source, category=category, relation=relation)
+    total = search.count_library(db, **filters)
+    if not total:
+        st.info("没有匹配的信息，请调整搜索条件。")
+        return
+
+    page_size = 100
+    pages = (total + page_size - 1) // page_size
+    page = min(st.session_state.get("library-page", 1), pages)
+    offset = (page - 1) * page_size
+    rows = search.query_library(db, **filters, limit=page_size, offset=offset)
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.button("上一页", disabled=page == 1, on_click=st.session_state.update,
+                  kwargs={"library-page": page - 1})
+        st.caption(f"第 {page} / {pages} 页 · 共 {total} 条信息", width="content")
+        st.button("下一页", disabled=page == pages, on_click=st.session_state.update,
+                  kwargs={"library-page": page + 1})
+    if not rows:
+        return
+    deltas = {v: json.loads(payload) for v, payload in db.execute(
+        "SELECT target_hash,payload FROM increments WHERE target_hash IN (" +
+        ",".join("?" for _ in rows) + ")", [v for v, _ in rows])}
+    results = []
+    for version, atom in rows:
+        delta = deltas.get(version, {})
+        results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
+                        "来源": names.get(atom["source"], atom["source"]),
+                        "信息关系": LIBRARY_RELATIONS.get(delta.get("relation", "pending"), "待判断"),
+                        "原文": validate.display_quote(atom),
+                        "新增内容": delta.get("increment", "")})
+    selected = selected_library_row(results, rows, [filters, page, [v for v, _ in rows]], "library-results")
+    if selected is not None:
+        version, atom = selected
+        library_atom_actions(db, version, atom, dict(rows), names)
+
+
+def library_atom_actions(db, version, atom, by_version, names):
+    def choose(action):
+        st.session_state["library-atom-action"] = (version, action)
+
+    with st.container(border=True):
+        st.markdown("#### " + atom["summary"])
+        st.text(validate.display_quote(atom))
+        with st.container(horizontal=True, gap="small"):
+            st.button("修订内容", on_click=choose, args=("revise",))
+            st.button("撤回此信息", on_click=choose, args=("withdraw",))
+            with st.popover("更多"):
+                st.button("核验", on_click=choose, args=("verify",))
+                st.button("同源记录", on_click=choose, args=("origin",))
+        target, action = st.session_state.get("library-atom-action", (None, None))
+        if target != version:
             return
-        if not atom_count:
-            st.info(f"资料库尚无有效信息。请点击上方「{intake_label}」，入库后可在此检索。")
-            return
-        reset_page = dict(on_change=st.session_state.update, kwargs={"library-page": 1})
-        query = st.text_input("搜索信息", placeholder="输入关键词，查找已入库信息", **reset_page)
-        names = {path: title for _, path, title, _ in sources}
-        source_col, category_col, relation_col, page_col = st.columns([2, 2, 2, 1])
-        source = source_col.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"), **reset_page)
-        category = category_col.text_input("信息分类", placeholder="全部", **reset_page)
-        labels = increments.LABELS
-        relation = relation_col.selectbox("增量关系", [None, *labels], format_func=lambda r: labels.get(r, "全部"), **reset_page)
-        page_number = int(page_col.number_input("页码", min_value=1, value=1, step=1, key="library-page"))
-        rows = search.query_library(db, query=query, source=source, category=category or "全部",
-                                    relation=relation, limit=100, offset=(page_number-1)*100)
-        if not rows:
-            st.info("没有匹配的信息，请调整搜索条件。")
-            return
-        deltas = {v: json.loads(payload) for v, payload in db.execute(
-            "SELECT target_hash,payload FROM increments WHERE target_hash IN (" +
-            ",".join("?" for _ in rows) + ")", [v for v, _ in rows])}
-        results = []
-        for version, atom in rows:
-            delta = deltas.get(version, {})
-            results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
-                            "来源": names.get(atom["source"], atom["source"]), "原文": validate.display_quote(atom),
-                            "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
-                            "新增内容": delta.get("increment", "")})
-        st.dataframe(results, hide_index=True, width="stretch")
-        with st.expander("信息管理与核验"):
-            by_version = dict(rows)
-            version = st.selectbox("待管理信息", list(by_version),
-                                   format_func=lambda v: by_version[v]["summary"])
-            atom = by_version[version]
-            st.text(atom["quote"])
+        if action == "revise":
             with st.form("revise-" + version):
                 summary = st.text_area("信息摘要", atom["summary"])
                 reason = st.text_input("修订依据")
                 if st.form_submit_button("保存修订"):
                     library_change(library_admin.revise_atom, db, version, {"summary": summary}, reason)
+        elif action == "withdraw":
             with st.form("withdraw-" + version):
                 reason = st.text_input("撤回依据")
                 confirmed = st.checkbox("确认撤回当前信息，保留历史版本")
@@ -2016,22 +2089,65 @@ def shared_catalog_page():
                         library_change(library_admin.withdraw_atom, db, version, reason)
                     else:
                         st.warning("请先确认。")
-            related = [v for v in by_version if v != version]
-            label = lambda v: by_version[v]["summary"] + " · " + names.get(by_version[v]["source"], by_version[v]["source"])
-            with st.form("verify-" + version):
-                status = st.selectbox("核验结果", list(VERIFICATION_LABELS), format_func=VERIFICATION_LABELS.get)
-                supporting = st.multiselect("支持信息（本页）", related, format_func=label)
-                contradicting = st.multiselect("反驳信息（本页）", related, format_func=label)
-                reason = st.text_area("核验依据")
-                if st.form_submit_button("保存核验"):
-                    library_change(library_admin.record_verification, db, version, status, supporting, contradicting, reason)
-            with st.form("origin-" + version):
-                members = st.multiselect("同源信息（本页）", list(by_version), default=[version], format_func=label)
-                reference = st.text_input("明确原始出处")
-                retract = st.checkbox("撤回所选同源关联")
-                reason = st.text_area("同源判断依据")
-                if st.form_submit_button("保存同源记录"):
-                    library_change(library_admin.record_origin, db, members, None if retract else reference, reason)
+        elif action in {"verify", "origin"}:
+            def label(v):
+                item = by_version[v]
+                return item["summary"] + " · " + names.get(item["source"], item["source"])
+
+            if action == "verify":
+                with st.form("verify-" + version):
+                    related = [v for v in by_version if v != version]
+                    status = st.selectbox("核验结果", list(VERIFICATION_LABELS), format_func=VERIFICATION_LABELS.get)
+                    supporting = st.multiselect("支持信息（本页）", related, format_func=label)
+                    contradicting = st.multiselect("反驳信息（本页）", related, format_func=label)
+                    reason = st.text_area("核验依据")
+                    if st.form_submit_button("保存核验"):
+                        library_change(library_admin.record_verification, db, version, status, supporting, contradicting, reason)
+            else:
+                with st.form("origin-" + version):
+                    members = st.multiselect("同源信息（本页）", list(by_version), default=[version], format_func=label)
+                    reference = st.text_input("明确原始出处")
+                    retract = st.checkbox("撤回所选同源关联")
+                    reason = st.text_area("同源判断依据")
+                    if st.form_submit_button("保存同源记录"):
+                        library_change(library_admin.record_origin, db, members, None if retract else reference, reason)
+
+
+def shared_catalog_page():
+    root = shared_root()
+    heading, action = st.columns([4, 1], vertical_alignment="center")
+    heading.title("共享资料库")
+    pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+    intake_label = "继续处理资料" if pending else "添加资料"
+    action.button(intake_label, key="nav-shared-intake", type="primary",
+                  width="stretch", on_click=st.session_state.update, kwargs={"route": "shared-intake"})
+    if project := st.session_state.get("library_return_project"):
+        if st.button("返回原研究项目"):
+            st.session_state.pop("library_return_project", None)
+            st.session_state.pop("completed_intake", None)
+            st.session_state["route"] = "shared-project/" + project
+            st.rerun()
+    with closing(storage.open_library(root / "research.db")) as db:
+        if batch := st.session_state.get("completed_intake"):
+            completed_intake_result(db, batch)
+        source_count = db.execute("SELECT count(*) FROM sources WHERE current_hash IS NOT NULL").fetchone()[0]
+        atom_count = search.count_library(db)
+        first, second = st.columns(2)
+        first.metric("已启用资料", source_count)
+        second.metric("有效信息", atom_count)
+        find, manage = st.tabs(["信息检索", "资料管理"], key="library-view", on_change="rerun")
+        source_sql = (
+            "SELECT s.hash,s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
+            "nullif(json_extract(s.metadata,'$.label'),''),s.path),d.current_hash=s.hash "
+            "FROM source_versions s JOIN sources d ON d.id=s.source_id")
+        if find.open:
+            with find:
+                sources = db.execute(source_sql + " WHERE d.current_hash=s.hash ORDER BY s.path").fetchall()
+                library_search_page(db, sources, atom_count, intake_label)
+        if manage.open:
+            with manage:
+                sources = db.execute(source_sql + " ORDER BY s.path").fetchall()
+                library_sources_page(db, sources, intake_label)
 
 
 if shared_online() and not online_library_ready():

@@ -2,8 +2,11 @@
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 import unittest
+
+from filelock import Timeout
 
 from research_app import library_changes, library_ingest, storage
 from research_app import projects as projects_mod
@@ -36,6 +39,53 @@ class SharedIntake(unittest.TestCase):
         state = projects_mod.read_project(folder)
         state.update(phase="evidence_review", catalog_run="fixture-catalog")
         projects_mod.save(folder / "state.json", state)
+
+    def test_discard_only_deletes_the_target_batch(self):
+        old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])
+        self.accepted(old)
+        library_ingest.publish_batch(self.root, old, self.compare)
+        folder, _ = self.initialize([("new.txt", b"New report")])
+        library_ingest.discard_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+        self.assertTrue(old.exists())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual(len(storage.current_atoms(db)), 1)
+        new, _ = self.initialize([("new.txt", b"New report")])
+        self.assertTrue(new.exists())
+
+    def test_discard_rejects_a_queued_or_write_locked_batch(self):
+        folder, _ = self.initialize([("report.txt", b"Report")])
+        state = projects_mod.read_project(folder)
+        projects_mod.save(folder / "state.json", dict(state, phase="retrieve_queued"))
+        with self.assertRaises(ValueError):
+            library_ingest.discard_batch(self.root, folder)
+        projects_mod.save(folder / "state.json", state)
+        with projects_mod.project_lock(folder), ThreadPoolExecutor() as pool:
+            with self.assertRaises(Timeout):
+                pool.submit(library_ingest.discard_batch, self.root, folder).result()
+        self.assertTrue(folder.exists())
+
+    def test_discard_rejects_a_published_batch_even_with_stale_state(self):
+        folder, _ = self.initialize([("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])
+        self.accepted(folder)
+        accepted = projects_mod.read_project(folder)
+        library_ingest.publish_batch(self.root, folder, self.compare)
+        with self.assertRaises(ValueError):
+            library_ingest.discard_batch(self.root, folder)
+        projects_mod.save(folder / "state.json", accepted)
+        with self.assertRaises(ValueError):
+            library_ingest.discard_batch(self.root, folder)
+        self.assertTrue(folder.exists())
+
+    def test_discard_rejects_non_uuid_and_outside_paths(self):
+        folder, _ = self.initialize([("report.txt", b"Report")])
+        invalid = folder.parent / "not-a-uuid"
+        invalid.mkdir()
+        for target in (invalid, folder.parent, self.root / folder.name):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                library_ingest.discard_batch(self.root, target)
+        self.assertTrue(invalid.exists())
+        self.assertTrue(folder.exists())
 
     def test_two_independent_batches_and_pre_ai_dedup(self):
         first = "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode()

@@ -54,19 +54,43 @@ class SharedCatalogUI(unittest.TestCase):
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("石油").run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[0].value.iloc[0]["信息"], "石油经济增长")
-            self.assertEqual(ui.dataframe[0].value.iloc[0]["增量关系"], "全新信息")
-            self.assertEqual(ui.button(key="nav-shared-library").proto.type, "primary")
+            self.assertEqual(ui.dataframe[0].value.iloc[0]["信息关系"], "新增")
+            self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["添加资料"])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
-            ui.radio(key="library-view").set_value("资料管理").run()
+            self.assertEqual([tab.label for tab in ui.tabs], ["信息检索", "资料管理"])
+            self.assertEqual(next(w for w in ui.selectbox if w.label == "信息分类").options, ["全部", "事实事件"])
+            self.assertIn("第 1 / 1 页 · 共 2 条信息", [row.value for row in ui.caption])
+            self.assertTrue(next(b for b in ui.button if b.label == "下一页").disabled)
+            self.assertFalse(any(b.label == "修订内容" for b in ui.button))
+            ui.session_state[ui.dataframe[0].key] = {"selection": {"rows": [0]}}
+            ui.run()
+            self.assertTrue(any(b.label == "修订内容" for b in ui.button))
+            self.assertFalse(ui.form)
+            next(b for b in ui.button if b.label == "修订内容").click().run()
+            self.assertEqual([w.label for w in ui.text_area], ["信息摘要"])
+            self.assertFalse(any(w.label == "撤回依据" for w in ui.text_input))
+            next(b for b in ui.button if b.label == "撤回此信息").click().run()
+            self.assertFalse(ui.text_area)
+            self.assertTrue(any(w.label == "撤回依据" for w in ui.text_input))
+            next(b for b in ui.button if b.label == "核验").click().run()
+            self.assertEqual([w.label for w in ui.text_area], ["核验依据"])
+            next(b for b in ui.button if b.label == "同源记录").click().run()
+            self.assertEqual([w.label for w in ui.text_area], ["同源判断依据"])
+            ui.session_state["library-view"] = "资料管理"
+            ui.run()
             self.assertFalse(ui.exception)
-            self.assertEqual(ui.selectbox[0].options, ["石油报告"])
-            ui.radio(key="library-view").set_value("信息检索").run()
-            ui.number_input(key="library-page").set_value(2).run()
-            self.assertFalse(ui.dataframe)
+            self.assertEqual(ui.dataframe[0].value.iloc[0]["资料名称"], "石油报告")
+            self.assertFalse(ui.selectbox)
+            ui.session_state[ui.dataframe[0].key] = {"selection": {"rows": [0]}}
+            ui.run()
+            self.assertTrue(any(b.label == "停用资料" for b in ui.button))
+            self.assertNotIn("已启用", [row.value for row in ui.caption])
+            ui.session_state["library-view"] = "信息检索"
+            ui.run()
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("经济").run()
-            self.assertEqual(ui.number_input(key="library-page").value, 1)
+            self.assertEqual(ui.session_state["library-page"], 1)
             self.assertTrue(ui.dataframe)
-            next(w for w in ui.selectbox if w.label == "增量关系").set_value("update").run()
+            next(w for w in ui.selectbox if w.label == "信息关系").set_value("update").run()
             self.assertFalse(ui.dataframe)
             self.assertEqual(old.read_text(encoding="utf-8"), "untouched")
 
@@ -88,8 +112,96 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertEqual(ui.button(key="nav-shared-intake").label, "继续处理资料")
             self.assertIn("请点击上方「继续处理资料」", ui.info[0].value)
-            ui.radio(key="library-view").set_value("资料管理").run()
+            ui.session_state["library-view"] = "资料管理"
+            ui.run()
             self.assertIn("请点击上方「继续处理资料」", ui.info[0].value)
+
+    def test_search_pages_show_total_and_reset_after_filter_change(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            root = Path(scratch) / "unified"
+            with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
+                storage.add_source(db, "source", "digest", "sources/report.txt", {})
+                for index in range(101):
+                    storage.put_atom(db, "digest", {
+                        "source_id": "source", "source": "sources/report.txt", "claim_id": f"claim-{index:03d}",
+                        "summary": f"观测 {index}", "quote": f"观测 {index}", "information_type": "事实事件"})
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            self.assertIn("第 1 / 2 页 · 共 101 条信息", [row.value for row in ui.caption])
+            next(b for b in ui.button if b.label == "下一页").click().run()
+            self.assertIn("第 2 / 2 页 · 共 101 条信息", [row.value for row in ui.caption])
+            self.assertEqual(len(ui.dataframe[0].value), 1)
+            next(w for w in ui.text_input if w.label == "搜索信息").set_value("观测 1").run()
+            self.assertEqual(ui.session_state["library-page"], 1)
+            self.assertFalse(ui.exception)
+
+    def test_web_tab_prefills_url_and_ignores_the_file_upload(self):
+        from research_app import library_ingest
+
+        lead = {"title": "公开资料", "url": "https://example.org/report", "reason": "示例搜索结果"}
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(library_ingest, "initialize_web_batch", return_value=(None, [])) as web, \
+                patch.object(library_ingest, "initialize_batch") as upload:
+            credentials = Path(scratch) / "unified" / ".credentials"
+            credentials.mkdir(parents=True)
+            projects_mod.save_project_key(credentials, "fixture-key", UI_SECRET)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-intake"
+            ui.session_state["public_leads"] = [lead]
+            ui.run()
+            settings = next(panel for panel in ui.expander if panel.label.startswith("AI："))
+            self.assertFalse(settings.proto.expanded)
+            self.assertFalse(any(button.label == "开始处理" for button in settings.button))
+            ui.file_uploader[0].upload("report.txt", b"local report", "text/plain").run()
+            ui.session_state["intake-source"] = "公开网页"
+            ui.run()
+            ui.checkbox(key="intake-url-approved").check().run()
+            ui.button(key="public-lead-0").click().run()
+            self.assertEqual(ui.text_input(key="intake-url").value, lead["url"])
+            self.assertFalse(ui.checkbox(key="intake-url-approved").value)
+            next(b for b in ui.button if b.label == "开始处理").click().run()
+            self.assertIn("请先确认获取该公开网页。", [notice.value for notice in ui.error])
+            web.assert_not_called()
+            ui.checkbox(key="intake-url-approved").check()
+            next(b for b in ui.button if b.label == "开始处理").click().run()
+            web.assert_called_once()
+            self.assertEqual(web.call_args.args[1], lead["url"])
+            upload.assert_not_called()
+
+    def test_discard_requires_confirmation_and_running_batch_can_return(self):
+        from research_app import library_ingest
+
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(jobs_mod.BackgroundWorker, "submit"), \
+                patch.object(host, "model", return_value={"fields": {}}):
+            root = Path(scratch) / "unified"
+            folder, _ = library_ingest.initialize_batch(
+                root, [("report.txt", b"Report")], provider="deepseek",
+                api_key="fixture-key", credential_secret=UI_SECRET)
+            ready = projects_mod.read_project(folder)
+            projects_mod.save(folder / "state.json", dict(ready, phase="retrieve_queued"))
+            route = "intake/" + folder.name
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = route
+            ui.run()
+            self.assertTrue(next(b for b in ui.button if b.label == "放弃本批").disabled)
+            next(b for b in ui.button if b.label == "返回共享资料库").click().run()
+            self.assertEqual(ui.session_state["route"], "shared-library")
+            self.assertEqual(projects_mod.read_project(folder)["phase"], "retrieve_queued")
+            projects_mod.save(folder / "state.json", ready)
+            ui.button(key="nav-shared-intake").click().run()
+            next(b for b in ui.button if b.label == "放弃本批").click().run()
+            self.assertTrue(folder.exists())
+            next(b for b in ui.button if b.label == "取消").click().run()
+            self.assertTrue(folder.exists())
+            next(b for b in ui.button if b.label == "放弃本批").click().run()
+            next(b for b in ui.button if b.label == "确认放弃本批").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.session_state["route"], "shared-library")
+            self.assertFalse(folder.exists())
 
     def test_new_project_entry_and_effort_labels_match_across_pages(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -129,7 +241,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(ui.file_uploader)
             self.assertFalse(any(w.label == "项目名称" for w in ui.text_input))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
-            next(b for b in ui.button if b.label == "开始处理资料").click().run()
+            next(b for b in ui.button if b.label == "开始处理").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(any("API Key" in e.value for e in ui.error))
             with closing(storage.open_library(Path(scratch)/"unified"/"research.db")) as db:
@@ -193,6 +305,8 @@ class SharedCatalogUI(unittest.TestCase):
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
             projects_mod.save(folder/"state.json", state)
             ui.run()
+            self.assertIn("新增 / 补充 / 重复数量将在入库时计算。", [row.value for row in ui.caption])
+            self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["确认入库"])
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
             with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
@@ -205,9 +319,11 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM projects").fetchone()[0], 0)
             self.assertEqual(ui.session_state["route"], "shared-library")
             self.assertTrue(any("资料已成功入库" in x.value for x in ui.success))
-            ui.radio(key="library-view").set_value("资料管理").run()
+            self.assertIn("新增 1 条 · 补充 0 条 · 重复 0 条", [row.value for row in ui.caption])
+            ui.session_state["library-view"] = "资料管理"
+            ui.run()
             next(b for b in ui.button if b.label == "查看入库信息").click().run()
-            self.assertEqual(ui.radio(key="library-view").value, "信息检索")
+            self.assertEqual(ui.session_state["library-view"], "信息检索")
             self.assertFalse(folder.exists())
             self.assertFalse((root / "sources").exists())
             self.assertFalse(any(b.label == "下载原件" for b in ui.button))
@@ -470,7 +586,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            self.assertTrue(any("只用于本批资料的书目识别和信息提取" in row.value for row in ui.caption))
+            self.assertTrue(next(panel for panel in ui.expander if panel.label.startswith("AI：")).proto.expanded)
             ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
             self.assertTrue(any("订阅额度" in row.value and "与该账号的其他 Codex 用量共用" in row.value
                                 and "切换 AI 服务" in row.value for row in ui.info))
@@ -478,7 +594,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
             next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("fixture-key")
-            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            next(button for button in ui.button if button.label == "开始处理").click().run()
             self.assertFalse(ui.exception)
             root = Path(scratch) / "unified"
             self.assertEqual(projects_mod.read_project_key(root / ".credentials", UI_SECRET), "fixture-key")
