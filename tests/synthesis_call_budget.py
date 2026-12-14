@@ -79,18 +79,26 @@ def profile_model(calls, located=False):
                                     for row in payload["atoms"]}}
         if name == "review":
             target = "abstract" if "abstract" in payload["draft"] else "P001"
+            location = payload.get("locations", [None])[0]
             return {"issues": [dict(severity="major", target=target, problem="归属表述需要更明确",
-                                    evidence="来源原句", suggestion="写明机构")]}
+                                    evidence="来源原句", suggestion="写明机构",
+                                    **(dict(section=location["section"], block=location["block"], claim=0)
+                                       if location is not None else {}))]}
         if name == "verdict":
+            if "focus" in payload:
+                row = payload["focus"]["blocks"][0]
+                claim = row["claims"][0]
+                return {"patches": [dict(section=row["section"], block=row["block"],
+                                         claim=0, text=claim["text"], evidence_ids=claim["evidence_ids"])]}
             return payload["draft"]
         if name == "verify":
             return {"checks": {issue: {"status": "resolved", "reason": "已按来源修正"} for issue in payload["issues"]},
                     "regressions": []}
         if name == "global_audit":
             if located and calls[name] == 1:
-                # Located AI findings: one sentence in each of five sections (only three are repaired).
+                # Located AI findings: one sentence in each of five sections.
                 return {"issues": [dict(sections=[row["section_index"]], type="repeated_fact", problem="与其他章节重复陈述",
-                                        block=next(i for i, b in enumerate(row["blocks"]) if b["kind"] == "paragraph"))
+                                        claim=0, block=next(i for i, b in enumerate(row["blocks"]) if b["kind"] == "paragraph"))
                                    for row in payload["sections"][:5]]}
             return {"issues": [dict(sections=[index], problem="与相邻章节重复陈述，应删除重复")
                                for index in range(5)] if calls[name] == 1 else []}
