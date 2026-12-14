@@ -67,7 +67,7 @@ class CheckpointIdentity(unittest.TestCase):
                 return synthesis.model_draft(candidate, markdown)
 
             identity = app.job_generator(state, "offline").execution_identity
-            app.synthesis_job(folder, state, app.collaboration.bounded(model, identity=identity))
+            app.synthesis_job(folder, state, app.collaboration.bounded(synthesis.section_model(model), identity=identity))
             app.save(folder / "state.json", state)
             before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
             replay_checkpoints.replay(folder, "s")

@@ -3584,51 +3584,14 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     return repaired
 
 
-def repair_abstract(generate, checkpoint, draft, defect, evidence, task, attempt):
-    """Repair only the abstract after its citation or length contract failed."""
-    prompt = "Repair only the abstract. Return {abstract:[{text,evidence_ids}]}." + ABSTRACT_CLAIMS_RULE
-    payload = dict(language=task["language"], body=draft["blocks"], abstract=draft.get("abstract", []),
-                   validation_feedback=str(defect))
-    identity = common.key(["abstract-repair", collaboration.execution_key(generate), prompt, payload, attempt])
-    path = checkpoint / "repairs" / (identity + ".json")
-    if path.is_file():
-        repaired = common.load_record(path)
-        note_reused(generate)
-    else:
-        error = ""
-        for _ in range(2):
-            try:
-                response = generate(prompt, dict(payload, validation_feedback=str(defect) + error))
-            except (host.ModelTransportError, host.OutputTruncated):
-                raise
-            except host.InvalidModelOutput as exc:
-                error = collaboration.feedback(exc)
-                continue
-            try:
-                common.fields(response, ("abstract",), label="abstract repair")
-                if not isinstance(response["abstract"], list):
-                    raise ValueError("abstract must be a list")
-            except (ValueError, KeyError, TypeError) as exc:
-                save_rejected(checkpoint, "abstract-repair", response, exc)
-                error = collaboration.feedback(exc)
-                continue
-            common.save_record(path, response)
-            repaired = response
-            break
-        else:
-            raise ValueError("摘要定向修复响应无效：" + error)
-    return dict(draft, abstract=repaired["abstract"])
-
-
 SYNTHESIS_MAX_REPAIRS = 3
 MERGE_REPEAT_REPAIRS = 2
 
 
-def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title=None,
-               section_number=None, retained=None, expected=None, max_repairs=SYNTHESIS_MAX_REPAIRS):
+def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title,
+               section_number=None, max_repairs=SYNTHESIS_MAX_REPAIRS):
     """Draft and validate within the shared repair bound, redrafting an empty section at most once."""
-    expected = expected or ({"title": "str", "blocks": "list", "abstract": "list"}
-                            if section_title is None else {"blocks": "list"})
+    expected = {"blocks": "list"}
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
     importance, limitations = None, []
     redrafted = False
@@ -3637,7 +3600,6 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
         try:
             candidate, markdown, normalized, importance, limitations = validate_draft(
                 draft, evidence, task, books, section_title=section_title, section_number=section_number,
-                retained=retained,
                 importance=importance, limitations=limitations,
                 allow_open_omissions=attempt == max_repairs)
             return dict(candidate=candidate, markdown=markdown, draft=normalized,
@@ -3651,16 +3613,11 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
                                  validation_feedback=str(exc))
             redrafted = True
         except SynthesisDefect as exc:
-            if exc.documents == ["abstract"] and section_title is None:
-                if attempt == max_repairs:
-                    raise
-                draft = repair_abstract(generate, checkpoint, draft, exc, evidence, task, attempt)
-                continue
             if attempt == max_repairs or (not exc.blocks and not exc.missing):
                 raise
             try:
                 draft = targeted_repair(generate, checkpoint, draft, exc, evidence, task,
-                                        section_title=section_title or payload.get("scope", ""),
+                                        section_title=section_title,
                                         attempt=attempt, tried=tried)
             except ValueError:
                 if exc.blocks:
@@ -3668,7 +3625,6 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
                 # A missing-only repair that cannot produce a usable patch is disclosed, not hidden.
                 candidate, markdown, normalized, importance, limitations = validate_draft(
                     draft, evidence, task, books, section_title=section_title, section_number=section_number,
-                    retained=retained,
                     importance=importance, limitations=limitations, allow_open_omissions=True)
                 return dict(candidate=candidate, markdown=markdown, draft=normalized,
                             importance=importance, limitations=limitations)
@@ -3772,74 +3728,22 @@ def check_finding_disclosures(limitations, disclosures):
         raise ValueError("终稿未逐条披露全部未决复核意见")
 
 
-def reviewed_synthesis(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title=None,
-                       section_number=None, retained=None):
-    """Draft once, validate by program rules and repair only failing blocks; a whole draft gets one advisory review."""
+def draft_section(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title,
+                  section_number):
+    """Validate a section before the merged review."""
     if context := synthesis_source_context(evidence, books):
         payload = dict(payload, source_context=context)
         instructions += "\n" + SOURCE_CONTEXT_RULE
     unit = build_unit(generate, checkpoint, task, evidence, books, instructions, payload,
-                      section_title=section_title, section_number=section_number, retained=retained)
-    if section_title is not None:
-        # A section is reviewed later as part of a merged review unit; only the program validator blocks.
-        return unit["candidate"], unit["markdown"], unit["draft"]
-    audit = {}
-    zh = task["language"].lower().startswith("zh")
-    review_scope = (
-        "Check material coverage, source fidelity, attribution, numbers, comparability, counterevidence, "
-        "uncertainty and logical support. Review abstract consistency. Allow comparisons jointly supported by "
-        "multiple evidence IDs; preserve each value, unit, date, attribution and qualification. Distinguish "
-        "supported calculations from source statements and inferences. Do not hide unsupported claims in notes, "
-        "headings or abstracts. Treat increments and verification judgments as context, not independent evidence. "
-        "Disclose gaps in limitations without inferring facts about unseen source content. A statement explicitly "
-        "limiting the report to the supplied evidence is a scope declaration, not a claim that other sources or "
-        "later releases do not exist. A supported partial answer with explicit limits is valid. An anchored "
-        "original quote is authoritative; a short summary is not an exhaustive transcript. When a forecast has "
-        "no identified forecaster, preserve that uncertainty without inventing one. " + ATTRIBUTION_REVIEW_RULE +
-        "Prefer the corresponding numerical atom where available. The host preserves existing importance; corrected "
-        "results may omit important_evidence or identify additional important IDs but cannot downgrade existing "
-        "importance. Do not review publication formatting or rewrite valid wording. " + SOURCE_CONTEXT_RULE)
-
-    def shape(result):
-        synthesize.draft_fields(result, ("title", "blocks", "abstract"),
-                                ("important_evidence", "omissions", "limitations"), label="synthesis revision")
-        return result
-
-    try:
-        reviewed = collaboration.run(
-            generate, instructions, dict(payload, validation_feedback=""),
-            stage="synthesis", expected={"title": "str", "blocks": "list", "abstract": "list"},
-            checkpoint=checkpoint / "collaboration", audit=audit, initial=deepcopy(unit["draft"]),
-            validate_result=shape, invalid_output=host.InvalidModelOutput, review_scope=review_scope,
-            patch=ReviewPatch(evidence, books, zh))
-    except collaboration.ReviewBlocked as exc:
-        # Review is advisory: an unresolved or malformed advisory review never overrides program validation.
-        notes = [collaboration.OPEN_PREFIX + "复核未完成：" + collaboration.feedback(exc)[:400]]
-        unit["candidate"]["limitations"], unit["candidate"]["review"] = synthesize.current_disclosures(
-            [*unit["candidate"]["limitations"], *notes], unit["candidate"], evidence, zh)
-        return unit["candidate"], unit["markdown"], unit["draft"]
-    opinions = collaboration.open_notes(audit)
-    notes = []
-    try:
-        candidate, markdown, normalized, _, limitations = validate_draft(
-            reviewed, evidence, task, books, importance=unit["importance"],
-            limitations=unit["limitations"], allow_open_omissions=True)
-    except SynthesisDefect as exc:
-        candidate, markdown, normalized = unit["candidate"], unit["markdown"], unit["draft"]
-        opinions = [collaboration.open_note(row) for row in audit.get("material_issues", {}).values()]
-        notes.append(collaboration.OPEN_PREFIX + "复核修订未通过程序校验，保留原稿：" + str(exc)[:400])
-    disclosures = finding_disclosures(opinions)
-    candidate["limitations"].extend([*notes, *disclosures])
-    candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
-        candidate["limitations"], candidate, evidence, zh)
-    check_finding_disclosures(candidate["limitations"], disclosures)
-    candidate["review"]["origin"] = "后台证据和逻辑审查；凭据 " + audit.get("receipt_hash", "")
-    return candidate, markdown, normalized
+                      section_title=section_title, section_number=section_number)
+    return unit["candidate"], unit["markdown"], unit["draft"]
 
 
-# A single capacity policy for whole drafts and sections. Estimates, not provider guarantees.
+# Capacity estimates for section drafts and combined review units.
 SYNTHESIS_OUTPUT_TOKENS = 14000
 SYNTHESIS_INPUT_BYTES = 160000
+# Keep the section capacity reserve used to create existing outlines.
+SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES = 12354
 
 
 def synthesis_evidence_view(row):
@@ -3863,15 +3767,6 @@ def synthesis_fits(costs, *, overhead=0):
     return output <= SYNTHESIS_OUTPUT_TOKENS and size + 4 * output <= SYNTHESIS_INPUT_BYTES
 
 
-def synthesis_request_fits(instructions, payload):
-    """Count the actual serialized input, plus the existing estimated output reserve."""
-    compact = dict(payload, evidence={eid: synthesis_evidence_view(row)
-                                      for eid, row in payload["evidence"].items()})
-    size = len(instructions.encode("utf-8")) + len(common.canonical(compact))
-    return synthesis_fits(((0, synthesis_atom_cost(row)[1]) for row in payload["evidence"].values()),
-                          overhead=size)
-
-
 # Calibrated against the step-3 material (482 atoms -> 11 sections) and the offline 11-section
 # profile; refined by the two required real runs. It is a planning estimate, not a provider guarantee.
 SYNTHESIS_EVIDENCE_PER_SECTION = 44
@@ -3888,8 +3783,6 @@ def synthesis_call_estimate(evidence):
     """Estimate the calls of one complete synthesis under the current budgeted flow."""
     rows = list(evidence.values())
     output = sum(80 + len(row.get("summary", "")) for row in rows)
-    if synthesis_request_fits(SYNTHESIS, {"evidence": evidence}) and output <= SYNTHESIS_OUTPUT_TOKENS:
-        return 3, 1
     input_bytes = sum(synthesis_atom_cost(row)[0] for row in rows)
     sections = max(1, -(-len(rows) // SYNTHESIS_EVIDENCE_PER_SECTION),
                    -(-output // 12000), -(-input_bytes // SYNTHESIS_INPUT_BYTES))
@@ -3921,7 +3814,6 @@ def synthesis_outline(evidence, payload, generate, path):
     """Plan semantic topics, assign bounded batches, then allocate section capacity."""
     ids = list(evidence)
     costs = [synthesis_atom_cost(evidence[eid]) for eid in ids]
-    max_items = max(1, len(ids) - 1)  # force an actual split after explicit output truncation
     compact = [dict(index=i, **{k: row[k] for k in
                 ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row and row[k] is not None})
@@ -3955,12 +3847,13 @@ def synthesis_outline(evidence, payload, generate, path):
     def fit_sections(outline):
         # The model groups evidence semantically; only the program calculates capacity.
         sections = []
-        overhead = len(SYNTHESIS.encode("utf-8")) + len(common.canonical(
+        prompt_bytes = max(SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES, len(SYNTHESIS.encode("utf-8")))
+        overhead = prompt_bytes + len(common.canonical(
             {key: payload[key] for key in ("task", "scope")}))
         for section in outline["sections"]:
             parts, part = [], []
             for i in section["items"]:
-                if part and (len(part) >= max_items or not synthesis_fits((costs[j] for j in (*part, i)), overhead=overhead)):
+                if part and not synthesis_fits((costs[j] for j in (*part, i)), overhead=overhead):
                     parts.append(part)
                     part = []
                 part.append(i)
@@ -4378,13 +4271,13 @@ def opinion_context(units, evidence):
 
 
 def large_synthesis(task, evidence, books, instructions, payload, generate, root, *, previous_large=None):
-    """Large inputs use a reviewed global outline, independently validated sections and merged advisory review."""
+    """Plan a global outline, validate sections independently and review the merged draft."""
     ids = list(evidence)
     outline_path = root / "outline.json"
     previous_mapping, affected = {}, None
     if "previous_candidate" in payload:
         if previous_large is None or not (previous_large / "mapping.json").is_file():
-            raise ValueError("大稿缺少原分节断点，不能安全执行局部修订")
+            raise ValueError("旧版未分节草稿不支持段落修订，请重新综合")
         previous_receipt = common.load_record(previous_large / "mapping.json")
         if previous_receipt["draft_hash"] != common.key(payload["previous_candidate"]):
             raise ValueError("原分节映射与冻结候选稿不一致")
@@ -4423,10 +4316,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             section_payload["verification"] = verification
         if delta := increments.restrict_context(payload.get("increments", {}), subset):
             section_payload["increments"] = delta
-        section_rules = (SYNTHESIS[:SYNTHESIS.index("## 4. 模型输出契约")] +
-            '## 4. 分节输出契约\nReturn only {"blocks":[body blocks],"important_evidence":[IDs],"limitations":[strings]}.\n'
-            + SYNTHESIS[SYNTHESIS.index("### 正文块契约"):])
-        section_instructions = instructions.replace(SYNTHESIS, section_rules) + (
+        section_instructions = instructions + (
             "\nWrite only the assigned section body. Its title is supplied by the host; omit title and abstract. "
             "Use at most two levels of subordinate headings (level 2 or 3). "
             "Use brief topic phrases for headings and put the main finding in the first cited body sentence. "
@@ -4459,7 +4349,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         elif inherited:
             result = previous_section(index)
         else:
-            candidate, markdown, draft = reviewed_synthesis(task, subset, books, section_instructions,
+            candidate, markdown, draft = draft_section(task, subset, books, section_instructions,
                 unit_scoped(section_payload, subset), generate, root / f"review-{index}",
                 section_title=section["title"], section_number=index + 1)
             result = dict(candidate=candidate, draft=draft)
@@ -4897,108 +4787,6 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     return candidate, markdown
 
 
-def reviewed_paragraph_revision(task, evidence, books, payload, generate, checkpoint):
-    """Capacity-limited revision of one mapped paragraph, preserving the rest of the draft."""
-    prior = payload["previous_candidate"]
-    old, markdown = prior["candidate"], prior["markdown"]
-    zh = task["language"].lower().startswith("zh")
-    document = synthesize.parse_document(markdown, zh=zh)
-    synthesize.validate_candidate(old, document, evidence, task)
-    pid = payload["feedback"][-1]["paragraph"]
-    target = next((p for p in old["paragraphs"] if p["id"] == pid), None)
-    if target is None:
-        raise ValueError("待修订段落不存在于原稿")
-    lines = markdown.splitlines(keepends=True)
-    start = next(i for i, line in enumerate(lines) if line.rstrip("\r\n") == f"<!-- {pid} -->")
-    end = next((i for i in range(start + 1, len(lines))
-                if synthesize.MARKER.fullmatch(lines[i].rstrip("\r\n")) or re.match(r"^#{1,4} ", lines[i])), len(lines))
-    previous_notes = set(synthesize.NOTE.findall("".join(lines[start+1:end])))
-    other_units = {uid for p in old["paragraphs"] if p["id"] != pid for uid in p["unit_ids"]}
-    next_unit = max((int(u["id"][1:]) for u in old["units"]), default=0)
-    next_note = max((int(n["id"][1:]) for n in old["notes"]), default=0)
-    marker = checkpoint / "paragraph-revision-request.json"
-    identity = common.key([payload, books, collaboration.execution_key(generate)])
-    if marker.exists():
-        if common.load_record(marker)["identity"] != identity:
-            raise ValueError("段落修订断点与冻结稿件不一致")
-    else:
-        common.save_record(marker, {"identity": identity})
-
-    validated = None
-    def check(patch):
-        nonlocal validated
-        synthesize.draft_fields(patch, ("block", "abstract", "omissions"), label="paragraph revision")
-        candidate = deepcopy(old)
-        candidate["units"] = [u for u in candidate["units"] if u["id"] in other_units]
-        candidate["notes"] = [n for n in candidate["notes"] if n["id"] not in previous_notes]
-        units, notes = [], []
-        body = synthesize.compile_block(patch["block"], evidence, zh, units, notes,
-                                        unit_offset=next_unit, note_offset=next_note)
-        if not units:
-            raise ValueError("段落修订必须有正文主张")
-        candidate["units"].extend(units)
-        candidate["notes"].extend(notes)
-        for paragraph in candidate["paragraphs"]:
-            if paragraph["id"] == pid:
-                paragraph["unit_ids"] = [u["id"] for u in units]
-        revised = "".join(lines[:start+1]) + body + "\n\n" + "".join(lines[end:])
-        used = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
-        newly_omitted = {eid for eid, decision in old["dispositions"].items()
-                         if eid not in used and decision["status"] != "omitted"}
-        if set(patch["omissions"]) != newly_omitted:
-            raise ValueError("新遗漏证据必须逐项说明理由")
-        for eid, decision in candidate["dispositions"].items():
-            if eid in used:
-                candidate["dispositions"][eid] = dict(status="included", important=decision["important"])
-            elif eid in newly_omitted:
-                candidate["dispositions"][eid] = dict(status="omitted", important=decision["important"],
-                                                       reason=patch["omissions"][eid])
-        candidate["abstract"] = synthesize.render_abstract(patch["abstract"], evidence, zh, candidate["units"],
-                                                           candidate["paragraphs"], revised)
-        candidate["review"] = dict(method="same_context", origin="后台局部段落修订",
-            coverage_note="保留未受影响段落并重新核对完整证据处置",
-            fidelity_note="复查局部主张、上下文及全文摘要", unresolved=[])
-        candidate["references"] = reference_rows(candidate, evidence, books)
-        # Omission notices follow the revised dispositions, not the frozen draft's.
-        candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
-            candidate["limitations"], candidate, evidence, zh)
-        synthesize.validate_candidate(candidate, synthesize.parse_document(revised, zh=zh), evidence, task)
-        validated = candidate, revised
-
-    instructions = (
-        "Revise exactly one mapped paragraph of the frozen previous candidate in response to the latest feedback. "
-        "Return {block:body_block,abstract:[{text,evidence_ids}],omissions:{evidence_id:reason}}. "
-        "Use exactly one paragraph, table or list body block, not a heading. Follow the shared body-block contract:\n"
-        + collaboration.SYNTHESIS_BLOCK_RULE + "\n"
-        "Omissions must explain every formerly included claim no longer cited anywhere in the whole document. "
-        "Preserve every other paragraph, heading, note and source condition. Abstract must be supported by the "
-        "entire revised body, with exact evidence citations. No new facts or unsupported claims. "
-        "If the requested change cannot fit one paragraph without damaging the document, do not hide the problem."
-        + ABSTRACT_CLAIMS_RULE)
-    error = ""
-    for attempt in range(3):
-        audit = {}
-        try:
-            collaboration.run(generate, instructions, dict(payload, target_paragraph=pid, validation_feedback=error),
-                stage="synthesis", checkpoint=checkpoint / "paragraph-review", attempt=attempt,
-                expected={"block": "dict", "abstract": "list", "omissions": "dict"},
-                audit=audit, validate_result=check, invalid_output=host.InvalidModelOutput)
-            candidate, revised = validated
-            candidate["review"]["origin"] += "；凭据 " + audit["receipt_hash"]
-            candidate["limitations"], candidate["review"] = synthesize.current_disclosures(
-                [*candidate["limitations"], *collaboration.open_notes(audit)], candidate, evidence, zh)
-            return candidate, revised
-        except (host.ModelTransportError, host.OutputTruncated):
-            raise
-        except collaboration.ReviewBlocked as exc:
-            if isinstance(exc, collaboration.ReviewFormatError) or exc.issues:
-                raise ValueError("局部段落修订未通过验收：" + collaboration.feedback(exc)) from exc
-            error = collaboration.feedback(exc)
-        except (ValueError, KeyError, TypeError) as exc:
-            error = collaboration.feedback(exc)
-    raise ValueError("局部段落修订未通过验收：" + error)
-
-
 def synthesis_job(folder, state, generate):
     retrieval, run = state["retrieve_run"], state["synth_run"]
     snapshot, evidence = synthesize.upstream(folder, retrieval)
@@ -5043,7 +4831,9 @@ def synthesis_job(folder, state, generate):
     if delta:
         payload["increments"] = delta
         instructions += "\nIncrement assessments are advisory, not evidence. Synthesize duplicated claims once; preserve all source citations, substantive revisions and disagreements. Treat uncertain novelty or independence as uncertain. Use only supplied evidence as citation support."
+    previous_large = None
     if state["feedback"] and (source_run := state["feedback"][-1].get("source_run")):
+        previous_large = folder / "checkpoints" / source_run / "large"
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
@@ -5059,32 +4849,8 @@ def synthesis_job(folder, state, generate):
                          "update dependent logic and abstract only where needed.")
 
     checkpoint = folder / "checkpoints" / run
-    large = not synthesis_request_fits(instructions + ("\n" + SOURCE_CONTEXT_RULE if source_context else ""), payload)
-    previous_large = (folder / "checkpoints" / state["feedback"][-1]["source_run"] / "large"
-                      if state["feedback"] and state["feedback"][-1].get("source_run") else None)
-    previous_partitioned = bool(previous_large and (previous_large / "mapping.json").is_file())
-    if (checkpoint / "large" / "outline.json").is_file() or previous_partitioned:
-        large = True
-    direct_revision = "previous_candidate" in payload and not previous_partitioned
-    if direct_revision and (large or (checkpoint / "paragraph-revision-request.json").is_file()):
-        candidate, markdown = reviewed_paragraph_revision(task, evidence, state["frozen_books"],
-            payload, generate, checkpoint)
-        large = False
-    elif not large:
-        try:
-            candidate, markdown, _ = reviewed_synthesis(task, evidence, state["frozen_books"],
-                instructions, payload, generate, checkpoint)
-        except host.OutputTruncated:
-            if direct_revision:
-                candidate, markdown = reviewed_paragraph_revision(task, evidence, state["frozen_books"],
-                    payload, generate, checkpoint)
-            elif len(evidence) < 2:
-                raise ValueError("单条证据综合已达到输出上限，无法安全拆分原子主张")
-            else:
-                large = True
-    if large:
-        candidate, markdown = large_synthesis(task, evidence, state["frozen_books"],
-            instructions, payload, generate, checkpoint / "large", previous_large=previous_large)
+    candidate, markdown = large_synthesis(task, evidence, state["frozen_books"],
+        instructions, payload, generate, checkpoint / "large", previous_large=previous_large)
     progress = getattr(generate, "run_progress", None)
     counts = Counter(state.get("model_call_counts", {}))
     if progress:
@@ -5504,7 +5270,6 @@ SYNTHESIS_CALL_CATEGORIES = (
     ("Synthesize global abstract", "abstract"),
     ("Synthesize all evidence", "draft"),
     ("Repair only the supplied failing blocks", "repair"),
-    ("Repair only the abstract", "repair"),
     ("Audit reviewed sections", "global_audit"),
     ("Each limitation was written", "limitations"),  # historical recordings
     ("Check the supplied editable limitations", "limitations"),

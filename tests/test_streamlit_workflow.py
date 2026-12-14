@@ -19,7 +19,9 @@ CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deploym
 
 
 def fixture_collaboration(generate, prompt, data, **options):
-    result = generate(prompt, data)
+    result = options.get("initial")
+    if result is None:
+        result = generate(prompt, data)
     if options.get("audit") is not None:
         options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
                                 result_hash=app.common.key(result))
@@ -272,6 +274,8 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn("Forecast!B1", document["issues"][0])
 
     def test_two_review_gates_and_publication(self):
+        from test_synthesize import section_model
+
         def fake_model(system, data, *, api_key, **settings):
             self.assertEqual(api_key, "test-key")
             if system.startswith("Read the supplied excerpts for bibliographic metadata"):
@@ -305,7 +309,8 @@ class StreamlitWorkflow(unittest.TestCase):
                     "omissions": {}, "limitations": []}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.host, "model", side_effect=fake_model):
+            with patch.object(app.host, "model", side_effect=section_model(
+                    fake_model, title="Sales outlook", topic="Sales trends")):
                 folder = staged_project("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
                 self.assertFalse((app.data_root() / "test-workspaces" / "bob").exists())
                 state_path = folder / "state.json"
