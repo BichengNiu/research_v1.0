@@ -4,11 +4,23 @@ from itertools import islice
 import re
 
 import common
+import increments
+import information
 import synthesize
 from research_app import host
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+
+def restricted_context(payload, subset):
+    """The frozen verification and increments context limited to ``subset``, in request order."""
+    fields = {}
+    if verification := information.restrict_context(payload.get("verification", {}), subset):
+        fields["verification"] = verification
+    if delta := increments.restrict_context(payload.get("increments", {}), subset):
+        fields["increments"] = delta
+    return fields
+
 
 def source_paragraphs(evidence, locations=None):
     """Join the distinct selected quotes of each source paragraph in source order.

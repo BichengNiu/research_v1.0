@@ -1,10 +1,12 @@
-"""Model-call scheduling: the global call slots, bounded calls and ordered fan-out."""
+"""Model-call scheduling: the global call slots, bounded calls, ordered fan-out and the checked-call primitives."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
 from functools import wraps
 import os
 from threading import BoundedSemaphore, Event, Lock
 
 from research_app import host
+import common
 
 
 def model_call_slots():
@@ -118,3 +120,50 @@ def note_reused(generate):
     progress = getattr(generate, "run_progress", None)
     if isinstance(progress, RunProgress):
         progress.record_reuse()
+
+
+def cached(path, compute, *, read=None, reused=None):
+    """Return the result stored at checkpoint ``path``, otherwise compute, store and return it.
+
+    ``compute`` returns ``(record, result)``: the record is stored, the result is returned. ``read`` turns a stored
+    record into the result (and may validate it). ``reused`` is the model callable whose run progress counts a hit.
+    """
+    if path.is_file():
+        record = common.load_record(path)
+        result = record if read is None else read(record)
+        if reused is not None:
+            note_reused(reused)
+        return result
+    record, result = compute()
+    common.save_record(path, record)
+    return result
+
+
+def checked_call(generate, prompt, payload, validate, *, attempts, error_prefix, feedback=str, reject=None, error="",
+                 call_errors=(ValueError, KeyError, TypeError), check_errors=(ValueError, KeyError, TypeError)):
+    """Call the model, validate its response and retry with the failure as ``validation_feedback``.
+
+    Returns ``(response, validated)``. Transport errors and truncated output are never retried. ``call_errors`` are
+    retried when raised by the call, ``check_errors`` when raised by ``validate``; ``feedback`` renders the failure
+    for the next attempt and ``reject`` keeps the refused response (copied before validation can change it).
+    After ``attempts`` failures a ValueError carrying ``error_prefix`` and the last feedback is raised.
+    """
+    for _ in range(attempts):
+        response = None
+        try:
+            response = generate(prompt, dict(payload, validation_feedback=error))
+            raw = deepcopy(response) if reject is not None else None
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except call_errors as exc:
+            error = feedback(exc)
+            continue
+        try:
+            return response, validate(response)
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except check_errors as exc:
+            if reject is not None:
+                reject(raw, exc)
+            error = feedback(exc)
+    raise ValueError(error_prefix + error)

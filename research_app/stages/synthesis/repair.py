@@ -412,16 +412,13 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
         calls.note_reused(generate)
         return None
     try:
-        response = generate(prompt, payload)
+        response, repaired = calls.checked_call(
+            generate, prompt, payload, apply, attempts=1, error_prefix="",
+            reject=lambda response, exc: draft_mod.save_rejected(root, "abstract-repair", response, exc),
+            call_errors=(host.InvalidModelOutput,), check_errors=(ValueError,))
     except (host.ModelTransportError, host.OutputTruncated):
         raise
-    except host.InvalidModelOutput as exc:
-        common.save_record(refused, {"error": str(exc)})
-        return None
-    try:
-        repaired = apply(response)
     except ValueError as exc:
-        draft_mod.save_rejected(root, "abstract-repair", response, exc)
         common.save_record(refused, {"error": str(exc)})
         return None
     common.save_record(path, response)
