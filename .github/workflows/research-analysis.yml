@@ -57,7 +57,7 @@ jobs:
               fi
               changed+=("$path")
               case "$path" in
-                research_app/*.py|skills/*/scripts/*.py|tests/*.py|streamlit_app.py)
+                research_app/*.py|research_core/*.py|tests/*.py|streamlit_app.py)
                   if [[ -f "$path" ]]; then python_files+=("$path"); fi ;;
               esac
             done < "$changed_paths"

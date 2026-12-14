@@ -1,9 +1,9 @@
 """Structured analysis stage."""
 from pathlib import Path
 
-import analyze
-import common
-import ingest
+from research_core import analyze
+from research_core import common
+from research_core import ingest
 from research_app import calls, chatgpt, host, intake
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod

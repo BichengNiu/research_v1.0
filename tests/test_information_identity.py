@@ -4,10 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_synthesize import project, retrieval
-import common
-import information
-import retrieve
-import validate
+from research_core import common
+from research_core import information
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.synthesis import context as context_mod
 
 

@@ -4,12 +4,12 @@ import json
 from uuid import uuid4
 
 from research_app import library_changes, storage
-import common
+from research_core import common
 from research_app import host
 from research_app import intake as intake_mod
 
-import information
-import validate
+from research_core import information
+from research_core import validate
 
 
 def sources(db, *, include_inactive=False):

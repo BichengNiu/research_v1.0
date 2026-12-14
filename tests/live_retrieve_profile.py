@@ -10,11 +10,11 @@ import shutil
 from functools import wraps
 from live_common import ai_settings, data_dir, observe_posts, require_key
 from research_app import jobs as jobs_mod
-import common
+from research_core import common
 from research_app import host
-import synthesize
-import retrieve
-import validate
+from research_core import synthesize
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import library_ingest as intake, library_projects as projects, storage

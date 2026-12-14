@@ -5,19 +5,16 @@ from datetime import date
 from decimal import Decimal
 from urllib.parse import urlsplit
 import re
-import sys
 import unicodedata
 from difflib import SequenceMatcher
 import tempfile
 from pathlib import Path
 
-# The installed toolkit is one versioned distribution; Retrieve owns the shared contract.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'research-retrieve/scripts'))
-from common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, fields, sequence, safe_path, read_bytes, read_json, write_json, load_record, save_record,
+from research_core.common import (VERSION as RETRIEVE_SKILL_VERSION, canonical, digest, decode, nonempty, fields, sequence, safe_path, read_bytes, read_json, write_json, load_record, save_record,
                     seal as sealed, unseal, run_paths, ensure_available, distinct_contexts, reader_location)
-import information
-import increments
-from retrieve import read_publication
+from research_core import information
+from research_core import increments
+from research_core.retrieve import read_publication
 
 VERSION = '0.5.2'
 SCHEMA = 'synthesis-10'

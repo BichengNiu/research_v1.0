@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app.stages.synthesis import draft as draft_mod
-import validate
+from research_core import validate
 
 
 FIXTURES = Path(__file__).with_name("fixtures")

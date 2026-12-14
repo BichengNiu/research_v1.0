@@ -4,16 +4,15 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from time import monotonic
 
-import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
-import analyze
-import information
-import synthesize
+from research_core import analyze
+from research_core import information
+from research_core import synthesize
 from research_app.stages import analysis as analysis_mod
 from research_app.search import related_candidates
 from test_synthesize import project, retrieval
-import common
-import increments
-import retrieve
+from research_core import common
+from research_core import increments
+from research_core import retrieve
 
 
 class InformationIncrements(TestCase):

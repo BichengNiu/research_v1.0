@@ -8,9 +8,9 @@ from time import monotonic
 import re
 from zipfile import ZipFile
 
-import common
-import ingest
-import retrieve
+from research_core import common
+from research_core import ingest
+from research_core import retrieve
 from research_app import calls, chatgpt, host, transcription
 
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")

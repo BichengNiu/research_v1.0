@@ -9,11 +9,11 @@ import unittest
 
 from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage
 from research_app import jobs as jobs_mod
-import common
+from research_core import common
 from research_app import host
-import analyze
-import selection
-import synthesize
+from research_core import analyze
+from research_core import selection
+from research_core import synthesize
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod

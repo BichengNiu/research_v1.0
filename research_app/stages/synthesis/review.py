@@ -1,7 +1,7 @@
 """Synthesis review: review units and limitations."""
 from copy import deepcopy
 
-import common
+from research_core import common
 from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod

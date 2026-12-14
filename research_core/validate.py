@@ -1,15 +1,15 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
-from information import IDENTITY_FIELDS, source_id
+from research_core.information import IDENTITY_FIELDS, source_id
 from collections import defaultdict
 from decimal import Decimal
 from datetime import date
 from pathlib import Path
-from common import (RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
+from research_core.common import (RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location, supported_parse_version)
 
 # The same normative table supplies both the model's rules and the allowed classes.
-TAXONOMY_PROMPT = ((Path(__file__).resolve().parents[1] / 'references' / 'taxonomy.md')
+TAXONOMY_PROMPT = ((Path(__file__).resolve().parents[1] / 'skills' / 'research-retrieve' / 'references' / 'taxonomy.md')
                    .read_text(encoding='utf-8').split('## 存储与验收',1)[0])
 
 

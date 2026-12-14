@@ -5,7 +5,7 @@ assigned by the host after semantic acceptance; no AI call or fuzzy merge.
 """
 from collections import defaultdict
 from datetime import datetime, timezone
-from common import (key, load_record, save_record, safe_path, nonempty, atomic,
+from research_core.common import (key, load_record, save_record, safe_path, nonempty, atomic,
                     canonical, decode, seal, unseal, read_bytes, project_root)
 
 IDENTITY_FIELDS = frozenset({"source_id", "claim_id", "origin_id"})
@@ -32,7 +32,7 @@ def initial_claim_id(atom):
 
 def collapse_numeric_copies(bundle, protected=()):
     """Keep one reviewed claim per otherwise identical numeric occurrence."""
-    from validate import review_record_hash
+    from research_core.validate import review_record_hash
 
     by_chunk = defaultdict(list)
     for atom in bundle["evidence"]:
@@ -219,7 +219,7 @@ def _append(project, event, *, records=None):
 
 
 def _catalog(project, run):
-    from selection import catalog
+    from research_core.selection import catalog
     _, _, atoms, audit_hash = catalog(project, run)
     return atoms, audit_hash
 
@@ -307,8 +307,8 @@ def verification_context(project, evidence, *, run=None):
     outside the present scope. Never substitute a stale earlier conclusion.
     """
     if run is not None:
-        from common import run_paths
-        from selection import SHARED_SELECTION
+        from research_core.common import run_paths
+        from research_core.selection import SHARED_SELECTION
         final, _ = run_paths(project, run, 'retrieve')
         plan = load_record(final / 'plan.json')
         if plan.get('selection_version') == SHARED_SELECTION:

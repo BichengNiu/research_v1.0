@@ -19,18 +19,18 @@ from research_app import chatgpt, host, transcription, library_admin, library_ho
 
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
-import common
-import analyze
-import increments
-import ingest
-import selection
-import synthesize
+from research_core import common
+from research_core import analyze
+from research_core import increments
+from research_core import ingest
+from research_core import selection
+from research_core import synthesize
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 from research_app import intake as intake_mod, references as references_mod
 
 route = st.session_state.get("route", "home")

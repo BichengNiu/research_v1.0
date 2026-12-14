@@ -8,16 +8,15 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 from uuid import uuid4
 
-import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
-import common
-import analyze
-import ingest
-import selection
-import synthesize
+from research_core import common
+from research_core import analyze
+from research_core import ingest
+from research_core import selection
+from research_core import synthesize
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
 from research_app import projects as projects_mod
 

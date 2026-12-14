@@ -9,12 +9,11 @@ import shutil
 import sys
 import tempfile
 import unittest
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/research-retrieve/scripts"))
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/research-synthesize/scripts"))
-import retrieve
-import synthesize as synth
-from retrieve import plan as rplan, commit as rcommit, finish as rfinish
-from common import seal, unseal
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # direct run: the repository root holds research_core
+from research_core import retrieve
+from research_core import synthesize as synth
+from research_core.retrieve import plan as rplan, commit as rcommit, finish as rfinish
+from research_core.common import seal, unseal
 from word_fixture import word_fixture
 
 
@@ -56,7 +55,7 @@ class MasterContracts(unittest.TestCase):
         j=p['jobs'][0]
         bundle=read(QA/'word-annotations.json'); bundle['parse_checksum']=j['parse_checksum']
         rcommit(cls.fixture,CATALOG,j['key'],bundle); rfinish(cls.fixture,CATALOG)
-        from selection import catalog, publish
+        from research_core.selection import catalog, publish
         _, _, _, checksum = catalog(cls.fixture,CATALOG)
         publish(cls.fixture,NEW_R,CATALOG,'Word regression selection',read(QA/'word-decisions.json'),
                 catalog_hash=checksum)
@@ -231,7 +230,7 @@ class MasterContracts(unittest.TestCase):
         self.assertFalse((original / 'output/test-r').exists())
 
     def test_final_audit_rejects_unit_bearing_numeric_disposition(self):
-        import validate
+        from research_core import validate
         job, = self.plan()['jobs']
         doc = read(self.project/'library/parsed'/(job['parse_key']+'.json'))['payload']
         bundle = read(QA/'word-annotations.json')

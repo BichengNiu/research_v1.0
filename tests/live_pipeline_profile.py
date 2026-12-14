@@ -5,10 +5,10 @@ from contextlib import closing
 from uuid import uuid4
 from live_common import ai_settings, data_dir, observe_posts, require_key
 from research_app import jobs as jobs_mod
-import common
-import analyze
-import synthesize
-import retrieve
+from research_core import common
+from research_core import analyze
+from research_core import synthesize
+from research_core import retrieve
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import storage, library_ingest as intake, library_projects as projects
 from streamlit.testing.v1 import AppTest

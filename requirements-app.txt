@@ -1,4 +1,8 @@
--r skills/research-retrieve/requirements.txt
+# Native PDF reading and web HTML extraction.
+PyMuPDF>=1.24,<2
+beautifulsoup4>=4.12,<5
+openpyxl>=3.1,<4
+defusedxml>=0.7,<1
 streamlit>=1.67,<2
 requests>=2.32,<3
 filelock>=3.16,<4

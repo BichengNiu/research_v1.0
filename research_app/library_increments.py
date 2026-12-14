@@ -9,7 +9,7 @@ import re
 from research_app import search, storage
 from research_app import host
 
-import increments
+from research_core import increments
 POOL = 4 * increments.MAX_CANDIDATES
 
 

@@ -1,7 +1,7 @@
 """Synthesis wire protocol: transport short numbering."""
 import re
 
-import synthesize
+from research_core import synthesize
 from research_app import host
 from research_app.stages.synthesis import context as context_mod
 

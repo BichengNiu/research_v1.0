@@ -3,9 +3,9 @@ import base64, html, mimetypes, re, zipfile, shutil, json
 from collections import defaultdict, Counter
 from pathlib import Path
 from html.parser import HTMLParser
-from common import (TAXONOMY_VERSION, atomic, digest, figure_value, file_digest, institution_label, period_key,
+from research_core.common import (TAXONOMY_VERSION, atomic, digest, figure_value, file_digest, institution_label, period_key,
                     visual_location)
-from validate import locate, TAXONOMY
+from research_core.validate import locate, TAXONOMY
 
 def esc(v): return html.escape('未注明' if v is None else str(v), quote=True).replace('\r','&#13;')
 def data_uri(b,mime): return 'data:'+mime+';base64,'+base64.b64encode(b).decode('ascii')

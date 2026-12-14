@@ -5,23 +5,18 @@ Usage: python -m unittest discover -s tests -v
 """
 import copy
 from contextlib import contextmanager
-import importlib.util
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'skills/research-retrieve/scripts'))
-from retrieve import plan, commit, finish as retrieve_finish
-from common import read_record, RETRIEVE_VERSION
-from validate import ATOM_VERSION, evidence_id
-from selection import catalog, publish
-spec = importlib.util.spec_from_file_location('synthesize', ROOT/'skills/research-synthesize/scripts/synthesize.py')
-s = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(s)
+from research_core.retrieve import plan, commit, finish as retrieve_finish
+from research_core.common import read_record, RETRIEVE_VERSION
+from research_core.validate import ATOM_VERSION, evidence_id
+from research_core.selection import catalog, publish
+from research_core import synthesize as s
 TASK = {'objective':'综合示例石油经济预测和增长动力','language':'zh-CN','scope_confirmation':'已核对合成测试主题覆盖所需范围','methods':['thematic','mechanism']}
 
 
@@ -407,7 +402,7 @@ class Tests(unittest.TestCase):
                 s.draft_text(invalid,'claim')
 
     def test_strict_json_both_readers(self):
-        from common import decode
+        from research_core.common import decode
         for data in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}'):
             for reader in (decode,s.decode):
                 with self.assertRaises(ValueError): reader(data)
@@ -456,13 +451,13 @@ class Tests(unittest.TestCase):
 
     def test_failed_publication_write_can_resume(self):
         from unittest.mock import patch
-        import retrieve as r
+        from research_core import retrieve as r
         run='io-failure'; plan(self.root,run)
         real=r.atomic
         def fail(path,data):
             if path.name=='report.html': raise OSError('simulated disk failure')
             return real(path,data)
-        with patch('retrieve.atomic',side_effect=fail):
+        with patch('research_core.retrieve.atomic',side_effect=fail):
             with self.assertRaises(OSError): retrieve_finish(self.root,run)
         self.assertFalse((self.root/'output'/run).exists())
         self.assertEqual({p.name for p in (self.root/'output'/('.retrieve-'+run)).iterdir()},{'plan.json'})
@@ -470,7 +465,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.verify_run(self.root,run)['status'],'provisional')
 
     def test_verify_run_corrupt_report(self):
-        from retrieve import verify_run
+        from research_core.retrieve import verify_run
         f=self.root/'output/R/report.html'; before=f.read_bytes()
         try:
             f.write_bytes(before+b'\n')
@@ -478,7 +473,7 @@ class Tests(unittest.TestCase):
         finally: f.write_bytes(before)
 
     def test_web_import_rejects_symlink_root_and_subdirectory(self):
-        from ingest import import_web
+        from research_core.ingest import import_web
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             outside = root / 'outside'
@@ -499,7 +494,7 @@ class Tests(unittest.TestCase):
             self.assertFalse(list(outside.iterdir()))
 
     def test_invalid_host_refresh_invalidates_success(self):
-        from ingest import import_web, SCHEMA
+        from research_core.ingest import import_web, SCHEMA
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); sources=root/'sources'; store=root/'library/web'; url='https://example.com/a'
             capture=root/'capture.json'
@@ -513,22 +508,22 @@ class Tests(unittest.TestCase):
             self.assertNotEqual(import_web(url,sources,store,fetcher=fail)['action'],'reuse_snapshot')
 
     def test_removed_review_mode_rejected(self):
-        from common import read_record
+        from research_core.common import read_record
         p=plan(self.root,'review-mode'); j=p['jobs'][0]
         doc,checksum=read_record(self.root/'library/parsed'/(j['parse_key']+'.json'))
         bundle,_=read_record(self.root/'library/atoms'/(j['key']+'.json'))
         bundle['review_method']='replay'
-        self.assertEqual(__import__('validate').validate(doc,bundle,parsed_checksum=checksum)['status'],'blocked')
+        self.assertEqual(__import__('research_core.validate',fromlist=['validate']).validate(doc,bundle,parsed_checksum=checksum)['status'],'blocked')
 
     def test_numeric_token_boundaries_and_fullwidth(self):
-        from validate import check_numeric
+        from research_core.validate import check_numeric
         for text,literal,value,unit,expected in [('增长6.5％','6.5％','6.5','%',True),('分别收缩6.3%和6.4%','6.4%','-6.4','%',True),('分别增长6.3%和6.4%','6.4%','-6.4','%',False),('增长16.5%','6.5%','6.5','%',False),('增长6.5%','6','6','%',False),('产量190万桶','190','190','万桶',False)]:
             problems=[]; e=dict(value_literal=literal,value=value,unit=unit,value_start=text.index(literal),qualifier=None,relation_anchors=[])
             check_numeric(e,text,0,len(text),problems.append)
             self.assertEqual(not problems,expected,(text,literal,problems))
 
     def test_audit_numeric_direction_and_change_type(self):
-        from validate import numeric_meaning
+        from research_core.validate import numeric_meaning
         def atom(quote, literal='0.2%'):
             return dict(quote=quote, quote_start=4, value_start=4+quote.index(literal),
                         value_literal=literal)
@@ -544,8 +539,8 @@ class Tests(unittest.TestCase):
         self.assertIsNone(numeric_meaning(atom('GDP增长−0.2%', '−0.2%')))
 
     def test_failed_web_refresh_cannot_reuse_previous_capture(self):
-        from ingest import import_web, SCHEMA
-        from common import read_json
+        from research_core.ingest import import_web, SCHEMA
+        from research_core.common import read_json
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); sources=root/'sources'; store=root/'library'/'web'
             url='https://example.com/article'
@@ -584,7 +579,7 @@ class Tests(unittest.TestCase):
             folder=output_dir/'attachments';folder.mkdir()
             (folder/'test.txt').write_text('staged',encoding='utf-8')
             return '<html>blocked</html>',{'report_status':'blocked','issues':['synthetic render failure']}
-        with patch('report.render',side_effect=blocked_render):
+        with patch('research_core.report.render',side_effect=blocked_render):
             result=retrieve_finish(str(self.root),run)
         self.assertEqual(result['status'],'blocked')
         self.assertEqual({f.name for f in (self.root/'output'/('.retrieve-'+run)).iterdir()},{'plan.json'})
@@ -1894,7 +1889,7 @@ class Readability(unittest.TestCase):
         self.assertIn(conclusion, candidate['abstract'])
 
     def test_reader_locations_cover_every_parser_format(self):
-        from common import reader_location
+        from research_core.common import reader_location
         cases={'word/document.xml/body/64':'第64段','word/document.xml/body/19/row 3':'第19段表格第3行',
                'word/document.xml/image 4/word/media/image4.png/chars 10-20':'图片4','word/footnotes.xml/id 2/1':'脚注2',
                'word/header1.xml/1':'页眉','page 3/block 7':'第3页','line 5':'第5行','lines 5-7':'第5–7行',

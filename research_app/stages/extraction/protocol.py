@@ -2,8 +2,8 @@
 from collections import defaultdict
 import re
 
-import common
-import validate
+from research_core import common
+from research_core import validate
 from research_app import chatgpt, host
 from research_app.stages.extraction import contracts
 

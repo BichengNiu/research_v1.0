@@ -4,7 +4,7 @@ from html import escape
 import tempfile
 import re
 
-from common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
+from research_core.common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
                     institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, file_digest, run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
@@ -14,7 +14,7 @@ FILES = {'plan.json', 'evidence.jsonl', 'report.html'}
 
 
 def catalog(project, run):
-    from retrieve import read_publication
+    from research_core.retrieve import read_publication
 
     plan, audit, atoms, audit_hash = read_publication(project, run, allow_selection=False)
     if not plan.get('atom_version') or audit['status'] == 'blocked':
@@ -259,7 +259,7 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
     if final.exists():
         if load_record(final / 'plan.json') != snapshot:
             raise ValueError('selection run already belongs to a different request')
-        from retrieve import read_publication, verify_run
+        from research_core.retrieve import read_publication, verify_run
         return read_publication(project, run) if return_publication else verify_run(project, run)
     ensure_available(project, run)
     chosen = selected_atoms(atoms, decisions)
@@ -312,7 +312,7 @@ def shared_audit(plan, chosen, files):
 
 
 def check_shared(plan, chosen):
-    from information import evidence_version, validate_context
+    from research_core.information import evidence_version, validate_context
     fields(plan, ('selection_version','atom_version','objective','method','scope','scope_confirmation',
                   'candidate_versions','decisions','review_receipts','policy','inventory','jobs','profiles',
                   'web_captures','books','verification','increments'), label='shared selection')
@@ -363,7 +363,7 @@ def publish_shared(project, run, plan, chosen, candidates):
         atomic(staged/'report.html',render(plan,chosen,candidates))
         write_json(staged/'audit.json',seal(shared_audit(plan,chosen,publication_files(staged))))
         staged.rename(final)
-    from retrieve import read_publication
+    from research_core.retrieve import read_publication
     return read_publication(project,run)
 
 

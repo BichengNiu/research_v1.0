@@ -14,12 +14,12 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT), str(ROOT / "skills" / "research-synthesize" / "scripts")]
-import synthesize  # noqa: E402
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT)]
+from research_core import synthesize  # noqa: E402
 from research_app.stages.synthesis import collaboration  # noqa: E402
 from synthesis_call_budget import category  # noqa: E402
 
-import common  # noqa: E402  (path added by synthesize)
+from research_core import common  # noqa: E402  (path added by synthesize)
 FAILED_REPAIR = "定向修改未通过程序校验"  # review note the pipeline appends when a semantic repair is rejected
 DUPLICATE_WORDS = re.compile(r"重复|duplicate", re.I)
 

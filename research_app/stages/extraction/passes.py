@@ -4,8 +4,8 @@ from functools import partial
 import json
 import re
 
-import common
-import validate
+from research_core import common
+from research_core import validate
 from research_app import host
 from research_app.stages.extraction import contracts, protocol, batches
 

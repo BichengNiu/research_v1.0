@@ -15,15 +15,15 @@ from openpyxl import Workbook
 from research_app import calls as calls_mod
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
-import common
+from research_core import common
 from research_app import host
-import ingest
-import selection
+from research_core import ingest
+from research_core import selection
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import wire as wire_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
 from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
 from test_atom_workflow import extract_bundle, stage_fixture, staged_project

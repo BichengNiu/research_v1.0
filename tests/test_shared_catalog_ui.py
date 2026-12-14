@@ -10,7 +10,7 @@ from unittest.mock import patch
 from research_app import library_projects, storage
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
-import common
+from research_core import common
 from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod

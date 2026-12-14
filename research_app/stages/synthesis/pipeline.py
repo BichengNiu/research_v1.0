@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from functools import partial
 import re
 
-import common
-import information
-import increments
-import synthesize
+from research_core import common
+from research_core import information
+from research_core import increments
+from research_core import synthesize
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod

@@ -8,9 +8,9 @@ from queue import Empty, SimpleQueue
 from threading import Event
 from time import monotonic
 
-import common
-import retrieve
-import validate
+from research_core import common
+from research_core import retrieve
+from research_core import validate
 from research_app import calls, projects
 from research_app.stages.extraction import contracts, protocol, passes
 

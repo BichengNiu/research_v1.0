@@ -6,10 +6,10 @@ from pathlib import Path
 import re
 from typing import Callable
 
-import common
-import increments
-import information
-import synthesize
+from research_core import common
+from research_core import increments
+from research_core import information
+from research_core import synthesize
 from research_app import host
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration

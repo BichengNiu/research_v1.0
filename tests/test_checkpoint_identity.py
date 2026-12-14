@@ -13,8 +13,8 @@ import test_atom_workflow as atoms
 import test_collaboration as reviews
 
 from research_app import jobs as jobs_mod
-import common
-import synthesize
+from research_core import common
+from research_core import synthesize
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod, projects as projects_mod

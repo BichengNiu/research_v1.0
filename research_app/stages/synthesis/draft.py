@@ -4,8 +4,8 @@ from copy import deepcopy
 import re
 from pathlib import Path
 
-import common
-import synthesize
+from research_core import common
+from research_core import synthesize
 from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod

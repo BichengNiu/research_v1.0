@@ -8,12 +8,12 @@ from uuid import uuid4
 from research_app import library_admin, library_artifacts, library_changes, search, storage
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
-import common
+from research_core import common
 from research_app.stages import selection as selection_mod
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 
-import selection
+from research_core import selection
 
 
 def create(root, name, objective, *, provider="deepseek", ai_settings=None):
