@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+import ingest
+from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 from test_atom_workflow import staged_project
@@ -67,9 +69,9 @@ class Initialization(unittest.TestCase):
                 ), patch.object(app.chatgpt, "transcribe_image", side_effect=picture), patch.object(
                     app.chatgpt, "transcribe_image_pair", side_effect=pair
                 ), patch.object(
-                    app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
+                    ingest, "parse_document", side_effect=AssertionError("Premature formal parse")
                 ), patch.object(app.host, "lookup", side_effect=AssertionError("Unexpected lookup")), patch.object(
-                    app.collaboration, "run", side_effect=AssertionError("Unexpected peer review")
+                    collaboration_mod, "run", side_effect=AssertionError("Unexpected peer review")
                 ):
                     start = perf_counter()
                     folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)],
@@ -166,10 +168,10 @@ class Initialization(unittest.TestCase):
             archive.writestr("word/media/image.png", b"test image")
         root = ET.Element("root")
         for _ in range(2):
-            ET.SubElement(root, app.ingest.A + "blip", {app.ingest.R + "embed": "r1"})
+            ET.SubElement(root, ingest.A + "blip", {ingest.R + "embed": "r1"})
         with ZipFile(stream) as archive, patch.object(archive, "read", wraps=archive.read) as read, \
-                patch.object(app.ingest, "digest", wraps=app.ingest.digest) as digest:
-            pictures = list(app.ingest.image_occurrences(archive, {"word/document.xml": root}))
+                patch.object(ingest, "digest", wraps=ingest.digest) as digest:
+            pictures = list(ingest.image_occurrences(archive, {"word/document.xml": root}))
             self.assertEqual(len(pictures), 2)
             self.assertNotEqual(pictures[0][0]["location"], pictures[1][0]["location"])
             self.assertEqual(pictures[0][0]["media_hash"], pictures[1][0]["media_hash"])
@@ -189,8 +191,8 @@ class Initialization(unittest.TestCase):
                 ("c.html",b"<html><head><title>Report</title></head><body><p>Text</p></body></html>"),
                 ("d.xlsx",raw.getvalue())],False)
             state=projects_mod.read_project(folder)
-            with patch.object(app.ingest,"parse",side_effect=AssertionError("Formal reader called")), patch.object(
-                app.ingest,"parse_document",side_effect=AssertionError("Formal parse called")):
+            with patch.object(ingest,"parse",side_effect=AssertionError("Formal reader called")), patch.object(
+                ingest,"parse_document",side_effect=AssertionError("Formal parse called")):
                 intake_mod.bibliography(folder,state,lambda *_:{"fields":{}})
             self.assertEqual(len(state["books"]),4)
             self.assertFalse((folder/"library"/"parsed").exists())
@@ -242,9 +244,9 @@ class Initialization(unittest.TestCase):
             archive.writestr("word/_rels/document.xml.rels", rels)
             archive.writestr("word/media/image.png", b"test image")
         root = ET.Element("root")
-        ET.SubElement(root, app.ingest.A + "blip", {app.ingest.R + "embed": "r1"})
+        ET.SubElement(root, ingest.A + "blip", {ingest.R + "embed": "r1"})
         with ZipFile(stream) as archive, patch.object(archive, "read", wraps=archive.read) as read:
-            pictures = list(app.ingest.image_occurrences(archive, {"word/document.xml": root}, include_data=False))
+            pictures = list(ingest.image_occurrences(archive, {"word/document.xml": root}, include_data=False))
             self.assertEqual(pictures[0][0]["media_hash"], app.common.digest(b"test image"))
             self.assertIsNone(pictures[0][1])
             self.assertFalse(any(call.args[0] == "word/media/image.png" for call in read.call_args_list))
@@ -379,7 +381,7 @@ class Initialization(unittest.TestCase):
 
     def test_pair_fallback_retries_only_the_malformed_image(self):
         raw = word_fixture()[1]
-        pictures = list(app.ingest.images(raw))
+        pictures = list(ingest.images(raw))
         expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(pictures, 1)}
         malformed = pictures[3][0]["media_hash"]
         calls = []
@@ -410,7 +412,7 @@ class Initialization(unittest.TestCase):
 
     def test_incomplete_image_pair_retries_each_original(self):
         raw = word_fixture()[1]
-        expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(app.ingest.images(raw), 1)}
+        expected = {meta["media_hash"]: f"Draft {index}" for index, (meta, _) in enumerate(ingest.images(raw), 1)}
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(

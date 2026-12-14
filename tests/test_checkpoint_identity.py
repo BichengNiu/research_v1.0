@@ -12,6 +12,9 @@ import test_synthesize as synthesis
 import test_atom_workflow as atoms
 import test_collaboration as reviews
 from research_app import workflow as app
+import synthesize
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod, projects as projects_mod
 
 GOLDEN = Path(__file__).parent / "fixtures/checkpoint_identity.json"
@@ -40,7 +43,7 @@ def checkpoints(root):
             return model(prompt, payload)
         return generate
 
-    app.collaboration.run(capture(reviews.CollaborationTests().model()), "produce", {}, stage="test")
+    collaboration_mod.run(capture(reviews.CollaborationTests().model()), "produce", {}, stage="test")
     with patch.multiple(budget, TOPICS=2, PER_SECTION=3,
                         profile_model=lambda *args: capture(factory(*args))):
         counts = budget.run_profile(root / "synthesis", located=True)
@@ -56,7 +59,7 @@ class CheckpointIdentity(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis.project(Path(temp) / "project")
             synthesis.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", phase="synthesis_queued", task=synthesis.TASK,
                          feedback=[], frozen_books=books, provider="deepseek", ai_settings={"model_name": "mock"})
@@ -68,7 +71,7 @@ class CheckpointIdentity(unittest.TestCase):
                 return synthesis.model_draft(candidate, markdown)
 
             identity = app.job_generator(state, "offline").execution_identity
-            app.synthesis_job(folder, state, calls_mod.bounded(synthesis.section_model(model), identity=identity))
+            pipeline_mod.synthesis_job(folder, state, calls_mod.bounded(synthesis.section_model(model), identity=identity))
             projects_mod.save(folder / "state.json", state)
             before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
             replay_checkpoints.replay(folder, "s")
@@ -91,4 +94,4 @@ class CheckpointIdentity(unittest.TestCase):
             "68a1e9bb5972fdd86d5998bb83cdd44c59c0f45b4839648c00a7fcbaa84c39be": "c7bf727e2cacbd49dc13c4b04ac2a7801cf46107d3be8004cdb6b264382da88a",
             "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59": "c89131c42a8540b5da6acb1d663a03cdb56dcd3c7be188e30f17a53317b53df6",
         }
-        self.assertEqual(digest, hashes[app.collaboration._PROTOCOL])
+        self.assertEqual(digest, hashes[collaboration_mod._PROTOCOL])

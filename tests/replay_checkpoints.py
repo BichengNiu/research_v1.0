@@ -10,12 +10,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from research_app import workflow as app, library_projects
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import repair as repair_mod
 from research_app import calls as calls_mod, projects as projects_mod
 
 
 def diagnostic_repairs(replayed):
     """Replay failed semantic repairs by request summary, never as strict cache hits."""
-    original = app.targeted_repair
+    original = repair_mod.targeted_repair
 
     def repair(generate, checkpoint, *args, **kwargs):
         if not checkpoint.name.startswith("semantic-repair-") or (checkpoint / "repairs").exists():
@@ -36,7 +38,7 @@ def diagnostic_repairs(replayed):
         offline = calls_mod.bounded(recorded, identity=generate.execution_identity)
         return original(offline, checkpoint, *args, **kwargs)
 
-    return patch.object(app, "targeted_repair", repair)
+    return patch.object(repair_mod, "targeted_repair", repair)
 
 
 def replay(project, run, *, diagnose=False):
@@ -76,7 +78,7 @@ def replay(project, run, *, diagnose=False):
         generate = calls_mod.bounded(reject, identity=identity)
         with diagnostic_repairs(replayed) if diagnose else nullcontext():
             try:
-                app.synthesis_job(folder, state, generate)
+                pipeline_mod.synthesis_job(folder, state, generate)
             finally:
                 if calls:
                     raise AssertionError(f"{len(calls)} checkpoint misses: {calls}")

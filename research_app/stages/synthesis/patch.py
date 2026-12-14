@@ -1,0 +1,251 @@
+"""Synthesis patches: claim slots and reviewed claim patches."""
+from copy import deepcopy
+import re
+
+import synthesize
+from research_app.stages.synthesis import collaboration
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
+
+def claim_slots(block):
+    """(container, position) of every claim of a claim-bearing block in reading order, else None.
+
+    A paragraph's claims, a list's item claims and a table's rows are the block's sentences; a heading or a
+    structurally malformed block has no addressable sentence and can only be replaced whole.
+    """
+    if not isinstance(block, dict):
+        return None
+    kind = block.get("kind")
+    if kind == "paragraph" and isinstance(block.get("claims"), list):
+        groups = [block["claims"]]
+    elif (kind in {"ul", "ol"} and isinstance(block.get("items"), list)
+          and all(isinstance(item, list) for item in block["items"])):
+        groups = block["items"]
+    elif kind == "table" and isinstance(block.get("rows"), list):
+        groups = [block["rows"]]
+    else:
+        return None
+    slots = [(group, position) for group in groups for position in range(len(group))]
+    if not slots or not all(isinstance(group[position], dict) for group, position in slots):
+        return None
+    return slots
+
+
+def claim_sentence(claim):
+    cells = claim.get("cells")
+    return " ".join(map(str, cells)) if isinstance(cells, list) else str(claim.get("text", ""))
+
+
+def claim_errors(block, evidence, zh):
+    """Program error of each claim that fails the existing per-claim compilation on its own, by ordinal."""
+    failed = {}
+    for ordinal, (group, position) in enumerate(claim_slots(block)):
+        trial = deepcopy(block)
+        trial.pop("note", None)  # a block-level note is not part of this sentence
+        claim = deepcopy(group[position])
+        if block["kind"] == "paragraph":
+            trial["claims"] = [claim]
+        elif block["kind"] == "table":
+            trial["rows"] = [claim]
+        else:
+            trial["items"] = [[claim]]
+        try:
+            synthesize.compile_block(trial, evidence, zh, [], [])
+        except (ValueError, KeyError, TypeError) as exc:
+            failed[ordinal] = str(exc)
+    return failed
+
+
+def failing_claims(block, evidence, zh):
+    """Claims that fail the existing per-claim compilation on their own (a program check, no judgment)."""
+    return list(claim_errors(block, evidence, zh))
+
+
+def patched_claim(old, patch):
+    """The replacement claim a patch describes, in the same shape as the claim it replaces."""
+    shape = ("cells", "evidence_ids", "note") if "cells" in old else ("text", "evidence_ids", "note")
+    if set(patch) - {"block", "claim", *shape} or not {"evidence_ids", shape[0]} <= set(patch):
+        raise ValueError("patch must contain block, claim, " + ", ".join(shape[:2]) + " and optionally note")
+    claim = {key: patch[key] for key in shape if key in patch}
+    valid = (isinstance(claim["evidence_ids"], list)
+             and (isinstance(claim["cells"], list) if "cells" in claim else isinstance(claim["text"], str))
+             and isinstance(claim.get("note", ""), str))
+    if not valid:
+        raise ValueError("patch field types are invalid")
+    return claim
+
+
+def apply_patches(draft, patches, targets):
+    """Replace only the named claims; every other character of the draft must stay as it was."""
+    repaired = deepcopy(draft)
+    for patch in patches:
+        slots = claim_slots(repaired["blocks"][patch["block"]])
+        group, position = slots[patch["claim"]]
+        group[position] = patched_claim(group[position], patch)
+    for index, block in enumerate(repaired["blocks"]):
+        named = {patch["claim"] for patch in patches if patch["block"] == index}
+        restored = deepcopy(block)
+        if named:
+            original = claim_slots(draft["blocks"][index])
+            for ordinal, (group, position) in enumerate(claim_slots(restored)):
+                if ordinal in named:
+                    group[position] = deepcopy(original[ordinal][0][original[ordinal][1]])
+        if restored != draft["blocks"][index]:
+            raise ValueError("patch changed a sentence it did not name")
+        if named and not named <= targets[index]:
+            raise ValueError("patch named a sentence outside the failing sentences")
+    return repaired
+
+
+class ReviewPatch:
+    """Sentence-level adjudication of a review unit (a draft of blocks, or of sections of blocks).
+
+    The adjudicator sees only the blocks that hold located findings, with the evidence they cite or name and the
+    candidate evidence of their sections, and answers with sentence patches. The host replaces only the named
+    sentences (apply_patches) and refuses a patch whose sentence fails the existing per-claim program check.
+    """
+    rule = ('Every critical or major issue must include JSON fields "section", "block" and "claim" '
+            'with the exact indices in locations. For a single-section draft, section may be omitted or null. '
+            'Use the supplied section index, never its ordinal within the review unit. '
+            'Use block and claim for the exact sentence or table row to revise. For a repeated fact locate '
+            'its later occurrence. A location written only in target does not satisfy this contract.')
+    adjudication = (
+        'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}]}. '
+        "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
+        "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
+        "same block only when the issue requires it), with the new text (for a table row cells, a list of strings), its evidence_ids and an "
+        "optional note. The host replaces only the named sentences and keeps everything else exactly as it is, so "
+        "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
+        "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
+        "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized. "
+        "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
+
+    def __init__(self, evidence, books, zh, *, section_evidence=None, related=None):
+        self.evidence, self.books, self.zh = evidence, books, zh
+        self.section_evidence = section_evidence  # section index -> its own evidence IDs; None for a single unit
+        self.shown = {**(related or {}), **evidence}  # candidates outside the unit are readable, not citable
+
+    def blocks(self, draft):
+        if self.section_evidence is not None:
+            return {(row["index"], number): block for row in draft["sections"]
+                    for number, block in enumerate(row["blocks"])}
+        return {(None, number): block for number, block in enumerate(draft["blocks"])}
+
+    def key(self, issue):
+        block = issue.get("block")
+        if type(block) is not int:
+            return None
+        return (issue.get("section") if self.section_evidence is not None else None, block)
+
+    def locations(self, draft):
+        return [dict(section=section, block=block, last_claim=len(slots) - 1)
+                for (section, block), value in self.blocks(draft).items()
+                if (slots := claim_slots(value))]
+
+    def location_error(self, draft, issue):
+        section, block, claim = (issue.get(field) for field in ("section", "block", "claim"))
+        if (self.section_evidence is not None and type(section) is not int
+                or self.section_evidence is None and section is not None
+                or type(block) is not int or type(claim) is not int
+                or not self.locatable(draft, issue)):
+            return f"invalid section/block/claim {section!r}/{block!r}/{claim!r}"
+        return None
+
+    def locatable(self, draft, issue):
+        key = self.key(issue)
+        slots = claim_slots(self.blocks(draft).get(key)) if key is not None else None
+        claim = issue.get("claim")
+        return slots is not None and (claim is None or type(claim) is int and 0 <= claim < len(slots))
+
+    def targets(self, draft, issues):
+        """(section, block) -> the sentence numbers a patch may name: any sentence of a block holding a located issue."""
+        blocks = self.blocks(draft)
+        return {key: set(range(len(claim_slots(blocks[key]))))
+                for key in {self.key(issue) for issue in issues.values() if self.locatable(draft, issue)}}
+
+    def flagged(self, draft, issues):
+        """(section, block) -> the sentence numbers the located issues point at (None: the whole block)."""
+        found = {}
+        for issue in issues.values():
+            if self.locatable(draft, issue):
+                found.setdefault(self.key(issue), set()).add(issue.get("claim"))
+        return found
+
+    def citable(self, section):
+        return (self.evidence if section is None else
+                {eid: self.evidence[eid] for eid in self.section_evidence[section] if eid in self.evidence})
+
+    def focus(self, draft, issues):
+        blocks, targets, flagged = self.blocks(draft), self.targets(draft, issues), self.flagged(draft, issues)
+        named = {eid for issue in issues.values()
+                 for text in (issue.get("problem"), issue.get("evidence"), issue.get("suggestion"), issue.get("target"))
+                 if isinstance(text, str) for eid in re.findall(synthesize.EID, text)}
+        shown, cited = [], set()
+        for (section, number), claims in sorted(targets.items(), key=lambda row: (row[0][0] is None, row[0][0] or 0, row[0][1])):
+            block = blocks[(section, number)]
+            cited |= draft_mod.block_evidence(block)
+            pointed = flagged[(section, number)]
+            entry = dict(block=number, kind=block["kind"], patchable_claims=sorted(claims),
+                         issue_claims=None if None in pointed else sorted(pointed),
+                         claims=[dict(claim=ordinal, text=claim_sentence(group[position]),
+                                      evidence_ids=group[position].get("evidence_ids", []),
+                                      **(dict(cells=group[position]["cells"], headers=block.get("headers"))
+                                         if "cells" in group[position] else {}))
+                                 for ordinal, (group, position) in enumerate(claim_slots(block))])
+            if section is not None:
+                entry["section"] = section
+                entry["citable_evidence_ids"] = sorted(self.section_evidence[section])
+            shown.append(entry)
+        ids = sorted((cited | named) & self.shown.keys())
+        scope = {s for s, _ in targets} - {None}
+        pool = {eid for section in scope for eid in self.section_evidence[section]} if scope else (
+            set(self.evidence) if self.section_evidence is None else set())
+        focus = dict(blocks=shown, evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
+                     candidates={eid: {key: self.evidence[eid][key] for key in synthesis_contracts_mod.REVIEW_CANDIDATE_FIELDS
+                                       if self.evidence[eid].get(key) is not None}
+                                 for eid in sorted(pool - set(ids)) if eid in self.evidence})
+        subset = {eid: self.evidence[eid] for eid in ids if eid in self.evidence}
+        if paragraphs := context_mod.source_paragraphs(subset):
+            focus["paragraphs"] = paragraphs
+        if context := context_mod.synthesis_source_context(subset, self.books):
+            focus["source_context"] = context
+        return focus
+
+    def apply(self, draft, response, issues):
+        targets = self.targets(draft, issues)
+        listing = ", ".join(f"{section if section is not None else '-'}:{block}:{claim}"
+                            for (section, block), claims in sorted(targets.items(), key=repr) for claim in sorted(claims))
+        if (not isinstance(response, dict) or set(response) != {"patches"} or not isinstance(response["patches"], list)
+                or not response["patches"]):
+            raise ValueError("adjudication must be {patches:[...]} with at least one patch for section:block:claim in "
+                             + listing)
+        named = {}
+        for row in response["patches"]:
+            sectioned = self.section_evidence is not None
+            key = (row.get("section") if sectioned else None, row.get("block")) if isinstance(row, dict) else None
+            claim = row.get("claim") if isinstance(row, dict) else None
+            if (key is None or type(key[1]) is not int or type(claim) is not int or key not in targets
+                    or claim not in targets[key] or (key, claim) in named):
+                raise ValueError("patch must name a supplied sentence exactly once, one of section:block:claim "
+                                 + listing)
+            named[(key, claim)] = {name: value for name, value in row.items() if name != "section"}
+        revised = deepcopy(draft)
+        holders = ([(row["index"], row) for row in revised["sections"]] if self.section_evidence is not None
+                   else [(None, revised)])
+        for section, holder in holders:
+            rows = [patch for ((key_section, _), _), patch in named.items() if key_section == section]
+            if rows:
+                holder["blocks"] = apply_patches(
+                    holder, rows, {block: claims for (key_section, block), claims in targets.items()
+                                   if key_section == section})["blocks"]
+        errors = []
+        for section, holder in holders:
+            for number, block in enumerate(holder["blocks"]):
+                claims = {claim for ((key_section, key_block), claim) in named
+                          if key_section == section and key_block == number}
+                if claims:
+                    failed = claim_errors(block, self.citable(section), self.zh)
+                    errors += [f"patched sentence {section if section is not None else '-'}:{number}:{claim} "
+                               f"rejected by the program check: {failed[claim]}" for claim in sorted(claims & failed.keys())]
+        if errors:
+            raise ValueError("; ".join(errors))
+        return revised

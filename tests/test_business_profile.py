@@ -15,6 +15,13 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+import analyze
+import ingest
+import selection
+import synthesize
+from research_app.stages import analysis as analysis_mod
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import pipeline as pipeline_mod
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod
@@ -127,7 +134,7 @@ class BusinessProfile(unittest.TestCase):
         self.assertEqual(actual, expected)
         self.assertEqual(doc["parse_status"], "parsed")
         warm = []
-        with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+        with patch.object(ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
             for _ in range(5):
                 start = perf_counter()
                 cached = intake_mod.parsed_upload(folder, source)
@@ -227,25 +234,25 @@ class BusinessProfile(unittest.TestCase):
             return {"decisions": decisions}
         request = dict(run="selection",objective="Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)
-        policy = app.selection_policy(None)
+        policy = selection_mod.selection_policy(None)
         start = perf_counter()
-        decisions, receipts = app.review_selection(folder,request,calls_mod.bounded(transport),atoms,{},policy)
+        decisions, receipts = selection_mod.review_selection(folder,request,calls_mod.bounded(transport),atoms,{},policy)
         elapsed = perf_counter() - start
-        selected = app.selection.selected_atoms(atoms,decisions)
+        selected = selection.selected_atoms(atoms,decisions)
         self.assertEqual(set(selected), expected)
         self.assertEqual(transport.calls, 2)
         self.assertEqual(set(decisions), set(atoms))
-        app.selection.validate_receipts(receipts,decisions)
+        selection.validate_receipts(receipts,decisions)
         metric("selection_repair", elapsed, **transport.metrics(),
                initial=scores(expected, initial), final=scores(expected, set(selected)))
-        timed("selection_reuse", lambda: app.review_selection(folder,request,
+        timed("selection_reuse", lambda: selection_mod.review_selection(folder,request,
               lambda *_: self.fail("Completed review must not call AI"),atoms,{},policy), model_calls=0)
 
     def test_04_synthesis_analysis_and_publication(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "fixed")
         timed("fixture_catalog_and_selection", lambda: synthesis_fixture.retrieval(folder, "r"),
               model_calls=0)
-        _, evidence = app.synthesize.upstream(folder, "r")
+        _, evidence = synthesize.upstream(folder, "r")
         gold = {"机构A预计2026年石油GDP增长6.5%。", "机构B预计2026年石油GDP增长7.2%。",
                 "机构A认为石油增产是增长动力。", "机构B认为生产配额放宽促进产出增长。"}
         self.assertEqual({row["quote"] for row in evidence.values()}, gold)
@@ -259,12 +266,12 @@ class BusinessProfile(unittest.TestCase):
             self.assertIn("Synthesize all evidence", prompt)
             return synthesis_fixture.model_draft(candidate, markdown)
         transport = SimulatedModel(synthesis_fixture.section_model(writer))
-        timed("synthesis_draft", lambda: app.synthesis_job(folder, state, calls_mod.bounded(transport)),
+        timed("synthesis_draft", lambda: pipeline_mod.synthesis_job(folder, state, calls_mod.bounded(transport)),
               transport, evidence_count=4)
         actual = {row["statement"] for row in projects_mod.read(folder / "output/.synthesize-s/candidate.json")["units"]}
         self.assertEqual(actual, gold)
         metric("synthesis_claims", 0, **scores(gold, actual))
-        timed("synthesis_publish", lambda: app.publish(folder, state, None), model_calls=0)
+        timed("synthesis_publish", lambda: pipeline_mod.publish(folder, state, None), model_calls=0)
         self.assertEqual(state["phase"], "published")
         state = dict(analysis_run="a", analysis_request=dict(retrieve_run="r", synthesis_run=None,
                      task=analysis_fixture.TASK_A), analysis_revision=0)
@@ -278,19 +285,19 @@ class BusinessProfile(unittest.TestCase):
                             proposal=analysis_fixture.CONTRACT, next_question=None, gaps=["缺统计"])
             return analysis_fixture.valid_candidate(evidence)
         transport = SimulatedModel(analyst)
-        timed("analysis_dialogue", lambda: app.analysis_dialogue_job(folder, state, calls_mod.bounded(transport)),
+        timed("analysis_dialogue", lambda: analysis_mod.analysis_dialogue_job(folder, state, calls_mod.bounded(transport)),
               transport)
         transport = SimulatedModel(analyst)
-        timed("analysis_execute_publish", lambda: app.analysis_execute_job(folder, state, calls_mod.bounded(transport)),
+        timed("analysis_execute_publish", lambda: analysis_mod.analysis_execute_job(folder, state, calls_mod.bounded(transport)),
               transport)
         self.assertEqual(state["phase"], "analysis_published")
-        timed("analysis_verify", lambda: self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional"),
+        timed("analysis_verify", lambda: self.assertEqual(analyze.verify(folder, "a")["status"], "provisional"),
               model_calls=0)
         # A structurally valid-looking but ungrounded judgment must fail the deterministic gate.
         malformed = analysis_fixture.valid_candidate(evidence)
         malformed["judgments"][0]["supporting_evidence"] = ["invented-id"]
         with self.assertRaises(ValueError):
-            app.analyze.validate_candidate(malformed, evidence)
+            analyze.validate_candidate(malformed, evidence)
 
     def test_05_same_corpus_concurrency_experiment(self):
         # Compare the production scheduler with identical inputs and fixed model latency.
@@ -365,7 +372,7 @@ class BusinessProfile(unittest.TestCase):
         from test_streamlit_workflow import StreamlitWorkflow
         html = b'<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>'
         def parse_html():
-            doc = app.ingest.parse_document(html, "sources/a.html")
+            doc = ingest.parse_document(html, "sources/a.html")
             validate.validate_parse(doc)
             self.assertEqual(doc["parse_status"], "parsed")
             self.assertEqual(doc["chunks"][1]["text"], '"1,200",3')
@@ -377,7 +384,7 @@ class BusinessProfile(unittest.TestCase):
         raw = BytesIO()
         workbook.save(raw)
         def parse_xlsx():
-            doc = app.ingest.parse_document(raw.getvalue(), "sources/a.xlsx")
+            doc = ingest.parse_document(raw.getvalue(), "sources/a.xlsx")
             validate.validate_parse(doc)
             self.assertEqual(doc["parse_status"], "partial")
             self.assertEqual(doc["chunks"][0]["location"], "Production!A1:B1")
@@ -392,7 +399,7 @@ class BusinessProfile(unittest.TestCase):
         self.assertNotEqual(document["parse_status"], "parsed")
         self.assertEqual(len(document["visuals"]), 2)
         texts = ["Industry | GDP growth\nRetail | 6%", "Unit: percent"]
-        mapping = {app.common.digest(raw): text for (_, raw), text in zip(app.ingest.images(raw_doc), texts, strict=True)}
+        mapping = {app.common.digest(raw): text for (_, raw), text in zip(ingest.images(raw_doc), texts, strict=True)}
         def transcribe(raw, **_settings):
             sleep(DELAY)
             return mapping[app.common.digest(raw)]
@@ -407,7 +414,7 @@ class BusinessProfile(unittest.TestCase):
         adapter = {"source_hash": state["sources"][0]["hash"], "images": [
             dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
                  method="visual_transcription", review_note="Verified synthetic fixture", text=text)
-            for (meta, _), text in zip(app.ingest.images(raw_doc), texts, strict=True)
+            for (meta, _), text in zip(ingest.images(raw_doc), texts, strict=True)
         ]}
         checked = timed("visual_confirmed_parse", lambda: intake_mod.parsed_upload(folder, source, adapter, persist=True),
                         model_calls=0)
@@ -423,13 +430,13 @@ class BusinessProfile(unittest.TestCase):
     def test_large_visual_is_split_with_shared_header_and_exact_offsets(self):
         from test_streamlit_workflow import StreamlitWorkflow
         raw = StreamlitWorkflow.image_document()
-        images = app.ingest.images(raw)
+        images = ingest.images(raw)
         text = "Indicator | Percent\n" + "".join(f"Series {i} | {i}%\n" for i in range(220))
         adapter = {"source_hash": app.common.digest(raw), "images": [
             dict(location=meta["location"], media_hash=meta["media_hash"], method="visual_transcription",
                  review_note="Fixture", status="transcribed", text=text if i==0 else "Other picture")
             for i,(meta,_) in enumerate(images)]}
-        doc = app.ingest.parse_document(raw, "sources/large.docx", adapter)
+        doc = ingest.parse_document(raw, "sources/large.docx", adapter)
         validate.validate_parse(doc)
         loc=images[0][0]["location"]
         parts=[row for row in doc["chunks"] if app.common.visual_location(row["location"])==loc]
@@ -461,7 +468,7 @@ class BusinessProfile(unittest.TestCase):
 
     def test_explicit_distant_caption_reference_keeps_targeted_context(self):
         lines = ["图1：原油产量（万桶）"] + [f"无关背景段落{i}" for i in range(60)] + ["具体趋势参见图1。"]
-        document = app.ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
+        document = ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
         chunks = document["chunks"]
         target = chunks[-1]["chunk_id"]
         with patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 1400):
@@ -562,7 +569,7 @@ class BusinessProfile(unittest.TestCase):
             return search
         with patch.object(app.chatgpt, "local_mode", return_value=True), patch.object(app.chatgpt, "check_login") as login, patch.object(
                 app.chatgpt, "generate", side_effect=fake_search) as call:
-            timed("public_search_mock", lambda: app.analysis_search_job(folder, state, None), model_calls=1)
+            timed("public_search_mock", lambda: analysis_mod.analysis_search_job(folder, state, None), model_calls=1)
             self.assertEqual(call.call_count, 1)
             login.assert_called_once()
             self.assertEqual(state["analysis_web_results"], search["results"])
@@ -573,7 +580,7 @@ class BusinessProfile(unittest.TestCase):
                      analysis_web_url=url, analysis_run="a", phase="analysis_web_queued",
                      history=[], feedback=[])
         with patch.object(app.host, "public_html", return_value=(raw, url, {"status": 200})) as fetch:
-            timed("public_capture_mock", lambda: app.analysis_web_job(folder, state, None), model_calls=0)
+            timed("public_capture_mock", lambda: analysis_mod.analysis_web_job(folder, state, None), model_calls=0)
             self.assertEqual(fetch.call_count, 1)
         self.assertEqual(state["phase"], "bibliography_review")
         source = state["sources"][-1]["source"]
@@ -585,6 +592,6 @@ class BusinessProfile(unittest.TestCase):
             with patch.object(app.host, "public_html", return_value=(
                     b"<html><h1>Preview</h1></html>", state["analysis_web_url"], {})):
                 with self.assertRaises(ValueError):
-                    app.analysis_web_job(folder, state, None)
+                    analysis_mod.analysis_web_job(folder, state, None)
             self.assertEqual(state["sources"], before)
         timed("incomplete_web_block", incomplete, model_calls=0)

@@ -4,6 +4,8 @@ from pathlib import Path
 from contextlib import closing
 from uuid import uuid4
 from live_common import app, ai_settings, data_dir, observe_posts, require_key
+import analyze
+import synthesize
 import retrieve
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import storage, library_ingest as intake, library_projects as projects
@@ -147,7 +149,7 @@ def run():
             assert len(calls)==before and second==run
             return second
         run=step("selection-reuse-no-ai",reuse)
-        task=app.synthesize.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
+        task=synthesize.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
         def job(stage,expected,**updates):
             return check(projects.run_job(root,pid,state()["revision"],stage,api_key=key,**updates),expected)
         sr="live-synthesis"
@@ -173,18 +175,18 @@ def run():
             request=dict(retrieve_run=run,synthesis_run=sr,task=dict(objective=objective,language="zh-CN",scope_confirmation="测试研究者确认冻结证据范围"),selection=None)
             step("analysis-discovery",lambda:job("analysis_explore_queued","analysis_review",analysis_run=ar,analysis_request=request,analysis_revision=0,analysis_reply=None))
             for i in range(4):
-                _,research,_=app.analyze.context(folder,ar)
+                _,research,_=analyze.context(folder,ar)
                 if research["proposal"] and not research["next_question"]:
                     break
                 reply="采用描述性比较与来源核对，比较两个发布时点的年化GDP估计，区分修正和独立佐证；只用已冻结证据，不作因果推断或预测。若证据不足直接说明，不再扩展研究范围。"
                 step("analysis-dialogue-"+str(i+1),lambda:job("analysis_focus_queued","analysis_review",analysis_revision=research["revision"],analysis_reply=reply))
             else:
-                _,research,_=app.analyze.context(folder,ar)
+                _,research,_=analyze.context(folder,ar)
                 assert research["proposal"] and not research["next_question"],"analysis dialogue did not converge within four replies"
             step("analysis-execute-and-publish",lambda:job("analysis_execute_queued","analysis_published",analysis_revision=research["revision"]))
-            checked=app.analyze.verify(folder,ar)
+            checked=analyze.verify(folder,ar)
             assert checked["status"] in {"passed","provisional"}
-            final,_=app.analyze.paths(folder,ar)
+            final,_=analyze.paths(folder,ar)
             shutil.copytree(final,out/"analysis")
         def restore():
             previous=state()
@@ -193,10 +195,10 @@ def run():
             projects.read_selection(root,pid,run)
             if args.skip_analysis:
                 assert previous["phase"]=="published"
-                snapshot,evidence=app.synthesize.upstream(folder,run)
-                assert app.synthesize._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
+                snapshot,evidence=synthesize.upstream(folder,run)
+                assert synthesize._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
             else:
-                assert app.analyze.verify(folder,ar)==checked
+                assert analyze.verify(folder,ar)==checked
             ui=AppTest.from_file(str(app.ROOT/"streamlit_app.py"),default_timeout=30).run()
             assert not ui.exception
             ui.button(key="shared-open-"+pid).click().run()

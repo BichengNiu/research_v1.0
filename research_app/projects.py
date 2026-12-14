@@ -13,6 +13,7 @@ from filelock import FileLock
 
 import common
 from research_app import chatgpt, credentials, host, intake, workflow
+from research_app.stages.synthesis import pipeline as pipeline_mod
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -204,7 +205,7 @@ def mutate(folder, revision, expected, **changes):
                 if state["adapters"].get(source) != adapter:
                     intake.validate_visual_confirmation(folder, state, source, adapter)
         if changes.get("phase") == "synthesis_queued":
-            workflow.check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
+            pipeline_mod.check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
         reset_execution(state, changes.get("phase"), changes)
         updated = dict(state, **changes) | {"revision": revision + 1}
         if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:

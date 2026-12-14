@@ -52,7 +52,7 @@ ROUTES = {
     "research_app/library_projects.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_artifacts.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
-    "research_app/collaboration.py": COLLAB,
+    "research_app/stages/synthesis/collaboration.py": COLLAB,
     "research_app/workflow.py": WORKFLOW,
     "research_app/calls.py": WORKFLOW,
     "research_app/projects.py": WORKFLOW,

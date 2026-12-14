@@ -47,11 +47,11 @@ class SynthesisCallBudget(unittest.TestCase):
         self.assertLessEqual(sum(located.values()), CALL_BUDGET, budget.report(located))
 
     def test_estimate_is_within_thirty_percent_of_actual_calls(self):
-        from research_app import workflow as app
+        from research_app.stages.synthesis import context as context_mod
         with TemporaryDirectory() as temp:
             calls = budget.run_profile(temp)
         actual = sum(calls.values())
-        estimate, sections = app.synthesis_call_estimate(budget.profile_evidence())
+        estimate, sections = context_mod.synthesis_call_estimate(budget.profile_evidence())
         self.assertLessEqual(abs(estimate - actual) / actual, 0.30,
                              f"estimate {estimate} ({sections} sections) vs actual {actual}: "
                              + budget.report(calls))
@@ -60,12 +60,12 @@ class SynthesisCallBudget(unittest.TestCase):
         # 11 sections, 3 bounded repairs each, 4 section review units + the abstract unit,
         # the collaboration's two verdict/verify rounds (5 calls per unit), 2 merged repeated-fact repairs
         # the located AI semantic findings (one repair call per affected section) and one abstract sentence patch.
-        from research_app import workflow as app
+        from research_app.stages.synthesis import contracts as synthesis_contracts_mod
         sections, assignment_batches, unit_calls = 11, 4, 5
         units = min(4, -(-sections // 3)) + 1
-        worst = (1 + assignment_batches + sections * (1 + app.SYNTHESIS_MAX_REPAIRS)
-                 + units * unit_calls + 1 + 1 + app.MERGE_REPEAT_REPAIRS + sections
-                 + app.SYNTHESIS_ABSTRACT_REPAIRS)
+        worst = (1 + assignment_batches + sections * (1 + synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS)
+                 + units * unit_calls + 1 + 1 + synthesis_contracts_mod.MERGE_REPEAT_REPAIRS + sections
+                 + synthesis_contracts_mod.SYNTHESIS_ABSTRACT_REPAIRS)
         self.assertEqual(worst, 90)
 
 

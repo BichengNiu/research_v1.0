@@ -219,9 +219,10 @@ class AnalyzeContracts(unittest.TestCase):
         with self.assertRaises(ValueError): a.prepare(self.root,'r2','s','other',TASK_A)
 
     def test_application_model_dialogue_and_analysis_jobs(self):
-        from research_app import workflow as app
+        from research_app.stages import analysis as analysis_mod
+        from research_app.stages.synthesis import collaboration as collaboration_mod
         from unittest.mock import patch
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
+        self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
         direction=dict(question='为何增长？',value='解释',hypothesis='候选机制',method='ACH',
                        gap='缺实际数据',limitation='合成资料',evidence_ids=[next(iter(self.evidence))])
         state=dict(analysis_run='a',analysis_request=dict(retrieve_run='r',synthesis_run=None,task=TASK_A),
@@ -229,14 +230,14 @@ class AnalyzeContracts(unittest.TestCase):
         def initial(*_):
             return dict(directions=[direction],recommendation='建议研究机制',proposal=CONTRACT,
                         next_question=dict(question='指标？',recommendation='GDP'),gaps=['缺统计'])
-        app.analysis_dialogue_job(self.root,state,initial)
+        analysis_mod.analysis_dialogue_job(self.root,state,initial)
         self.assertEqual(state['phase'],'analysis_review')
         self.assertEqual(state['analysis_revision'],1)
         state.update(phase='analysis_focus_queued',analysis_reply='GDP')
-        app.analysis_dialogue_job(self.root,state,lambda *_:dict(initial(),next_question=None))
+        analysis_mod.analysis_dialogue_job(self.root,state,lambda *_:dict(initial(),next_question=None))
         self.assertEqual(a.context(self.root,'a')[1]['decisions'],[dict(question='指标？',answer='GDP')])
         self.assertEqual(state['analysis_revision'],2)
-        app.analysis_execute_job(self.root,state,lambda *_:valid_candidate(self.evidence))
+        analysis_mod.analysis_execute_job(self.root,state,lambda *_:valid_candidate(self.evidence))
         self.assertEqual(state['phase'],'analysis_published')
         self.assertEqual(a.verify(self.root,'a')['status'],'provisional')
 
@@ -245,6 +246,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_public_search_only_approved_query_and_no_private_payload(self):
         from unittest.mock import patch
         from research_app import workflow as app
+        from research_app.stages import analysis as analysis_mod
         from research_app import projects as projects_mod
         state=dict(online=True,provider='chatgpt',ai_settings=projects_mod.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
                    analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
@@ -252,24 +254,25 @@ class AnalyzeContracts(unittest.TestCase):
         with patch.object(app.chatgpt,'local_mode',return_value=True), \
                 patch.object(app.chatgpt,'check_login') as login, \
                 patch.object(app.chatgpt,'generate',return_value=result) as generate:
-            app.analysis_search_job(self.root,state,None)
+            analysis_mod.analysis_search_job(self.root,state,None)
             login.assert_called_once()
         self.assertEqual(generate.call_args.args[1],{'public_query':'UAE public statistics'})
         self.assertTrue(generate.call_args.kwargs['public_search'])
         self.assertEqual(state['phase'],'analysis_review')
         state['provider']='deepseek'
-        with self.assertRaises(ValueError): app.analysis_search_job(self.root,state,None)
+        with self.assertRaises(ValueError): analysis_mod.analysis_search_job(self.root,state,None)
 
     def test_explicit_web_capture_uses_retrieve_importer(self):
         from unittest.mock import patch
         from research_app import workflow as app
+        from research_app.stages import analysis as analysis_mod
         from research_app import intake as intake_mod
         raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
         url='https://example.com/report'
         state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
                    books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
         with patch.object(app.host,'public_html',return_value=(raw,url,{'status':200})):
-            app.analysis_web_job(self.root,state,None)
+            analysis_mod.analysis_web_job(self.root,state,None)
         self.assertEqual(state['phase'],'bibliography_review')
         self.assertNotIn('analysis_run',state)
         source=state['sources'][-1]['source']
@@ -281,10 +284,11 @@ class AnalyzeContracts(unittest.TestCase):
     def test_incomplete_web_preflight_does_not_change_corpus(self):
         from unittest.mock import patch
         from research_app import workflow as app
+        from research_app.stages import analysis as analysis_mod
         url='https://example.com/preview'
         state=dict(online=True,sources=[],books={},analysis_web_url=url,analysis_run='a')
         with patch.object(app.host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
-            with self.assertRaises(ValueError): app.analysis_web_job(self.root,state,None)
+            with self.assertRaises(ValueError): analysis_mod.analysis_web_job(self.root,state,None)
         self.assertEqual(state['sources'],[])
         self.assertFalse((self.root/'sources/web').exists())
         self.assertEqual(state['analysis_run'],'a')

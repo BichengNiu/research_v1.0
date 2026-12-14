@@ -8,7 +8,7 @@ import re
 
 from research_app import search, storage, workflow
 
-increments = workflow.increments
+import increments
 POOL = 4 * increments.MAX_CANDIDATES
 
 

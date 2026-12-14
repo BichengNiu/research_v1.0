@@ -9,6 +9,21 @@ from unittest.mock import Mock, patch
 from collections import Counter
 
 from research_app import workflow as app
+import analyze
+import ingest
+import selection
+import synthesize
+from research_app.stages import analysis as analysis_mod
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import context as context_mod
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+from research_app.stages.synthesis import draft as draft_mod
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import plan as plan_mod
+from research_app.stages.synthesis import repair as repair_mod
+from research_app.stages.synthesis import review as review_mod
+from research_app.stages.synthesis import wire as wire_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod, references as references_mod
@@ -71,23 +86,23 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertTrue(all(len(receipt) == 64 for receipt in atom_receipts.values()))
             self.assertFalse((folder / "checkpoints" / "catalog").exists())
             request = dict(run="selection",objective="Compare oil growth")
-            policy = app.selection_policy(None)
-            decisions, reviewed = app.review_selection(folder,request,model,atoms,{},policy)
-            app.selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
+            policy = selection_mod.selection_policy(None)
+            decisions, reviewed = selection_mod.review_selection(folder,request,model,atoms,{},policy)
+            selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
                                   catalog_hash=catalog_hash,review_receipts=reviewed,policy=policy)
-            _, evidence = app.synthesize.upstream(folder, request["run"])
+            _, evidence = synthesize.upstream(folder, request["run"])
             self.assertEqual(len(evidence), 1)
             plan, _, _, _ = retrieve.read_publication(folder, request["run"])
             receipts = plan["selection"]["review_receipts"]
-            app.selection.validate_receipts(receipts, plan["selection"]["decisions"])
+            selection.validate_receipts(receipts, plan["selection"]["decisions"])
             self.assertEqual(set(receipts[0]["ids"]), set(atoms))
             changed = dict(plan["selection"]["decisions"])
             eid = receipts[0]["ids"][0]
             changed[eid] = dict(changed[eid], reason="tampered")
             with self.assertRaisesRegex(ValueError, "differ from reviewed result"):
-                app.selection.validate_receipts(receipts, changed)
+                selection.validate_receipts(receipts, changed)
             self.assertEqual(Counter(seen), {"selection": 2})
-            self.assertEqual(app.review_selection(folder,request,lambda *_: self.fail("Selection should be reused"),
+            self.assertEqual(selection_mod.review_selection(folder,request,lambda *_: self.fail("Selection should be reused"),
                                  atoms,{},policy),(decisions,reviewed))
             state.update(retrieve_run="catalog-next")
             batches_mod.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
@@ -98,7 +113,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books)
@@ -123,18 +138,18 @@ class CollaborationWorkflow(unittest.TestCase):
                     return dict(directions=[direction], recommendation="建议研究机制",
                                 proposal=analysis_fixture.CONTRACT, next_question=None, gaps=["缺统计"])
                 return analysis_fixture.valid_candidate(evidence)
-            app.synthesis_job(folder, state, synthesis_fixture.section_model(model))
+            pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
             self.assertEqual(state["phase"], "draft_review")
             state.update(history=[])
-            app.publish(folder, state, None)
+            pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
             state = dict(analysis_run="a", analysis_request=dict(retrieve_run="r", synthesis_run=None,
                          task=analysis_fixture.TASK_A), analysis_revision=0)
-            app.analysis_dialogue_job(folder, state, model)
+            analysis_mod.analysis_dialogue_job(folder, state, model)
             self.assertEqual(state["phase"], "analysis_review")
-            app.analysis_execute_job(folder, state, model)
+            analysis_mod.analysis_execute_job(folder, state, model)
             self.assertEqual(state["phase"], "analysis_published")
-            self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional")
+            self.assertEqual(analyze.verify(folder, "a")["status"], "provisional")
             self.assertEqual(Counter(stages), {"synthesis": 2, "analysis-dialogue": 2, "analysis": 2})
             self.assertEqual(len(dialogue_drafts), 2)
             self.assertIn("evidence_ids", dialogue_drafts[1])
@@ -295,10 +310,10 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
             state = projects_mod.read_project(folder)
-            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature parse")):
+            with patch.object(ingest, "parse_document", side_effect=AssertionError("Premature parse")):
                 intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             self.assertEqual(retrieve.plan(folder, "first")["metrics"]["parsed"], 1)
-            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+            with patch.object(ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
                 self.assertEqual(retrieve.plan(folder, "cached")["metrics"]["parse_reused"], 1)
 
     def test_clean_batch_needs_only_extraction_and_direct_review(self):
@@ -338,7 +353,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
@@ -348,8 +363,8 @@ class CollaborationWorkflow(unittest.TestCase):
             generate = progress.counted(synthesis_fixture.section_model(model), phase="synthesis_queued")
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
-            app.synthesis_job(folder, state, generate)
-            app.synthesize.finish(folder, "s")
+            pipeline_mod.synthesis_job(folder, state, generate)
+            synthesize.finish(folder, "s")
             audit = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))["audit"]
             self.assertEqual(audit["model_calls"], 7)
             self.assertEqual(audit["model_call_counts"],
@@ -361,14 +376,14 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             draft = synthesis_fixture.model_draft(candidate, markdown)
             first = next(iter(evidence))
             unknown = "E" + "a" * 24
             draft["important_evidence"] = [first, first, unknown, *draft["important_evidence"]]
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
-            _, _, _, importance, _ = app.validate_draft(
+            _, _, _, importance, _ = draft_mod.validate_draft(
                 draft, evidence, synthesis_fixture.TASK, books)
             self.assertEqual(len(importance), len(set(importance)))
             self.assertIn(first, importance)
@@ -377,11 +392,11 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_targeted_repair_inserts_several_added_blocks_at_their_stated_positions(self):
         para = lambda text: {"kind": "paragraph", "claims": [{"text": text, "evidence_ids": []}]}
         draft = {"blocks": [para("甲"), para("乙")]}
-        defect = app.SynthesisDefect("fix", missing=["E1"])
+        defect = draft_mod.SynthesisDefect("fix", missing=["E1"])
         response = {"additions": [{"after": 1, "block": para("丙")}, {"after": 0, "block": para("丁")},
                                   {"after": 0, "block": para("戊")}]}
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(lambda prompt, payload: response, Path(temp), draft, defect,
+            repaired = repair_mod.targeted_repair(lambda prompt, payload: response, Path(temp), draft, defect,
                                            {"E1": dict(summary="补充")},
                                            synthesis_fixture.TASK, section_title="测试", attempt=0)
         self.assertEqual([block["claims"][0]["text"] for block in repaired["blocks"]],
@@ -391,17 +406,17 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             draft = synthesis_fixture.model_draft(candidate, markdown)
             draft["limitations"] = ["资料范围有限", "资料范围有限", ""]
-            *_, limitations = app.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
+            *_, limitations = draft_mod.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
             self.assertEqual(limitations.count("资料范围有限"), 1)
             self.assertNotIn("", limitations)
             draft["limitations"] = "资料范围有限"
-            with self.assertRaises(app.SynthesisDefect):
-                app.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
+            with self.assertRaises(draft_mod.SynthesisDefect):
+                draft_mod.validate_draft(draft, evidence, synthesis_fixture.TASK, books)
 
     def test_stored_draft_regenerates_with_feedback_when_limitations_is_not_a_list(self):
         replies = [{"blocks": [], "limitations": "不是列表"}, {"blocks": [], "limitations": []}]
@@ -412,13 +427,13 @@ class CollaborationWorkflow(unittest.TestCase):
             return replies.pop(0)
 
         with TemporaryDirectory() as temp:
-            response = app.stored_draft(generate, Path(temp), "x", {}, {"blocks": "list"})
+            response = draft_mod.stored_draft(generate, Path(temp), "x", {}, {"blocks": "list"})
         self.assertEqual(response["limitations"], [])
         self.assertIn("limitations must be a list", feedback[1])
 
     def test_heading_without_content_is_located_to_its_heading_block(self):
         draft = {"blocks": [{"kind": "heading", "level": 2, "text": "石油增产"}]}
-        defect = app.locate_defect(ValueError("heading without content: 一、石油增产"),
+        defect = draft_mod.locate_defect(ValueError("heading without content: 一、石油增产"),
                                    draft, synthesis_fixture.TASK)
         self.assertEqual(set(defect.blocks), {0})
 
@@ -427,10 +442,10 @@ class CollaborationWorkflow(unittest.TestCase):
             "E1": dict(id="E1", quote="非石油经济增长4.7%。", summary="增长4.7%", source="a.docx"),
             "E2": dict(id="E2", quote="实际GDP增长5.0%。", summary="增长5.0%", source="a.docx"),
         }
-        support = app.repair_support(
+        support = repair_mod.repair_support(
             evidence, ["S001: unsupported numbers in cited sentence: 4.7"], {"E2"})
         self.assertEqual(set(support), {"E1"})
-        self.assertEqual(app.repair_support(
+        self.assertEqual(repair_mod.repair_support(
             evidence, ["S001: unsupported numbers in cited sentence: 9.9"], {"E1", "E2"}), {})
 
     def test_paragraph_context_joins_same_paragraph_quotes_in_source_order(self):
@@ -442,10 +457,10 @@ class CollaborationWorkflow(unittest.TestCase):
             "c": dict(row, quote="IMF预计，阿联酋经济将在2026年收缩3.9%后", quote_start=0),
             "d": dict(row, quote="随着能源价格回落", quote_start=200),
             "e": dict(source="s.docx", location="body/75", quote="单独一句。", quote_start=0)}
-        context = app.source_paragraphs(evidence)
+        context = context_mod.source_paragraphs(evidence)
         self.assertEqual(context, {"s.docx#body/74": evidence["b"]["quote"] + evidence["a"]["quote"]
                                    + "……" + evidence["d"]["quote"]})
-        self.assertEqual(app.source_paragraphs(evidence, {"s.docx#body/75"}), {})
+        self.assertEqual(context_mod.source_paragraphs(evidence, {"s.docx#body/75"}), {})
 
     def test_paragraph_context_reads_table_row_with_its_header_anchor(self):
         header = "| 行业 | 实际增速 | 名义增速 | 实际增加值 | GDP占比 |"
@@ -455,9 +470,9 @@ class CollaborationWorkflow(unittest.TestCase):
                         dict(chunk_id="CH1", quote=header, quote_start=0),
                         dict(chunk_id="CH0", quote="迪拜统计局：2026年上半年", quote_start=0)])
         # Only the same-chunk header joins the paragraph; another chunk's heading anchor does not.
-        self.assertEqual(app.source_paragraphs({"a": atom}), {"s.docx#image 1/chars 1-231": header + "……" + row})
-        self.assertIn("relation_anchors", app.OMISSION_FIELDS)
-        self.assertEqual(app.synthesis_evidence_view(atom)["relation_anchors"], atom["relation_anchors"])
+        self.assertEqual(context_mod.source_paragraphs({"a": atom}), {"s.docx#image 1/chars 1-231": header + "……" + row})
+        self.assertIn("relation_anchors", synthesis_contracts_mod.OMISSION_FIELDS)
+        self.assertEqual(context_mod.synthesis_evidence_view(atom)["relation_anchors"], atom["relation_anchors"])
 
     def test_stale_limitations_are_removed_against_final_body(self):
         limitations = ["材料未覆盖财政赤字与政府债务。", "迪拜数据不能等同于全国。"]
@@ -468,14 +483,14 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "limitations.json"
             body = ["一季度财政赤字占GDP的0.7%。", "政府合并债务率为22.8%。"]
-            self.assertEqual(app.current_limitations(limitations, body, model, path), limitations[1:])
+            self.assertEqual(review_mod.current_limitations(limitations, body, model, path), limitations[1:])
             # The checkpoint is reused without another model call.
-            self.assertEqual(app.current_limitations(limitations, body, None, path), limitations[1:])
+            self.assertEqual(review_mod.current_limitations(limitations, body, None, path), limitations[1:])
 
     def test_short_evidence_id_without_e_resolves_to_its_alias(self):
         # Live synthesis returned "@33" for "@E33" in an evidence_ids list.
         eid = "E" + "a" * 24
-        result = app.compact_synthesis_call("Write", {"evidence": {eid: {"summary": "s"}}},
+        result = wire_mod.compact_synthesis_call("Write", {"evidence": {eid: {"summary": "s"}}},
                                             generate=lambda _prompt, _data: {"evidence_ids": ["@1"], "text": "@1 kept"})
         self.assertEqual(result, {"evidence_ids": [eid], "text": "@1 kept"})
 
@@ -488,7 +503,7 @@ class CollaborationWorkflow(unittest.TestCase):
                        {"text": "peer", "evidence_ids": [other]}]}]}],
                    "verification": {"judgments": {other: {"note": "x"}}},
                    "feedback": [{"sections": [0, 1], "problem": f"Cite {own} and {other} together."}]}
-        scoped = app.unit_scoped(payload, payload["evidence"])
+        scoped = context_mod.unit_scoped(payload, payload["evidence"])
         self.assertEqual(scoped["feedback"][0]["problem"], f"Cite {own} and 其他章节证据 together.")
         self.assertNotIn(other, json.dumps(scoped))
         self.assertEqual(scoped["increments"]["decisions"][own]["related_ids"], [own])
@@ -504,11 +519,11 @@ class CollaborationWorkflow(unittest.TestCase):
                         draft=dict(title=title, blocks=blocks, important_evidence=[], omissions={}, limitations=[]))
         repeated = [{"kind": "heading", "level": 2, "text": title}, paragraph,
                     {"kind": "heading", "level": 2, "text": "产能"}, paragraph]
-        draft, *_ = app.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(repeated)])
+        draft, *_ = plan_mod.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(repeated)])
         self.assertEqual([(b["level"], b["text"]) for b in draft["blocks"] if b["kind"] == "heading"],
                          [(2, title), (3, "产能")])
         distinct = [{"kind": "heading", "level": 2, "text": "产量"}, paragraph]
-        draft, *_ = app.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(distinct)])
+        draft, *_ = plan_mod.assemble_sections({"title": "总标题", "sections": [{"title": title}]}, [section(distinct)])
         self.assertEqual([(b["level"], b["text"]) for b in draft["blocks"] if b["kind"] == "heading"],
                          [(2, title), (3, "产量")])
 
@@ -581,17 +596,17 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
                 patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 24 * 80):
             request = dict(run="sel",objective="Research")
-            decisions, receipts = app.review_selection(Path(temp),request,calls_mod.bounded(model),
-                                                       atoms,{},app.selection_policy(None))
+            decisions, receipts = selection_mod.review_selection(Path(temp),request,calls_mod.bounded(model),
+                                                       atoms,{},selection_mod.selection_policy(None))
             self.assertEqual((peak, calls), (4, 8))
             self.assertEqual(list(decisions), list(atoms))
-            app.selection.validate_receipts(receipts,decisions)
+            selection.validate_receipts(receipts,decisions)
 
     def test_synthesis_transport_failure_resumes_completed_draft(self):
         with TemporaryDirectory() as temp:
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             candidate, markdown = synthesis_fixture.candidate(evidence)
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
@@ -607,8 +622,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls["draft"] += 1
                 return synthesis_fixture.model_draft(candidate, markdown)
             with self.assertRaises(app.host.ModelTransportError):
-                app.synthesis_job(folder, state, synthesis_fixture.section_model(model))
-            app.synthesis_job(folder, state, synthesis_fixture.section_model(model))
+                pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
+            pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
             self.assertEqual(calls, {"draft": 1, "A": 3})
             self.assertEqual(state["phase"], "draft_review")
 
@@ -632,19 +647,19 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_synthesis_prompt_uses_section_output_contract(self):
         model = app.ROOT / "skills/research-synthesize/references/model.md"
-        self.assertEqual(app.SYNTHESIS, model.read_text(encoding="utf-8"))
+        self.assertEqual(synthesis_contracts_mod.SYNTHESIS, model.read_text(encoding="utf-8"))
         for key in ("abstract", "blocks", "claims", "important_evidence", "omissions", "limitations"):
-            self.assertIn(key, app.SYNTHESIS)
-        self.assertIn('Return only {"blocks":[body blocks]', app.SYNTHESIS)
-        self.assertNotIn('"title": "研究材料"', app.SYNTHESIS)
-        self.assertNotIn('"references": []', app.SYNTHESIS)
-        self.assertNotIn("篇幅仅作审计统计", app.SYNTHESIS)
+            self.assertIn(key, synthesis_contracts_mod.SYNTHESIS)
+        self.assertIn('Return only {"blocks":[body blocks]', synthesis_contracts_mod.SYNTHESIS)
+        self.assertNotIn('"title": "研究材料"', synthesis_contracts_mod.SYNTHESIS)
+        self.assertNotIn('"references": []', synthesis_contracts_mod.SYNTHESIS)
+        self.assertNotIn("篇幅仅作审计统计", synthesis_contracts_mod.SYNTHESIS)
 
     def test_synthesis_capacity_depends_on_evidence_density(self):
         short = {"summary": "Oil growth", "quote": "Oil growth"}
         long = {"summary": "Oil growth " * 1000, "quote": "Oil growth " * 1000}
-        self.assertTrue(app.synthesis_fits(app.synthesis_atom_cost(short) for _ in range(65)))
-        self.assertFalse(app.synthesis_fits(app.synthesis_atom_cost(long) for _ in range(2)))
+        self.assertTrue(context_mod.synthesis_fits(context_mod.synthesis_atom_cost(short) for _ in range(65)))
+        self.assertFalse(context_mod.synthesis_fits(context_mod.synthesis_atom_cost(long) for _ in range(2)))
 
     def test_outline_capacity_is_calculated_by_program(self):
         evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
@@ -658,14 +673,14 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
-            outline = app.synthesis_outline(evidence, payload, model, path)
+            outline = plan_mod.synthesis_outline(evidence, payload, model, path)
             self.assertGreater(len(outline["sections"]), 1)
             self.assertEqual({section["title"] for section in outline["sections"]}, {"主题"})
             self.assertEqual([i for section in outline["sections"] for i in section["items"]], list(range(474)))
-            costs = [app.synthesis_atom_cost(row) for row in evidence.values()]
-            self.assertTrue(all(app.synthesis_fits(costs[i] for i in section["items"])
+            costs = [context_mod.synthesis_atom_cost(row) for row in evidence.values()]
+            self.assertTrue(all(context_mod.synthesis_fits(costs[i] for i in section["items"])
                                 for section in outline["sections"]))
-            self.assertEqual(app.synthesis_outline(evidence, payload,
+            self.assertEqual(plan_mod.synthesis_outline(evidence, payload,
                 lambda *_: self.fail("accepted outline must be reused"), path), outline)
         self.assertEqual(len(calls), 1)
 
@@ -697,7 +712,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
             path = Path(temp) / "outline.json"
             payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
-            outline = app.synthesis_outline(evidence, payload, model, path)
+            outline = plan_mod.synthesis_outline(evidence, payload, model, path)
             self.assertGreater(len(batches), 1)
             self.assertEqual(sorted(i for batch in batches for i in batch), list(range(493)))
             self.assertGreater(peak, 1)
@@ -705,7 +720,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(sorted(i for section in outline["sections"] for i in section["items"]), list(range(493)))
             for section in outline["sections"]:
                 self.assertEqual(len({i % 2 for i in section["items"]}), 1)
-            self.assertEqual(app.synthesis_outline(evidence, payload,
+            self.assertEqual(plan_mod.synthesis_outline(evidence, payload,
                 lambda *_: self.fail("accepted outline must be reused"), path), outline)
 
     def test_outline_keeps_one_stated_fact_in_one_topic(self):
@@ -728,7 +743,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
             return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2, 8) else "T2") for row in data["atoms"]}}
         with TemporaryDirectory() as temp:
-            outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+            outline = plan_mod.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2, 8]), ("财政", [3, 4, 5, 6, 7])])
@@ -746,7 +761,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
             return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 3) else "T2") for row in data["atoms"]}}
         with TemporaryDirectory() as temp:
-            outline = app.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
+            outline = plan_mod.synthesis_outline(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model,
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 3]), ("财政", [2])])
@@ -794,7 +809,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 with lock:
                     active -= 1
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
-            candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
+            candidate, markdown = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 calls_mod.bounded(model), Path(temp))
@@ -802,7 +817,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(len(candidate["units"]), 70)
             self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
             self.assertEqual(peak, 3)
-            self.assertEqual(len(app.synthesize.parse_document(markdown, zh=True)["tree"]), 4)
+            self.assertEqual(len(synthesize.parse_document(markdown, zh=True)["tree"]), 4)
 
     def test_assembled_body_never_aliases_section_drafts(self):
         block = {"kind": "paragraph", "claims": [{"text": "机构A陈述。", "evidence_ids": ["E" + "0" * 24]}]}
@@ -810,7 +825,7 @@ class CollaborationWorkflow(unittest.TestCase):
                        draft=dict(title="第一组", blocks=[block], important_evidence=[], omissions={},
                                   limitations=[]))
         outline = dict(title="研究材料", sections=[dict(title="第一组")])
-        draft, *_ = app.assemble_sections(outline, [section])
+        draft, *_ = plan_mod.assemble_sections(outline, [section])
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
@@ -821,7 +836,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     original_institution="机构A", value=None, information_type="分析解释")
                     for i, eid in enumerate(ids)}
         calls = Counter()
-        real_validate = app.synthesize.validate_sections
+        real_validate = synthesize.validate_sections
         raised = []
 
         def validate(document, paragraphs, units, rows, *, body_only=False):
@@ -866,10 +881,10 @@ class CollaborationWorkflow(unittest.TestCase):
                      "evidence_ids": ids[2:]}]}]
             return {k: v for k, v in dict(part, blocks=blocks).items() if k not in ("title", "abstract")}
 
-        outlines = patch.object(app, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
+        outlines = patch.object(plan_mod, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
             dict(title="同一主题", items=[0, 1]), dict(title="同一主题", items=[2, 3])])) if same_title             else patch.dict(os.environ)
-        with TemporaryDirectory() as temp, outlines, patch.object(app.synthesize, "validate_sections", validate):
-            result = app.large_synthesis(synthesis_fixture.TASK, evidence,
+        with TemporaryDirectory() as temp, outlines, patch.object(synthesize, "validate_sections", validate):
+            result = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 calls_mod.bounded(model), Path(temp))
@@ -973,7 +988,7 @@ class CollaborationWorkflow(unittest.TestCase):
             return {k: v for k, v in dict(extra, blocks=blocks).items() if k not in ("title", "abstract")}
 
         with TemporaryDirectory() as temp:
-            candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
+            candidate, markdown = pipeline_mod.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 calls_mod.bounded(model), Path(temp))
@@ -984,9 +999,9 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_unsectioned_draft_feedback_requires_a_new_synthesis(self):
         with TemporaryDirectory() as temp:
             folder, evidence, state = self.large_synthesis_state(temp)
-            snapshot, _ = app.synthesize.upstream(folder, state["retrieve_run"])
+            snapshot, _ = synthesize.upstream(folder, state["retrieve_run"])
             old_run = "legacy"
-            app.synthesize.prepare_snapshot(folder, old_run, state["task"], snapshot)
+            synthesize.prepare_snapshot(folder, old_run, state["task"], snapshot)
             _, work = app.common.run_paths(folder, old_run, "synthesize")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             projects_mod.save(work / "candidate.json", candidate)
@@ -1002,14 +1017,14 @@ class CollaborationWorkflow(unittest.TestCase):
             state["feedback"] = feedback
             model = Mock(side_effect=AssertionError("legacy feedback must not call the model"))
             with self.assertRaisesRegex(ValueError, "旧版未分节草稿不支持段落修订，请重新综合"):
-                app.synthesis_job(folder, state, model)
+                pipeline_mod.synthesis_job(folder, state, model)
             model.assert_not_called()
 
     def test_partitioned_synthesis_and_targeted_revision(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1035,7 +1050,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             work = folder / "output/.synthesize-s"
             first = projects_mod.read(work / "candidate.json")
             self.assertEqual(set(first["dispositions"]), set(evidence))
@@ -1044,16 +1059,16 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "audit": 1, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                 note="修订第一组", source_run="s")])
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "audit": 2, "abstract": 2})
-            app.publish(folder, state, None)
+            pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
     def test_global_audit_is_one_disclosure_not_a_rebuild(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1083,17 +1098,17 @@ class CollaborationWorkflow(unittest.TestCase):
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
 
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             first = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
             self.assertTrue(any(text.endswith("修正第一组跨节逻辑") for text in first["limitations"]))
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                          note="再次修订第一组", source_run="s")])
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(calls, {"outline": 1, "第一组判断": 2, "第二组判断": 1, "global": 2, "abstract": 2})
-            app.publish(folder, state, None)
+            pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
 
     def large_synthesis_model(self, calls, *, write):
@@ -1131,13 +1146,13 @@ class CollaborationWorkflow(unittest.TestCase):
     def large_synthesis_state(self, temp):
         folder = synthesis_fixture.project(Path(temp) / "project")
         synthesis_fixture.retrieval(folder, "r")
-        _, evidence = app.synthesize.upstream(folder, "r")
+        _, evidence = synthesize.upstream(folder, "r")
         books = {row["source"]: {"fields": {}} for row in evidence.values()}
         return folder, evidence, dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                                       feedback=[], frozen_books=books, history=[])
 
     def test_review_revision_that_drops_important_evidence_is_rejected(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
 
             def model(prompt, payload):
@@ -1168,29 +1183,29 @@ class CollaborationWorkflow(unittest.TestCase):
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
 
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
             candidate = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
-            self.assertTrue(any(text.startswith(app.collaboration.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
+            self.assertTrue(any(text.startswith(collaboration_mod.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
                                 for text in candidate["limitations"]))
 
     def test_revision_migrates_unaffected_sections_from_an_older_format(self):
         # A draft accepted before an upgrade cites references in its old format; returning one paragraph
         # must recompile its verified unaffected sections in the current format instead of aborting.
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
             calls = Counter()
             model = self.large_synthesis_model(calls, write=lambda section, payload: payload["evidence"])
             current = references_mod.reference_rows
             legacy = lambda *args: [dict(row, provenance="旧版来源路径/" + row["provenance"]) for row in current(*args)]
             with patch.object(references_mod, "reference_rows", legacy):
-                app.synthesis_job(folder, state, model)
+                pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
             first = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                          note="修订第一组", source_run="s")])
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review", state.get("error"))
             revised = projects_mod.read(folder / "output/.synthesize-rev/candidate.json")
             self.assertTrue(revised["references"])
@@ -1198,7 +1213,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls["第二组"], 1)
 
     def test_required_but_unwritten_evidence_is_an_unresolved_omission(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
             skipped = sorted(evidence)[0]
             write = lambda section, payload: {eid: row for eid, row in payload["evidence"].items() if eid != skipped}
@@ -1207,25 +1222,25 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Repair only the supplied failing blocks"):
                     return {"additions": []}
                 return model(prompt, payload)
-            app.synthesis_job(folder, state, without_repair)
+            pipeline_mod.synthesis_job(folder, state, without_repair)
             self.assertEqual(state["phase"], "draft_review")
             decision = projects_mod.read(folder / "output/.synthesize-s/candidate.json")["dispositions"][skipped]
             self.assertEqual(decision["status"], "omitted")
             self.assertTrue(decision["important"])
             self.assertEqual(decision["reason"],
-                             app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True])
+                             synthesis_contracts_mod.UNRESOLVED_OMISSION[True] + synthesis_contracts_mod.OMISSION_UNWRITTEN[True])
 
     def test_selection_batch_size_budget(self):
         rows = [{"id": str(i), "quote": "中" * 3000} for i in range(6)]
-        self.assertEqual(list(app.selection_batches(rows, max_bytes=10000)),
+        self.assertEqual(list(selection_mod.selection_batches(rows, max_bytes=10000)),
                          [(i, i + 1) for i in range(6)])
-        self.assertEqual(list(app.selection_batches([{}] * 136)), [(0, 136)])
+        self.assertEqual(list(selection_mod.selection_batches([{}] * 136)), [(0, 136)])
 
     def test_persistent_global_audit_finding_is_disclosed_without_blocking(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1255,20 +1270,20 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls[section] += 1
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
             self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
-            app.publish(folder, state, None)
+            pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
             report = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
             self.assertTrue(any(text.endswith("修正第一组") for text in report["limitations"]))
             self.assertFalse(any("修正第一组" in text for text in checked))
 
     def test_open_abstract_finding_is_disclosed(self):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")
             synthesis_fixture.retrieval(folder, "r")
-            _, evidence = app.synthesize.upstream(folder, "r")
+            _, evidence = synthesize.upstream(folder, "r")
             books = {row["source"]: {"fields": {}} for row in evidence.values()}
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
@@ -1297,7 +1312,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 candidate, markdown = synthesis_fixture.candidate(payload["evidence"])
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + payload["section"]))
-            app.synthesis_job(folder, state, model)
+            pipeline_mod.synthesis_job(folder, state, model)
             note = "abstract：摘要数值无正文支持"
             self.assertFalse(any(note in text for text in checked))
             self.assertTrue(any(text.endswith(note) for text in
@@ -1318,10 +1333,10 @@ class CollaborationWorkflow(unittest.TestCase):
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
         with TemporaryDirectory() as temp:
             request = dict(run="sel",objective="Research")
-            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
+            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
             self.assertEqual(calls, [(False, 4), (True, 4), (True, 2), (True, 2)])
             self.assertEqual(set(decisions), set(atoms))
-            app.selection.validate_receipts(receipts,decisions)
+            selection.validate_receipts(receipts,decisions)
 
     def test_selection_invalid_json_and_partial_coverage_retry_only_pending_ids(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
@@ -1330,7 +1345,7 @@ class CollaborationWorkflow(unittest.TestCase):
             ids = [row["id"] for row in payload["atoms"]]
             reviewing = "first" in payload
             calls.append((reviewing, ids))
-            self.assertIn(app.json.dumps(ids), prompt)
+            self.assertIn(json.dumps(ids), prompt)
             if len(calls) == 1:
                 raise app.host.InvalidModelOutput("malformed JSON")
             if len(calls) == 2:
@@ -1342,11 +1357,11 @@ class CollaborationWorkflow(unittest.TestCase):
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
         with TemporaryDirectory() as temp:
             request = dict(run="sel",objective="Research")
-            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
+            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
             self.assertEqual(calls, [(False, ["0", "1", "2", "3"]), (False, ["0", "1", "2", "3"]),
                                      (False, ["2", "3"]), (True, ["0", "1", "2", "3"]), (True, ["2", "3"])])
             self.assertEqual(set(decisions), set(atoms))
-            app.selection.validate_receipts(receipts,decisions)
+            selection.validate_receipts(receipts,decisions)
 
     def test_selection_retries_invalid_rows_without_repeating_valid_ones(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(3)}
@@ -1356,7 +1371,7 @@ class CollaborationWorkflow(unittest.TestCase):
             ids = [row["id"] for row in payload["atoms"]]
             reviewing = "first" in payload
             calls.append((reviewing, ids))
-            self.assertIn(app.json.dumps(ids), prompt)
+            self.assertIn(json.dumps(ids), prompt)
             if len(calls) == 1:
                 return {"decisions": {"0": valid, "1": {"role": "unknown", "reason": "bad"}}}
             if len(calls) == 2:
@@ -1372,10 +1387,10 @@ class CollaborationWorkflow(unittest.TestCase):
             return {"decisions": {"1": {"role": "exclude", "reason": "Outside scope"}}}
         with TemporaryDirectory() as temp:
             request = dict(run="sel",objective="Research")
-            decisions, receipts = app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
+            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
             self.assertEqual(calls, [(False, ["0", "1", "2"]), (False, ["1", "2"]),
                                      (False, ["1", "2"]), (True, ["0", "1", "2"]), (True, ["1"])])
-            app.selection.validate_receipts(receipts,decisions)
+            selection.validate_receipts(receipts,decisions)
             self.assertEqual(set(decisions), set(atoms))
             self.assertEqual(decisions[f"E{1:024x}"]["role"], "exclude")
 
@@ -1388,7 +1403,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp:
             request = dict(run="sel",objective="Research")
             with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
-                app.review_selection(Path(temp),request,model,atoms,{},app.selection_policy(None))
+                selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
             self.assertEqual(len(calls), 1)
             self.assertFalse(list(Path(temp).rglob("*.json")))
 
@@ -1405,13 +1420,13 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
                 return synthesis_fixture.model_draft(candidate, markdown)
-            app.synthesis_job(folder, state, synthesis_fixture.section_model(model))
-            app.publish(folder, state, None)
+            pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
+            pipeline_mod.publish(folder, state, None)
             state.update(synth_run="new")
             def forbidden(*args):
                 self.fail("identical task must not call AI")
-            with patch.object(app.synthesize, "upstream", wraps=app.synthesize.upstream) as upstream:
-                app.synthesis_job(folder, state, forbidden)
+            with patch.object(synthesize, "upstream", wraps=synthesize.upstream) as upstream:
+                pipeline_mod.synthesis_job(folder, state, forbidden)
                 upstream.assert_called_once()
             self.assertEqual((state["phase"], state["synth_run"]), ("published", "s"))
 

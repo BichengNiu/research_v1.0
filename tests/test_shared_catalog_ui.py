@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from research_app import library_projects, storage, workflow as app
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import projects as projects_mod
 from streamlit.testing.v1 import AppTest
 
@@ -291,7 +293,7 @@ class SharedCatalogUI(unittest.TestCase):
             next(b for b in ui.button if b.label == "信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
-            with patch.object(app, "large_synthesis", return_value=(compiled, markdown)), patch.object(
+            with patch.object(pipeline_mod, "large_synthesis", return_value=(compiled, markdown)), patch.object(
                     app, "job_generator", return_value=model):
                 next(w for w in ui.button if w.label == "开始综合").click().run()
             self.assertFalse(ui.exception)
@@ -337,7 +339,7 @@ class SharedCatalogUI(unittest.TestCase):
         _, work = app.common.run_paths(folder, run, "synthesize")
         original = projects_mod.read(work / "candidate.json")
         eid = next(iter(evidence))
-        note = (app.collaboration.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
+        note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
         projects_mod.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
         try:

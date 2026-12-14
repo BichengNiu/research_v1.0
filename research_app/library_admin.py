@@ -6,7 +6,7 @@ from uuid import uuid4
 from research_app import library_changes, storage, workflow
 from research_app import intake as intake_mod
 
-information = workflow.information
+import information
 import validate
 common = workflow.common
 

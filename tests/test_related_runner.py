@@ -47,7 +47,7 @@ class RelatedRunner(unittest.TestCase):
             related(["research_app/new_feature.py"])
 
     def test_collaboration_is_scoped(self):
-        self.assertEqual(related(["research_app/collaboration.py"]),
+        self.assertEqual(related(["research_app/stages/synthesis/collaboration.py"]),
                          ["test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow",
                           "test_synthesis_call_budget", "test_synthesis_quality_metrics",
                           "test_synthesis_repair", "test_synthesis_scheduling"])

@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Lock
 import time
 import unittest
-from research_app.workflow import collaboration as c
+from research_app import workflow  # noqa: F401  (puts the Skill scripts on sys.path)
+from research_app.stages.synthesis import collaboration as c
 from research_app import calls as calls_mod
 
 ISSUE = dict(severity="critical", target="E1", problem="Wrong year", evidence="2027", suggestion="Correct year")
