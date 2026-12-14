@@ -1,17 +1,19 @@
 # analysis-2 数据契约
 
-现行同包 Retrieve 0.9.1 / retrieve-8 / taxonomy-1，Synthesize 0.5.1 / synthesis-9。沿用 common.py、Retrieve 正式读入口及 Synthesize reuse；不解析 HTML，不复制证据。正式输入可为 Retrieve 选证 Run，或与之精确匹配的 Synthesize 正式成果。新的原子目录先按当前研究问题发布选证 Run。补充资料经授权后由 Retrieve 导入、增量提取和重新选证，新输入另建 Analyze Run。原冻结成果不变。不得把搜索预览或未经导入的网页作为正式证据。核验与同源关系是研究者明确提交的判断记录，不是新增原始证据，不自动提高整个成果的真实性等级。`record-verification --project PROJECT --run CATALOG --record FILE` 接受 `{evidence_id,status,supporting,contradicting,reason}`，支持/反驳为证据 ID 数组；`record-origin` 接受 `{evidence_ids,origin_reference,reason}`；`verification --project PROJECT --run CATALOG` 查看适用记录。Streamlit 情报分析入口的「信息核验与同源记录」使用项目写锁及当前目录版本，用户确认后才追加。已知同源记录不能作为独立核验的唯一依据；发现同源后此前失去独立佐证的核验不再应用，但历史记录不删除。`record-origin` 的 origin_reference 为 null 时明确撤回所选旧关联；撤回后不会自动恢复已失效的核验，须重新确认。分节综合仅接收该节证据范围内适用的核验记录；全局复查使用完整冻结记录。不同来源不自动证明独立，研究者须说明依据。新综合/分析运行冻结当前适用记录；不使用不在当前证据范围内或内容版本已变化的核验结论，不将同源转载视为独立佐证。
+现行同包 Retrieve 0.9.1 / retrieve-8 / taxonomy-1，Synthesize 0.5.1 / synthesis-9。沿用 common.py、Retrieve 正式读入口及 Synthesize reuse；不解析 HTML，不复制证据。正式输入可为 Retrieve 选证 Run，或与之精确匹配的 Synthesize 正式成果。新的原子目录先按当前研究问题发布选证 Run。补充资料经授权后由 Retrieve 导入、增量提取和重新选证，新输入另建 Analyze Run。原冻结成果不变。不得把搜索预览或未经导入的网页作为正式证据。核验与同源关系是研究者明确提交的判断记录，不是新增原始证据，不自动提高整个成果的真实性等级。调用 `research_core.information.record_verification(project, run, evidence_id, status, supporting, contradicting, reason)`，支持/反驳为证据 ID 列表；调用 `research_core.information.record_origin(project, run, evidence_ids, origin_reference, reason)` 记录同源关系。两者的 `run` 为原子目录 Run。用 `research_core.selection.catalog(project, run)` 返回的第三项（按证据 ID 索引的证据映射）作为 `evidence`，调用 `research_core.information.verification_context(project, evidence)` 查看适用记录。Streamlit 情报分析入口的「信息核验与同源记录」使用项目写锁及当前目录版本，用户确认后才追加。已知同源记录不能作为独立核验的唯一依据；发现同源后此前失去独立佐证的核验不再应用，但历史记录不删除。调用 `record_origin` 时将 `origin_reference` 设为 `None`，明确撤回所选旧关联；撤回后不会自动恢复已失效的核验，须重新确认。分节综合仅接收该节证据范围内适用的核验记录；全局复查使用完整冻结记录。不同来源不自动证明独立，研究者须说明依据。新综合/分析运行冻结当前适用记录；不使用不在当前证据范围内或内容版本已变化的核验结论，不将同源转载视为独立佐证。
 
-CLI（在项目根目录执行，脚本路径 skills/research-analyze/scripts/analyze.py）：
-- prepare --project PROJECT --retrieve-run R --synthesis-run S --run A --task TASK.json。S 可省略；task 仅含 objective, language, scope_confirmation（真实授权范围确认）。先冻结上游身份与任务，严禁修改 request.json。
-- focus --project PROJECT --run A --expected-revision N --state STATE.json；用户明确确认时改用 --confirm。保存真实对话，不允许模型自行确认。
-- finish --project PROJECT --run A。候选满足规则时原子发布。
-- verify --project PROJECT --run A。只读核对输入与发布成果。
-- reuse --project PROJECT --retrieve-run R --synthesis-run S --run A --task TASK.json --contract CONTRACT.json。先验收原发布，再检查请求范围、契约、实质 Retrieve 输入身份、Synthesize 快照与质量是否一致。相同实质 Retrieve 输入且未换综合快照可复用原 Run。
+从 `research_core` 导入 `analyze`。`project` 为项目根目录，`run` 为分析 Run ID，`retrieve_run` 为正式 Retrieve 选证 Run ID。`synthesis_run` 传对应的 Synthesize Run ID，无综合成果时传 `None`。
 
-工作目录 output/.analyze-A/：带 checksum 的 request.json；research.json（带 checksum，通过 focus/write_research 原子保存，revision 从 0 增长）；candidate.json。宿主自行生成内容并使用 Python 接口或 CLI 提交。研究草案、对话记录、方法产物均非独立事实证据。
+- `analyze.prepare(project, retrieve_run, synthesis_run, run, task)` 冻结上游身份与任务，建立初始研究状态。`task` 为仅含 `objective`、`language`、`scope_confirmation`（真实授权范围确认）的字典，三个值均为非空字符串。严禁修改 request.json。
+- `analyze.write_research(project, run, state, expected_revision)` 保存真实对话。`state` 为研究状态字典，`expected_revision` 为已保存的修订号，新状态的 `revision` 须为 `expected_revision + 1` 且 `confirmed` 为 `False`。
+- `analyze.confirm(project, run, expected_revision)` 在研究契约完整、无待答问题且用户明确确认后，确认当前修订并将修订号加一。不允许模型自行确认。
+- `analyze.finish(project, run)` 读取工作目录中的 candidate.json，研究契约已确认且候选满足规则时原子发布。
+- `analyze.verify(project, run)` 只读核对输入与发布成果，返回 `status` 和 `output`。
+- `analyze.reuse(project, retrieve_run, synthesis_run, run, task, contract)` 先验收 `run` 的原发布，再核对增量上下文、核验与同源记录、任务、已确认研究契约、实质 Retrieve 输入身份、Synthesize 快照与上游质量。`contract` 为包含 `question`、`scope`、`purpose`、`criteria`、`constraints` 的字典，五个值均为非空字符串。匹配时返回原发布的验收结果，比较不匹配时返回 `status='not_applicable'` 和 `reason`。
 
-research 字段：revision（整数）、directions（对象列表，question/value/hypothesis/method/gap/limitation 为非空字符串，evidence_ids 可空但说明缺证）、recommendation（字符串，可在初始状态空）、decisions（question/answer 非空）、proposal（null 或含 question/scope/purpose/criteria/constraints 五个非空字符串）、next_question（null 或 {question,recommendation}）、confirmed（布尔，真实用户确认，proposal 完整且无下一问题）、gaps（字符串数组）。已确认内容不可编辑；新决策不应覆盖已确认历史。初始空状态可以续跑。CLI 宿主用 write_research(project,run,state,expected_revision) 保存新状态；明确确认调用 confirm(project,run,expected_revision)，不让模型写 confirmed。Python 不能验证宿主是否如实记录用户授权。
+工作目录 output/.analyze-A/：带 checksum 的 request.json；research.json（带 checksum，通过 write_research 原子保存，revision 从 0 增长）；candidate.json。宿主自行生成内容并使用 Python 接口提交。研究草案、对话记录、方法产物均非独立事实证据。
+
+research 字段：revision（整数）、directions（对象列表，question/value/hypothesis/method/gap/limitation 为非空字符串，evidence_ids 可空但说明缺证）、recommendation（字符串，可在初始状态空）、decisions（question/answer 非空）、proposal（null 或含 question/scope/purpose/criteria/constraints 五个非空字符串）、next_question（null 或 {question,recommendation}）、confirmed（布尔，真实用户确认，proposal 完整且无下一问题）、gaps（字符串数组）。已确认内容不可编辑；新决策不应覆盖已确认历史。初始空状态可以续跑。宿主用 write_research(project,run,state,expected_revision) 保存新状态；明确确认调用 confirm(project,run,expected_revision)，不让模型写 confirmed。Python 不能验证宿主是否如实记录用户授权。
 
 candidate 字段：
 - methods: [{id:M001,family,name,rationale,artifact,limitations,evidence_ids}]，artifact 为实际分析产物：{format:text,text:非空字符串} 或 {format:table,columns:非空且不重复字符串数组,rows:至少一行与列数匹配的非空字符串数组}，limitations 可空数组。
