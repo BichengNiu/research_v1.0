@@ -1119,6 +1119,9 @@ def draft_view(folder, state, published=False):
             st.warning(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
                        + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
                                                           numbers, by_id, language) for x in open_notes))
+        repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
+        if repeated := [text for text in view["limitations"] if text.startswith(repeat_prefix)]:
+            st.warning("\n\n".join(repeated))
     with st.expander("本次研究选证"):
         st.text(plan["selection"]["objective"])
         counts = audit["selection"]

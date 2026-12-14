@@ -761,28 +761,63 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported numbers.*2028'):
             s.validate_claim_support('世界银行预计2028年增长9.5%', ['T'], {'T': row}, 'claim')
 
-    def test_sections_reject_duplicate_headings_and_repeated_facts(self):
+    def test_sections_reject_duplicate_headings_and_report_repeated_facts(self):
         eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')
         duplicate = 'E' + 'a' * 24
         evidence = {**self.es, duplicate: self.es[eid]}
         paragraphs = [dict(id='P001', unit_ids=['S001']), dict(id='P002', unit_ids=['S002'])]
         units = {'S001': (self.es[eid]['quote'], [eid]), 'S002': (self.es[eid]['quote'], [duplicate])}
         first = ('heading', dict(level=2, title='一、石油增产支撑增长，产能预测'))
-        for label, error in [('二、石油增产支撑增长，油价变化', 'duplicate section headings'),
-                             ('二、财政收入', 'repeated quantitative fact')]:
-            order = [first, ('block', 'P001'), ('heading', dict(level=2, title=label)), ('block', 'P002')]
-            with self.subTest(label=label), self.assertRaisesRegex(ValueError, error):
-                s.validate_sections(dict(order=order), paragraphs, units, evidence)
         repeated = [first, ('block', 'P001'), ('heading', dict(level=2, title='二、财政收入')),
                     ('block', 'P002')]
-        s.validate_sections(dict(order=repeated), paragraphs, units, evidence, body_only=True)
-        duplicate = [first, ('block', 'P001'),
-                     ('heading', dict(level=2, title='二、石油增产支撑增长，油价变化')), ('block', 'P002')]
-        with self.assertRaisesRegex(ValueError, 'duplicate section headings'):
-            s.validate_sections(dict(order=duplicate), paragraphs, units, evidence, body_only=True)
+        self.assertEqual(s.validate_sections(dict(order=repeated), paragraphs, units, evidence),
+                         {('石油增产支撑增长，产能预测', '财政收入', '6.5%'): [('S002', duplicate)]})
+        self.assertFalse(s.validate_sections(dict(order=repeated), paragraphs, units, evidence, body_only=True))
+        duplicate_headings = [first, ('block', 'P001'),
+                              ('heading', dict(level=2, title='二、石油增产支撑增长，油价变化')), ('block', 'P002')]
+        for body_only in (False, True):
+            with self.subTest(body_only=body_only), self.assertRaisesRegex(ValueError, 'duplicate section headings'):
+                s.validate_sections(dict(order=duplicate_headings), paragraphs, units, evidence, body_only=body_only)
         nested = [first, ('heading', dict(level=3, title='（一）产量与产能')), ('block', 'P001'),
                   ('heading', dict(level=3, title='（二）财政收入')), ('block', 'P002')]
-        s.validate_sections(dict(order=nested), paragraphs, units, evidence)
+        self.assertFalse(s.validate_sections(dict(order=nested), paragraphs, units, evidence))
+
+    def test_candidate_requires_one_localized_disclosure_per_section_pair_and_value(self):
+        eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')
+        duplicate = 'E' + 'a' * 24
+        evidence = {eid: self.es[eid], duplicate: dict(self.es[eid], id=duplicate)}
+        for language, titles, text, disclosure in [
+            ('zh-CN', ('产量', '财政收入'), evidence[eid]['quote'],
+             '跨节重复数据未能修复，待研究者复核：『产量』与『财政收入』均写入6.5%'),
+            ('en', ('Output', 'Revenue'), '机构A forecasts oil GDP growth of 6.5%.',
+             'Unresolved repeated data across sections, for researcher review: “Output” and “Revenue” both state 6.5%'),
+        ]:
+            with self.subTest(language=language):
+                task = dict(TASK, language=language)
+                first = dict(text=text, evidence_ids=[eid])
+                later = dict(text=text, evidence_ids=[duplicate])
+                draft = dict(title='Oil GDP', blocks=[
+                    dict(kind='heading', level=2, text=titles[0]),
+                    dict(kind='paragraph', claims=[first]),
+                    dict(kind='heading', level=2, text=titles[1]),
+                    dict(kind='paragraph', claims=[later, later]),
+                ], abstract=[first], important_evidence=[], omissions={}, limitations=[])
+                compiled, md = s.compile_draft(draft, evidence, task, self.c['review'])
+                compiled['references'] = [dict(self.c['references'][0], evidence_ids=list(evidence))]
+                with self.assertRaisesRegex(ValueError, 'repeated quantitative fact across sections must be disclosed'):
+                    validate(compiled, md, evidence, task)
+                parsed = s.parse_document(md, zh=language.startswith('zh'))
+                repeats = document_validate.cross_section_repeats(
+                    parsed, compiled['paragraphs'],
+                    {u['id']: (u['statement'], u['evidence_ids']) for u in compiled['units']}, evidence)
+                self.assertEqual(len({uid for uid, _ in next(iter(repeats.values()))}), 2)
+                compiled['limitations'] = document_validate.repeat_disclosures(repeats, language.startswith('zh'))
+                self.assertEqual(compiled['limitations'], [disclosure])
+                self.assertNotRegex(disclosure, r'\b[SE]\d+')
+                self.assertFalse(disclosure.startswith(s.REVIEW_PREFIX))
+                validate(compiled, md, evidence, task)
+                published, _, _ = render(compiled, md, evidence, task, self.snap)
+                self.assertEqual(published.count(disclosure), 1)
 
     def test_relayed_figure_keeps_its_citation_chain(self):
         row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',

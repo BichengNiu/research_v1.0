@@ -836,22 +836,25 @@ class CollaborationWorkflow(unittest.TestCase):
         draft["blocks"][1]["claims"][0]["evidence_ids"].append("E" + "1" * 24)
         self.assertEqual(section["draft"]["blocks"][0]["claims"][0]["evidence_ids"], ["E" + "0" * 24])
 
-    def run_merged_repeat(self, *, always, same_title=False, mixed=False, repair_response=None):
+    def run_merged_repeat(self, *, always=False, same_title=False, mixed=False, repair_response=None):
         ids = [f"E{i:024x}" for i in range(4)]
         evidence = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
                     quote=f"机构A关于研究事项 {i} 的来源陈述。", summary=f"机构A关于研究事项 {i} 的来源陈述。",
                     original_institution="机构A", value=None, information_type="分析解释")
                     for i, eid in enumerate(ids)}
+        if not same_title:
+            fact = "机构A预计2026年石油GDP增长6.5%。"
+            for eid in (ids[0], ids[2]):
+                evidence[eid].update(quote=fact, summary=fact, indicator="石油GDP增速",
+                                     reference_period="2026", value="6.5", value_literal="6.5%", unit="%")
         calls = Counter()
         real_validate = document.validate_sections
-        raised = []
 
         def validate(document, paragraphs, units, rows, *, body_only=False):
-            if not body_only and (always or not raised):
-                raised.append(True)
-                raise ValueError("repeated quantitative fact across sections: 一、早先主题 / "
-                                 + ("一、同一主题" if same_title else "二、第二组判断") + f" (S003, {ids[2]})")
-            return real_validate(document, paragraphs, units, rows, body_only=body_only)
+            repeats = real_validate(document, paragraphs, units, rows, body_only=body_only)
+            if not body_only and same_title and any(ids[2] in refs for _, refs in units.values()):
+                return {("早先主题", "同一主题", "2"): [("S003", ids[2])]}
+            return repeats
 
         def model(prompt, data):
             if prompt.startswith("COLLABORATION independent"):
@@ -890,7 +893,11 @@ class CollaborationWorkflow(unittest.TestCase):
 
         outlines = patch.object(plan_mod, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
             dict(title="同一主题", items=[0, 1]), dict(title="同一主题", items=[2, 3])])) if same_title             else patch.dict(os.environ)
-        with TemporaryDirectory() as temp, outlines, patch.object(document, "validate_sections", validate):
+        def no_progress(ctx, sections, outline, repeats, attempt):
+            return sections
+
+        repair = patch.object(pipeline_mod, "repeated_fact_repair", no_progress) if always else patch.dict(os.environ)
+        with TemporaryDirectory() as temp, outlines, repair, patch.object(document, "validate_sections", validate):
             result = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
                 instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 generate=calls_mod.bounded(model), root=Path(temp)))
@@ -902,6 +909,7 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(set(candidate["dispositions"]), set(ids))
         self.assertNotIn(ids[2], {eid for unit in candidate["units"] for eid in unit["evidence_ids"]})
         self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
+        self.assertFalse(any(text.startswith("跨节重复数据未能修复") for text in candidate["limitations"]))
 
     def test_merged_repeat_in_a_later_capacity_split_section_of_the_same_title_is_removed(self):
         (candidate, markdown), calls, ids = self.run_merged_repeat(always=False, same_title=True)
@@ -909,9 +917,14 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
         self.assertNotIn(ids[2], {eid for unit in candidate["units"] for eid in unit["evidence_ids"]})
 
-    def test_merged_repeated_fact_that_survives_the_single_repair_stays_blocked(self):
-        with self.assertRaisesRegex(ValueError, "repeated quantitative fact across sections"):
-            self.run_merged_repeat(always=True)
+    def assert_repeat_disclosed(self, candidate):
+        notices = [text for text in candidate["limitations"] if text.startswith("跨节重复数据未能修复")]
+        self.assertEqual(notices, ["跨节重复数据未能修复，待研究者复核：『第一组判断』与『第二组判断』均写入6.5%"])
+
+    def test_merged_repeated_fact_that_survives_the_single_repair_is_disclosed(self):
+        (candidate, _), _, ids = self.run_merged_repeat(always=True)
+        self.assert_repeat_disclosed(candidate)
+        self.assertEqual(candidate["dispositions"][ids[2]]["status"], "included")
 
     def test_merged_repeat_patch_preserves_unique_evidence_in_the_same_sentence(self):
         (candidate, _), calls, ids = self.run_merged_repeat(always=False, mixed=True)
@@ -919,32 +932,34 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(candidate["dispositions"][ids[2]]["status"], "omitted")
         self.assertEqual(candidate["dispositions"][ids[3]]["status"], "included")
 
-    def test_merged_repeat_rejected_patch_leaves_the_original_validation_error(self):
+    def test_merged_repeat_rejected_patch_preserves_the_original_and_discloses(self):
         requests = []
 
         def rejected(block, evidence, ids):
             requests.append(block)
             return {"patches": []}
 
-        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
-            self.run_merged_repeat(always=True, mixed=True, repair_response=rejected)
+        (candidate, _), _, _ = self.run_merged_repeat(mixed=True, repair_response=rejected)
+        self.assert_repeat_disclosed(candidate)
         self.assertEqual(requests, [0, 0])
 
-    def test_merged_repeat_patch_that_loses_unique_evidence_leaves_the_original_validation_error(self):
+    def test_merged_repeat_patch_that_loses_unique_evidence_preserves_the_original_and_discloses(self):
         def loses_unique(block, evidence, ids):
             return {"patches": [dict(block=block, claim=0, text=evidence[ids[2]]["quote"],
                                      evidence_ids=[ids[2]])]}
 
-        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
-            self.run_merged_repeat(always=True, mixed=True, repair_response=loses_unique)
+        (candidate, _), _, ids = self.run_merged_repeat(mixed=True, repair_response=loses_unique)
+        self.assert_repeat_disclosed(candidate)
+        self.assertEqual(candidate["dispositions"][ids[3]]["status"], "included")
 
-    def test_merged_repeat_patch_that_fails_validation_leaves_the_original_error(self):
+    def test_merged_repeat_patch_that_fails_validation_preserves_the_original_and_discloses(self):
         def unsupported(block, evidence, ids):
             return {"patches": [dict(block=block, claim=0, text="机构A预计增长999%。",
                                      evidence_ids=[ids[3]])]}
 
-        with self.assertRaisesRegex(ValueError, "^repeated quantitative fact across sections:"):
-            self.run_merged_repeat(always=True, mixed=True, repair_response=unsupported)
+        (candidate, markdown), _, _ = self.run_merged_repeat(mixed=True, repair_response=unsupported)
+        self.assert_repeat_disclosed(candidate)
+        self.assertNotIn("999%", markdown)
 
     def test_merged_repeat_repair_propagates_a_model_quota_error(self):
         def quota_error(block, evidence, ids):
