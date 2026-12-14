@@ -1570,6 +1570,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(files.options, ["report.txt :orange-badge[待确认]", "notes.txt :orange-badge[待确认]"])
             self.assertTrue(button("开始提取").proto.disabled)
             self.assertTrue(button("全部确认").proto.disabled)
+            actions = ui.get_by_key("intake-review-actions")
+            self.assertEqual([widget.label for widget in actions.button], ["全部确认", "开始提取"])
+            self.assertEqual([widget.value for widget in actions.caption], ["还有 2 份待确认"])
             self.assertIn("还有 2 份待确认", [caption.value for caption in ui.caption])
             self.assertNotIn("待确认的资料信息", [expander.label for expander in ui.expander])
             self.assertNotIn("原文", [tab.label for tab in ui.tabs])
@@ -1621,7 +1624,7 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(streamlit, "download_button", wraps=streamlit.download_button) as download:
                 ui.run()
                 args, options = download.call_args
-                self.assertEqual(args[0], "下载结果")
+                self.assertEqual(args[0], "下载提取结果")
                 self.assertEqual(options["type"], "tertiary")
                 self.assertEqual(options["mime"], "application/zip")
                 with ZipFile(BytesIO(args[1]())) as archive:

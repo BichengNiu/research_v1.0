@@ -38,7 +38,8 @@ if route in {"home", "new"} or route.startswith("shared-project/"):
     st.session_state.pop("library_return_project", None)
 in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
-                   initial_sidebar_state="collapsed" if in_project else "expanded")
+                   initial_sidebar_state="collapsed" if in_project else
+                   "auto" if route in {"shared-library", "shared-intake"} else "expanded")
 
 BRAND_IMAGE = jobs_mod.ROOT / "assets" / "jinxuan-brand.webp"
 
@@ -81,8 +82,13 @@ SIDEBAR_STYLE = """
 }
 :is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) button[kind="secondary"]:hover { background: #dfeaf6; }
 .st-key-jinxuan-nav-library .st-key-nav-shared-library button[kind="secondary"] {
-    background: var(--st-primary-color, #1a5284);
-    color: white;
+    background: #dbe9f7;
+    border-color: #b9d1e8;
+}
+.st-key-intake-publish-actions button[kind="tertiary"] {
+    color: #1a5284;
+    text-decoration: underline;
+    text-underline-offset: .2em;
 }
 </style>
 """
@@ -444,9 +450,14 @@ def live_status(folder, key, shared=False):
         retrieval_progress(state)
 
 
-def intake_header(title, step, *, running=False):
-    st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"},
-              help="返回后，已经启动的处理会继续在后台运行。" if running else None)
+def intake_header(title, step, *, batch=None, running=False):
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                      gap="small", key="intake-navigation"):
+        st.button("← 共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"},
+                  help="返回后，已经启动的处理会继续在后台运行。" if running else None)
+        if batch is not None and st.button("放弃本批", disabled=running,
+                                          help="请等当前处理结束后再放弃。" if running else None):
+            confirm_discard_batch(batch)
     st.title(title)
     with st.container(horizontal=True, gap="small", vertical_alignment="center"):
         for index, label in enumerate(("添加", "核对", "提取", "入库"), 1):
@@ -523,57 +534,60 @@ def intake_ai_settings(saved_key):
 
 
 def new_intake():
-    intake_header("添加资料", 1)
-    uploads_tab, web_tab = st.tabs(["上传文件", "公开网页"], key="intake-source", on_change="rerun")
-    with uploads_tab:
-        uploaded = intake_upload()
-    with web_tab:
-        web_url, approved_url = intake_web_url()
-    files = uploaded if uploads_tab.open else []
-    url = web_url if web_tab.open else ""
-    saved_key = shared_deepseek_key()
-    ai, submit = st.columns([4, 1], vertical_alignment="top")
-    with ai:
-        provider, project_key, settings = intake_ai_settings(saved_key)
-    initialize = submit.button("开始处理", type="primary", width="stretch")
-    if initialize:
-        errors = projects_mod.project_input_errors("资料入库", files or ([url] if url else []))
-        if web_tab.open:
-            if not url:
-                errors = ["请输入公开 HTTPS 网页地址。"]
-            elif not approved_url:
-                errors.append("请先确认获取该公开网页。")
-        if provider == "deepseek" and not project_key:
-            errors.append("请填写 DeepSeek API Key。")
-        if project_key and not valid_key(project_key):
-            errors.append("请输入有效的 DeepSeek API Key。")
-        if errors:
-            for error in errors:
-                st.error(error)
-            return
-        key = project_key or None
-        try:
-            secret = credential_secret() if key else None
-            with st.spinner("正在初始化入库批次并提取资料信息……"):
-                uploads = [(file.name, file.getvalue()) for file in files]
-                initializer = library_ingest.initialize_web_batch if url else library_ingest.initialize_batch
-                folder, duplicates = initializer(shared_root(), url or uploads,
-                    provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
-                if duplicates:
-                    st.warning("已跳过重复资料：" + "、".join(duplicates))
-                if folder is None:
-                    return
-        except Exception as exc:
-            message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
-            if key:
-                message = message.replace(key, "[密钥已隐藏]")
-            st.error(message or "初始化失败，请重试。")
-            return
-        if key and key != saved_key:
-            # The batch's metadata calls just accepted this key; reuse it for research projects.
-            save_deepseek_key(key)
-        st.session_state["route"] = "intake/" + folder.name
-        st.rerun()
+    with st.container(horizontal=True, horizontal_alignment="center", gap=None), \
+            st.container(width=720, gap="small"):
+        intake_header("添加资料", 1)
+        uploads_tab, web_tab = st.tabs(["上传文件", "公开网页"], key="intake-source", on_change="rerun")
+        with uploads_tab:
+            uploaded = intake_upload()
+        with web_tab:
+            web_url, approved_url = intake_web_url()
+        files = uploaded if uploads_tab.open else []
+        url = web_url if web_tab.open else ""
+        saved_key = shared_deepseek_key()
+        ai, submit = st.columns([7, 1], vertical_alignment="top")
+        with ai:
+            provider, project_key, settings = intake_ai_settings(saved_key)
+        with submit, st.container(horizontal=True, horizontal_alignment="right"):
+            initialize = st.button("开始处理", type="primary")
+        if initialize:
+            errors = projects_mod.project_input_errors("资料入库", files or ([url] if url else []))
+            if web_tab.open:
+                if not url:
+                    errors = ["请输入公开 HTTPS 网页地址。"]
+                elif not approved_url:
+                    errors.append("请先确认获取该公开网页。")
+            if provider == "deepseek" and not project_key:
+                errors.append("请填写 DeepSeek API Key。")
+            if project_key and not valid_key(project_key):
+                errors.append("请输入有效的 DeepSeek API Key。")
+            if errors:
+                for error in errors:
+                    st.error(error)
+                return
+            key = project_key or None
+            try:
+                secret = credential_secret() if key else None
+                with st.spinner("正在初始化入库批次并提取资料信息……"):
+                    uploads = [(file.name, file.getvalue()) for file in files]
+                    initializer = library_ingest.initialize_web_batch if url else library_ingest.initialize_batch
+                    folder, duplicates = initializer(shared_root(), url or uploads,
+                        provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
+                    if duplicates:
+                        st.warning("已跳过重复资料：" + "、".join(duplicates))
+                    if folder is None:
+                        return
+            except Exception as exc:
+                message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
+                if key:
+                    message = message.replace(key, "[密钥已隐藏]")
+                st.error(message or "初始化失败，请重试。")
+                return
+            if key and key != saved_key:
+                # The batch's metadata calls just accepted this key; reuse it for research projects.
+                save_deepseek_key(key)
+            st.session_state["route"] = "intake/" + folder.name
+            st.rerun()
 
 
 def project_materials(folder, state):
@@ -594,16 +608,10 @@ def project_materials(folder, state):
     key = f"bibliography-source-{folder.name}"
     if next_source := st.session_state.pop(f"{key}-next", None):
         st.session_state[key] = next_source
-    auto = {source: dict(book, auto_confirmed=False)
-            for source, book in state["books"].items()
-            if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
     with st.container(border=True):
         st.markdown("#### 本批资料")
-        source = st.radio("选择资料", list(source_names), format_func=source_label,
-                          key=key, label_visibility="collapsed")
-        if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
-            transition(folder, state, state["phase"], books=state["books"] | auto)
-    return source
+        return st.radio("选择资料", list(source_names), format_func=source_label,
+                        key=key, label_visibility="collapsed")
 
 
 def table_frame(table):
@@ -942,19 +950,35 @@ def extraction_form(folder, state):
     resumable = show_pause and state.get("retry") == "retrieve_queued" and state.get("retrieve_run")
     with st.container(border=True, key="information-extraction"):
         st.markdown("#### 信息提取")
-        st.caption("逐份提取授权原件中的事实、数据、观点和分析，供多个研究问题复用。")
         if show_pause:
             documents = (state.get("progress") or {}).get("documents", {}).values()
             done = sum(document.get("completed_batches", 0) for document in documents)
             total = sum(document.get("batches", 0) for document in documents)
             saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
             blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
-        if pending_books:
-            st.caption(f"还有 {len(pending_books)} 份待确认")
+        inline_parse_warnings(folder, state)
+        if initialization_failed:
+            blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
+            resume_run(folder, state, label="重试资料解析", button_type="primary")
+            return
+        if show_pause:
+            retrieval_progress(state)
         if resumable and not pending_books:
-            resume_run(folder, state, label="开始提取")
-        elif st.button("开始提取", type="primary" if not initialization_failed else "secondary",
-                       disabled=initialization_failed or bool(pending_books)):
+            resume_run(folder, state, label="开始提取", button_type="primary")
+            return
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                          gap="small", key="intake-review-actions"):
+            auto = {source: dict(book, auto_confirmed=False)
+                    for source, book in state["books"].items()
+                    if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
+            if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
+                transition(folder, state, state["phase"], books=state["books"] | auto)
+            with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right",
+                              width="content", gap="small"):
+                if pending_books:
+                    st.caption(f"还有 {len(pending_books)} 份待确认", width="content")
+                start = st.button("开始提取", type="primary", disabled=bool(pending_books))
+        if start:
             if pending_images and state["provider"] != "deepseek":
                 st.warning("请先核对并保存全部图片。")
             else:
@@ -975,12 +999,6 @@ def extraction_form(folder, state):
                 transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
                            frozen_books=state["books"], feedback=[], correct=[], progress=None,
                            parse_issues=[], error=None, **changes)
-        inline_parse_warnings(folder, state)
-        if initialization_failed:
-            blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
-            resume_run(folder, state, label="重试资料解析")
-        elif show_pause:
-            retrieval_progress(state)
 
 
 def source_titles(state):
@@ -1312,7 +1330,7 @@ def show_service_changes(changes):
             f"{effort_label(item['ai_settings']['reasoning_effort'])}" for item in (before, after)))
 
 
-def resume_run(folder, state, *, label="继续此运行"):
+def resume_run(folder, state, *, label="继续此运行", button_type="secondary"):
     retry = state["retry"]
     scope = f"resume-{folder.name}-{state['revision']}"
     provider = state["provider"]
@@ -1359,7 +1377,7 @@ def resume_run(folder, state, *, label="继续此运行"):
                   else "ChatGPT 与 Codex 共用订阅额度。请等待额度恢复后重新查询，或切换 AI 服务。")
     if reason:
         st.caption(reason)
-    if st.button(label, key=scope, disabled=bool(reason)):
+    if st.button(label, key=scope, type=button_type, disabled=bool(reason)):
         if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
             st.session_state[marker] = False
             st.rerun()
@@ -1683,10 +1701,8 @@ def intake_batch_page(folder):
     step = (4 if phase in {"evidence_review", "library_committed"} else
             3 if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else 2)
     running = phase in jobs_mod.JOBS or background_worker().progress(folder) is not None
-    intake_header(("添加资料", "核对资料", "信息提取", "确认入库")[step - 1], step, running=running)
-    if phase != "library_committed":
-        if st.button("放弃本批", disabled=running, help="请等当前处理结束后再放弃。" if running else None):
-            confirm_discard_batch(folder)
+    intake_header(("添加资料", "核对资料", "信息提取", "确认入库")[step - 1], step,
+                  batch=None if phase == "library_committed" else folder, running=running)
     if running:
         st.caption("返回共享资料库后，已经启动的处理会继续在后台运行。")
     if phase == "library_committed":
@@ -1701,9 +1717,13 @@ def intake_batch_page(folder):
         titles = source_titles(state)
         st.dataframe([{"信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
-        st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
-                           "retrieval.zip", mime="application/zip", type="tertiary")
-        if st.button("确认入库", type="primary"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                          gap="small", key="intake-publish-actions"):
+            st.download_button("下载提取结果",
+                               lambda: result_archive(folder / "output" / state["catalog_run"], audit),
+                               "retrieval.zip", mime="application/zip", type="tertiary")
+            publish = st.button("确认入库", type="primary")
+        if publish:
             key = credential(state["provider"], folder)
             if state["provider"] == "deepseek" and not key:
                 project_key_dialog(folder)

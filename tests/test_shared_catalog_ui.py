@@ -187,8 +187,10 @@ class SharedCatalogUI(unittest.TestCase):
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = route
             ui.run()
-            self.assertTrue(next(b for b in ui.button if b.label == "放弃本批").disabled)
-            next(b for b in ui.button if b.label == "返回共享资料库").click().run()
+            navigation = ui.get_by_key("intake-navigation")
+            self.assertEqual([b.label for b in navigation.button], ["← 共享资料库", "放弃本批"])
+            self.assertTrue(navigation.button[1].disabled)
+            navigation.button[0].click().run()
             self.assertEqual(ui.session_state["route"], "shared-library")
             self.assertEqual(projects_mod.read_project(folder)["phase"], "retrieve_queued")
             projects_mod.save(folder / "state.json", ready)
@@ -257,7 +259,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="project-add-material").click().run()
             self.assertFalse(ui.exception)
             self.assertTrue(ui.file_uploader)
-            next(b for b in ui.button if b.label == "返回共享资料库").click().run()
+            next(b for b in ui.button if b.label == "← 共享资料库").click().run()
             next(b for b in ui.button if b.label == "返回原研究项目").click().run()
             self.assertEqual(ui.session_state["route"], "shared-project/"+pid)
             self.assertFalse(ui.exception)
@@ -307,6 +309,9 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertIn("新增 / 补充 / 重复数量将在入库时计算。", [row.value for row in ui.caption])
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["确认入库"])
+            actions = ui.get_by_key("intake-publish-actions")
+            self.assertEqual(actions.get("download_button")[0].proto.label, "下载提取结果")
+            self.assertEqual([b.label for b in actions.button], ["确认入库"])
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
             with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
