@@ -9,28 +9,58 @@ from research_core.document.syntax import CITE, EID, ID_RUN, MARKER, NOTE, block
 from research_core.document.values import fact_text, known, periods, release_date
 from research_core.document.attribution import INTERNAL_PROSE, amount_tokens, names_institution, relay, valid_source_name, validate_claim_support
 from research_core.document.claims import InvalidAbstract, block_claim_groups, markdown_text, validate_abstract, validate_review
-from research_core.document.review import REVIEW_PREFIX, reconcile_review
+from research_core.document.review import REPEAT_PREFIX, REVIEW_PREFIX, reconcile_review
 from research_core.document.coverage import covered_evidence, disclosed_limitations, fact_key, required_importance
 from research_core.document.publication import validate_paragraph_lengths
 
 
-def validate_sections(document, paragraphs, units, evidence, *, body_only=False):
-    """Check headings everywhere; cross-section repeated facts only on the merged document.
+def section_title(title):
+    return re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)', '', title)
 
-    A section body has no host-supplied top-level boundary, so two of its subheadings are not
-    two sections; the merged document is the only place cross-section facts can be judged.
-    """
-    titles, repeated = [], []
+
+def cross_section_repeats(document, paragraphs, units, evidence):
+    """Map each repeated (earlier title, later title, verbatim value) to its repair locations."""
+    repeated = {}
     by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
     section = None
     first_section = {}
+    for kind, node in document['order']:
+        if kind == 'heading':
+            if node['level'] == 2:
+                section = section_title(node['title'])
+        elif section:
+            for uid in by_paragraph[node]:
+                statement, refs = units[uid]
+                for eid in refs:
+                    row = evidence[eid]
+                    key = fact_key(row, statement)
+                    if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
+                        prior = first_section.setdefault(key, section)
+                        if prior != section:
+                            repeated.setdefault((prior, section, row['value_literal']), []).append((uid, eid))
+    return repeated
+
+
+def repeat_disclosures(repeats, zh):
+    if zh:
+        return [f'{REPEAT_PREFIX[zh]}『{prior}』与『{later}』均写入{value}' for prior, later, value in repeats]
+    return [f'{REPEAT_PREFIX[zh]}“{prior}” and “{later}” both state {value}' for prior, later, value in repeats]
+
+
+def unit_statement(text):
+    return markdown_text(text.strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
+
+
+def validate_sections(document, paragraphs, units, evidence, *, body_only=False):
+    """Check heading constraints and return repeats when the section boundaries are available."""
+    titles = []
     for kind, node in document['order']:
         if kind == 'heading':
             require(not INTERNAL_PROSE.search(node['title']) and not ID_RUN.search(node['title']),
                     'internal wording in heading: ' + node['title'])
             if node['level'] == 1:
                 continue
-            title = re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)', '', node['title'])
+            title = section_title(node['title'])
             normalized = fact_text(title).removesuffix('并存')
             prefix = fact_text(re.split(r'[，,：:]', title, maxsplit=1)[0])
             for old, old_prefix, old_title in titles:
@@ -41,20 +71,7 @@ def validate_sections(document, paragraphs, units, evidence, *, body_only=False)
                 require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
                         f'duplicate section headings: {old_title} / {title}')
             titles.append((normalized, prefix, title))
-            if node['level'] == 2:
-                section = title
-        elif section and not body_only:
-            for uid in by_paragraph[node]:
-                statement, refs = units[uid]
-                for eid in refs:
-                    row = evidence[eid]
-                    key = fact_key(row, statement)
-                    if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
-                        prior = first_section.setdefault(key, section)
-                        if prior != section:
-                            repeated.append(f'repeated quantitative fact across sections: {prior} / {section} ({uid}, {eid})')
-    # Every repeat is reported together so one bounded repair round can address them all.
-    require(not repeated, '; '.join(dict.fromkeys(repeated)))
+    return {} if body_only else cross_section_repeats(document, paragraphs, units, evidence)
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False, finalizing=False):
@@ -70,7 +87,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         refs = ids(u['evidence_ids'], EID, uid)
         require(refs <= evidence.keys(), 'unknown evidence in ' + uid)
         units[uid] = refs
-        statements[uid] = markdown_text(u['statement'].strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
+        statements[uid] = unit_statement(u['statement'])
         for eid in refs:
             reverse[eid].add(uid)
     dispositions = candidate['dispositions']
@@ -133,9 +150,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             claim_errors.append(str(exc))
     # Report every failing sentence together so one bounded repair can correct the whole section.
     require(not claim_errors, '; '.join(claim_errors))
-    validate_sections(document, candidate['paragraphs'],
-                      {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence,
-                      body_only=body_only)
+    repeats = validate_sections(document, candidate['paragraphs'],
+                                {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence,
+                                body_only=body_only)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
@@ -147,6 +164,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     require(set(review['unresolved']) <= recorded,
             'unresolved semantic review does not match current body disclosures')
     disclosed = disclosed_limitations(limitations, dispositions, evidence, zh, covered)
+    missing_repeats = [text for text in repeat_disclosures(repeats, zh) if text not in disclosed]
+    require(not missing_repeats, 'repeated quantitative fact across sections must be disclosed: '
+            + '; '.join(missing_repeats))
     require(finalizing or candidate['limitations'] == disclosed,
             'limitations must disclose exactly the current important omissions')
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}

@@ -9,6 +9,11 @@ from research_core.document.attribution import INTERNAL_PROSE, clause_around
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
 
+REPEAT_PREFIX = {
+    True: '跨节重复数据未能修复，待研究者复核：',
+    False: 'Unresolved repeated data across sections, for researcher review: ',
+}
+
 
 TRACKED_FINDING = '【意见 '
 
@@ -73,7 +78,7 @@ def reconcile_review(limitations, review, covered, evidence):
                 if refs and refs <= covered:
                     continue
             unresolved.append(finding)
-        elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
+        elif not text.startswith((*OMISSION_PREFIX.values(), *REPEAT_PREFIX.values())) and (gap := ABSENCE.search(text)):
             subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
             topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
             relevant = [row for eid, row in evidence.items()

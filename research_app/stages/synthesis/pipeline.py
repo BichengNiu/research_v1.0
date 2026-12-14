@@ -10,6 +10,7 @@ from research_core import common
 from research_core import information
 from research_core import increments
 from research_core import document
+from research_core.document.validate import cross_section_repeats, repeat_disclosures, unit_statement
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
@@ -121,11 +122,10 @@ def build_group(group, generate, *, ctx, outline, revision):
 def merged_validation(ctx, candidate_sections, outline):
     evidence, task, zh = ctx.evidence, ctx.task, ctx.zh
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
-    # The program validator, not the advisory review, blocks cross-section defects.
     body, markdown, _ = document.compile_body(draft, evidence, task)
-    document.validate_sections(document.parse_document(markdown, zh=zh), body["paragraphs"],
+    repeats = document.validate_sections(document.parse_document(markdown, zh=zh), body["paragraphs"],
         {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
-    return draft, dispositions, mapping, summaries, body, markdown
+    return draft, dispositions, mapping, summaries, body, markdown, repeats
 
 
 def strip(text):
@@ -168,17 +168,16 @@ def repeated_heading_repair(ctx, candidate_sections, outline, message, attempt):
     return None
 
 
-def repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt):
+def repeated_fact_repair(ctx, candidate_sections, outline, repeats, attempt):
     """Remove a pure repeat or patch the repeated portion of a sentence with other evidence."""
     evidence, generate, root, task = ctx.evidence, ctx.generate, ctx.root, ctx.task
-    found = re.findall(r"repeated quantitative fact across sections: ([^;]+?) / ([^;]+?) \(S\d+, (E\w+)\)", str(exc))
-    if not found:
-        return repeated_heading_repair(ctx, candidate_sections, outline, str(exc), attempt)
+    by_section = defaultdict(set)
+    for (_, later, _), locations in repeats.items():
+        by_section[later].update(eid for _, eid in locations)
     updated = list(candidate_sections)
-    for later in dict.fromkeys(strip(row[1]) for row in found):
+    for later, pending in by_section.items():
         # A capacity split gives one title several sections; the repeat may sit in any of them.
         indices = [i for i in range(len(candidate_sections)) if outline["sections"][i]["title"] == later]
-        pending = {eid for _, title, eid in found if strip(title) == later}
         for index in indices:
             section = candidate_sections[index]
             blocks = section["draft"]["blocks"]
@@ -261,15 +260,35 @@ def repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt):
 
 
 def merge_with_repairs(ctx, candidate_sections, outline, review_notes):
-    for attempt in range(synthesis_contracts_mod.MERGE_REPEAT_REPAIRS + 1):
+    budget = synthesis_contracts_mod.MERGE_REPEAT_REPAIRS
+    for attempt in range(budget + 1):
         try:
-            return candidate_sections, merged_validation(ctx, candidate_sections, outline)
+            merged = merged_validation(ctx, candidate_sections, outline)
         except ValueError as exc:
-            repaired = repeated_fact_repair(ctx, candidate_sections, outline, exc, attempt) if attempt < synthesis_contracts_mod.MERGE_REPEAT_REPAIRS else None
+            repaired = repeated_heading_repair(ctx, candidate_sections, outline, str(exc), attempt) if attempt < budget else None
             if repaired is None:
                 raise
-            candidate_sections = repaired
-            review_notes.append("终稿跨节重复事实已定向修复：" + str(exc)[:200])
+            detail = str(exc)
+        else:
+            repeats = merged[-1]
+            if not repeats or attempt == budget:
+                return candidate_sections, merged
+            repaired = repeated_fact_repair(ctx, candidate_sections, outline, repeats, attempt)
+            if repaired is None:
+                return candidate_sections, merged
+            locations = defaultdict(list)
+            for (prior, later, _), occurrences in repeats.items():
+                for location in occurrences:
+                    locations[location].append((prior, later))
+            detail = "; ".join(dict.fromkeys(
+                f"repeated quantitative fact across sections: {prior} / {later} ({unit['id']}, {eid})"
+                for unit in merged[4]["units"] for eid in unit["evidence_ids"]
+                for prior, later in locations.get((unit["id"], eid), ())))
+        if repaired != candidate_sections:
+            note = "终稿跨节重复事实已定向修复：" + detail[:200]
+            if note not in review_notes:
+                review_notes.append(note)
+        candidate_sections = repaired
 
 
 def save_sections(ctx, sections):
@@ -394,8 +413,18 @@ def review_and_merge(ctx, outline, sections):
         review_opinions = review_material
         review_notes.append("复核修订引用了本节证据集之外的证据，已保留复核前原稿："
                             + ", ".join(map(str, reverted)))
+    repair_note_start = len(review_notes)
     try:
-        sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
+        revised, merged = merge_with_repairs(ctx, sections, outline, review_notes)
+        if merged[-1] and sections != before_review:
+            original, *_ = plan_mod.assemble_sections(outline, before_review)
+            body, markdown, _ = document.compile_body(original, ctx.evidence, ctx.task)
+            before_repeats = cross_section_repeats(document.parse_document(markdown, zh=ctx.zh), body["paragraphs"],
+                {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, ctx.evidence)
+            if merged[-1].keys() - before_repeats.keys():
+                del review_notes[repair_note_start:]
+                raise ValueError("复核修订引入新的跨节定量重复")
+        sections = revised
     except (host.ModelTransportError, host.OutputTruncated):
         raise
     except ValueError as exc:
@@ -413,7 +442,7 @@ def review_and_merge(ctx, outline, sections):
 def global_audit(ctx, outline, sections, merged):
     """One AI audit of the merged body. Returns its findings and the receipt key of the checkpoint."""
     task, evidence, payload, generate, root = ctx.task, ctx.evidence, ctx.payload, ctx.generate, ctx.root
-    _, dispositions, _, summaries, _, _ = merged
+    _, dispositions, _, summaries, _, _, _ = merged
     global_prompt = synthesis_contracts_mod.GLOBAL_AUDIT_PROMPT
 
     cited_ids = {eid for section in sections for block in section["draft"]["blocks"] for eid in draft_mod.block_evidence(block)}
@@ -505,11 +534,14 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 raise ValueError("定向修改未改动任何正文块")
             trial = list(sections)
             trial[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
-            merged = merged_validation(ctx, trial, outline)
+            trial_merged = merged_validation(ctx, trial, outline)
+            if trial_merged[-1].keys() - merged[-1].keys():
+                raise ValueError("定向修改引入新的跨节定量重复")
         except ValueError as exc:
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + str(exc)[:200])
             continue
         sections = trial
+        merged = trial_merged
         for number in located[index]:
             block, claim = (issues[number][field] for field in ("block", "claim"))
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
@@ -526,7 +558,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     """Write the abstract while the limitations are checked, then compile and validate the candidate."""
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
-    _, _, _, _, body, _ = merged
+    _, _, _, _, body, markdown, _ = merged
     global_notes = [numbered(issue, outline=outline) for number, issue in enumerate(issues) if number not in resolved]
 
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
@@ -555,7 +587,10 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     draft["abstract"] = result["abstract"]
     opinions = [*global_notes, *review_opinions, *collaboration.open_notes(audit)]
     disclosures = context_mod.finding_disclosures(opinions)
-    draft["limitations"] = [*kept, *review_notes, *disclosures]
+    repeats = cross_section_repeats(document.parse_document(markdown, zh=zh), body["paragraphs"],
+        {unit["id"]: (unit_statement(unit["statement"]), unit["evidence_ids"]) for unit in body["units"]}, evidence)
+    kept = [text for text in kept if not text.startswith(document.REPEAT_PREFIX[zh])]
+    draft["limitations"] = [*kept, *review_notes, *disclosures, *repeat_disclosures(repeats, zh)]
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + audit_key
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
