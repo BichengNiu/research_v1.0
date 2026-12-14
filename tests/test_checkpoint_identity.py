@@ -12,6 +12,7 @@ import test_synthesize as synthesis
 import test_atom_workflow as atoms
 import test_collaboration as reviews
 from research_app import workflow as app
+from research_app import calls as calls_mod, projects as projects_mod
 
 GOLDEN = Path(__file__).parent / "fixtures/checkpoint_identity.json"
 
@@ -67,13 +68,13 @@ class CheckpointIdentity(unittest.TestCase):
                 return synthesis.model_draft(candidate, markdown)
 
             identity = app.job_generator(state, "offline").execution_identity
-            app.synthesis_job(folder, state, app.collaboration.bounded(synthesis.section_model(model), identity=identity))
-            app.save(folder / "state.json", state)
+            app.synthesis_job(folder, state, calls_mod.bounded(synthesis.section_model(model), identity=identity))
+            projects_mod.save(folder / "state.json", state)
             before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
             replay_checkpoints.replay(folder, "s")
             self.assertEqual(before, {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()})
             state["ai_settings"]["model_name"] = "different"
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             with self.assertRaisesRegex(AssertionError, "Synthesize all evidence"):
                 replay_checkpoints.replay(folder, "s")
 

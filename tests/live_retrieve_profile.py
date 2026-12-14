@@ -9,6 +9,7 @@ from contextlib import closing
 import shutil
 from functools import wraps
 from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from research_app import intake as intake_mod, projects as projects_mod
 from research_app import library_ingest as intake, library_projects as projects, storage
 from word_fixture import word_fixture
 
@@ -115,10 +116,10 @@ def run():
             root, [(Path(source).name, raw)], provider="deepseek", api_key=key,
             credential_secret=secrets.token_hex(32), ai_settings=settings))
         assert folder and not duplicates
-        state = app.read_project(folder)
+        state = projects_mod.read_project(folder)
         actual_source, = [x["source"] for x in state["sources"]]
         book = state["books"][actual_source]
-        app.validate_visual_confirmation(folder, state, actual_source, adapters[source])
+        intake_mod.validate_visual_confirmation(folder, state, actual_source, adapters[source])
         results["preparation"] = dict(
             image_count=len(book["images"]), historical_image_fixture=True,
             bibliography_auto_confirmed=book["confirmed"], metadata_fields=list(book["fields"]))
@@ -127,8 +128,8 @@ def run():
         state["adapters"] = {actual_source: adapters[source]}
         book["confirmed"] = True
         state.update(phase="retrieve_queued", retrieve_run="live-catalog", feedback=[], correct=[], frozen_books=state["books"])
-        assert app.extraction_readiness(state) == ([], {})
-        app.save(folder / "state.json", state)
+        assert intake_mod.extraction_readiness(state) == ([], {})
+        projects_mod.save(folder / "state.json", state)
         generate = app.job_generator(state, key)
         phase = "catalog"
         try:
@@ -192,7 +193,7 @@ def run():
             assert publications == ["live-catalog"]
             results["topic_free"] = True
             shutil.copytree(folder / "output" / "live-catalog", out / "publications" / "live-catalog")
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             phase = "shared_ingest"
             before = len(calls)
             assert step("shared_ingest", lambda: intake.publish_batch(

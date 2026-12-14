@@ -10,6 +10,7 @@ from uuid import uuid4
 import shutil
 
 from research_app import library_changes, library_increments, storage, workflow
+from research_app import projects as projects_mod
 
 common = workflow.common
 retrieve = workflow.retrieve
@@ -21,7 +22,7 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
     root = Path(root).resolve()
     intake = root / ".intake"
     intake.mkdir(parents=True, exist_ok=True)
-    with workflow.project_lock(intake, timeout=5):
+    with projects_mod.project_lock(intake, timeout=5):
         with closing(storage.open_library(root / "research.db")) as db:
             accepted = []
             duplicates = []
@@ -38,9 +39,9 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
                 raise ValueError("请选择资料")
             return None, duplicates
         for state_path in intake.glob("*/state.json"):
-            if workflow.UUID.fullmatch(state_path.parent.name) and workflow.read(state_path)["phase"] != "library_committed":
+            if workflow.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
                 raise ValueError("请先完成当前资料入库批次")
-        folder = workflow.initialize_workspace(intake, "资料入库", accepted, provider=provider,
+        folder = projects_mod.initialize_workspace(intake, "资料入库", accepted, provider=provider,
                     api_key=api_key, credential_secret=credential_secret, ai_settings=ai_settings,
                     scoped_sources=True)
         return folder, duplicates
@@ -51,16 +52,16 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
     root = Path(root).resolve()
     intake = root / ".intake"
     intake.mkdir(parents=True, exist_ok=True)
-    with workflow.project_lock(intake, timeout=5):
+    with projects_mod.project_lock(intake, timeout=5):
         for state_path in intake.glob("*/state.json"):
-            if workflow.UUID.fullmatch(state_path.parent.name) and workflow.read(state_path)["phase"] != "library_committed":
+            if workflow.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
                 raise ValueError("请先完成当前资料入库批次")
         if provider == "deepseek" and not api_key:
             raise ValueError("请填写 DeepSeek API Key")
         destination = intake / uuid4().hex
         with common.temporary_directory(prefix=".initializing-", dir=intake) as temporary:
             folder = Path(temporary) / intake.name / destination.name
-            state = workflow.stage_project(folder, "网页资料入库", [], True, provider=provider,
+            state = projects_mod.stage_project(folder, "网页资料入库", [], True, provider=provider,
                                            api_key=api_key, credential_secret=credential_secret,
                                            ai_settings=ai_settings)
             state["analysis_web_url"] = url
@@ -70,7 +71,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
                 if db.execute("SELECT 1 FROM source_versions WHERE hash=?", (source["hash"],)).fetchone():
                     return None, [source["label"]]
             state["revision"] += 1
-            workflow.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             common.shared(folder.rename, destination)
         return destination, []
 
@@ -81,8 +82,8 @@ def publish_batch(root, folder, generate):
     intake = root / ".intake"
     if folder.parent != intake or not workflow.UUID.fullmatch(folder.name):
         raise ValueError("not a shared-library intake batch")
-    with workflow.project_lock(intake, timeout=5), workflow.project_lock(folder, timeout=5):
-        state = workflow.read_project(folder)
+    with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder, timeout=5):
+        state = projects_mod.read_project(folder)
         if state is None or state["phase"] not in {"evidence_review", "library_committed"}:
             raise ValueError("intake extraction has not been accepted")
         run = state["catalog_run"]
@@ -146,7 +147,7 @@ def publish_batch(root, folder, generate):
         inserted = len(prepared)
         if state["phase"] != "library_committed":
             state.update(phase="library_committed", revision=state["revision"] + 1)
-            workflow.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
         return inserted
 
 
@@ -156,9 +157,9 @@ def finish_batch(root, folder):
     intake = root / ".intake"
     if folder.parent != intake or not workflow.UUID.fullmatch(folder.name):
         raise ValueError("invalid intake batch")
-    with workflow.project_lock(intake, timeout=5), workflow.project_lock(folder, timeout=5), \
-            workflow.project_lock(folder, "credential", timeout=5):
-        state = workflow.read_project(folder)
+    with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder, timeout=5), \
+            projects_mod.project_lock(folder, "credential", timeout=5):
+        state = projects_mod.read_project(folder)
         if not state or state["phase"] != "library_committed":
             raise ValueError("only committed intake can be cleaned")
         with closing(storage.open_library(root / "research.db")) as db:
@@ -180,7 +181,7 @@ def finish_committed_batches(root):
     cleaned = []
     for path in sorted((Path(root) / ".intake").glob("*/state.json")):
         folder = path.parent
-        if workflow.UUID.fullmatch(folder.name) and workflow.read(path)["phase"] == "library_committed":
+        if workflow.UUID.fullmatch(folder.name) and projects_mod.read(path)["phase"] == "library_committed":
             finish_batch(root, folder)
             cleaned.append(folder.name)
     return cleaned

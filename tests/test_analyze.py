@@ -245,7 +245,8 @@ class AnalyzeContracts(unittest.TestCase):
     def test_public_search_only_approved_query_and_no_private_payload(self):
         from unittest.mock import patch
         from research_app import workflow as app
-        state=dict(online=True,provider='chatgpt',ai_settings=app.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
+        from research_app import projects as projects_mod
+        state=dict(online=True,provider='chatgpt',ai_settings=projects_mod.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
                    analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
         result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
         with patch.object(app.chatgpt,'local_mode',return_value=True), \
@@ -262,6 +263,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_explicit_web_capture_uses_retrieve_importer(self):
         from unittest.mock import patch
         from research_app import workflow as app
+        from research_app import intake as intake_mod
         raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
         url='https://example.com/report'
         state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
@@ -273,7 +275,7 @@ class AnalyzeContracts(unittest.TestCase):
         source=state['sources'][-1]['source']
         self.assertTrue((self.root/source).is_file())
         self.assertTrue((self.root/'library/web/registry.json').is_file())
-        self.assertEqual(app.parsed_upload(self.root,source)['web']['url'],url)
+        self.assertEqual(intake_mod.parsed_upload(self.root,source)['web']['url'],url)
         self.assertFalse(state['books'][source]['confirmed'])
 
     def test_incomplete_web_preflight_does_not_change_corpus(self):

@@ -129,6 +129,7 @@ class Recorder:
 def trial(number, args, recorder):
     from research_app import library_projects as lp, storage
     from research_app import workflow as app
+    from research_app import projects as projects_mod
     data = args.output / f"data{number}"
     if data.exists():
         raise SystemExit(f"{data} already exists; every trial needs a fresh data directory")
@@ -136,7 +137,7 @@ def trial(number, args, recorder):
     os.environ.update(RESEARCH_DATA_DIR=str(data), RESEARCH_LOCAL_DEV="1", RESEARCH_LOCAL_KEY=secrets.token_hex(32))
     if not args.preset_cassette:
         os.environ["RESEARCH_MODEL_CASSETTE"] = "record:" + str(args.output / f"cassette-{number}.jsonl")
-    root = (app.data_root() / "unified").resolve()
+    root = (projects_mod.data_root() / "unified").resolve()
     if not root.is_relative_to(data):
         raise SystemExit(f"{root} is outside the trial directory {data}")
     project = args.project or next(path.name for path in (root / "projects").iterdir() if path.is_dir())
@@ -144,9 +145,9 @@ def trial(number, args, recorder):
         state = lp.read_state(db, project)
     frozen = state["catalog_run"]
     assert lp.read_selection(root, project, frozen)[3] == args.seal, "sealed selection does not match --seal"
-    settings = app.resolve_ai_settings("chatgpt")
+    settings = projects_mod.resolve_ai_settings("chatgpt")
     assert settings == dict(model_name=MODEL, reasoning_effort=EFFORT), settings
-    task = app.read(ROOT / "project" / "task.json")
+    task = projects_mod.read(ROOT / "project" / "task.json")
     run, began, first = uuid4().hex, time.monotonic(), len(recorder.calls)
     recorder.stage = f"trial{number}"
     queued = lp.queue_job(root, project, state["revision"], "synthesis_queued", retrieve_run=frozen, synth_run=run,

@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 import test_atom_workflow as atom_fixture
 import test_synthesize as synthesis_fixture
 import test_analyze as analysis_fixture
@@ -117,7 +118,7 @@ class BusinessProfile(unittest.TestCase):
         folder = timed("upload", lambda: self.create([("report.docx", raw),
             ("bibliography.txt", b"Annual report\nInstitution A")]), documents=2)
         source = "sources/001.docx"
-        doc = timed("parse_cold", lambda: app.parsed_upload(folder, source, persist=True), documents=1)
+        doc = timed("parse_cold", lambda: intake_mod.parsed_upload(folder, source, persist=True), documents=1)
         expected = set(GOLD) | {"Indicator | Year-over-year change", "Note: Growth excludes condensate."}
         actual = {row["text"] for row in doc["chunks"]}
         self.assertEqual(actual, expected)
@@ -126,15 +127,15 @@ class BusinessProfile(unittest.TestCase):
         with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
             for _ in range(5):
                 start = perf_counter()
-                cached = app.parsed_upload(folder, source)
+                cached = intake_mod.parsed_upload(folder, source)
                 warm.append(perf_counter() - start)
                 self.assertEqual(cached, doc)
         metric("parse_warm_median", median(warm), repeats=5, **scores(expected, actual))
-        before = app.read_project(folder)
+        before = projects_mod.read_project(folder)
         with self.assertRaisesRegex(ValueError, "内容完全相同"):
             self.create([("a.docx", raw), ("b.docx", raw)])
-        self.assertEqual(app.read_project(folder), before)
-        state = app.read_project(folder)
+        self.assertEqual(projects_mod.read_project(folder), before)
+        state = projects_mod.read_project(folder)
         def metadata(prompt, data):
             if prompt.startswith("COLLABORATION"):
                 return peer(prompt, data)
@@ -146,7 +147,7 @@ class BusinessProfile(unittest.TestCase):
             fields["date"] = dict(value="2030", quote="2030", chunk_id=by_text["Annual report"]["chunk_id"])
             return {"fields": fields, "source_type": "report"}
         transport = SimulatedModel(metadata)
-        timed("bibliography", lambda: app.bibliography(folder, state, app.collaboration.bounded(transport)),
+        timed("bibliography", lambda: intake_mod.bibliography(folder, state, calls_mod.bounded(transport)),
               transport, documents=2)
         fields = state["books"]["sources/002.txt"]["fields"]
         actual = {(key, row["value"]) for key, row in fields.items()}
@@ -158,7 +159,7 @@ class BusinessProfile(unittest.TestCase):
     def catalog(self, omit=False):
         fixture = atom_fixture.AtomWorkflow()
         folder = self.create([("report.docx", self.raw_word)])
-        state = app.read_project(folder)
+        state = projects_mod.read_project(folder)
         state.update(retrieve_run="catalog", feedback=[], correct=[])
         omitted = "The UAE reported higher oil output."
         def respond(prompt, data):
@@ -175,7 +176,7 @@ class BusinessProfile(unittest.TestCase):
         transport = SimulatedModel(respond)
         start = perf_counter()
         with patch.object(app.retrieve, "load_plan", wraps=app.retrieve.load_plan) as load_plan:
-            app.retrieve_job(folder, state, app.collaboration.bounded(transport))
+            app.retrieve_job(folder, state, calls_mod.bounded(transport))
         self.assertEqual(load_plan.call_count, 1)  # finish checks the frozen plan; each submit reuses it.
         elapsed = perf_counter() - start
         _, audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
@@ -225,7 +226,7 @@ class BusinessProfile(unittest.TestCase):
         transport = SimulatedModel(respond)
         policy = app.selection_policy(None)
         start = perf_counter()
-        decisions, receipts = app.review_selection(folder,request,app.collaboration.bounded(transport),atoms,{},policy)
+        decisions, receipts = app.review_selection(folder,request,calls_mod.bounded(transport),atoms,{},policy)
         elapsed = perf_counter() - start
         selected = app.selection.selected_atoms(atoms,decisions)
         self.assertEqual(set(selected), expected)
@@ -255,9 +256,9 @@ class BusinessProfile(unittest.TestCase):
             self.assertIn("Synthesize all evidence", prompt)
             return synthesis_fixture.model_draft(candidate, markdown)
         transport = SimulatedModel(synthesis_fixture.section_model(writer))
-        timed("synthesis_draft", lambda: app.synthesis_job(folder, state, app.collaboration.bounded(transport)),
+        timed("synthesis_draft", lambda: app.synthesis_job(folder, state, calls_mod.bounded(transport)),
               transport, evidence_count=4)
-        actual = {row["statement"] for row in app.read(folder / "output/.synthesize-s/candidate.json")["units"]}
+        actual = {row["statement"] for row in projects_mod.read(folder / "output/.synthesize-s/candidate.json")["units"]}
         self.assertEqual(actual, gold)
         metric("synthesis_claims", 0, **scores(gold, actual))
         timed("synthesis_publish", lambda: app.publish(folder, state, None), model_calls=0)
@@ -274,10 +275,10 @@ class BusinessProfile(unittest.TestCase):
                             proposal=analysis_fixture.CONTRACT, next_question=None, gaps=["缺统计"])
             return analysis_fixture.valid_candidate(evidence)
         transport = SimulatedModel(analyst)
-        timed("analysis_dialogue", lambda: app.analysis_dialogue_job(folder, state, app.collaboration.bounded(transport)),
+        timed("analysis_dialogue", lambda: app.analysis_dialogue_job(folder, state, calls_mod.bounded(transport)),
               transport)
         transport = SimulatedModel(analyst)
-        timed("analysis_execute_publish", lambda: app.analysis_execute_job(folder, state, app.collaboration.bounded(transport)),
+        timed("analysis_execute_publish", lambda: app.analysis_execute_job(folder, state, calls_mod.bounded(transport)),
               transport)
         self.assertEqual(state["phase"], "analysis_published")
         timed("analysis_verify", lambda: self.assertEqual(app.analyze.verify(folder, "a")["status"], "provisional"),
@@ -301,9 +302,9 @@ class BusinessProfile(unittest.TestCase):
                     return peer(prompt, data)
                 return fixture.extraction(prompt, data)
             transport = SimulatedModel(respond)
-            generate = app.collaboration.bounded(transport)
+            generate = calls_mod.bounded(transport)
             start = perf_counter()
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="profile", feedback=[], correct=[])
             with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": str(workers)}):
                 app.retrieve_job(folder, state, generate)
@@ -381,9 +382,9 @@ class BusinessProfile(unittest.TestCase):
         timed("parse_xlsx_formula_gate", parse_xlsx, model_calls=0)
         raw_doc = StreamlitWorkflow.image_document()
         folder = self.create([("image.docx", raw_doc)])
-        state = app.read_project(folder)
+        state = projects_mod.read_project(folder)
         source = state["sources"][0]["source"]
-        document = timed("visual_parse_unconfirmed", lambda: app.parsed_upload(folder, source, persist=True),
+        document = timed("visual_parse_unconfirmed", lambda: intake_mod.parsed_upload(folder, source, persist=True),
                          model_calls=0)
         self.assertNotEqual(document["parse_status"], "parsed")
         self.assertEqual(len(document["visuals"]), 2)
@@ -395,8 +396,8 @@ class BusinessProfile(unittest.TestCase):
         with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}), patch.object(
             app.chatgpt, "transcribe_image", side_effect=transcribe
         ) as call:
-            state.update(provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"))
-            timed("visual_transcription", lambda: app.bibliography(folder, state, lambda *_: {"fields": {}}),
+            state.update(provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
+            timed("visual_transcription", lambda: intake_mod.bibliography(folder, state, lambda *_: {"fields": {}}),
                   model_calls=2)
             self.assertEqual(call.call_count, 2)
             self.assertCountEqual([row["draft"] for row in state["books"][source]["images"]], texts)
@@ -405,7 +406,7 @@ class BusinessProfile(unittest.TestCase):
                  method="visual_transcription", review_note="Verified synthetic fixture", text=text)
             for (meta, _), text in zip(app.ingest.images(raw_doc), texts, strict=True)
         ]}
-        checked = timed("visual_confirmed_parse", lambda: app.parsed_upload(folder, source, adapter, persist=True),
+        checked = timed("visual_confirmed_parse", lambda: intake_mod.parsed_upload(folder, source, adapter, persist=True),
                         model_calls=0)
         self.assertEqual(checked["parse_status"], "parsed")
         self.assertTrue(all(row["resolved"] for row in checked["visuals"]))
@@ -520,7 +521,7 @@ class BusinessProfile(unittest.TestCase):
                     batches = len(list(app.batch_context(document["chunks"])))
                     start = perf_counter()
                     bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",
-                        app.collaboration.bounded(model), report_label="Word fixture",
+                        calls_mod.bounded(model), report_label="Word fixture",
                         on_progress=lambda *args, **kwargs: None)
                     app.retrieve.commit(folder, "word", job["key"], bundle)
                     app.retrieve.finish(folder, "word")
@@ -548,7 +549,7 @@ class BusinessProfile(unittest.TestCase):
 
     def test_08_public_search_capture_and_privacy(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "web")
-        state = dict(online=True, provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"), analysis_web_query="UAE public statistics",
+        state = dict(online=True, provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_web_query="UAE public statistics",
                      analysis_return_phase="analysis_review", phase="analysis_search_queued", private="SECRET")
         search = {"results": [dict(title="Source", url="https://example.com/report", reason="Fixture")]}
         def fake_search(_prompt, payload, **options):
@@ -573,7 +574,7 @@ class BusinessProfile(unittest.TestCase):
             self.assertEqual(fetch.call_count, 1)
         self.assertEqual(state["phase"], "bibliography_review")
         source = state["sources"][-1]["source"]
-        self.assertEqual(app.parsed_upload(folder, source)["web"]["url"], url)
+        self.assertEqual(intake_mod.parsed_upload(folder, source)["web"]["url"], url)
         self.assertFalse(state["books"][source]["confirmed"])
         state.update(analysis_web_url="https://example.com/preview", analysis_run="b")
         before = list(state["sources"])

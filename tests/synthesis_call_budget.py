@@ -11,6 +11,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
 from research_app import workflow
+from research_app import calls as calls_mod
 
 # Selection calls precede synthesis; the synthesis categories are the application's own.
 SELECTION_CATEGORIES = (
@@ -140,7 +141,7 @@ def run_profile(root, *, located=False):
     with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
         app.large_synthesis(fixture.TASK, evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                             {"task": fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                            app.collaboration.bounded(profile_model(calls, located)), Path(root))
+                            calls_mod.bounded(profile_model(calls, located)), Path(root))
     return calls
 
 

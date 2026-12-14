@@ -6,6 +6,7 @@ import shutil
 from uuid import uuid4
 
 from research_app import library_admin, library_artifacts, library_changes, search, storage, workflow
+from research_app import projects as projects_mod
 
 common = workflow.common
 selection = workflow.selection
@@ -18,7 +19,7 @@ def create(root, name, objective, *, provider="deepseek", ai_settings=None):
     with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
         db.execute("INSERT INTO projects VALUES (?,?,?)", (project_id, name.strip(), objective.strip()))
         save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,
-            provider=provider,ai_settings=workflow.resolve_ai_settings(provider,ai_settings),online=False,
+            provider=provider,ai_settings=projects_mod.resolve_ai_settings(provider,ai_settings),online=False,
             sources=[],books={},frozen_books={},history=[],analysis_history=[],feedback=[],shared_library=True))
     return project_id
 
@@ -63,7 +64,7 @@ def select(root, project_id, scope, confirmation, generate):
     root = Path(root).resolve()
     folder = folder_for(root,project_id)
     folder.mkdir(parents=True,exist_ok=True)
-    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
+    with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
         return _select(db,root,folder,project_id,scope,confirmation,generate)
 
 
@@ -295,7 +296,7 @@ def queue_job(root,project_id,revision,phase,**updates):
     """Persist the requested phase first, so every page shows the queued job instead of a stale block."""
     folder = folder_for(root,project_id)
     folder.mkdir(parents=True,exist_ok=True)
-    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
+    with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
         state = read_state(db,project_id)
         if state["revision"] != revision:
             raise ValueError("project has changed; refresh first")
@@ -310,7 +311,7 @@ def queue_job(root,project_id,revision,phase,**updates):
             if not (folder / "output").is_dir():
                 library_artifacts.materialize(db, root, project_id, folder)
             workflow.check_synthesis_feedback(folder, feedback)
-        workflow.reset_execution(state, phase, updates)
+        projects_mod.reset_execution(state, phase, updates)
         state.update(updates)
         for field in workflow.ERROR_FIELDS:
             state.pop(field,None)
@@ -335,7 +336,7 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
     """Run the queued job once as the single writer; failures block the project with their cause."""
     root = Path(root).resolve()
     folder = folder_for(root,project_id)
-    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
+    with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
         state = read_state(db,project_id)
         phase = state["phase"]
         if state["revision"] != revision or phase not in BACKGROUND_JOBS:
@@ -384,7 +385,7 @@ def run_job(root,project_id,revision,phase,*,api_key=None,generate=None,**update
 def restore_project(root,project_id):
     folder = folder_for(root,project_id)
     folder.mkdir(parents=True,exist_ok=True)
-    with workflow.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
+    with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
         state = read_state(db,project_id)
         library_artifacts.materialize(db,root,project_id,folder)
         return state
@@ -394,7 +395,7 @@ def delete(root, project_id, revision):
     """Remove only this project's application records, never library evidence."""
     folder = folder_for(root, project_id)
     folder.parent.mkdir(parents=True, exist_ok=True)
-    with workflow.project_lock(folder, timeout=5), workflow.project_lock(folder, "credential", timeout=5):
+    with projects_mod.project_lock(folder, timeout=5), projects_mod.project_lock(folder, "credential", timeout=5):
         with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
             if read_state(db, project_id)["revision"] != revision:
                 raise ValueError("project changed; refresh before deleting")

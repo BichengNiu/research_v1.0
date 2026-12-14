@@ -8,6 +8,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
+from research_app import projects as projects_mod
 from test_synthesize import retrieval, candidate, section_model, TASK
 from test_atom_workflow import AtomWorkflow, word_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
@@ -25,9 +26,9 @@ class SharedProjects(unittest.TestCase):
                 ("b.txt","机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。".encode()),
             ],provider="deepseek",api_key="test",credential_secret="test")
         retrieval(folder,"fixture")
-        state = workflow.read_project(folder)
+        state = projects_mod.read_project(folder)
         state.update(phase="evidence_review",catalog_run="fixture-catalog")
-        workflow.save(folder/"state.json",state)
+        projects_mod.save(folder/"state.json",state)
         library_ingest.publish_batch(self.root,folder,lambda p,x: {
             eid:dict(relation="pending",related_ids=[],increment="",reason="模拟") for eid in x["targets"]})
         self.db = storage.open_library(self.root/"research.db")
@@ -59,7 +60,7 @@ class SharedProjects(unittest.TestCase):
         workflow.synthesize.prepare(folder,run,"S",task)
         _,work = workflow.common.run_paths(folder,"S","synthesize")
         c,md = candidate(evidence)
-        workflow.save(work/"candidate.json",c)
+        projects_mod.save(work/"candidate.json",c)
         (work/"candidate.md").write_text(md,encoding="utf-8")
         self.assertEqual(workflow.synthesize.finish(folder,"S")["status"],"provisional")
         workflow.analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
@@ -377,8 +378,8 @@ class SharedProjects(unittest.TestCase):
             projects.delete(self.root, self.project, state["revision"] - 1)
         from filelock import Timeout
         folder = projects.folder_for(self.root, self.project)
-        lock = workflow.project_lock
-        with lock(folder), patch.object(workflow, "project_lock",
+        lock = projects_mod.project_lock
+        with lock(folder), patch.object(projects_mod, "project_lock",
                                         side_effect=lambda path, name="write", **kw: lock(path, name, timeout=0)):
             with self.assertRaises(Timeout):
                 projects.delete(self.root, self.project, state["revision"])
@@ -430,11 +431,11 @@ class EndToEndLibrary(unittest.TestCase):
                         api_key="test", credential_secret="test")
             folder, duplicates = initialize([("first.docx", raw)])
             self.assertEqual(duplicates, [])
-            state = workflow.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             timed("shared_intake_extract", lambda: workflow.retrieve_job(folder, state, transport), transport)
             self.assertEqual(state["phase"], "evidence_review")
-            workflow.save(folder/"state.json", state)
+            projects_mod.save(folder/"state.json", state)
             def no_model(*_):
                 self.fail("unexpected model request")
             self.assertEqual(library_ingest.publish_batch(root, folder, transport), 1)
@@ -445,10 +446,10 @@ class EndToEndLibrary(unittest.TestCase):
             with ZipFile(altered, "a") as archive:
                 archive.comment = b"Repackaged copy"
             copy, _ = initialize([("copy.docx", altered.getvalue())])
-            state = workflow.read_project(copy)
+            state = projects_mod.read_project(copy)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             workflow.retrieve_job(copy, state, transport)
-            workflow.save(copy/"state.json", state)
+            projects_mod.save(copy/"state.json", state)
             self.assertEqual(library_ingest.publish_batch(root, copy, no_model), 1)
             library_ingest.finish_batch(root, copy)
             with closing(storage.open_library(root/"research.db")) as db:

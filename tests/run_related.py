@@ -18,6 +18,7 @@ UPSTREAM = (
     "test_analyze.AnalyzeContracts.test_reject_tampered_output_and_upstream",
     "test_analyze.AnalyzeContracts.test_publish_verify_and_exact_reuse",
 )
+WORKFLOW = COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing")
 ROUTES = {
     ".gitattributes": ("test_checksum_checkout",),
     "SHA256SUMS.txt": ("test_checksum_checkout",),
@@ -52,7 +53,11 @@ ROUTES = {
     "research_app/library_artifacts.py": ("test_library_projects", "test_library_sync"),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
     "research_app/collaboration.py": COLLAB,
-    "research_app/workflow.py": COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing"),
+    "research_app/workflow.py": WORKFLOW,
+    "research_app/calls.py": WORKFLOW,
+    "research_app/projects.py": WORKFLOW,
+    "research_app/intake.py": WORKFLOW,
+    "research_app/references.py": WORKFLOW,
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),

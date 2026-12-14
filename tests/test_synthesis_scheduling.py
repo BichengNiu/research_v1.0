@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+from research_app import calls as calls_mod, projects as projects_mod
 from research_app import collaboration
 import test_collaboration_workflow as workflow_tests
 
@@ -71,7 +72,7 @@ class ReviewUnits(unittest.TestCase):
                 calls[prompt[:20]] += 1
             return {"issues": []}
 
-        generate = collaboration.bounded(generate, identity="test")
+        generate = calls_mod.bounded(generate, identity="test")
 
         def one(index):
             return collaboration.run(generate, "task", {"n": index}, stage="other", initial={"blocks": []},
@@ -87,7 +88,7 @@ class ReviewUnits(unittest.TestCase):
         self.assertEqual(outcome, [{"blocks": []}])
 
     def test_units_with_nested_role_reviews_finish_under_a_busy_outer_pool(self):
-        generate = collaboration.bounded(lambda prompt, payload: {"issues": []}, identity="test")
+        generate = calls_mod.bounded(lambda prompt, payload: {"issues": []}, identity="test")
 
         def unit(item, model):
             return collaboration.run(generate, "task", {"n": item}, stage="other", initial={"blocks": []},
@@ -95,7 +96,7 @@ class ReviewUnits(unittest.TestCase):
 
         done = []
         with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
-            thread = Thread(target=lambda: done.append(app.ordered_model_tasks(range(12), unit, generate)),
+            thread = Thread(target=lambda: done.append(calls_mod.fan_out(range(12), unit, generate)),
                             daemon=True)
             thread.start()
             thread.join(30)
@@ -123,7 +124,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
                 finally:
                     patch.stopall()
             self.assertEqual(state["phase"], "draft_review", state.get("error"))
-            return app.read(folder / "output/.synthesize-s/candidate.json")
+            return projects_mod.read(folder / "output/.synthesize-s/candidate.json")
 
     def test_semantic_repairs_generate_in_parallel_and_apply_in_section_order(self):
         barrier = Barrier(2, timeout=5)  # both repairs must be in flight together
@@ -318,14 +319,14 @@ class ModelCallSlots(unittest.TestCase):
     def test_default_is_four_and_environment_configures_it(self):
         with patch.dict(os.environ):
             os.environ.pop("RESEARCH_MODEL_CALLS", None)
-            self.assertEqual(collaboration.model_call_slots(), 4)
+            self.assertEqual(calls_mod.model_call_slots(), 4)
             os.environ["RESEARCH_MODEL_CALLS"] = "8"
-            self.assertEqual(collaboration.model_call_slots(), 8)
+            self.assertEqual(calls_mod.model_call_slots(), 8)
 
     def test_invalid_values_are_rejected(self):
         for bad in ("0", "17", "x", "", "-1", "2.5"):
             with patch.dict(os.environ, {"RESEARCH_MODEL_CALLS": bad}), self.assertRaises(ValueError):
-                collaboration.model_call_slots()
+                calls_mod.model_call_slots()
 
 
 if __name__ == "__main__":

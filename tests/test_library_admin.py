@@ -6,6 +6,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin as admin, library_changes, library_ingest, search, storage, workflow
+from research_app import projects as projects_mod
 from test_synthesize import retrieval
 
 
@@ -20,9 +21,9 @@ class SharedAdministration(unittest.TestCase):
                 ("b.txt", "机构B预计2026年石油GDP增长7.2%。\n机构B认为生产配额放宽促进产出增长。".encode()),
             ], provider="deepseek", api_key="test", credential_secret="test")
         retrieval(folder, "fixture")
-        state = workflow.read_project(folder)
+        state = projects_mod.read_project(folder)
         state.update(phase="evidence_review", catalog_run="fixture-catalog")
-        workflow.save(folder / "state.json", state)
+        projects_mod.save(folder / "state.json", state)
         def compare(prompt, payload):
             return {eid: dict(relation="pending", related_ids=[], increment="", reason="模拟判断")
                                   for eid in payload["targets"]}

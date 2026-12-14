@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import closing
 from uuid import uuid4
 from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from research_app import intake as intake_mod, projects as projects_mod
 from research_app import storage, library_ingest as intake, library_projects as projects
 from streamlit.testing.v1 import AppTest
 key=require_key("Missing configured repository secret DEEPSEEK_API_KEY")
@@ -77,16 +78,16 @@ def run():
         def ingest(label,uploads):
             folder,duplicates=step(label+"/initialize",lambda:intake.initialize_batch(root,uploads,provider="deepseek",api_key=key,credential_secret=credential,ai_settings=settings))
             assert folder and not duplicates
-            state=app.read_project(folder)
+            state=projects_mod.read_project(folder)
             # Test harness acts as reviewer of extracted bibliographic data, without inventing fields.
             for book in state["books"].values():
                 book["confirmed"]=True
-            assert app.extraction_readiness(state)==([],{}),app.extraction_readiness(state)
+            assert intake_mod.extraction_readiness(state)==([],{}),intake_mod.extraction_readiness(state)
             state.update(phase="retrieve_queued",retrieve_run=uuid4().hex,feedback=[],correct=[],frozen_books=state["books"])
-            app.save(folder/"state.json",state)
+            projects_mod.save(folder/"state.json",state)
             def extract():
                 app.work_once(folder,key,expected_revision=state["revision"])
-                verified=check(app.read_project(folder),"evidence_review")
+                verified=check(projects_mod.read_project(folder),"evidence_review")
                 plan,audit,atoms,_=app.retrieve.read_publication(folder,verified["catalog_run"],allow_selection=False)
                 assert atoms and audit["status"] in {"passed","provisional"}
                 print("LIVE_EVIDENCE "+json.dumps({"batch":label,"atoms":len(atoms),"audit":audit["status"],"documents":len(plan["jobs"])},ensure_ascii=False),flush=True)

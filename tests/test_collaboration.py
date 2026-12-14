@@ -5,6 +5,7 @@ from threading import Barrier, Lock
 import time
 import unittest
 from research_app.workflow import collaboration as c
+from research_app import calls as calls_mod
 
 ISSUE = dict(severity="critical", target="E1", problem="Wrong year", evidence="2027", suggestion="Correct year")
 
@@ -146,7 +147,7 @@ class CollaborationTests(unittest.TestCase):
             with lock:
                 active -= 1
         with ThreadPoolExecutor(max_workers=12) as pool:
-            list(pool.map(lambda _: c.bounded(model)(), range(12)))
+            list(pool.map(lambda _: calls_mod.bounded(model)(), range(12)))
         self.assertEqual(peak, 4)
 
     def test_tampered_checkpoint_blocks(self):
@@ -275,8 +276,8 @@ class CollaborationTests(unittest.TestCase):
                 calls.append(prompt)
                 return {"issues": []} if prompt.startswith("COLLABORATION independent") else {"year": 2027}
             options = dict(stage="test", checkpoint=Path(temp))
-            c.run(c.bounded(model, identity=["a", "low"]), "produce", {}, **options)
-            c.run(c.bounded(model, identity=["b", "high"]), "produce", {}, **options)
+            c.run(calls_mod.bounded(model, identity=["a", "low"]), "produce", {}, **options)
+            c.run(calls_mod.bounded(model, identity=["b", "high"]), "produce", {}, **options)
             self.assertEqual(len(calls), 6)
 
     def test_invalid_draft_never_calls_reviewers(self):
