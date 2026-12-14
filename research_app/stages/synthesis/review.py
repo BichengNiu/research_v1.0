@@ -1,0 +1,191 @@
+"""Synthesis review: review units and limitations."""
+from copy import deepcopy
+
+import common
+import information
+import increments
+from research_app import calls, host
+from research_app.stages.synthesis import collaboration
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
+from research_app.stages.synthesis import patch as patch_mod
+
+def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=()):
+    """Drop section limitations the final body contradicts and AI review opinions its evidence disproves.
+
+    ``retained`` entries already passed this check; they lead the request as duplicate context only and are kept.
+    """
+    retained = list(retained)
+    keys = {str(i): text for i, text in enumerate([*retained, *limitations], 1)}
+    if not limitations:
+        return []
+    retained_keys = set(list(keys)[:len(retained)])
+    data = dict(body=statements, limitations=keys, retained_keys=sorted(retained_keys, key=int))
+    if evidence:
+        data["evidence"] = evidence
+    identity = common.key([synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, collaboration.execution_key(generate)])
+
+    def checked(result):
+        common.fields(result, ("stale",), label="limitation consistency")
+        stale = result["stale"]
+        if not isinstance(stale, dict) or not stale.keys() <= keys.keys() - retained_keys:
+            raise ValueError("stale must map only supplied editable limitation keys")
+        kept_keys = keys.keys() - stale.keys()
+        for key, row in stale.items():
+            common.fields(row, ("kind", "reason"), ("of",), label=f"stale[{key}]")
+            if row["kind"] not in ("contradicted", "absent", "duplicate") or not common.nonempty(row["reason"]):
+                raise ValueError(f"stale[{key}] needs a valid kind and a specific reason")
+            if row["kind"] == "duplicate" and (not isinstance(row.get("of"), str) or row["of"] not in kept_keys):
+                raise ValueError(f"stale[{key}].of must point to a supplied key that stays out of stale")
+        return stale
+
+    if path.is_file():
+        record = common.load_record(path)
+        if record["identity"] != identity:
+            raise ValueError("限制说明一致性断点与当前稿件不一致")
+        stale = checked(record["result"])
+    else:
+        error = ""
+        for _ in range(3):
+            result = None
+            try:
+                result = generate(synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, dict(data, validation_feedback=error))
+                stale = checked(result)
+            except (host.ModelTransportError, host.OutputTruncated):
+                raise
+            except (ValueError, KeyError, TypeError) as exc:
+                if result is not None:
+                    draft_mod.save_rejected(path.parent, "limitations", result, exc)
+                error = str(exc)
+                continue
+            break
+        else:
+            raise ValueError("限制说明一致性检查校验失败：" + error)
+        common.save_record(path, dict(identity=identity, result=result))
+    return [text for key, text in list(keys.items())[len(retained):] if key not in stale]
+
+
+def review_unit_groups(sections):
+    """Group adjacent sections into a few review units, each within the verdict output capacity."""
+    count = len(sections)
+    if not count:
+        return []
+    units = min(4, max(1, -(-count // 3)))
+    base, extra = divmod(count, units)
+    groups, start = [], 0
+    for index in range(units):
+        size = base + (1 if index < extra else 0)
+        groups.append(list(range(start, start + size)))
+        start += size
+
+    def cost(group):
+        return sum(len(common.canonical(sections[i]["draft"]["blocks"])) // 2 for i in group)
+
+    def split(group):
+        if len(group) == 1 or cost(group) <= synthesis_contracts_mod.SYNTHESIS_OUTPUT_TOKENS:
+            return [group]
+        middle = len(group) // 2
+        return split(group[:middle]) + split(group[middle:])
+
+    return [part for group in groups for part in split(group)]
+
+
+def review_sections(sections, task, evidence, books, payload, generate, root):
+    """Advisory review of merged units; a revision that violates program rules is rejected, never accepted.
+
+    Returns the sections, program process notes, and the AI review opinions left open after bounded revision.
+    """
+    notes, opinions, material = [], [], []
+
+    def review_unit(item, generate):
+        unit_index, group = item
+        subset = {eid: evidence[eid] for index in group for eid in sections[index]["candidate"]["dispositions"]}
+        unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
+                              blocks=deepcopy(sections[index]["draft"]["blocks"])) for index in group]
+        unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections,
+                            evidence={eid: context_mod.synthesis_evidence_view(row) for eid, row in subset.items()})
+        if paragraphs := context_mod.source_paragraphs(subset):
+            unit_payload["paragraphs"] = paragraphs
+        if verification := information.restrict_context(payload.get("verification", {}), subset):
+            unit_payload["verification"] = verification
+        if delta := increments.restrict_context(payload.get("increments", {}), subset):
+            unit_payload["increments"] = delta
+        if context := context_mod.synthesis_source_context(subset, books):
+            unit_payload["source_context"] = context
+        if related := context_mod.related_candidates(subset, evidence):
+            unit_payload["related_candidates"] = related
+
+        def check(result):
+            if not isinstance(result, dict) or set(result) != {"sections"} or not isinstance(result["sections"], list):
+                raise ValueError("review revision must contain sections")
+            indices = []
+            for row in result["sections"]:
+                if (not isinstance(row, dict) or set(row) != {"index", "title", "blocks"}
+                        or type(row["index"]) is not int or row["index"] not in group
+                        or not isinstance(row["blocks"], list)):
+                    raise ValueError("invalid reviewed section: " + repr(row)[:500])
+                indices.append(row["index"])
+            if sorted(indices) != group:
+                raise ValueError("reviewed sections must preserve the supplied section indices")
+            return result
+
+        instructions = (
+            "Review the supplied merged synthesis sections for material cross-section and within-section "
+            "defects: contradictions, duplicate assertions, attribution, coverage, logical support, scope and "
+            "uncertainty. Every section already passed program validation against its sources. Return findings "
+            "only; do not write or revise the draft.")
+        review_scope = (
+            "Check material coverage, source fidelity, attribution, numbers, comparability, counterevidence, "
+            "uncertainty and logical support across the supplied sections. Allow comparisons jointly supported by "
+            "multiple evidence IDs; preserve each value, unit, date, attribution and qualification. Do not hide "
+            "unsupported claims in notes, headings or abstracts. Disclose gaps in limitations without inferring "
+            "facts about unseen source content. A supported partial answer with explicit limits is valid. "
+            "Do not review publication formatting or rewrite valid wording. " + synthesis_contracts_mod.SEMANTIC_CHECKS)
+        audit = {}
+        try:
+            result = collaboration.run(
+                generate, instructions, unit_payload, stage="synthesis", expected={"sections": "list"},
+                checkpoint=root / f"review-unit-{unit_index}", audit=audit,
+                initial={"sections": unit_sections}, validate_result=check,
+                invalid_output=host.InvalidModelOutput, review_scope=review_scope,
+                patch=patch_mod.ReviewPatch(subset, books, task["language"].lower().startswith("zh"),
+                                  section_evidence={index: set(sections[index]["candidate"]["dispositions"])
+                                                    for index in group},
+                                  related=unit_payload.get("related_candidates")))
+        except collaboration.ReviewBlocked as exc:
+            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], []
+        return group, result, [], audit
+
+    # Units cover disjoint sections and read only shared evidence, so they run in parallel;
+    # their results are applied in unit order, keeping notes and opinions in the serial order.
+    for group, result, unit_notes, audit in calls.fan_out(
+            enumerate(review_unit_groups(sections)), review_unit, generate):
+        notes.extend(unit_notes)
+        if result is None:
+            continue
+        findings = audit.get("material_issues", {})
+        material.extend(collaboration.open_note(row) for row in findings.values())
+        updated_sections = {}
+        revised = {row["index"]: row for row in result["sections"]}
+        for index in group:
+            if index not in revised:
+                continue
+            current = sections[index]
+            candidate = dict(current["draft"], blocks=revised[index]["blocks"])
+            section_evidence = {eid: evidence[eid] for eid in current["candidate"]["dispositions"]}
+            try:
+                updated, markdown, normalized, _, _ = draft_mod.validate_draft(
+                    candidate, section_evidence, task, books, section_title=current["draft"]["title"],
+                    retained=context_mod.retained_evidence(current["candidate"]),
+                    importance=current["draft"].get("important_evidence"),
+                    limitations=current["draft"].get("limitations", []), allow_open_omissions=True)
+            except draft_mod.SynthesisDefect as exc:
+                notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核修订未通过程序校验，"
+                             "保留原稿：" + str(exc)[:300])
+                opinions.extend(collaboration.open_note(row) for row in findings.values())
+                break
+            updated_sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)
+        else:
+            for index, section in updated_sections.items():
+                sections[index] = section
+            opinions.extend(collaboration.open_notes(audit))
+    return sections, notes, opinions, material

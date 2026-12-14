@@ -10,11 +10,12 @@ from uuid import uuid4
 import shutil
 
 from research_app import library_changes, library_increments, storage, workflow
+from research_app.stages import analysis as analysis_mod
 from research_app import projects as projects_mod
 
 common = workflow.common
 import retrieve
-information = workflow.information
+import information
 
 
 def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_settings=None):
@@ -65,7 +66,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
                                            api_key=api_key, credential_secret=credential_secret,
                                            ai_settings=ai_settings)
             state["analysis_web_url"] = url
-            workflow.analysis_web_job(folder, state, None, path_prefix=destination.name + "/web")
+            analysis_mod.analysis_web_job(folder, state, None, path_prefix=destination.name + "/web")
             source = state["sources"][0]
             with closing(storage.open_library(root / "research.db")) as db:
                 if db.execute("SELECT 1 FROM source_versions WHERE hash=?", (source["hash"],)).fetchone():

@@ -7,7 +7,8 @@ from test_synthesize import project, retrieval, TASK, s
 import common
 import information
 import retrieve
-from research_app import workflow as app
+import analyze
+from research_app.stages import analysis as analysis_mod
 
 
 class VerificationRecords(unittest.TestCase):
@@ -95,14 +96,14 @@ class VerificationRecords(unittest.TestCase):
     def test_downstream_freezes_current_context(self):
         first = self.record()
         s.prepare(self.root, "R", "s", TASK)
-        app.analyze.prepare(self.root, "R", None, "a",
+        analyze.prepare(self.root, "R", None, "a",
                            dict(objective="Oil", language="en", scope_confirmation="Confirmed"))
         self.record("contradicted", supporting=[], contradicting=[self.support])
         synth = common.load_record(self.root/"output/.synthesize-s/request.json")
-        analysis, research, evidence = app.analyze.context(self.root, "a")
+        analysis, research, evidence = analyze.context(self.root, "a")
         self.assertEqual(synth["verification"]["judgments"][self.target], first)
         self.assertEqual(analysis["verification"], synth["verification"])
-        payload = app.analysis_payload(self.root, analysis, research, evidence)
+        payload = analysis_mod.analysis_payload(self.root, analysis, research, evidence)
         self.assertEqual(payload["verification"], analysis["verification"])
 
 

@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT), str(ROOT / "skills" / "research-synthesize" / "scripts")]
 import synthesize  # noqa: E402
-from research_app import collaboration  # noqa: E402
+from research_app.stages.synthesis import collaboration  # noqa: E402
 from synthesis_call_budget import category  # noqa: E402
 
 import common  # noqa: E402  (path added by synthesize)

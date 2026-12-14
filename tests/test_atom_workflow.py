@@ -9,6 +9,12 @@ from zipfile import ZipFile
 from uuid import uuid4
 
 from research_app import workflow as app
+import analyze
+import ingest
+import selection
+import synthesize
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
@@ -69,7 +75,7 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
 
 class AtomWorkflow(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
+        self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
 
     def test_unit_unknown_is_allowed_when_original_number_has_no_unit(self):
         for text, literal, kind, allowed in (
@@ -102,7 +108,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_numeric_source_offset_cannot_move_to_another_identical_literal(self):
         text = "行业增速为4%。全市增速也为4%。"
-        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        doc = ingest.parse_document(text.encode(), "sources/report.txt")
         chunk, = doc["chunks"]
         cid = chunk["chunk_id"]
         raw = dict(chunk_id=cid, quote="全市增速也为4%。", summary="全市增速为4%。",
@@ -115,7 +121,7 @@ class AtomWorkflow(unittest.TestCase):
 
     def test_event_time_is_source_anchored_and_not_inferred(self):
         text = "On 6 December 2026 the ministry announced a policy."
-        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        doc = ingest.parse_document(text.encode(), "sources/report.txt")
         chunk, = doc["chunks"]
         cid = chunk["chunk_id"]
         raw = dict(chunk_id=cid, quote=text, summary="The ministry announced a policy.",
@@ -321,10 +327,10 @@ class AtomWorkflow(unittest.TestCase):
                     for row in payload["atoms"]}}
 
             select = Mock(side_effect=choose, execution_identity=None)
-            policy = app.selection_policy(None)
+            policy = selection_mod.selection_policy(None)
             def publish(request, model):
-                decisions, receipts = app.review_selection(folder,request,model,atoms,{},policy)
-                return app.selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
+                decisions, receipts = selection_mod.review_selection(folder,request,model,atoms,{},policy)
+                return selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
                     catalog_hash=catalog_hash,review_receipts=receipts,policy=policy,return_publication=True)
             first = dict(run="oil-selection",objective="Compare oil growth")
             publish(first, select)
@@ -341,13 +347,13 @@ class AtomWorkflow(unittest.TestCase):
                 publish(second, select)
             self.assertFalse(final.exists())
             publish(second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
-            _, first_atoms = app.synthesize.upstream(folder, first["run"])
-            snapshot, second_atoms = app.synthesize.upstream(folder, second["run"])
+            _, first_atoms = synthesize.upstream(folder, first["run"])
+            snapshot, second_atoms = synthesize.upstream(folder, second["run"])
             self.assertEqual(set(first_atoms), {datum["id"]})
             self.assertEqual(len(second_atoms), 2)
             self.assertEqual(first_atoms[datum["id"]], second_atoms[datum["id"]])
             self.assertEqual(snapshot["retrieval_status"], "provisional")
-            app.analyze.prepare(folder, second["run"], None, "analysis",
+            analyze.prepare(folder, second["run"], None, "analysis",
                                 dict(objective="Tourism", language="en", scope_confirmation="Confirmed"))
             self.assertEqual(extraction.call_count, 2)
 
@@ -358,7 +364,7 @@ class AtomWorkflow(unittest.TestCase):
                              {"sources/001.docx": "reuse", "sources/new.txt": "scan"})
             self.assertEqual(extraction.call_count, 4)
             self.assertTrue(atoms.keys() < next_atoms.keys())
-            self.assertEqual(app.synthesize.upstream(folder, second["run"])[1], second_atoms)
+            self.assertEqual(synthesize.upstream(folder, second["run"])[1], second_atoms)
 
     def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
@@ -372,9 +378,9 @@ class AtomWorkflow(unittest.TestCase):
                 if "first" in payload:
                     return {"decisions": dict.fromkeys(ids)}
                 return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
-            policy = app.selection_policy(None)
+            policy = selection_mod.selection_policy(None)
             request = dict(run="first-selection",objective="Oil")
-            decisions, _ = app.review_selection(folder,request,model,atoms,{},policy)
+            decisions, _ = selection_mod.review_selection(folder,request,model,atoms,{},policy)
             self.assertEqual(calls, [("first", len(atoms)), ("review", len(atoms))])
             state["sources"].append(dict(source="sources/new.txt", label="New document"))
             (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
@@ -382,12 +388,12 @@ class AtomWorkflow(unittest.TestCase):
             calls.clear()
             newer = dict(run="updated-selection",objective="Oil")
             prior = {eid:decisions[eid] for eid,atom in updated.items() if atoms.get(eid)==atom}
-            reviewed, receipts = app.review_selection(folder,newer,model,updated,prior,policy)
+            reviewed, receipts = selection_mod.review_selection(folder,newer,model,updated,prior,policy)
             self.assertEqual(calls, [("first", len(updated)-len(atoms)), ("review", len(updated))])
-            self.assertEqual(set(app.selection.selected_atoms(updated,reviewed)), set(updated))
-            app.selection.validate_receipts(receipts,reviewed)
+            self.assertEqual(set(selection.selected_atoms(updated,reviewed)), set(updated))
+            selection.validate_receipts(receipts,reviewed)
             calls.clear()
-            self.assertEqual(app.review_selection(folder,newer,model,updated,prior,policy),(reviewed,receipts))
+            self.assertEqual(selection_mod.review_selection(folder,newer,model,updated,prior,policy),(reviewed,receipts))
             self.assertEqual(calls, [])
 
     def test_invalid_research_decisions_do_not_publish(self):
@@ -396,8 +402,8 @@ class AtomWorkflow(unittest.TestCase):
             _, _, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", self.extraction)
             request = dict(run="invalid-selection",objective="Oil")
             with self.assertRaisesRegex(ValueError, "cover every supplied atom"):
-                app.review_selection(folder,request,Mock(return_value={"decisions": {}}, execution_identity=None),
-                                     atoms,{},app.selection_policy(None))
+                selection_mod.review_selection(folder,request,Mock(return_value={"decisions": {}}, execution_identity=None),
+                                     atoms,{},selection_mod.selection_policy(None))
             self.assertFalse(list((folder/"checkpoints"/request["run"]).rglob("*.json")))
 
     def test_targeted_correction_reuses_unaffected_blocks(self):

@@ -6,6 +6,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_changes, library_ingest, storage, workflow
+import ingest
 from research_app import projects as projects_mod
 from test_synthesize import retrieval
 
@@ -93,7 +94,7 @@ class SharedIntake(unittest.TestCase):
         self.assertEqual(state["phase"], "bibliography_review")
         self.assertTrue(state["sources"][0]["source"].startswith("sources/" + folder.name + "/web/"))
         source = state["sources"][0]
-        captures = workflow.ingest.capture_receipts(folder / "library/web",
+        captures = ingest.capture_receipts(folder / "library/web",
             [{"source": source["source"], "source_hash": source["hash"]}])
         self.assertEqual(captures[0]["raw_hash"], workflow.common.digest(raw))
         self.assertFalse((self.root / "artifacts").exists())

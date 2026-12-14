@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from research_app import workflow
+from research_app.stages.synthesis import draft as draft_mod
 import validate
 
 
@@ -35,7 +35,7 @@ class StepThreeRegressions(unittest.TestCase):
             return saved["draft"] if len(calls) == 1 else revised
 
         with TemporaryDirectory() as temp:
-            result = workflow.build_unit(model, Path(temp), TASK, evidence, {source: {"fields": {}}},
+            result = draft_mod.build_unit(model, Path(temp), TASK, evidence, {source: {"fields": {}}},
                                          "Draft the assigned section", payload, section_title=payload["section"],
                                          section_number=3, max_repairs=1)
         self.assertEqual(result["draft"]["blocks"], revised["blocks"])
@@ -56,8 +56,8 @@ class StepThreeRegressions(unittest.TestCase):
             return {"additions": []}
 
         with TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(workflow.SynthesisDefect, r"section 3.*10 required.*redraft.*no body"):
-                workflow.build_unit(model, Path(temp), TASK, evidence, {}, "Draft the assigned section",
+            with self.assertRaisesRegex(draft_mod.SynthesisDefect, r"section 3.*10 required.*redraft.*no body"):
+                draft_mod.build_unit(model, Path(temp), TASK, evidence, {}, "Draft the assigned section",
                                     payload, section_title=payload["section"], section_number=3)
         self.assertEqual(calls, ["Draft the assigned section"] * 2)
 

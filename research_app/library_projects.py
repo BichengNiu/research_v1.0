@@ -6,13 +6,15 @@ import shutil
 from uuid import uuid4
 
 from research_app import library_admin, library_artifacts, library_changes, search, storage, workflow
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import pipeline as pipeline_mod
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 
 common = workflow.common
-selection = workflow.selection
+import selection
 
 
 def create(root, name, objective, *, provider="deepseek", ai_settings=None):
@@ -95,7 +97,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
     versions = {atom["id"]:version for version,atom in candidates}
     if len(atoms) != len(candidates):
         raise ValueError("duplicate active evidence ID")
-    policy = workflow.selection_policy(getattr(generate,"execution_identity",None))
+    policy = selection_mod.selection_policy(getattr(generate,"execution_identity",None))
     review_key = common.key([info["objective"], scope, confirmation, policy, versions])
     run_head = head if run_head is None else run_head
     request = dict(run=common.key([project_id, run_head, review_key])[:32], objective=info["objective"],
@@ -122,7 +124,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                      if frozen["candidate_versions"].get(eid) == version}
             if prior:
                 break
-        decisions, receipts = workflow.review_selection(folder,request,generate,atoms,prior,policy)
+        decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,prior,policy)
     chosen = selection.selected_atoms(atoms,decisions)
     if not chosen:
         raise ValueError("no evidence matched the research question")
@@ -313,7 +315,7 @@ def queue_job(root,project_id,revision,phase,**updates):
         if phase == "synthesis_queued" and (feedback := updates.get("feedback", state.get("feedback"))):
             if not (folder / "output").is_dir():
                 library_artifacts.materialize(db, root, project_id, folder)
-            workflow.check_synthesis_feedback(folder, feedback)
+            pipeline_mod.check_synthesis_feedback(folder, feedback)
         projects_mod.reset_execution(state, phase, updates)
         state.update(updates)
         for field in workflow.ERROR_FIELDS:

@@ -4,7 +4,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from time import monotonic
 
-from research_app import workflow as app
+import analyze
+import information
+import synthesize
+from research_app.stages import analysis as analysis_mod
 from research_app.search import related_candidates
 from test_synthesize import project, retrieval
 import common
@@ -217,15 +220,15 @@ class InformationIncrements(TestCase):
                                    lambda *_: self.fail("unchanged catalog must not call AI"), related_candidates)
         self.assertEqual(second["decisions"], {})
         self.assertEqual(increments.context(self.root, "unchanged", self.current)["decisions"], first["decisions"])
-        app.synthesize.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
+        synthesize.prepare(self.root, "unchanged", "s", dict(objective="Oil", language="en",
                                scope_confirmation="Confirmed", methods=["thematic"]))
-        app.analyze.prepare(self.root, "unchanged", None, "a", dict(objective="Oil", language="en",
+        analyze.prepare(self.root, "unchanged", None, "a", dict(objective="Oil", language="en",
                             scope_confirmation="Confirmed"))
         synth = common.load_record(self.root/"output/.synthesize-s/request.json")
-        request, research, evidence = app.analyze.context(self.root, "a")
+        request, research, evidence = analyze.context(self.root, "a")
         self.assertEqual(synth["increments"], request["increments"])
-        self.assertEqual(app.analysis_payload(self.root, request, research, evidence)["increments"], request["increments"])
-        self.assertEqual(app.information.verification_context(self.root, evidence), {})
+        self.assertEqual(analysis_mod.analysis_payload(self.root, request, research, evidence)["increments"], request["increments"])
+        self.assertEqual(information.verification_context(self.root, evidence), {})
         self.assertEqual(increments.restrict_context(request["increments"], {}), {})
 
     def test_tampered_record_and_wrong_baseline(self):

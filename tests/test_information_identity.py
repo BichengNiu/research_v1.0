@@ -8,7 +8,7 @@ import common
 import information
 import retrieve
 import validate
-from research_app import workflow
+from research_app.stages.synthesis import context as context_mod
 
 
 class InformationIdentity(unittest.TestCase):
@@ -46,7 +46,7 @@ class InformationIdentity(unittest.TestCase):
         books = {atom["source"]: {"fields": directory[atom["source_id"]]["versions"][atom["source_hash"]]
                                   .get("bibliography", {})} for atom in self.atoms.values()}
         self.assertEqual(books[source]["fields"]["publisher"], field)
-        self.assertEqual(workflow.synthesis_source_context(self.atoms, books),
+        self.assertEqual(context_mod.synthesis_source_context(self.atoms, books),
                          {source: {"publisher": {"value": publisher, "quote": quote}}})
 
     def test_source_version_change_retains_identity(self):

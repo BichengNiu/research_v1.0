@@ -8,6 +8,7 @@ from threading import Lock
 from time import monotonic
 
 from live_common import app, ai_settings, observe_posts, require_key
+from research_app.stages.synthesis import pipeline as pipeline_mod
 import retrieve
 
 
@@ -51,17 +52,17 @@ def main():
                                  task=task, feedback=[], frozen_books=plan["books"], history=[],
                                  phase="synthesis_queued", provider="deepseek",
                                  ai_settings=ai_settings())
-                    app.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
+                    pipeline_mod.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
                     assert state["phase"] == "draft_review", state.get("error")
                     result["generation_seconds"] = monotonic() - begin
-                    app.publish(folder, state, None)
+                    pipeline_mod.publish(folder, state, None)
                     report = app.common.unseal(app.common.read_json(
                         folder / "output" / state["synth_run"] / "synthesis.json"))
                     assert report["audit"]["status"] in {"passed", "provisional"}
                     assert not report["review"]["unresolved"]
                     assert report["audit"]["disposition_coverage"] == 1
                     before = len(calls)
-                    app.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
+                    pipeline_mod.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
                     assert len(calls) == before and state["phase"] == "published"
                     result.update(status="passed", audit=report["audit"])
             except Exception as exc:

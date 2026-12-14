@@ -12,6 +12,11 @@ from unittest.mock import MagicMock, Mock, patch
 from openpyxl import Workbook
 
 from research_app import workflow as app
+import ingest
+import selection
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import wire as wire_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
@@ -46,7 +51,7 @@ def intake_paths():
 class StreamlitWorkflow(unittest.TestCase):
     def setUp(self):
         # These fixtures test stage contracts; collaboration itself is exercised by dedicated integration tests.
-        self.enterContext(patch.object(app.collaboration, "run", side_effect=fixture_collaboration))
+        self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
         if CREDENTIAL_SECRET:
             self.enterContext(patch.dict(os.environ, {"RESEARCH_LOCAL_KEY": CREDENTIAL_SECRET}))
 
@@ -260,7 +265,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_local_formats_keep_locations_and_formula_issues(self):
         html = b"<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>"
-        document = app.ingest.parse_document(html, "sources/001.html")
+        document = ingest.parse_document(html, "sources/001.html")
         validate.validate_parse(document)
         self.assertEqual(document["parse_status"], "parsed")
         self.assertEqual(document["chunks"][1]["text"], '"1,200",3')
@@ -271,7 +276,7 @@ class StreamlitWorkflow(unittest.TestCase):
         workbook.create_sheet("Forecast").append(["Forecast", "=1+2"])
         raw = io.BytesIO()
         workbook.save(raw)
-        document = app.ingest.parse_document(raw.getvalue(), "sources/002.xlsx")
+        document = ingest.parse_document(raw.getvalue(), "sources/002.xlsx")
         validate.validate_parse(document)
         self.assertEqual(document["parse_status"], "partial")
         self.assertEqual(document["chunks"][0]["location"], "Production!A1:B1")
@@ -342,12 +347,12 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     projects_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
-                _,_,atoms,checksum = app.selection.catalog(folder,state["catalog_run"])
+                _,_,atoms,checksum = selection.catalog(folder,state["catalog_run"])
                 request = dict(run="selection",objective=task["objective"])
                 generate = app.job_generator(state,"test-key",compact=False)
-                policy = app.selection_policy(generate.execution_identity)
-                decisions, receipts = app.review_selection(folder,request,generate,atoms,{},policy)
-                app.selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
+                policy = selection_mod.selection_policy(generate.execution_identity)
+                decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,{},policy)
+                selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
                                       catalog_hash=checksum,review_receipts=receipts,policy=policy)
                 projects_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
                            synth_run="synth", task=task, retrieve_run=request["run"])
@@ -387,19 +392,19 @@ class StreamlitWorkflow(unittest.TestCase):
             return {"blocks": [{"kind": "paragraph", "claims": [
                     {"text": "原文数值", "evidence_ids": ["@E2"]}]}],
                     "omissions": {"@E1": "不在范围"}, "issue": "检查 @E2"}
-        result = app.compact_synthesis_call("Test", payload, generate=model)
+        result = wire_mod.compact_synthesis_call("Test", payload, generate=model)
         self.assertEqual(payload, original)
         self.assertEqual(result["blocks"][0]["claims"][0]["evidence_ids"], [second])
         self.assertEqual(result["omissions"], {first: "不在范围"})
         self.assertEqual(result["issue"], "检查 " + second)
         for invalid in ("@E3", first):
             with self.assertRaises(app.host.InvalidModelOutput):
-                app.compact_synthesis_call("Test", payload,
+                wire_mod.compact_synthesis_call("Test", payload,
                     generate=lambda *_: {"evidence_ids": [invalid]})
 
     def test_numeric_qualifier_comes_from_anchored_original_text(self):
         text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"
-        document = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        document = ingest.parse_document(text.encode(), "sources/001.txt")
         chunks = document["chunks"]
         model = Mock(return_value={"evidence": [
             dict(chunk_id=chunks[0]["chunk_id"], quote=chunks[0]["text"], quote_start=0,
@@ -416,7 +421,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
 
     def test_retry_context_preserves_explicit_reference_without_unrelated_text(self):
-        document = app.ingest.parse_document(
+        document = ingest.parse_document(
             ("图1：石油产量\n" + "\n".join(f"背景段落{i}" for i in range(30)) +
              "\n具体趋势参见图1。").encode(), "sources/001.txt")
         chunks = document["chunks"]
@@ -435,7 +440,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertNotIn(chunks[15]["chunk_id"], visible)
 
     def test_candidate_pass_rechecks_only_chunks_missing_a_judgment(self):
-        document = app.ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
+        document = ingest.parse_document(b"Export strategy\nSource credits", "sources/001.txt")
         first, second = document["chunks"]
         model = Mock(side_effect=[
             {"evidence": [dict(chunk_id=first["chunk_id"], quote=first["text"], quote_start=0,
@@ -456,7 +461,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_parallel_retrieval_keeps_completed_batches_and_resumes_in_source_order(self):
         raw = b"\n".join([b"Publication credits"] * 65)
-        document = app.ingest.parse_document(raw, "sources/001.txt")
+        document = ingest.parse_document(raw, "sources/001.txt")
         chunks = document["chunks"]
         job = {"parse_checksum": "test-parse"}
         first_id, second_id = chunks[0]["chunk_id"], chunks[20]["chunk_id"]
@@ -540,7 +545,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_model_timeout_splits_once_and_keeps_other_batches_running(self):
         raw = b"\n".join([b"Publication credits"] * 45)
-        document = app.ingest.parse_document(raw, "sources/001.txt")
+        document = ingest.parse_document(raw, "sources/001.txt")
         ids = [row["chunk_id"] for row in document["chunks"]]
         job = {"parse_checksum": "timeout-test"}
         for failing_stage in ("extract", "review"):
@@ -588,7 +593,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], 90)
 
     def test_chatgpt_retrieval_expands_compact_atoms_before_validating(self):
-        doc = app.ingest.parse_document(b"The unemployment rate was 4%.", "sources/001.txt")
+        doc = ingest.parse_document(b"The unemployment rate was 4%.", "sources/001.txt")
         chunk, = doc["chunks"]
         job = {"parse_checksum": "compact-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued",
@@ -625,7 +630,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(bundle["reviews"][0]["final_ids"], [atom["id"]])
 
     def test_deepseek_retrieval_uses_same_compact_contract_and_review(self):
-        doc = app.ingest.parse_document("阿联酋石油GDP增长4%。".encode(), "sources/001.txt")
+        doc = ingest.parse_document("阿联酋石油GDP增长4%。".encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         first = dict(reasons={"1": "数据"}, evidence=[dict(source_id="n1",
@@ -650,7 +655,7 @@ class StreamlitWorkflow(unittest.TestCase):
                          (0, "4%", "4", "阿联酋"))
 
     def test_compact_review_unresolved_note_is_kept_without_retry(self):
-        doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        doc = ingest.parse_document(b"Policy was announced.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"],
@@ -673,7 +678,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_optional_event_time_and_empty_candidate(self):
         text = "2026年12月6日发布政策。"
-        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        doc = ingest.parse_document(text.encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim=text, subjects=["政策"],
@@ -701,7 +706,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(accepted["summary"], text)
 
     def test_compact_unanchored_optional_date_is_not_published(self):
-        doc = app.ingest.parse_document("6 December 2026: Policy announced.".encode(), "sources/001.txt")
+        doc = ingest.parse_document("6 December 2026: Policy announced.".encode(), "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim="Policy announced.", subjects=["policy"],
@@ -719,7 +724,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_atom_projects_semantics_and_preserves_qualitative_rating(self):
         text = "穆迪维持阿联酋Aa2主权信用评级。"
-        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        doc = ingest.parse_document(text.encode(), "sources/001.txt")
         chunk, = doc["chunks"]
         payload = dict(target=[passes_mod.model_block(chunk)], adjacent=[], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "客观状态")
@@ -879,7 +884,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_numeric_atom_can_use_exact_sentence_from_selected_occurrence(self):
         text = "甲减少4%。乙达到4%。"
-        doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
+        doc = ingest.parse_document(text.encode(), "sources/001.txt")
         chunk, = doc["chunks"]
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         atom = dict(source_id="n2", claim="乙达到4%。", subjects=["乙"],
@@ -1020,7 +1025,7 @@ class StreamlitWorkflow(unittest.TestCase):
                       result["review_errors"]["body"])
 
     def test_missing_first_pass_reason_is_rechecked_not_retried(self):
-        doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        doc = ingest.parse_document(b"Policy was announced.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"], why="Announcement",
                     details=[], relation_anchors=[],
@@ -1099,7 +1104,7 @@ class StreamlitWorkflow(unittest.TestCase):
         ]
         for passage, literal, value, unit, expected, anchor in passages:
             with self.subTest(passage=passage):
-                doc = app.ingest.parse_document(passage.encode(), "sources/report.txt")
+                doc = ingest.parse_document(passage.encode(), "sources/report.txt")
                 chunk, = doc["chunks"]
                 cid = chunk["chunk_id"]
                 raw = dict(chunk_id=cid, quote=passage, summary=passage, subjects=["指标"],
@@ -1121,7 +1126,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_unit_without_value_is_normalized_without_hiding_numeric_anchor_errors(self):
         text = "产量小幅增长。另有4%的增幅。"
-        doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+        doc = ingest.parse_document(text.encode(), "sources/report.txt")
         chunk, = doc["chunks"]
         cid = chunk["chunk_id"]
         raw = dict(chunk_id=cid, quote="产量小幅增长。", summary="产量小幅增长。",
@@ -1145,7 +1150,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ("石油产量为55.3。", "55.3", "点", "点"),
         ):
             with self.subTest(text=text):
-                doc = app.ingest.parse_document(text.encode(), "sources/report.txt")
+                doc = ingest.parse_document(text.encode(), "sources/report.txt")
                 chunk, = doc["chunks"]
                 cid = chunk["chunk_id"]
                 raw = dict(chunk_id=cid, quote=text, summary=text, subjects=["指标"],
@@ -1164,7 +1169,7 @@ class StreamlitWorkflow(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         key, raw = word_fixture()
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
-        compact = app.ingest.parse_document(raw, key, adapter)
+        compact = ingest.parse_document(raw, key, adapter)
         self.assertEqual(compact["source_hash"], app.common.digest(raw))
         self.assertEqual(compact["parse_version"], "docx-6")
         validate.validate_parse(compact)
@@ -1234,7 +1239,7 @@ class StreamlitWorkflow(unittest.TestCase):
                               validate.atom_issues(doc, dict(atom, subjects=[]), chunk, {"chart": chunk}))
 
     def test_compact_numeric_repair_keeps_reviewed_evidence_and_requests_only_missing_number(self):
-        doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
+        doc = ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "numeric-repair-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.",
@@ -1268,7 +1273,7 @@ class StreamlitWorkflow(unittest.TestCase):
                          {"A was 4%.", "B's reported rate was 6%."})
 
     def test_numeric_repair_preserves_corrected_same_id_and_receipts(self):
-        doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%, D was 9%.", "sources/001.txt")
+        doc = ingest.parse_document(b"A was 4%, B was 6%, C was 8%, D was 9%.", "sources/001.txt")
         state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "水平数据")
         atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.", subjects=[subject],
@@ -1329,7 +1334,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(app.chatgpt.generate("Return JSON.", {}, output_schema=schema), {"answer": "ok"})
 
     def test_compact_review_cannot_discard_every_anchored_figure_as_context(self):
-        doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
+        doc = ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "compact-numbers-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         def transport(_prompt, payload, **_options):
@@ -1350,7 +1355,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                report_label="Report", on_progress=Mock())
 
     def test_first_pass_validation_is_supplied_before_review(self):
-        document = app.ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")
+        document = ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")
         chunk, = document["chunks"]
         job = {"parse_checksum": "test-parse"}
         def generate(_instructions, payload):
@@ -1370,7 +1375,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(bundle["evidence"][0]["information_type"], "事实数据")
 
     def test_local_batch_failure_does_not_discard_other_batches(self):
-        document = app.ingest.parse_document(b"\n".join([b"Publication credits"] * 45), "sources/001.txt")
+        document = ingest.parse_document(b"\n".join([b"Publication credits"] * 45), "sources/001.txt")
         chunks = document["chunks"]
         job = {"parse_checksum": "test-parse"}
         failed = chunks[0]["chunk_id"]
@@ -1842,7 +1847,7 @@ class StreamlitWorkflow(unittest.TestCase):
             submit.assert_called()
 
     def test_chatgpt_image_is_attached_to_cli_and_parsed_as_text(self):
-        raw, *_ = (image for _, image in app.ingest.images(self.image_document()))
+        raw, *_ = (image for _, image in ingest.images(self.image_document()))
         expected = "| 指标 | 2026e |\n| GDP | -1.6 |"
         events = [
             {"type": "item.completed", "item": {"type": "agent_message",
@@ -1886,7 +1891,7 @@ class StreamlitWorkflow(unittest.TestCase):
             folder = intake_fixture("图片识别", [("report.docx", self.image_document())],
                                 False, provider="chatgpt")
             with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(app.chatgpt, "check_login") as login, patch.object(
-                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: {app.common.digest(image): text for (_, image), text in zip(app.ingest.images(self.image_document()), (first, second), strict=True)}[app.common.digest(raw)]
+                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: {app.common.digest(image): text for (_, image), text in zip(ingest.images(self.image_document()), (first, second), strict=True)}[app.common.digest(raw)]
             ) as transcribe:
                 app.work_once(folder, None)
                 self.assertEqual(transcribe.call_count, 2)
@@ -1978,7 +1983,7 @@ class StreamlitWorkflow(unittest.TestCase):
             texts = ["| 指标 | 2026e\tGDP\t-1.6 |\n| --- | --- |\n| GDP | -1.6 |", "经核对的转录"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
                            method="visual_transcription", review_note="已核对原图", text=text)
-                      for (meta, _), text in zip(app.ingest.images(original), texts, strict=True)]
+                      for (meta, _), text in zip(ingest.images(original), texts, strict=True)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
             with self.assertRaisesRegex(ValueError, "图片 1 的转录有误，不能保存为已核对：表格 1 第 2 列表头"):
                 projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
@@ -1988,7 +1993,7 @@ class StreamlitWorkflow(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         folder = intake_fixture("图片识别", [("report.docx", self.image_document())], False, provider="chatgpt")
-        drafts = dict(zip((app.common.digest(image) for _, image in app.ingest.images(self.image_document())),
+        drafts = dict(zip((app.common.digest(image) for _, image in ingest.images(self.image_document())),
                           (first, "原表单位：百分比")))
         with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
                 app.chatgpt, "check_login"), patch.object(
@@ -2084,17 +2089,17 @@ class StreamlitWorkflow(unittest.TestCase):
             source = state["sources"][0]["source"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"],
                            status="transcribed", method="visual_transcription",
-                           review_note="已核对原图", text="经核对的转录") for meta, _ in app.ingest.images(original)]
+                           review_note="已核对原图", text="经核对的转录") for meta, _ in ingest.images(original)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
-            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")), patch.object(
-                app.ingest, "images", side_effect=AssertionError("Repeated image scan")
+            with patch.object(ingest, "parse_document", side_effect=AssertionError("Premature formal parse")), patch.object(
+                ingest, "images", side_effect=AssertionError("Repeated image scan")
             ):
                 projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
             self.assertFalse((folder / "library" / "parsed").exists())
             adapter_path = folder / "adapters.json"
             projects_mod.save(adapter_path, {source: adapter})
             self.assertEqual(retrieve.plan(folder, "first-parse", adapter_path=adapter_path)["metrics"]["parsed"], 1)
-            with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
+            with patch.object(ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
                 self.assertEqual(intake_mod.parsed_upload(folder, source, adapter)["parse_status"], "parsed")
                 self.assertEqual(retrieve.plan(folder, "cached-adapter", adapter_path=adapter_path)["metrics"]["parse_reused"], 1)
 

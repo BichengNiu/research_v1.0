@@ -10,8 +10,13 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+from research_app.stages.synthesis import draft as draft_mod
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import repair as repair_mod
+from research_app.stages.synthesis import review as review_mod
 from research_app import calls as calls_mod, projects as projects_mod
-from research_app import collaboration
+from research_app.stages.synthesis import collaboration
 import test_collaboration_workflow as workflow_tests
 
 OPEN = collaboration.OPEN_PREFIX
@@ -24,10 +29,10 @@ def fake_sections(count):
 class ReviewUnits(unittest.TestCase):
     def review(self, run, count=3):
         sections = fake_sections(count)
-        with patch.object(app, "review_unit_groups", lambda rows: [[i] for i in range(len(rows))]), \
+        with patch.object(review_mod, "review_unit_groups", lambda rows: [[i] for i in range(len(rows))]), \
                 patch.object(collaboration, "run", run), \
-                patch.object(app, "validate_draft", side_effect=app.SynthesisDefect("bad")):
-            return app.review_sections(sections, {"language": "zh"}, {}, {}, {"scope": {}}, lambda prompt, data: {},
+                patch.object(draft_mod, "validate_draft", side_effect=draft_mod.SynthesisDefect("bad")):
+            return review_mod.review_sections(sections, {"language": "zh"}, {}, {}, {"scope": {}}, lambda prompt, data: {},
                                        Path("review"))
 
     def test_units_run_concurrently_and_merge_in_unit_order(self):
@@ -113,14 +118,14 @@ class LargeSynthesisSchedule(unittest.TestCase):
         self.state_maker = lambda temp: workflow_tests.CollaborationWorkflow.large_synthesis_state(self, temp)
 
     def synthesize(self, wrap, *, patches=()):
-        with TemporaryDirectory() as temp, patch.object(app, "SYNTHESIS_OUTPUT_TOKENS", 300):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.state_maker(temp)
             model = self.model_maker(Counter(), lambda section, payload: payload["evidence"])
             with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}):
                 for item in patches:
                     item.start()
                 try:
-                    app.synthesis_job(folder, state, wrap(model))
+                    pipeline_mod.synthesis_job(folder, state, wrap(model))
                 finally:
                     patch.stopall()
             self.assertEqual(state["phase"], "draft_review", state.get("error"))
@@ -145,7 +150,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
                 time.sleep(.3)  # section 0 finishes last, yet is applied first
             return draft  # unchanged: the program rejects it and keeps the original
 
-        candidate = self.synthesize(audit, patches=[patch.object(app, "targeted_repair", repair)])
+        candidate = self.synthesize(audit, patches=[patch.object(repair_mod, "targeted_repair", repair)])
         self.assertCountEqual(started, ["semantic-repair-0", "semantic-repair-1"])
         notes = [text for text in candidate["limitations"] if "定向修改未通过程序校验" in text]
         self.assertEqual([text.split("「")[1].split("」")[0] for text in notes], ["第一组", "第二组"])
@@ -164,7 +169,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
                 raise app.host.ModelTimeoutError("slow")
             return draft
 
-        candidate = self.synthesize(audit, patches=[patch.object(app, "targeted_repair", repair)])
+        candidate = self.synthesize(audit, patches=[patch.object(repair_mod, "targeted_repair", repair)])
         notes = [text for text in candidate["limitations"] if "定向修改未通过程序校验" in text]
         self.assertEqual(len(notes), 2)
         self.assertIn("slow", notes[0])
@@ -231,7 +236,7 @@ class RetainedLimitations(unittest.TestCase):
             return {"stale": {"2": {"kind": "duplicate", "of": "1", "reason": "同一局限"}}}
 
         with TemporaryDirectory() as temp:
-            kept = app.current_limitations([OPEN + "新意见", "另一条"], ["正文"], model, Path(temp) / "l.json",
+            kept = review_mod.current_limitations([OPEN + "新意见", "另一条"], ["正文"], model, Path(temp) / "l.json",
                                            retained=["旧局限"])
         self.assertEqual(seen, [{"1": "旧局限", "2": OPEN + "新意见", "3": "另一条"}])
         self.assertEqual(kept, ["另一条"])
@@ -247,14 +252,14 @@ class RetainedLimitations(unittest.TestCase):
                 def model(prompt, payload):
                     requests.append(payload["validation_feedback"])
                     return {"stale": stale if len(requests) == 1 else {}}
-                kept = app.current_limitations(["当前一", "当前二"], ["正文"], model,
+                kept = review_mod.current_limitations(["当前一", "当前二"], ["正文"], model,
                                                Path(temp) / "l.json", retained=["既有"])
                 self.assertEqual(kept, ["当前一", "当前二"])
                 self.assertIn("stale[2].of", requests[1])
 
     def test_no_new_entries_makes_no_call(self):
         with TemporaryDirectory() as temp:
-            self.assertEqual(app.current_limitations([], ["正文"], None, Path(temp) / "l.json", retained=["旧"]), [])
+            self.assertEqual(review_mod.current_limitations([], ["正文"], None, Path(temp) / "l.json", retained=["旧"]), [])
 
 
 class CallTimeouts(unittest.TestCase):

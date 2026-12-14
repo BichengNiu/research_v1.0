@@ -3,12 +3,11 @@ import io
 import unittest
 from zipfile import ZipFile
 
-from research_app import workflow as app
 import retrieve
 import validate
 from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
 
-ingest = app.ingest
+import ingest
 
 HEADER = "| 行业 | 实际增速 | GDP占比 |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |\n"
 ROWS = "| 房地产业 | -2.5% | 11.8% |\n| 制造业 | -0.9% | — |\n"

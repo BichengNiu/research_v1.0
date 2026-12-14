@@ -17,6 +17,15 @@ from filelock import Timeout
 
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app import workflow as app
+import analyze
+import increments
+import ingest
+import selection
+import synthesize
+from research_app.stages import analysis as analysis_mod
+from research_app.stages import selection as selection_mod
+from research_app.stages.synthesis import context as context_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 import validate
 from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
@@ -452,7 +461,7 @@ def new_intake():
                     state = dict(online=True, provider="chatgpt", analysis_web_query=query,
                                  ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
                     try:
-                        app.analysis_search_job(None, state, None)
+                        analysis_mod.analysis_search_job(None, state, None)
                         st.session_state["public_leads"] = state["analysis_web_results"]
                     except (ValueError, OSError, RuntimeError) as exc:
                         st.error(str(exc))
@@ -643,7 +652,7 @@ def source_images(folder, state, source):
         raw = path.read_bytes()
         if app.common.digest(raw) != expected:
             raise ValueError("原件已变化，请重新初始化资料。")
-        cached = (identity, app.ingest.images(raw))
+        cached = (identity, ingest.images(raw))
         st.session_state["_source_images"] = cached
     return cached[1]
 
@@ -985,7 +994,7 @@ def synthesis_setup_form(folder, state):
         st.caption("使用已冻结研究证据进行综合写作。")
         if catalog:
             _, _, atoms, _ = library_projects.read_selection(shared_root(), folder.name, catalog)
-            calls, sections = app.synthesis_call_estimate(atoms)
+            calls, sections = context_mod.synthesis_call_estimate(atoms)
             st.caption(f"按 {len(atoms)} 条冻结证据初估 {sections} 节、约 {calls} 次 AI 调用。"
                        "实际分节、审查修订和重试会影响次数。")
         with st.form("synthesis-setup-" + folder.name, border=False):
@@ -1006,7 +1015,7 @@ def synthesis_setup_form(folder, state):
                 elif not methods:
                     st.error("请至少选择一种综合方法。")
                 else:
-                    task = app.synthesize.task_config(dict(objective=objective, language=language, methods=methods,
+                    task = synthesize.task_config(dict(objective=objective, language=language, methods=methods,
                         scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
                     transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
                                retrieve_run=catalog,
@@ -1047,7 +1056,7 @@ def readable_review(text, numbers, by_id, language):
     text = readable_text(text, numbers, by_id)
     if not language.lower().startswith("zh"):
         return text
-    return app.synthesize.reader_terms(text)
+    return synthesize.reader_terms(text)
 
 
 def paragraph_label(pid):
@@ -1103,9 +1112,9 @@ def draft_view(folder, state, published=False):
         show_service_changes(state.get("service_changes", []))
         st.caption("候选稿 · 来源未独立核查 · 正文中的〔证据 n〕可在下方「查看本段引用的证据」展开原文")
         text = (work / "candidate.md").read_text(encoding="utf-8")
-        if open_notes := [x for x in view["limitations"] if x.startswith(app.collaboration.OPEN_PREFIX)]:
+        if open_notes := [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]:
             st.warning(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
-                       + "\n".join("- " + readable_review(x.removeprefix(app.collaboration.OPEN_PREFIX),
+                       + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
                                                           numbers, by_id, language) for x in open_notes))
     with st.expander("本次研究选证"):
         st.text(plan["selection"]["objective"])
@@ -1236,9 +1245,9 @@ def selection_explanation(root, pid, state, plan, titles):
     with st.expander("核心预测覆盖表", key="selection-coverage-" + run):
         st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
         st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
-                       "取值": "；".join(row["values"]), "状态": app.selection.coverage_status(row),
+                       "取值": "；".join(row["values"]), "状态": selection.coverage_status(row),
                        "条数": len(row["evidence_ids"])}
-                      for row in app.selection.forecast_coverage(candidates, decisions)],
+                      for row in selection.forecast_coverage(candidates, decisions)],
                      hide_index=True, width="stretch")
     with st.expander("与其他选证比较", key="selection-compare-panel-" + run):
         choices = library_projects.selection_choices(root, pid)
@@ -1254,11 +1263,11 @@ def selection_explanation(root, pid, state, plan, titles):
         st.caption(f"比较对象选入 {diff['base_included']} 条，本项目选入 {diff['current_included']} 条，"
                    f"共有 {diff['shared']} 条。本项目新增 {diff['added']} 条、减少 {diff['removed']} 条、"
                    f"相关性改变 {diff['role']} 条。")
-        st.dataframe([{"变化": app.selection.CHANGE_LABELS[row["change"]], "信息": atoms[row["id"]]["summary"],
-                       "比较对象处置": app.selection.decision_text(row["base"]),
-                       "本项目处置": app.selection.decision_text(row["current"])} for row in diff["rows"]],
+        st.dataframe([{"变化": selection.CHANGE_LABELS[row["change"]], "信息": atoms[row["id"]]["summary"],
+                       "比较对象处置": selection.decision_text(row["base"]),
+                       "本项目处置": selection.decision_text(row["current"])} for row in diff["rows"]],
                      hide_index=True, width="stretch")
-        st.download_button("下载差异报告", app.selection.render_diff(base_label, current_label, diff, atoms, books),
+        st.download_button("下载差异报告", selection.render_diff(base_label, current_label, diff, atoms, books),
                            "selection-diff.html", mime="text/html", key="selection-diff-" + run)
 
 
@@ -1369,7 +1378,7 @@ def analysis_page(folder, state):
     st.caption("分析使用已冻结证据。新增资料请先入统一资料库。")
     if phase == "analysis_review":
         try:
-            request, research, evidence = app.analyze.context(folder, run)
+            request, research, evidence = analyze.context(folder, run)
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
             return
@@ -1420,8 +1429,8 @@ def analysis_page(folder, state):
         selected = st.selectbox("已交付情报分析", history, index=len(history)-1,
                                 format_func=lambda row: row["objective"]+" · "+row["run"])
         try:
-            checked = app.analyze.verify(folder, selected["run"])
-            final, _ = app.analyze.paths(folder, selected["run"])
+            checked = analyze.verify(folder, selected["run"])
+            final, _ = analyze.paths(folder, selected["run"])
             body = app.common.unseal(projects_mod.read(final/"analysis.json"))
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
@@ -1804,7 +1813,7 @@ def shared_project_page(pid):
                 scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
                 with closing(storage.open_library(root / "research.db")) as db:
                     matching = search.query_library(db, **scope)
-                batches = sum(1 for _ in app.selection_batches(app.selection_input_rows(atom for _, atom in matching)))
+                batches = sum(1 for _ in selection_mod.selection_batches(selection_mod.selection_input_rows(atom for _, atom in matching)))
                 st.caption(f"当前范围含 {len(matching)} 条信息，预计分 {batches} 批、调用 {2 * batches} 次 AI。"
                            "复用、漏项补查和重试会改变实际次数。")
                 label = "更新相关信息" if state.get("catalog_run") else "开始查找相关信息"
@@ -1894,7 +1903,7 @@ def shared_catalog_page():
                 "FROM atom_versions v JOIN source_versions s ON s.hash=v.source_hash "
                 "JOIN increments i ON i.target_hash=v.hash WHERE s.path LIKE ? GROUP BY 1", (prefix,)).fetchall()
         st.success(f"资料已成功入库：{count} 份资料，{sum(n for _, n in groups)} 条已评估信息。")
-        st.caption("；".join(f"{app.increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
+        st.caption("；".join(f"{increments.LABELS.get(relation, relation)} {n} 条" for relation, n in groups))
         actions = st.columns(2)
         actions[0].button("查看入库信息", on_click=st.session_state.update,
                           kwargs={"library-view": "信息检索"})
@@ -1963,7 +1972,7 @@ def shared_catalog_page():
         source_col, category_col, relation_col, page_col = st.columns([2, 2, 2, 1])
         source = source_col.selectbox("资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"), **reset_page)
         category = category_col.text_input("信息分类", placeholder="全部", **reset_page)
-        labels = app.increments.LABELS
+        labels = increments.LABELS
         relation = relation_col.selectbox("增量关系", [None, *labels], format_func=lambda r: labels.get(r, "全部"), **reset_page)
         page_number = int(page_col.number_input("页码", min_value=1, value=1, step=1, key="library-page"))
         rows = search.query_library(db, query=query, source=source, category=category or "全部",

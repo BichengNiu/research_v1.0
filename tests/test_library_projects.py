@@ -8,6 +8,10 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage, workflow
+import analyze
+import selection
+import synthesize
+from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 from test_synthesize import retrieval, candidate, section_model, TASK
@@ -58,14 +62,14 @@ class SharedProjects(unittest.TestCase):
         library_admin.update_book(self.db,original["source_hash"],{"title":"新书目"},"report","核对")
         self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
         task = dict(TASK,objective=plan["objective"])
-        workflow.synthesize.prepare(folder,run,"S",task)
+        synthesize.prepare(folder,run,"S",task)
         _,work = workflow.common.run_paths(folder,"S","synthesize")
         c,md = candidate(evidence)
         projects_mod.save(work/"candidate.json",c)
         (work/"candidate.md").write_text(md,encoding="utf-8")
-        self.assertEqual(workflow.synthesize.finish(folder,"S")["status"],"provisional")
-        workflow.analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
-        _,_,analysis_evidence = workflow.analyze.context(folder,"A")
+        self.assertEqual(synthesize.finish(folder,"S")["status"],"provisional")
+        analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
+        _,_,analysis_evidence = analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
 
     def test_selection_reasons_follow_the_question_language_and_report_is_readable(self):
@@ -88,7 +92,7 @@ class SharedProjects(unittest.TestCase):
         self.assertIn("直接相关", report)
         self.assertIn("第1行", report)
         self.assertNotIn("sources/", report)
-        titles = {workflow.selection.source_title(plan, row["source"]) for row in evidence.values()}
+        titles = {selection.source_title(plan, row["source"]) for row in evidence.values()}
         self.assertTrue(titles and all(title in report for title in titles))
 
     @staticmethod
@@ -145,7 +149,7 @@ class SharedProjects(unittest.TestCase):
             "机构B预计2026年石油GDP增长7.2%。": ("removed", "测试选证", "只保留机构A"),
             "机构B认为生产配额放宽促进产出增长。": ("removed", "测试选证", "只保留机构A"),
             "机构A认为石油增产是增长动力。": ("role", "测试选证", "增长动力只是背景")})
-        html = workflow.selection.render_diff("DeepSeek", "ChatGPT", diff, atoms, books).decode("utf-8")
+        html = selection.render_diff("DeepSeek", "ChatGPT", diff, atoms, books).decode("utf-8")
         self.assertIn("DeepSeek 选入 4 条，ChatGPT 选入 2 条，共有 2 条。相对前者，后者新增 0 条、减少 2 条、相关性改变 1 条。", html)
         self.assertIn("<h2>减少（2 条）</h2>", html)
         self.assertIn("ChatGPT：</span>排除：只保留机构A", html)
@@ -164,13 +168,13 @@ class SharedProjects(unittest.TestCase):
         decisions = {"E1": dict(role="exclude", reason="重复"), "E2": dict(role="indirect", reason="图表"),
                      "E3": dict(role="exclude", reason="转引"), "E4": dict(role="direct", reason="无值"),
                      "E5": dict(role="direct", reason="事实"), "E6": dict(role="exclude", reason="缺指标")}
-        rows = workflow.selection.forecast_coverage(candidates, decisions)
+        rows = selection.forecast_coverage(candidates, decisions)
         self.assertEqual([(row["institution"], row["indicator"], row["period"], row["values"], row["status"],
                            row["evidence_ids"]) for row in rows], [
             ("IMF", "实际GDP增速", "2027", ["5%"], "frozen", ["E1", "E2"]),
             ("IMF", "未注明指标", "2028", ["4.1%"], "excluded", ["E6"]),
             ("IMF（经 ISPI 转引）", "实际GDP增速", "未注明期间", ["下降 3.9%"], "excluded", ["E3"])])
-        self.assertEqual(workflow.selection.coverage_status(rows[0]), "冻结（间接相关）")
+        self.assertEqual(selection.coverage_status(rows[0]), "冻结（间接相关）")
 
     def test_selection_diff_marks_new_candidates_and_changed_versions(self):
         base = dict(decisions={"E1": dict(role="direct", reason="旧"), "E2": dict(role="exclude", reason="旧排除")},
@@ -178,17 +182,17 @@ class SharedProjects(unittest.TestCase):
         current = dict(decisions={"E1": dict(role="direct", reason="新"), "E2": dict(role="exclude", reason="新排除"),
                                   "E3": dict(role="indirect", reason="新资料")},
                        candidate_versions={"E1": "c" * 64, "E2": "b" * 64, "E3": "d" * 64})
-        diff = workflow.selection.selection_diff(base, current, dict.fromkeys(["E1", "E2", "E3"], {}))
+        diff = selection.selection_diff(base, current, dict.fromkeys(["E1", "E2", "E3"], {}))
         self.assertEqual(diff["rows"], [dict(id="E3", change="added", base=None, current=current["decisions"]["E3"],
                                              version_changed=False)])
         self.assertEqual((diff["base_included"], diff["current_included"], diff["shared"]), (1, 2, 1))
-        self.assertEqual(workflow.selection.decision_text(None), "不在候选范围")
+        self.assertEqual(selection.decision_text(None), "不在候选范围")
         reclassified = dict(current, decisions=dict(current["decisions"], E1=dict(role="indirect", reason="降级")))
-        row, _ = workflow.selection.selection_diff(base, reclassified, dict.fromkeys(["E1", "E2", "E3"], {}))["rows"]
+        row, _ = selection.selection_diff(base, reclassified, dict.fromkeys(["E1", "E2", "E3"], {}))["rows"]
         self.assertEqual((row["id"], row["change"], row["version_changed"]), ("E1", "role", True))
 
     def test_reason_language_check_allows_names_but_not_english_sentences(self):
-        check = workflow.selection.check_reason_language
+        check = selection.check_reason_language
         check({"reason": "IMF 与 Emirates NBD 的直接预测"}, "阿联酋增长前景如何？")
         check({"reason": "仅有数值"}, "阿联酋增长前景如何？")
         check({"reason": "Direct forecast."}, "What is the outlook?")
@@ -293,7 +297,7 @@ class SharedProjects(unittest.TestCase):
         synth_run = "shared-synthesis"
         task = dict(TASK,objective=verified[0]["objective"])
         compiled, markdown = candidate(verified[2])
-        with patch.object(workflow,"large_synthesis",return_value=(compiled, markdown)):
+        with patch.object(pipeline_mod, "large_synthesis",return_value=(compiled, markdown)):
             state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
                 generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
         self.assertEqual(state["phase"],"draft_review",state.get("error"))
@@ -308,7 +312,7 @@ class SharedProjects(unittest.TestCase):
         restored = projects.restore_project(self.root,self.project)
         self.assertEqual(restored,state)
         self.assertEqual(projects.read_selection(self.root,self.project,run),verified)
-        self.assertEqual(workflow.synthesize.reuse(folder,run,synth_run,task)["status"],"provisional")
+        self.assertEqual(synthesize.reuse(folder,run,synth_run,task)["status"],"provisional")
         self.assertEqual(dict(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),before)
 
     def test_reuses_exact_review_without_model_calls(self):
@@ -495,12 +499,12 @@ class EndToEndLibrary(unittest.TestCase):
                 state = projects.run_job(root, project, state["revision"], "analysis_execute_queued", generate=generator)
                 self.assertEqual(state["phase"], "analysis_published", state.get("error"))
                 work = projects.folder_for(root, project)
-                self.assertEqual(workflow.analyze.verify(work, "A")["status"], "provisional")
+                self.assertEqual(analyze.verify(work, "A")["status"], "provisional")
                 files = dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,)))
                 import shutil
                 shutil.rmtree(work)
                 self.assertEqual(projects.restore_project(root, project), state)
-                self.assertEqual(workflow.analyze.verify(work, "A")["status"], "provisional")
+                self.assertEqual(analyze.verify(work, "A")["status"], "provisional")
                 self.assertEqual(dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,))), files)
 
 

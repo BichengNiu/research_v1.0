@@ -6,10 +6,18 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app import workflow as app
+import synthesize
+from research_app.stages.synthesis import context as context_mod
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+from research_app.stages.synthesis import draft as draft_mod
+from research_app.stages.synthesis import patch as patch_mod
+from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import repair as repair_mod
+from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod, projects as projects_mod
 import test_synthesize as synthesis_fixture
 
-c = app.collaboration
+c = collaboration_mod
 
 IDS = [f"E{i:024x}" for i in range(4)]
 EVIDENCE = {eid: dict(id=eid, source="sources/a.txt", location=f"line {i}",
@@ -82,7 +90,7 @@ class Run:
     def run(self, directory=None):
         with TemporaryDirectory() as temp:
             self.root = Path(directory or temp)
-            self.candidate, self.markdown = app.large_synthesis(
+            self.candidate, self.markdown = pipeline_mod.large_synthesis(
                 synthesis_fixture.TASK, self.evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": self.evidence, "feedback": []},
                 calls_mod.bounded(self.model), self.root)
@@ -123,7 +131,7 @@ class SentencePatch(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root = Path(directory or temp)
             try:
-                repaired = app.targeted_repair(generate, root, draft, defect, evidence,
+                repaired = repair_mod.targeted_repair(generate, root, draft, defect, evidence,
                                                synthesis_fixture.TASK, section_title="测试", attempt=0)
             except ValueError:
                 repaired = None
@@ -136,7 +144,7 @@ class SentencePatch(unittest.TestCase):
 
     def test_only_the_failing_sentence_changes_and_the_others_stay_verbatim(self):
         draft = {"blocks": [paragraph(claim(0, note="保留附注"), broken(1), claim(2))]}
-        defect = app.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: invalid string list: claim"]})
+        defect = draft_mod.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: invalid string list: claim"]})
         original = deepcopy(draft)
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 1, 1)]}])
         self.assertEqual(draft, original)
@@ -152,14 +160,14 @@ class SentencePatch(unittest.TestCase):
 
     def test_patch_of_an_unnamed_sentence_is_rejected_and_requested_again(self):
         draft = {"blocks": [paragraph(claim(0), broken(1), claim(2))]}
-        defect = app.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: x"]})
+        defect = draft_mod.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: x"]})
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 3)]}, {"patches": [sentence_fix(0, 1, 1)]}])
         self.assertIn("patch must name a supplied failing sentence", self.payloads[1]["validation_feedback"])
         self.assertEqual(repaired["blocks"][0]["claims"][0], claim(0))
 
     def test_patch_that_cannot_be_located_is_rejected_and_the_response_is_kept_for_diagnosis(self):
         draft = {"blocks": [paragraph(claim(0), broken(1))]}
-        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         bad = [{"patches": [sentence_fix(5, 0, 1)]}, {"patches": [sentence_fix(0, 9, 1)]}]
         with TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ValueError, "定向修复响应无效"):
@@ -169,7 +177,7 @@ class SentencePatch(unittest.TestCase):
 
     def test_several_failing_sentences_of_one_block_each_need_their_own_patch(self):
         draft = {"blocks": [paragraph(broken(0), claim(1), broken(2))]}
-        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]},
                                                {"patches": [sentence_fix(0, 0, 0), sentence_fix(0, 2, 2)]}])
         self.assertIn("repair must patch every failing sentence: 0:2", self.payloads[1]["validation_feedback"])
@@ -177,25 +185,25 @@ class SentencePatch(unittest.TestCase):
 
     def test_a_patch_may_not_name_one_sentence_twice(self):
         draft = {"blocks": [paragraph(broken(0), claim(1))]}
-        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0), sentence_fix(0, 0, 0)]}, {"patches": [sentence_fix(0, 0, 0)]}])
         self.assertIn("exactly once", self.payloads[1]["validation_feedback"])
 
     def test_merge_refuses_a_patch_that_would_change_an_unnamed_sentence(self):
         draft = {"blocks": [paragraph(claim(0), broken(1))]}
         with self.assertRaisesRegex(ValueError, "outside the failing sentences"):
-            app.apply_patches(draft, [sentence_fix(0, 0, 3)], {0: {1}})
-        merged = app.apply_patches(draft, [sentence_fix(0, 1, 1)], {0: {1}})
+            patch_mod.apply_patches(draft, [sentence_fix(0, 0, 3)], {0: {1}})
+        merged = patch_mod.apply_patches(draft, [sentence_fix(0, 1, 1)], {0: {1}})
         self.assertEqual(merged["blocks"][0]["claims"][0], draft["blocks"][0]["claims"][0])
 
     def test_list_items_and_table_rows_are_addressed_by_reading_order(self):
         items = {"kind": "ul", "items": [[claim(0)], [broken(1), claim(2)]]}
         table = {"kind": "table", "headers": ["机构", "内容"],
                  "rows": [dict(cells=["机构A", "甲"], evidence_ids=[IDS[0]]), dict(cells=["机构A", "乙"], evidence_ids=[])]}
-        self.assertEqual(len(app.claim_slots(items)), 3)
-        self.assertEqual(app.failing_claims(items, EVIDENCE, True), [1])
-        self.assertEqual(app.failing_claims(table, EVIDENCE, True), [1])
-        defect = app.SynthesisDefect("x", blocks={0: ["block:0: x"], 1: ["block:1: x"]})
+        self.assertEqual(len(patch_mod.claim_slots(items)), 3)
+        self.assertEqual(patch_mod.failing_claims(items, EVIDENCE, True), [1])
+        self.assertEqual(patch_mod.failing_claims(table, EVIDENCE, True), [1])
+        defect = draft_mod.SynthesisDefect("x", blocks={0: ["block:0: x"], 1: ["block:1: x"]})
         repaired = self.repair({"blocks": [items, table]}, defect, [{"patches": [
             sentence_fix(0, 1, 1), dict(block=1, claim=1, cells=["机构A", "乙"], evidence_ids=[IDS[1]])]}])
         self.assertEqual(repaired["blocks"][0]["items"], [[claim(0)], [claim(1), claim(2)]])
@@ -207,7 +215,7 @@ class SentencePatch(unittest.TestCase):
 
     def test_a_malformed_block_is_replaced_whole_and_cannot_be_patched(self):
         draft = {"blocks": [{"kind": "invalid"}, paragraph(claim(0))]}
-        defect = app.SynthesisDefect("block:0: invalid draft block kind", blocks={0: ["block:0: invalid draft block kind"]})
+        defect = draft_mod.SynthesisDefect("block:0: invalid draft block kind", blocks={0: ["block:0: invalid draft block kind"]})
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]}, {"replacements": [
             {"index": 0, "block": paragraph(claim(1))}]}])
         self.assertEqual(self.payloads[0]["failing_blocks"][0]["mode"], "block")
@@ -215,14 +223,14 @@ class SentencePatch(unittest.TestCase):
 
     def test_a_fault_in_a_block_level_field_replaces_the_block_as_no_sentence_is_at_fault(self):
         draft = {"blocks": [dict(paragraph(claim(0), claim(1)), note="")]}
-        defect = app.SynthesisDefect("block:0: invalid plain text: note", blocks={0: ["block:0: invalid plain text: note"]})
+        defect = draft_mod.SynthesisDefect("block:0: invalid plain text: note", blocks={0: ["block:0: invalid plain text: note"]})
         repaired = self.repair(draft, defect, [{"replacements": [{"index": 0, "block": paragraph(claim(0), claim(1))}]}])
         self.assertEqual(self.payloads[0]["failing_blocks"][0]["mode"], "block")
         self.assertNotIn("note", repaired["blocks"][0])
 
     def test_a_block_level_finding_lets_any_sentence_of_the_block_change(self):
         draft = {"blocks": [paragraph(claim(0), claim(1), claim(2))]}
-        defect = app.SynthesisDefect("AI semantic review findings", blocks={0: ["同一机构两个数值未说明版本"]})
+        defect = draft_mod.SynthesisDefect("AI semantic review findings", blocks={0: ["同一机构两个数值未说明版本"]})
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 1, 3, note="版本说明")]}])
         (entry,) = self.payloads[0]["failing_blocks"]
         self.assertEqual(entry["patchable_claims"], [0, 1, 2])
@@ -231,15 +239,15 @@ class SentencePatch(unittest.TestCase):
 
     def test_located_unit_carries_the_claim_order_of_its_draft_block(self):
         draft = {"title": "t", "abstract": [], "blocks": [paragraph(claim(0), dict(claim(1), text="机构A预计增长 999.9%"))]}
-        with self.assertRaises(app.SynthesisDefect) as raised:
-            app.validate_draft(draft, EVIDENCE, synthesis_fixture.TASK, BOOKS, section_title="测试",
+        with self.assertRaises(draft_mod.SynthesisDefect) as raised:
+            draft_mod.validate_draft(draft, EVIDENCE, synthesis_fixture.TASK, BOOKS, section_title="测试",
                                importance=[IDS[0]], allow_open_omissions=True)
         (row,) = raised.exception.sentences[0]
         self.assertEqual(row["claim"], 1)
 
     def test_unchanged_patch_is_a_repair_that_changes_nothing(self):
         draft = {"blocks": [paragraph(claim(0), claim(1))]}
-        defect = app.SynthesisDefect("AI semantic review findings", blocks={0: ["finding"]})
+        defect = draft_mod.SynthesisDefect("AI semantic review findings", blocks={0: ["finding"]})
         repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0)]}])
         self.assertEqual(repaired, draft)  # the caller treats an unchanged block as a failed repair
 
@@ -247,7 +255,7 @@ class SentencePatch(unittest.TestCase):
 class SemanticReview(unittest.TestCase):
     def replay_split(self, run):
         def synthesize(root, model):
-            return app.large_synthesis(
+            return pipeline_mod.large_synthesis(
                 synthesis_fixture.TASK, EVIDENCE, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
                 calls_mod.bounded(model), root)
@@ -311,7 +319,7 @@ class SemanticReview(unittest.TestCase):
         self.assertNotIn("999.9", run.markdown)
         self.assertIn(EVIDENCE[IDS[0]]["quote"].rstrip("。"), run.markdown)
         texts = run.candidate["limitations"]
-        self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+        self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
         self.assertTrue(any("定向修改未通过程序校验" in text for text in texts), texts)
 
     def test_unchanged_repair_does_not_resolve_the_finding(self):
@@ -320,7 +328,7 @@ class SemanticReview(unittest.TestCase):
         run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
         self.assertEqual(run.calls["repair"], 1)
         texts = run.candidate["limitations"]
-        self.assertTrue(any(app.collaboration.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+        self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
         self.assertTrue(any("未改动任何正文块" in text for text in texts), texts)
 
     def test_finding_without_location_is_disclosed_without_repair(self):
@@ -376,15 +384,15 @@ class SemanticReview(unittest.TestCase):
 
     def test_unit_review_receives_semantic_checks_and_related_candidates(self):
         values = {eid: dict(row, value_literal="5%") for eid, row in EVIDENCE.items()}
-        related = app.related_candidates({IDS[0]: values[IDS[0]]}, values)
+        related = context_mod.related_candidates({IDS[0]: values[IDS[0]]}, values)
         self.assertEqual(set(related), set(IDS[1:]))
         self.assertNotIn("quote", related[IDS[1]])
-        self.assertEqual(app.related_candidates({IDS[0]: EVIDENCE[IDS[0]]}, EVIDENCE), {})
+        self.assertEqual(context_mod.related_candidates({IDS[0]: EVIDENCE[IDS[0]]}, EVIDENCE), {})
         many = {f"E{i:024x}": dict(EVIDENCE[IDS[0]], value_literal="5%") for i in range(60)}
-        self.assertEqual(len(app.related_candidates({IDS[0]: many[IDS[0]]}, many)), app.RELATED_CANDIDATE_LIMIT)
+        self.assertEqual(len(context_mod.related_candidates({IDS[0]: many[IDS[0]]}, many)), synthesis_contracts_mod.RELATED_CANDIDATE_LIMIT)
 
     def test_estimate_reserves_the_expected_semantic_repair(self):
-        self.assertEqual(app.SYNTHESIS_SEMANTIC_REPAIRS, 1)
+        self.assertEqual(synthesis_contracts_mod.SYNTHESIS_SEMANTIC_REPAIRS, 1)
 
 
 ABSTRACT_EVIDENCE = deepcopy(EVIDENCE)
@@ -463,9 +471,9 @@ class AbstractRepair(unittest.TestCase):
         with TemporaryDirectory() as temp:
             args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True
             calls = []
-            self.assertIsNone(app.repair_global_abstract(lambda *args: calls.append(args) or {}, *args))
+            self.assertIsNone(repair_mod.repair_global_abstract(lambda *args: calls.append(args) or {}, *args))
             self.assertEqual(len(calls), 1)
-            self.assertIsNone(app.repair_global_abstract(lambda *args: self.fail("unexpected retry"), *args))
+            self.assertIsNone(repair_mod.repair_global_abstract(lambda *args: self.fail("unexpected retry"), *args))
 
     def test_number_supported_by_body_evidence_is_repaired_by_one_sentence_patch(self):
         run = Scripted(self, abstract=lambda data: [UNSUPPORTED])
@@ -537,7 +545,7 @@ class RejectedLimitations(unittest.TestCase):
 class EmptyRepairFeedback(unittest.TestCase):
     def repair(self, responses, *, replayed=False):
         draft = {"blocks": [paragraph(claim(0), broken(1))]}
-        defect = app.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
         seen, queue, empties = [], list(responses), []
 
         class Progress(app.JobProgress):
@@ -554,7 +562,7 @@ class EmptyRepairFeedback(unittest.TestCase):
         progress = Progress()
         generate.run_progress = progress
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE,
+            repaired = repair_mod.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE,
                                            synthesis_fixture.TASK, section_title="测试", attempt=0)
             rejected = list((Path(temp) / "rejected-repairs").glob("*.json"))
             records = [app.common.load_record(path) for path in rejected]
@@ -618,7 +626,7 @@ def wide_draft():
 
 
 def defect(missing, suggested=()):
-    result = app.SynthesisDefect("重要证据未写入正文", missing=missing)
+    result = draft_mod.SynthesisDefect("重要证据未写入正文", missing=missing)
     result.suggested = list(suggested)
     return result
 
@@ -643,7 +651,7 @@ class Repair:
         with TemporaryDirectory() as temp:
             self.root = Path(temp)
             try:
-                self.repaired = app.targeted_repair(
+                self.repaired = repair_mod.targeted_repair(
                     generate, self.root, body or wide_draft(), defect([WIDE_IDS[i] for i in missing], [WIDE_IDS[i] for i in suggested]),
                     evidence, synthesis_fixture.TASK, section_title="测试", attempt=0)
                 self.error = None
@@ -705,7 +713,7 @@ class MissingOnlyRequest(unittest.TestCase):
         self.assertEqual(len(run.rejected), 1)
 
     def test_large_missing_set_is_skipped_without_a_call(self):
-        run = Repair(self, [], missing=range(app.SYNTHESIS_REPAIR_SKIP_MISSING))
+        run = Repair(self, [], missing=range(synthesis_contracts_mod.SYNTHESIS_REPAIR_SKIP_MISSING))
         self.assertIsInstance(run.error, ValueError)
         self.assertEqual(run.seen, [])
         self.assertEqual(run.progress.calls, 0)
@@ -713,7 +721,7 @@ class MissingOnlyRequest(unittest.TestCase):
 
     def test_just_below_the_threshold_still_calls(self):
         run = Repair(self, [{"additions": [{"after": 1, "block": dict(kind="paragraph", claims=[wide_claim(0)])}]}],
-                     missing=range(app.SYNTHESIS_REPAIR_SKIP_MISSING - 1))
+                     missing=range(synthesis_contracts_mod.SYNTHESIS_REPAIR_SKIP_MISSING - 1))
         self.assertEqual(len(run.seen), 1)
         self.assertEqual(dict(run.progress.skipped_repairs), {})
 
@@ -727,7 +735,7 @@ class MissingOnlyRequest(unittest.TestCase):
         with TemporaryDirectory() as temp:
             for _ in range(2):
                 with self.assertRaises(ValueError):
-                    app.targeted_repair(generate, Path(temp), wide_draft(), defect(WIDE_IDS[:app.SYNTHESIS_REPAIR_SKIP_MISSING]),
+                    repair_mod.targeted_repair(generate, Path(temp), wide_draft(), defect(WIDE_IDS[:synthesis_contracts_mod.SYNTHESIS_REPAIR_SKIP_MISSING]),
                                         WIDE_EVIDENCE, synthesis_fixture.TASK, section_title="测试", attempt=0)
         self.assertEqual(dict(progress.skipped_repairs), {"large_missing_set": 1})
 
@@ -736,7 +744,7 @@ class MissingOnlyRequest(unittest.TestCase):
                      missing=[0], suggested=range(3, 15))
         payload = run.seen[0][1]
         self.assertEqual(len(payload["suggested_evidence"]) + len(payload["missing_important_evidence"]),
-                         app.SYNTHESIS_REPAIR_SUGGESTED_LIMIT)
+                         synthesis_contracts_mod.SYNTHESIS_REPAIR_SUGGESTED_LIMIT)
         self.assertEqual(list(payload["missing_important_evidence"]), [WIDE_IDS[0]])
         self.assertFalse(set(payload["suggested_evidence"]) & set(payload["missing_important_evidence"]))
 
@@ -757,7 +765,7 @@ class MissingOnlyRequest(unittest.TestCase):
 class EmptyFeedback(unittest.TestCase):
     def test_feedback_lists_missing_ids_and_names_additions_and_patches(self):
         body = {"blocks": [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]}
-        defect_ = app.SynthesisDefect("AI findings", blocks={0: ["同一事实重复"]})
+        defect_ = draft_mod.SynthesisDefect("AI findings", blocks={0: ["同一事实重复"]})
         defect_.missing, defect_.suggested = [WIDE_IDS[2]], []
         seen = []
         responses = [{}, {"patches": [dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[0]])],
@@ -768,7 +776,7 @@ class EmptyFeedback(unittest.TestCase):
             return responses.pop(0)
 
         with TemporaryDirectory() as temp:
-            app.targeted_repair(generate, Path(temp), body, defect_, WIDE_EVIDENCE, synthesis_fixture.TASK,
+            repair_mod.targeted_repair(generate, Path(temp), body, defect_, WIDE_EVIDENCE, synthesis_fixture.TASK,
                                 section_title="测试", attempt=0)
         feedback = seen[1]["validation_feedback"]
         self.assertIn(WIDE_IDS[2], feedback)
@@ -784,7 +792,7 @@ class Importance(unittest.TestCase):
 
     def validate(self, body, *, importance, evidence=None, allow_open=False):
         evidence = evidence or self.evidence
-        return app.validate_draft(dict(title="t", blocks=body, abstract=[], important_evidence=list(importance),
+        return draft_mod.validate_draft(dict(title="t", blocks=body, abstract=[], important_evidence=list(importance),
                                        omissions={}, limitations=[]),
                                   evidence, synthesis_fixture.TASK, self.books, section_title="测试",
                                   allow_open_omissions=allow_open)
@@ -817,12 +825,12 @@ class Importance(unittest.TestCase):
         for eid in suggestions:
             disposition = candidate["dispositions"][eid]
             self.assertEqual(disposition["status"], "omitted")
-            self.assertIn(app.synthesize.omission_notice(evidence[eid], disposition["reason"], True), notices)
+            self.assertIn(synthesize.omission_notice(evidence[eid], disposition["reason"], True), notices)
 
     def test_program_required_missing_still_raises_with_only_required_ids(self):
         evidence = self.explanation_evidence()
         body = [dict(kind="paragraph", claims=[wide_claim(0)])]
-        with self.assertRaises(app.SynthesisDefect) as raised:
+        with self.assertRaises(draft_mod.SynthesisDefect) as raised:
             self.validate(body, importance=[WIDE_IDS[2]], evidence=evidence)
         self.assertEqual(raised.exception.missing, [WIDE_IDS[1]])
         self.assertEqual(raised.exception.suggested, [WIDE_IDS[2]])
@@ -831,15 +839,15 @@ class Importance(unittest.TestCase):
         evidence = self.explanation_evidence()
         body = [dict(kind="paragraph", claims=[wide_claim(0)])]
         candidate, *_ = self.validate(body, importance=[], evidence=evidence, allow_open=True)
-        reason = app.UNRESOLVED_OMISSION[True] + app.OMISSION_UNWRITTEN[True]
-        self.assertIn(app.synthesize.omission_notice(evidence[WIDE_IDS[1]], reason, True), candidate["limitations"])
+        reason = synthesis_contracts_mod.UNRESOLVED_OMISSION[True] + synthesis_contracts_mod.OMISSION_UNWRITTEN[True]
+        self.assertIn(synthesize.omission_notice(evidence[WIDE_IDS[1]], reason, True), candidate["limitations"])
 
     def test_audit_reports_required_and_suggested_separately(self):
         evidence = self.explanation_evidence()
         body = [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]
         candidate, markdown, *_ = self.validate(body, importance=[WIDE_IDS[2]], evidence=evidence)
-        stats = app.synthesize.validate_candidate(
-            candidate, app.synthesize.parse_document(markdown, zh=True), evidence, synthesis_fixture.TASK,
+        stats = synthesize.validate_candidate(
+            candidate, synthesize.parse_document(markdown, zh=True), evidence, synthesis_fixture.TASK,
             body_only=True, finalizing=True)
         self.assertEqual((stats["required_important_count"], stats["required_important_included_count"],
                           stats["required_inclusion_rate"]), (2, 2, 1.0))
@@ -875,10 +883,10 @@ class FailingAndMissingRequest(unittest.TestCase):
             seen.append((prompt, payload))
             return responses.pop(0)
 
-        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+        failure = draft_mod.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
                                       missing=[WIDE_IDS[3]])
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), wide_draft(), failure, WIDE_EVIDENCE,
+            repaired = repair_mod.targeted_repair(generate, Path(temp), wide_draft(), failure, WIDE_EVIDENCE,
                                            synthesis_fixture.TASK, section_title="测试", attempt=0)
         self.assertEqual(len(seen), 1)
         prompt, payload = seen[0]
@@ -896,7 +904,7 @@ class RepeatedFailedPatch(unittest.TestCase):
 
     def failure(self):
         rows = [dict(claim=i, statement=wide_sentence(i), evidence_ids=[WIDE_IDS[2]]) for i in (0, 1)]
-        return app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+        return draft_mod.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
                                    sentences={0: rows})
 
     def test_support_covers_the_numbers_of_every_failing_sentence(self):
@@ -904,11 +912,11 @@ class RepeatedFailedPatch(unittest.TestCase):
                    "S008: unsupported numbers in cited sentence: 5, 6")
         evidence = {WIDE_IDS[0]: dict(WIDE_EVIDENCE[WIDE_IDS[0]], quote="其中2027年为91。"),
                     WIDE_IDS[1]: dict(WIDE_EVIDENCE[WIDE_IDS[1]], quote="贡献约5个百分点，另一项超过6个百分点。")}
-        self.assertEqual(sorted(app.repair_support(evidence, [message], set())), sorted(evidence))
+        self.assertEqual(sorted(repair_mod.repair_support(evidence, [message], set())), sorted(evidence))
 
     def test_repeat_is_rejected_marked_and_the_changed_patch_is_accepted(self):
         same = dict(block=0, claim=0, text=wide_sentence(0), evidence_ids=[WIDE_IDS[2]])
-        tried = {app.patch_key(same)}
+        tried = {repair_mod.patch_key(same)}
         seen = []
         responses = [{"patches": [same, dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])]},
                      {"patches": [dict(same, evidence_ids=[WIDE_IDS[0]]),
@@ -919,14 +927,14 @@ class RepeatedFailedPatch(unittest.TestCase):
             return responses.pop(0)
 
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), wide_draft(), self.failure(), WIDE_EVIDENCE,
+            repaired = repair_mod.targeted_repair(generate, Path(temp), wide_draft(), self.failure(), WIDE_EVIDENCE,
                                            synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
         self.assertEqual(len(seen), 2)
         marked = [row.get("previous_patch_failed") for row in seen[0]["failing_blocks"][0]["failing_sentences"]]
         self.assertEqual(marked, [True, None])
         self.assertIn("repeats a sentence", seen[1]["validation_feedback"])
         self.assertEqual(repaired["blocks"][0]["claims"][0]["evidence_ids"], [WIDE_IDS[0]])
-        self.assertIn(app.patch_key(dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])), tried)
+        self.assertIn(repair_mod.patch_key(dict(block=0, claim=1, text=wide_sentence(1), evidence_ids=[WIDE_IDS[1]])), tried)
 
     def test_exhausted_forced_repair_calls_the_model_again_when_resumed(self):
         calls = []
@@ -941,7 +949,7 @@ class RepeatedFailedPatch(unittest.TestCase):
                 root = Path(temp) / str(advisory)
                 for _ in range(2):
                     with self.assertRaises(ValueError):
-                        app.targeted_repair(generate, root, wide_draft(), self.failure(), WIDE_EVIDENCE,
+                        repair_mod.targeted_repair(generate, root, wide_draft(), self.failure(), WIDE_EVIDENCE,
                                             synthesis_fixture.TASK, section_title="测试", attempt=1,
                                             advisory=advisory)
                 # A forced repair is requested again on every resume; only a disclosed advisory one replays.
@@ -956,24 +964,24 @@ class RepeatedFailedPatch(unittest.TestCase):
             return current
 
         failure = self.failure()
-        with patch.object(app, "stored_draft", return_value=wide_draft()),                 patch.object(app, "validate_draft", side_effect=failure),                 patch.object(app, "targeted_repair", side_effect=repair):
-            with self.assertRaises(app.SynthesisDefect):
-                app.build_unit(None, Path("."), synthesis_fixture.TASK, WIDE_EVIDENCE, {}, "", {}, section_title="测试")
-        self.assertEqual(len(sets), app.SYNTHESIS_MAX_REPAIRS)
+        with patch.object(draft_mod, "stored_draft", return_value=wide_draft()),                 patch.object(draft_mod, "validate_draft", side_effect=failure),                 patch.object(repair_mod, "targeted_repair", side_effect=repair):
+            with self.assertRaises(draft_mod.SynthesisDefect):
+                draft_mod.build_unit(None, Path("."), synthesis_fixture.TASK, WIDE_EVIDENCE, {}, "", {}, section_title="测试")
+        self.assertEqual(len(sets), synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS)
         self.assertTrue(all(item is sets[0] for item in sets))
 
     def test_table_patches_with_different_cells_are_different_patches(self):
         first = dict(block=0, claim=0, cells=["机构A", "1.5%"], evidence_ids=[WIDE_IDS[1]])
-        self.assertNotEqual(app.patch_key(first), app.patch_key(dict(first, cells=["机构A", "2.5%"])))
-        self.assertEqual(app.patch_key(first), app.patch_key(dict(first)))
+        self.assertNotEqual(repair_mod.patch_key(first), repair_mod.patch_key(dict(first, cells=["机构A", "2.5%"])))
+        self.assertEqual(repair_mod.patch_key(first), repair_mod.patch_key(dict(first)))
 
     def test_changed_table_row_with_the_same_evidence_is_not_a_repeat(self):
         table = {"blocks": [dict(kind="table", headers=["机构", "预测"],
                                  rows=[dict(cells=["机构A", "0.5%"], evidence_ids=[WIDE_IDS[2]])])]}
         failed = dict(block=0, claim=0, cells=["机构A", "0.5%"], evidence_ids=[WIDE_IDS[2]])
-        tried = {app.patch_key(failed)}
+        tried = {repair_mod.patch_key(failed)}
         rows = [dict(claim=0, statement="机构A 0.5%", evidence_ids=[WIDE_IDS[2]])]
-        failure = app.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
+        failure = draft_mod.SynthesisDefect("x", blocks={0: ["S001: unsupported numbers in cited sentence: 0.5"]},
                                       sentences={0: rows})
         seen = []
 
@@ -982,7 +990,7 @@ class RepeatedFailedPatch(unittest.TestCase):
             return {"patches": [dict(failed, cells=["机构A", "预测值未列示"])]}
 
         with TemporaryDirectory() as temp:
-            repaired = app.targeted_repair(generate, Path(temp), table, failure, WIDE_EVIDENCE,
+            repaired = repair_mod.targeted_repair(generate, Path(temp), table, failure, WIDE_EVIDENCE,
                                            synthesis_fixture.TASK, section_title="测试", attempt=1, tried=tried)
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0]["failing_blocks"][0]["failing_sentences"][0]["previous_patch_failed"])
@@ -999,11 +1007,11 @@ class ReviewPatchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         folder = synthesis_fixture.project(Path(self.temp.name) / "project")
         synthesis_fixture.retrieval(folder, "r")
-        _, self.evidence = app.synthesize.upstream(folder, "r")
+        _, self.evidence = synthesize.upstream(folder, "r")
         candidate, markdown = synthesis_fixture.candidate(self.evidence)
         self.draft = synthesis_fixture.model_draft(candidate, markdown)
         books = {row["source"]: {"fields": {}} for row in self.evidence.values()}
-        self.patch = app.ReviewPatch(self.evidence, books, True)
+        self.patch = patch_mod.ReviewPatch(self.evidence, books, True)
         self.first = self.draft["blocks"][0]["claims"][0]
         self.second = self.draft["blocks"][1]["claims"][0]
 
@@ -1044,7 +1052,7 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertNotIn("draft", main)
         self.assertNotIn("input", main)
         self.assertEqual([row["block"] for row in main["focus"]["blocks"]], [0])
-        self.assertEqual(set(main["focus"]["evidence"]), app.block_evidence(self.draft["blocks"][0]))
+        self.assertEqual(set(main["focus"]["evidence"]), draft_mod.block_evidence(self.draft["blocks"][0]))
         # The reviewer still reads the whole draft with all its evidence.
         review = next(data for prompt, data in log if prompt.startswith("COLLABORATION independent"))
         self.assertEqual(len(review["draft"]["blocks"]), 2)
@@ -1123,7 +1131,7 @@ class ReviewPatchTests(unittest.TestCase):
 
     def test_invalid_section_ordinal_is_retried_with_supplied_indices(self):
         sections = {"sections": [{"index": 6, "blocks": self.draft["blocks"]}]}
-        self.patch = app.ReviewPatch(self.evidence, self.patch.books, True,
+        self.patch = patch_mod.ReviewPatch(self.evidence, self.patch.books, True,
                                      section_evidence={6: set(self.evidence)})
         self.draft = sections
         reviews = []
