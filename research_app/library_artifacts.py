@@ -2,9 +2,9 @@
 from pathlib import Path, PurePosixPath
 import re
 
-from research_app import storage, workflow
+from research_app import storage
+import common
 
-common = workflow.common
 
 
 def relative_path(value):

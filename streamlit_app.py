@@ -16,7 +16,10 @@ import streamlit as st
 from filelock import Timeout
 
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
-from research_app import workflow as app
+
+from research_app import jobs as jobs_mod
+from research_app import projects as projects_mod
+import common
 import analyze
 import increments
 import ingest
@@ -28,7 +31,7 @@ from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 import retrieve
 import validate
-from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
+from research_app import intake as intake_mod, references as references_mod
 
 route = st.session_state.get("route", "home")
 if route in {"home", "new"} or route.startswith("shared-project/"):
@@ -37,7 +40,7 @@ in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else "expanded")
 
-BRAND_IMAGE = app.ROOT / "assets" / "jinxuan-brand.webp"
+BRAND_IMAGE = jobs_mod.ROOT / "assets" / "jinxuan-brand.webp"
 
 SIDEBAR_STYLE = """
 <style>
@@ -119,8 +122,8 @@ PHASES = {
     "selection_queued": "AI 正在逐项审查共享证据",
     "blocked": "运行受阻",
 }
-RUNNING = app.JOBS.keys() | {library_projects.SELECTION_JOB}
-AI_RUNNING = app.AI_JOBS | {library_projects.SELECTION_JOB}
+RUNNING = jobs_mod.JOBS.keys() | {library_projects.SELECTION_JOB}
+AI_RUNNING = jobs_mod.AI_JOBS | {library_projects.SELECTION_JOB}
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
 AI_LABELS = {"chatgpt": "OpenAI · ChatGPT 订阅", "deepseek": "DeepSeek API"}
@@ -134,11 +137,11 @@ def effort_label(effort):
 @st.cache_resource
 def cached_background_worker(workflow_version):
     # Streamlit hashes this argument to invalidate the cached worker on version changes.
-    return app.BackgroundWorker()
+    return jobs_mod.BackgroundWorker()
 
 
 def background_worker():
-    return cached_background_worker(app.WORKER_VERSION)
+    return cached_background_worker(jobs_mod.WORKER_VERSION)
 
 
 def project_provider(state):
@@ -243,7 +246,7 @@ def submit_job(folder, key, state):
     if state.get("shared_library"):
         work = partial(library_projects.execute_job, shared_root(), folder.name, state["revision"], api_key=key)
     else:
-        work = partial(app.work_once, folder, key, state["revision"])
+        work = partial(jobs_mod.work_once, folder, key, state["revision"])
     background_worker().submit(folder, work)
 
 
@@ -275,7 +278,7 @@ def transition(folder, state, phase, *, resume_key=None, **changes):
     except (ValueError, Timeout) as exc:
         st.warning(str(exc) if isinstance(exc, ValueError) else "后台仍在处理，请稍后重试。")
     else:
-        if phase in app.JOBS:
+        if phase in jobs_mod.JOBS:
             submit_job(folder, key, dict(state, revision=state["revision"] + 1))
         st.rerun()
 
@@ -650,7 +653,7 @@ def source_images(folder, state, source):
     cached = st.session_state.get("_source_images")
     if cached is None or cached[0] != identity:
         raw = path.read_bytes()
-        if app.common.digest(raw) != expected:
+        if common.digest(raw) != expected:
             raise ValueError("原件已变化，请重新初始化资料。")
         cached = (identity, ingest.images(raw))
         st.session_state["_source_images"] = cached
@@ -666,7 +669,7 @@ def visuals(folder, state, source, *, inline=False, items=None):
         return
     saved = {entry["location"]: entry for entry in state["adapters"].get(source, {}).get("images", [])}
     with (st.container() if inline else st.expander("原图核对与转录")), st.container(
-            key="image-review-" + app.common.digest(source.encode("utf-8")).removeprefix("sha256:")[:16]):
+            key="image-review-" + common.digest(source.encode("utf-8")).removeprefix("sha256:")[:16]):
         # Long transcriptions scroll the image tabs away; pin them just below the fixed app header.
         st.html("""<style>
         [class*="st-key-image-review-"] [role="tablist"] {
@@ -1096,7 +1099,7 @@ def run_label(history, index):
 
 def draft_view(folder, state, published=False):
     run = state["synth_run"]
-    final, work = app.common.run_paths(folder, run, "synthesize")
+    final, work = common.run_paths(folder, run, "synthesize")
     retrieval = state["retrieve_run"]
     plan, audit, by_id, _ = verified_publication_view(folder, retrieval)
     view = projects_mod.read((final / "synthesis.json") if published else (work / "candidate.json"))
@@ -1207,7 +1210,7 @@ def blocked_notice(state, summary, action):
 
 def deepseek_preflight(key):
     with st.spinner("正在查询 DeepSeek 余额……"):
-        available = app.host.balance_available(key)
+        available = host.balance_available(key)
     if available is False:
         st.warning("DeepSeek 余额不足。请充值后再试，或切换 AI 服务。")
         return False
@@ -1304,7 +1307,7 @@ def resume_run(folder, state, *, label="继续此运行"):
     if provider == "deepseek" and key and retry in AI_RUNNING:
         if st.button("重新查询 DeepSeek 余额", key=scope + "-check"):
             with st.spinner("正在查询 DeepSeek 余额……"):
-                st.session_state[marker] = app.host.balance_available(key)
+                st.session_state[marker] = host.balance_available(key)
     balance = st.session_state.get(marker)
     quota_block = provider == state["provider"] == "chatgpt" and (
         state.get("error_type") == "ModelQuotaError" or "订阅额度已用完" in (state.get("error") or ""))
@@ -1373,7 +1376,7 @@ def analysis_page(folder, state):
             if state.get("retry") in {"analysis_search_queued","analysis_web_queued"} and st.button("返回补充前的研究状态"):
                 transition(folder,state,state["analysis_return_phase"],error=None)
             return
-        if phase in app.JOBS:
+        if phase in jobs_mod.JOBS:
             return
     st.caption("分析使用已冻结证据。新增资料请先入统一资料库。")
     if phase == "analysis_review":
@@ -1431,7 +1434,7 @@ def analysis_page(folder, state):
         try:
             checked = analyze.verify(folder, selected["run"])
             final, _ = analyze.paths(folder, selected["run"])
-            body = app.common.unseal(projects_mod.read(final/"analysis.json"))
+            body = common.unseal(projects_mod.read(final/"analysis.json"))
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
         else:
@@ -1599,7 +1602,7 @@ def shared_intake_page():
     if not shared_online():
         clean_committed_intakes(root)
     batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
-               if app.UUID.fullmatch(p.parent.name)]
+               if projects_mod.UUID.fullmatch(p.parent.name)]
     if len(batches) == 1:
         # Only one batch can be open at a time; skip the chooser and resume it directly.
         st.session_state["route"] = "intake/" + batches[0].name
@@ -1634,7 +1637,7 @@ def intake_batch_page(folder):
     step = ("确认入库" if phase in {"evidence_review", "library_committed"} else
             "信息提取" if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else "核对资料")
     st.caption(f"当前步骤：{step} · 添加资料 → 核对资料 → 信息提取 → 确认入库")
-    if phase not in app.JOBS:
+    if phase not in jobs_mod.JOBS:
         st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
     if phase == "library_committed":
         if ensure_synced():
@@ -1656,7 +1659,7 @@ def intake_batch_page(folder):
                 return
             try:
                 with st.spinner("正在评估全库增量并提交……"):
-                    library_ingest.publish_batch(shared_root(), folder, app.job_generator(state, key, compact=False))
+                    library_ingest.publish_batch(shared_root(), folder, jobs_mod.job_generator(state, key, compact=False))
             except (ValueError, OSError, Timeout) as exc:
                 st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
                 return
@@ -1889,7 +1892,7 @@ def shared_catalog_page():
     root = shared_root()
     heading, action = st.columns([4, 1], vertical_alignment="center")
     heading.title("共享资料库")
-    pending = any(app.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+    pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
     intake_label = "继续处理资料" if pending else "添加资料"
     action.button(intake_label, key="nav-shared-intake", type="primary",
                   width="stretch", on_click=st.session_state.update, kwargs={"route": "shared-intake"})
@@ -2046,9 +2049,9 @@ st.session_state["last_route"] = route
 
 if route == "shared-intake":
     shared_intake_page()
-elif route.startswith("intake/") and app.UUID.fullmatch(route[7:]):
+elif route.startswith("intake/") and projects_mod.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
-elif route.startswith("shared-project/") and app.UUID.fullmatch(route[15:]):
+elif route.startswith("shared-project/") and projects_mod.UUID.fullmatch(route[15:]):
     shared_project_page(route[15:])
 elif route == "shared-library":
     shared_catalog_page()

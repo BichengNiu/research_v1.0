@@ -4,6 +4,8 @@ from io import BytesIO
 from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
+import re
+import shutil
 import sys
 from time import monotonic
 from uuid import uuid4
@@ -12,8 +14,7 @@ from zipfile import BadZipFile, ZipFile
 from filelock import FileLock
 
 import common
-from research_app import chatgpt, credentials, host, intake, workflow
-from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app import chatgpt, credentials, host, intake
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +27,7 @@ AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt}
 
 
 def data_root():
-    return Path(os.environ.get("RESEARCH_DATA_DIR", workflow.ROOT / ".research-data")).resolve()
+    return Path(os.environ.get("RESEARCH_DATA_DIR", ROOT / ".research-data")).resolve()
 
 
 def project_lock(folder, name="write", *, timeout=0):
@@ -160,6 +161,7 @@ def initialization_stage(project_id, label):
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
                          ai_settings=None, scoped_sources=False):
     """Publish an intake workspace only after its bibliography job succeeds."""
+    from research_app import jobs  # jobs imports this module
     # Keep upload order in the ID because source paths are numbered in that order.
     project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
                   if scoped_sources else uuid4().hex)
@@ -183,7 +185,7 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
                                   credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
                                   source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
             with stage(f"准备 AI 连接 ({state['provider']})"):
-                generate = workflow.job_generator(state, api_key)
+                generate = jobs.job_generator(state, api_key)
             with stage("识别书目与图表"):
                 intake.bibliography(folder, state, generate, stage=stage)
             with stage("保存核对状态"):
@@ -205,7 +207,7 @@ def mutate(folder, revision, expected, **changes):
                 if state["adapters"].get(source) != adapter:
                     intake.validate_visual_confirmation(folder, state, source, adapter)
         if changes.get("phase") == "synthesis_queued":
-            pipeline_mod.check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
+            check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
         reset_execution(state, changes.get("phase"), changes)
         updated = dict(state, **changes) | {"revision": revision + 1}
         if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
@@ -228,7 +230,8 @@ def resume_settings(state, provider, settings):
 
 
 def reset_execution(state, phase, updates):
-    if phase not in workflow.AI_JOBS and phase != "selection_queued":
+    from research_app import jobs  # jobs imports this module
+    if phase not in jobs.AI_JOBS and phase != "selection_queued":
         return
     if state["phase"] == "blocked" and phase == state.get("retry") and not (
         {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
@@ -237,3 +240,25 @@ def reset_execution(state, phase, updates):
     for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
                   "skipped_repairs", "reused_steps"):
         state.pop(field, None)
+
+
+UUID = re.compile(r"[a-f0-9]{32}")
+
+
+def check_synthesis_feedback(folder, feedback):
+    """Check that paragraph feedback can use the source draft's section mapping."""
+    if feedback and (source_run := feedback[-1].get("source_run")):
+        common.run_paths(folder, source_run, "synthesize")
+        require_synthesis_mapping(folder / "checkpoints" / source_run / "large")
+
+
+def require_synthesis_mapping(section_root):
+    if section_root is None or not (mapping := section_root / "mapping.json").is_file():
+        raise ValueError("旧版未分节草稿不支持段落修订，请重新综合")
+    return mapping
+
+
+def clear_run_checkpoints(folder, run):
+    path = folder / "checkpoints" / run
+    if path.is_dir():
+        shutil.rmtree(path)

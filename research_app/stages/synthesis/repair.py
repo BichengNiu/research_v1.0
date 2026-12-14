@@ -6,7 +6,7 @@ from pathlib import Path
 
 import common
 import synthesize
-from research_app import host, workflow
+from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
@@ -65,7 +65,7 @@ def skip_repair(generate, checkpoint, identity, reason):
     if not path.is_file():
         common.save_record(path, dict(reason=reason))
         progress = getattr(generate, "run_progress", None)
-        if isinstance(progress, workflow.JobProgress):
+        if isinstance(progress, calls.RunProgress):
             progress.record_skipped_repair(reason)
     return RepairSkipped(reason)
 
@@ -209,11 +209,11 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     skipped = checkpoint / "skipped-repairs" / path.name
     if not path.is_file() and not indices and skipped.is_file():
         reason = common.load_record(skipped)["reason"]
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         raise RepairSkipped(reason)
     if not path.is_file() and (advisory or not indices) and refused.is_file():
         message = common.load_record(refused)["error"]
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         raise ValueError(message)
     if not indices and len(requested) >= synthesis_contracts_mod.SYNTHESIS_REPAIR_SKIP_MISSING and not path.is_file():
         raise skip_repair(generate, checkpoint, identity, synthesis_contracts_mod.SKIP_LARGE_MISSING)
@@ -293,7 +293,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
 
     if path.is_file():
         patches, replacements, additions = checked(common.load_record(path))
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
     else:
         error = ""
         for _ in range(2):
@@ -315,7 +315,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 draft_mod.save_rejected(checkpoint, "repair", response, exc, summary)
                 if isinstance(response, dict) and not any(response.get(key) for key in ("patches", "replacements", "additions")):
                     if live:
-                        workflow.note_empty_repair(generate)
+                        calls.note_empty_repair(generate)
                     if not indices:
                         # Nothing was reported failing: a second identical question drew no answer in the batch N
                         # runs, so the items are disclosed instead.
@@ -404,12 +404,12 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     identity = common.key(["abstract-sentence-repair", collaboration.execution_key(generate), prompt, payload])
     path = Path(root) / "repairs" / (identity + ".json")
     if path.is_file():
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         return apply(common.load_record(path))
     refused = Path(root) / "refused-repairs" / path.name
     if refused.is_file():
         common.load_record(refused)
-        workflow.note_reused(generate)
+        calls.note_reused(generate)
         return None
     try:
         response = generate(prompt, payload)

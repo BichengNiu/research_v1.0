@@ -7,7 +7,10 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from time import monotonic
 
-from live_common import app, ai_settings, observe_posts, require_key
+from live_common import ai_settings, observe_posts, require_key
+from research_app import jobs as jobs_mod
+import common
+from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 import retrieve
 
@@ -52,17 +55,17 @@ def main():
                                  task=task, feedback=[], frozen_books=plan["books"], history=[],
                                  phase="synthesis_queued", provider="deepseek",
                                  ai_settings=ai_settings())
-                    pipeline_mod.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
+                    pipeline_mod.synthesis_job(folder, state, jobs_mod.job_generator(state, key, compact=False))
                     assert state["phase"] == "draft_review", state.get("error")
                     result["generation_seconds"] = monotonic() - begin
                     pipeline_mod.publish(folder, state, None)
-                    report = app.common.unseal(app.common.read_json(
+                    report = common.unseal(common.read_json(
                         folder / "output" / state["synth_run"] / "synthesis.json"))
                     assert report["audit"]["status"] in {"passed", "provisional"}
                     assert not report["review"]["unresolved"]
                     assert report["audit"]["disposition_coverage"] == 1
                     before = len(calls)
-                    pipeline_mod.synthesis_job(folder, state, app.job_generator(state, key, compact=False))
+                    pipeline_mod.synthesis_job(folder, state, jobs_mod.job_generator(state, key, compact=False))
                     assert len(calls) == before and state["phase"] == "published"
                     result.update(status="passed", audit=report["audit"])
             except Exception as exc:
@@ -83,7 +86,7 @@ def main():
                 print("FROZEN_SYNTHESIS " + json.dumps({k:v for k,v in result.items() if k != "api"},
                                                        ensure_ascii=False), flush=True)
     finally:
-        app.host.requests.Session.post = original
+        host.requests.Session.post = original
     if failed:
         raise SystemExit(1)
 

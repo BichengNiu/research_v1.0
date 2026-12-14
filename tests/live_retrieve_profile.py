@@ -8,11 +8,14 @@ from pathlib import Path
 from contextlib import closing
 import shutil
 from functools import wraps
-from live_common import app, ai_settings, data_dir, observe_posts, require_key
+from live_common import ai_settings, data_dir, observe_posts, require_key
+from research_app import jobs as jobs_mod
+import common
+from research_app import host
 import synthesize
 import retrieve
 import validate
-from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod
+from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import library_ingest as intake, library_projects as projects, storage
 from word_fixture import word_fixture
@@ -21,7 +24,7 @@ import itertools, uuid
 # Deterministic folder and project IDs: source paths, and evidence IDs derived from them,
 # must be identical in a recorded run and its offline replay.
 _ids = itertools.count(1)
-for module in (app, intake, projects):
+for module in (projects_mod, intake, projects):
     module.uuid4 = lambda: uuid.UUID(int=next(_ids))
 
 key = require_key()
@@ -54,10 +57,10 @@ def measured(module, name, label):
             emit("stage", **row)
     setattr(module, name, wrapper)
 for module, name, label in [
-    (app, "initial_scan", "metadata_scan"),
-    (app, "bibliography", "bibliography"),
-    (app, "candidate_pass", "first_pass_wall"),
-    (app, "review_atoms", "review_wall"),
+    (intake_mod, "initial_scan", "metadata_scan"),
+    (intake_mod, "bibliography", "bibliography"),
+    (passes_mod, "candidate_pass", "first_pass_wall"),
+    (passes_mod, "review_atoms", "review_wall"),
     (retrieve, "plan", "parse_and_plan"),
     (retrieve, "commit", "document_commit"),
     (retrieve, "finish", "catalog_finish"),
@@ -65,7 +68,7 @@ for module, name, label in [
 ]:
     measured(module, name, label)
 
-original_model = app.host.model
+original_model = host.model
 @wraps(original_model)
 def observed_model(instructions, payload, **kwargs):
     if instructions == contracts_mod.EXTRACT_PROMPT or ("taxonomy" in payload and "first" not in payload):
@@ -87,7 +90,7 @@ def observed_model(instructions, payload, **kwargs):
         return original_model(instructions, payload, **kwargs)
     finally:
         local.label = "other"
-app.host.model = observed_model
+host.model = observed_model
 def begin_call(kwargs):
     return dict(stage=getattr(local, "label", "other"), targets=getattr(local, "targets", 0),
                 start=time.monotonic()-t0, model=kwargs.get("json", {}).get("model"))
@@ -111,8 +114,8 @@ def step(label, fn):
 
 def run():
     global folder, phase, status
-    fixtures = app.ROOT / "tests" / "fixtures"
-    adapters = app.common.read_json(fixtures / "word-visuals.json")
+    fixtures = jobs_mod.ROOT / "tests" / "fixtures"
+    adapters = common.read_json(fixtures / "word-visuals.json")
     source, raw = word_fixture()  # by content hash: the Word file name never matters
     with data_dir() as (scratch, root):
         settings = ai_settings()
@@ -134,7 +137,7 @@ def run():
         state.update(phase="retrieve_queued", retrieve_run="live-catalog", feedback=[], correct=[], frozen_books=state["books"])
         assert intake_mod.extraction_readiness(state) == ([], {})
         projects_mod.save(folder / "state.json", state)
-        generate = app.job_generator(state, key)
+        generate = jobs_mod.job_generator(state, key)
         phase = "catalog"
         try:
             step("retrieve_total", lambda: batches_mod.retrieve_job(folder, state, generate))
@@ -151,7 +154,7 @@ def run():
                 loc = loc[:match.start()] if match else loc
                 start = offset + row["value_start"]
                 return loc, start, start + len(row["value_literal"])
-            historical = app.common.read_json(fixtures / "word-annotations.json")["evidence"]
+            historical = common.read_json(fixtures / "word-annotations.json")["evidence"]
             expected = {numeric_anchor(row) for row in historical if row.get("value") is not None}
             actual = {numeric_anchor(row) for row in atoms.values() if row.get("value") is not None}
             matched = sum(any(a[0] == h[0] and a[1] <= h[1] and h[2] <= a[2] for a in actual)
@@ -201,7 +204,7 @@ def run():
             phase = "shared_ingest"
             before = len(calls)
             assert step("shared_ingest", lambda: intake.publish_batch(
-                root, folder, app.job_generator(state, key, compact=False))) == 1
+                root, folder, jobs_mod.job_generator(state, key, compact=False))) == 1
             results["first_document_ingest_calls"] = len(calls) - before
             assert results["first_document_ingest_calls"] == 0
             intake.finish_committed_batches(root)
@@ -218,7 +221,7 @@ def run():
             confirmation = "测试研究者确认完整资料库范围"
             def select():
                 return projects.select(root, pid, {}, confirmation,
-                                       app.job_generator(project_state(), key, compact=False))
+                                       jobs_mod.job_generator(project_state(), key, compact=False))
             selected_run, selected = step("selection_total", select)
             selected_plan, selected_audit, selected_atoms, _ = selected
             assert selected_atoms and selected_audit["status"] in {"passed", "provisional"}
@@ -240,7 +243,7 @@ def run():
             step("synthesis_total", lambda: job("synthesis_queued", "draft_review",
                  synth_run=synthesis_run, task=task, retrieve_run=selected_run, feedback=[]))
             step("synthesis_publish", lambda: job("publish_queued", "published"))
-            report = app.common.unseal(app.common.read_json(project_folder / "output" / synthesis_run / "synthesis.json"))
+            report = common.unseal(common.read_json(project_folder / "output" / synthesis_run / "synthesis.json"))
             assert report["audit"]["status"] in {"passed", "provisional"}
             assert not report["review"]["unresolved"]
             used = {eid for unit in report["units"] for eid in unit["evidence_ids"]}

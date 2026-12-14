@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 import re
-import shutil
 from queue import Empty, SimpleQueue
 from threading import Event
 from time import monotonic
@@ -12,7 +11,7 @@ from time import monotonic
 import common
 import retrieve
 import validate
-from research_app import calls, projects, workflow
+from research_app import calls, projects
 from research_app.stages.extraction import contracts, protocol, passes
 
 
@@ -238,7 +237,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 if len(task["record"]["accepted"]) != len(task["group"]):
                     waiting.append((work, task))
                 else:
-                    workflow.note_reused(generate)
+                    calls.note_reused(generate)
     if protocol.uses_compact_atom_protocol(generate):
         # Start the longest estimated remaining requests early; publish in source order.
         waiting = deque(sorted(waiting, key=lambda pair: -sum(
@@ -381,14 +380,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
         raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可续跑复用：\n" + "\n".join(batch_failures))
 
 
-def clear_run_checkpoints(folder, run):
-    path = folder / "checkpoints" / run
-    if path.is_dir():
-        shutil.rmtree(path)
-
-
 def finish_catalog(folder, state, run):
-    clear_run_checkpoints(folder, run)
+    projects.clear_run_checkpoints(folder, run)
     state["catalog_run"] = run
     state["phase"] = "evidence_review"
 

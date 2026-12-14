@@ -42,7 +42,7 @@ class RelatedRunner(unittest.TestCase):
                 relative = path.relative_to(ROOT).as_posix()
                 with self.subTest(path=relative):
                     self.assertTrue(related([relative]))
-        self.assertIn("test_shared_catalog_ui", related(["research_app/workflow.py"]))
+        self.assertIn("test_shared_catalog_ui", related(["research_app/jobs.py"]))
         with self.assertRaisesRegex(ValueError, "No related test route"):
             related(["research_app/new_feature.py"])
 

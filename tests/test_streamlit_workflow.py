@@ -11,7 +11,12 @@ from unittest.mock import MagicMock, Mock, patch
 
 from openpyxl import Workbook
 
-from research_app import workflow as app
+
+from research_app import calls as calls_mod
+from research_app import jobs as jobs_mod
+from research_app import chatgpt
+import common
+from research_app import host
 import ingest
 import selection
 from research_app.stages import selection as selection_mod
@@ -32,8 +37,8 @@ def fixture_collaboration(generate, prompt, data, **options):
     if result is None:
         result = generate(prompt, data)
     if options.get("audit") is not None:
-        options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
-                                result_hash=app.common.key(result))
+        options["audit"].update(receipt_hash=common.key(["synthetic fixture", result]),
+                                result_hash=common.key(result))
     return result
 
 
@@ -61,13 +66,13 @@ class StreamlitWorkflow(unittest.TestCase):
             folder = staged_project("alice", "Failure", [("report.txt", b"Test report")], False)
             state = projects_mod.read_project(folder)
             phase = state["phase"]
-            with patch.dict(app.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
-                app.work_once(folder, key)
+            with patch.dict(jobs_mod.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
+                jobs_mod.work_once(folder, key)
             blocked = projects_mod.read_project(folder)
             self.assertEqual(blocked["phase"], "blocked")
             self.assertEqual(blocked["retry"], phase)
             # Researchers see an actionable message; the raw cause is kept for diagnosis.
-            self.assertEqual(blocked["error"], app.UNEXPECTED_ERROR)
+            self.assertEqual(blocked["error"], jobs_mod.UNEXPECTED_ERROR)
             self.assertEqual(blocked["error_type"], "RuntimeError")
             self.assertIn("RuntimeError: [密钥已隐藏] backend failure", blocked["error_detail"])
             self.assertNotIn(key, blocked["error_detail"])
@@ -85,10 +90,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 ("clear.txt", b"Clear report\nAuthor One"),
                 ("conflict.txt", b"Another report\nAuthor Two"),
             ], True)
-            with patch.object(app.host, "model", side_effect=extract), patch.object(
-                app.host, "lookup", side_effect=[([], ""), ([{"matched": True, "conflicts": ["author"]}], "")]
+            with patch.object(host, "model", side_effect=extract), patch.object(
+                host, "lookup", side_effect=[([], ""), ([{"matched": True, "conflicts": ["author"]}], "")]
             ):
-                app.work_once(folder, "test-key")
+                jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(folder / "state.json")
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertTrue(state["books"]["sources/001.txt"]["auto_confirmed"])
@@ -103,17 +108,17 @@ class StreamlitWorkflow(unittest.TestCase):
                               "quote": "Report"}}}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.chatgpt, "generate", side_effect=metadata) as generate, patch.object(app.chatgpt, "check_login") as login:
+            with patch.object(chatgpt, "generate", side_effect=metadata) as generate, patch.object(chatgpt, "check_login") as login:
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "0"}):
                     cloud = staged_project("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
-                    app.work_once(cloud, None)
+                    jobs_mod.work_once(cloud, None)
                     self.assertEqual(projects_mod.read(cloud / "state.json")["phase"], "blocked")
                     generate.assert_not_called()
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}):
                     local = staged_project("local-dev", "Local", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
-                    app.work_once(local, None)
+                    jobs_mod.work_once(local, None)
                     state = projects_mod.read(local / "state.json")
                     self.assertEqual(state["phase"], "bibliography_review")
                     self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
@@ -127,24 +132,24 @@ class StreamlitWorkflow(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}),
                 patch.object(sys, "platform", "win32"),
-                patch.object(app.chatgpt, "BUNDLED_CODEX", executable),
-                patch.object(app.chatgpt.shutil, "which") as search_path,
+                patch.object(chatgpt, "BUNDLED_CODEX", executable),
+                patch.object(chatgpt.shutil, "which") as search_path,
             ):
                 with self.assertRaisesRegex(ValueError, "内置 Codex CLI"):
-                    app.chatgpt.codex_process()
+                    chatgpt.codex_process()
                 executable.touch()
-                self.assertEqual(app.chatgpt.codex_process()[0], str(executable))
+                self.assertEqual(chatgpt.codex_process()[0], str(executable))
                 search_path.assert_not_called()
 
 
     def test_deepseek_malformed_and_truncated_outputs_share_error_contract(self):
-        for reason, content, expected in (("stop", "{", app.host.InvalidModelOutput),
-                                          ("length", "{", app.host.OutputTruncated)):
+        for reason, content, expected in (("stop", "{", host.InvalidModelOutput),
+                                          ("length", "{", host.OutputTruncated)):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": reason, "message": {"content": content}}]}
-            with patch.object(app.host._session(), "post", return_value=response), self.assertRaises(expected):
-                app.host.model("test", {}, api_key="test-key")
-        self.assertIs(app.chatgpt.InvalidModelOutput, app.host.InvalidModelOutput)
+            with patch.object(host._session(), "post", return_value=response), self.assertRaises(expected):
+                host.model("test", {}, api_key="test-key")
+        self.assertIs(chatgpt.InvalidModelOutput, host.InvalidModelOutput)
 
     def test_deepseek_split_objects_and_unescaped_quotes_parse_without_model_retry(self):
         # Shapes recorded from live DeepSeek runs that previously blocked selection and synthesis.
@@ -160,15 +165,15 @@ class StreamlitWorkflow(unittest.TestCase):
                  {"reasons": {"1": "a"}, "evidence": [{"x": 1}, {"x": 2}]})):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
-            with patch.object(app.host._session(), "post", return_value=response) as post:
-                self.assertEqual(app.host.model("test", {}, api_key="test-key"), expected)
+            with patch.object(host._session(), "post", return_value=response) as post:
+                self.assertEqual(host.model("test", {}, api_key="test-key"), expected)
                 self.assertEqual(post.call_count, 1)
         for content in ('{"a":1}{"a":2}', '{"a":{"k":1}}{"a":{"k":2}}', '{"a":"x', '{"class":"":"t26"}'):
             response = Mock(status_code=200)
             response.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
-            with patch.object(app.host._session(), "post", return_value=response), \
-                    self.assertRaises(app.host.InvalidModelOutput):
-                app.host.model("test", {}, api_key="test-key")
+            with patch.object(host._session(), "post", return_value=response), \
+                    self.assertRaises(host.InvalidModelOutput):
+                host.model("test", {}, api_key="test-key")
 
     def test_deepseek_transport_uses_supplied_key_and_retries_empty_json(self):
         blank = Mock(status_code=200)
@@ -177,15 +182,15 @@ class StreamlitWorkflow(unittest.TestCase):
         success = Mock(status_code=200)
         success.json.return_value = {"choices": [{"finish_reason": "stop",
                                                   "message": {"content": '{"ok": true}'}}]}
-        with patch.object(app.host._session(), "post", side_effect=[blank, success, success]) as post:
+        with patch.object(host._session(), "post", side_effect=[blank, success, success]) as post:
             with self.assertRaisesRegex(ValueError, "API Key"):
-                app.host.model("test", {}, api_key=None)
+                host.model("test", {}, api_key=None)
             self.assertFalse(post.called)
-            self.assertEqual(app.host.model("test", {"source": "text"}, api_key="test-key"),
+            self.assertEqual(host.model("test", {"source": "text"}, api_key="test-key"),
                              {"ok": True})
             self.assertEqual(post.call_count, 2)
             args, kwargs = post.call_args
-            app.host.model("test", {}, api_key="test-key", model_name="deepseek-v4-pro",
+            host.model("test", {}, api_key="test-key", model_name="deepseek-v4-pro",
                            reasoning_effort="max")
             selected_request = post.call_args.kwargs["json"]
         self.assertEqual(args, ("https://api.deepseek.com/chat/completions",))
@@ -205,9 +210,9 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"), \
-                patch.object(app.host, "model", return_value={"fields": {}}) as generate:
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+        ), patch.object(jobs_mod.BackgroundWorker, "submit"), \
+                patch.object(host, "model", return_value={"fields": {}}) as generate:
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertTrue(any(panel.label == "AI 服务及模型设置" for panel in ui.expander))
@@ -253,7 +258,7 @@ class StreamlitWorkflow(unittest.TestCase):
             intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             projects_mod.save(folder / "state.json", dict(state, phase="blocked", retry="retrieve_queued",
                      parse_issues=[{"source": "sources/001.txt", "reason": "无法读取正文"}]))
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -318,12 +323,12 @@ class StreamlitWorkflow(unittest.TestCase):
                     "omissions": {}, "limitations": []}
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
-            with patch.object(app.host, "model", side_effect=section_model(
+            with patch.object(host, "model", side_effect=section_model(
                     fake_model, title="Sales outlook", topic="Sales trends")):
                 folder = staged_project("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
                 self.assertFalse((projects_mod.data_root() / "test-workspaces" / "bob").exists())
                 state_path = folder / "state.json"
-                app.work_once(folder, "test-key")
+                jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
@@ -336,7 +341,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
                            retrieve_run="retrieve", books=state["books"],
                            frozen_books=state["books"], feedback=[])
-                app.work_once(folder, "test-key")
+                jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "evidence_review", state)
                 _, audit, evidence, _ = retrieve.read_publication(folder, "retrieve")
@@ -349,19 +354,19 @@ class StreamlitWorkflow(unittest.TestCase):
                     projects_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
                 _,_,atoms,checksum = selection.catalog(folder,state["catalog_run"])
                 request = dict(run="selection",objective=task["objective"])
-                generate = app.job_generator(state,"test-key",compact=False)
+                generate = jobs_mod.job_generator(state,"test-key",compact=False)
                 policy = selection_mod.selection_policy(generate.execution_identity)
                 decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,{},policy)
                 selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
                                       catalog_hash=checksum,review_receipts=receipts,policy=policy)
                 projects_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
                            synth_run="synth", task=task, retrieve_run=request["run"])
-                app.work_once(folder, "test-key")
+                jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)
                 self.assertFalse((folder / "output/synth").is_dir())
                 projects_mod.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
-                app.work_once(folder, None)
+                jobs_mod.work_once(folder, None)
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "published", state)
                 self.assertEqual(state["history"][0]["audit"]["source_truth"], "unverified")
@@ -398,7 +403,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(result["omissions"], {first: "不在范围"})
         self.assertEqual(result["issue"], "检查 " + second)
         for invalid in ("@E3", first):
-            with self.assertRaises(app.host.InvalidModelOutput):
+            with self.assertRaises(host.InvalidModelOutput):
                 wire_mod.compact_synthesis_call("Test", payload,
                     generate=lambda *_: {"evidence_ids": [invalid]})
 
@@ -497,7 +502,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(failed_batches, [1])
                 first_failed.set()
 
-        original_save = app.common.save_record
+        original_save = common.save_record
 
         def save(path, value, **options):
             if path.parent == records:
@@ -506,14 +511,14 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
                 patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)), \
-                patch.object(app.common, "save_record", side_effect=save):
+                patch.object(common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
             records = batches_mod.atom_checkpoint(checkpoint, job, [], interrupted, "Report")
             with self.assertRaisesRegex(ValueError, "Connection interrupted"):
                 extract_bundle(document, job, [], checkpoint, interrupted,
                                    report_label="Report", on_progress=progress)
-            self.assertIn("first", app.common.load_record(records / "0.json"))
-            second_record = app.common.load_record(records / "20.json")
+            self.assertIn("first", common.load_record(records / "0.json"))
+            second_record = common.load_record(records / "20.json")
             self.assertIn("first", second_record)
             self.assertEqual(second_record["accepted"], {})
             self.assertEqual(calls.count(second_id), 1)
@@ -538,7 +543,7 @@ class StreamlitWorkflow(unittest.TestCase):
         calls = []
         def evaluate(pending, done, errors, attempt):
             calls.append(attempt)
-            raise app.host.OutputTruncated("provider output limit")
+            raise host.OutputTruncated("provider output limit")
         with self.assertRaises(passes_mod.BatchReviewError):
             passes_mod.complete_blocks([{"chunk_id": "one"}], evaluate, lambda *_: None, "failed")
         self.assertEqual(calls, [0])
@@ -560,7 +565,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     group = [row["chunk_id"] for row in payload.get("target", payload.get("chunks"))]
                     (interrupted if fail else resumed).append((stage, group, timeout))
                     if fail and stage == failing_stage and group[0] == ids[0]:
-                        raise app.host.ModelTimeoutError("ChatGPT timed out")
+                        raise host.ModelTimeoutError("ChatGPT timed out")
                     if stage == "extract":
                         return dict(evidence=[], reasons=dict.fromkeys(group, "Out of scope"))
                     return dict(reviews={cid: dict(reason="Checked", reject={}, add=[], numbers={}) for cid in group})
@@ -585,11 +590,11 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_chatgpt_request_deadline_raises_distinct_timeout(self):
         from subprocess import TimeoutExpired
 
-        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
-            app.chatgpt.subprocess, "run", side_effect=TimeoutExpired("codex", 90)
+        with patch.object(chatgpt, "codex_process", return_value=("codex", {})), patch.object(
+            chatgpt.subprocess, "run", side_effect=TimeoutExpired("codex", 90)
         ) as run:
-            with self.assertRaisesRegex(app.host.ModelTimeoutError, "90 秒"):
-                app.chatgpt.generate("Return JSON.", {}, timeout=90)
+            with self.assertRaisesRegex(host.ModelTimeoutError, "90 秒"):
+                chatgpt.generate("Return JSON.", {}, timeout=90)
         self.assertEqual(run.call_args.kwargs["timeout"], 90)
 
     def test_chatgpt_retrieval_expands_compact_atoms_before_validating(self):
@@ -606,10 +611,10 @@ class StreamlitWorkflow(unittest.TestCase):
         revised = dict(first["evidence"][0], why="Observed source rate")
         second = dict(reviews={"1": dict(reason="Checked against source",
                                         edits=[dict(op="add", atom=revised)])})
-        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
-                patch.object(app.chatgpt, "check_login"), \
-                patch.object(app.chatgpt, "generate", side_effect=[first, second]) as transport:
-            generate = app.job_generator(state, None)
+        with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
+                patch.object(chatgpt, "check_login"), \
+                patch.object(chatgpt, "generate", side_effect=[first, second]) as transport:
+            generate = jobs_mod.job_generator(state, None)
             bundle = extract_bundle(doc, job, [], Path(scratch), generate, report_label="Report", on_progress=Mock())
         self.assertEqual(transport.call_count, 2)
         for invocation in transport.call_args_list:
@@ -638,8 +643,8 @@ class StreamlitWorkflow(unittest.TestCase):
             why="增速", details=[dict(field="geography", value="阿联酋")],
             relation_anchors=[], **{"class": code})])
         second = dict(reviews={"1": dict(reason="已核对", edits=[])})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as transport:
-            generate = app.job_generator(state, "test-key")
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=[first, second]) as transport:
+            generate = jobs_mod.job_generator(state, "test-key")
             self.assertTrue(protocol_mod.uses_compact_atom_protocol(generate))
             bundle = extract_bundle(doc, {"parse_checksum": "deepseek-compact"}, [], Path(scratch),
                                     generate, report_label="Report", on_progress=Mock())
@@ -649,7 +654,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertNotIn("output_schema", call.kwargs)
                 self.assertIn("taxonomy", call.args[1])
             self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["n1"]["kept_by"], ["e1"])
-            self.assertFalse(protocol_mod.uses_compact_atom_protocol(app.job_generator(dict(state, phase="evidence_review"), "test-key")))
+            self.assertFalse(protocol_mod.uses_compact_atom_protocol(jobs_mod.job_generator(dict(state, phase="evidence_review"), "test-key")))
         atom, = bundle["evidence"]
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
@@ -668,9 +673,9 @@ class StreamlitWorkflow(unittest.TestCase):
             edits = ([dict(op="add", atom=atom)] if len(calls) > 1
                      else [dict(op="unresolved", reason="Policy announcement missing")])
             return dict(reviews={"1": dict(reason="Policy announcement", edits=edits)})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "review-outcome"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         # A model's open question is disclosed for the researcher; it does not force another call.
         self.assertEqual(len(calls), 1)
         self.assertEqual(bundle["evidence"], [])
@@ -697,9 +702,9 @@ class StreamlitWorkflow(unittest.TestCase):
             corrected = dict(atom, details=[dict(field="event_time", value="2026年12月6日")])
             return dict(reviews={"1": dict(reason="原文时间",
                                             edits=[dict(op="add", atom=corrected)])})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "event-time"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(len(calls), 2)
         accepted, = bundle["evidence"]
         self.assertEqual(accepted["event_time"], "2026年12月6日")
@@ -714,9 +719,9 @@ class StreamlitWorkflow(unittest.TestCase):
                     relation_anchors=[], **{"class": code})
         first = dict(reasons={"1": "source claim"}, evidence=[atom])
         second = dict(reviews={"1": dict(reason="checked", edits=[dict(op="add", atom=atom)])})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=[first, second]) as model:
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=[first, second]) as model:
             bundle = extract_bundle(doc, {"parse_checksum": "unknown-event-time"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(model.call_count, 2)
         accepted, = bundle["evidence"]
         self.assertNotIn("event_time", accepted)
@@ -731,7 +736,7 @@ class StreamlitWorkflow(unittest.TestCase):
         atom = dict(source_id="1.1", claim=text, subjects=["阿联酋评级"], why="信用评级",
                     details=[dict(field="value_literal", value="Aa2")], relation_anchors=[], edits=[],
                     **{"class": code})
-        with patch.object(app.host, "model", return_value=dict(reasons={"1": "评级"}, evidence=[atom])):
+        with patch.object(host, "model", return_value=dict(reasons={"1": "评级"}, evidence=[atom])):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         accepted, = passes_mod.attach_candidates(result["evidence"], doc, {chunk["chunk_id"]: chunk}, "Report").values()
@@ -749,7 +754,7 @@ class StreamlitWorkflow(unittest.TestCase):
         valid = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"],
                      why="增速", details=[], relation_anchors=[], **{"class": code})
         invalid = dict(valid, source_id="n99", claim="乙增长6%。", subjects=["乙"])
-        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
+        with patch.object(host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
                                                                evidence=[valid, invalid])):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
@@ -768,7 +773,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(list(data["target"]), ["1"])
             self.assertEqual(list(data["context"]), ["c1"])
             return dict(reasons={"1": "数据"}, evidence=[atom, extra])
-        with patch.object(app.host, "model", side_effect=transport):
+        with patch.object(host, "model", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["body"])
@@ -777,7 +782,7 @@ class StreamlitWorkflow(unittest.TestCase):
             dict(chunk_id="heading", quote="背景材料。", quote_start=0),
             dict(chunk_id="body", quote="甲增长4%。", quote_start=0),
         ])
-        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"},
+        with patch.object(host, "model", return_value=dict(reasons={"1": "数据"},
                                                                evidence=[dict(atom, relation_anchors=["n99"])])):
             invalid = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                             **projects_mod.resolve_ai_settings("deepseek"))
@@ -803,7 +808,7 @@ class StreamlitWorkflow(unittest.TestCase):
                              "information_type"}.isdisjoint(item))
             self.assertEqual(data["numbers"]["n1"]["kept_by"], ["e1"])
             return dict(reviews={"1": dict(reason="已核对", edits=[])})
-        with patch.object(app.host, "model", side_effect=transport):
+        with patch.object(host, "model", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("body", result["reviews"])
@@ -821,7 +826,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 atom = dict(source_id="1.1", claim=text, subjects=["指标"],
                             why="原文水平", details=[dict(field="value", value=value), dict(field="unit", value=unit)],
                             relation_anchors=[], **{"class": code})
-                with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
+                with patch.object(host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
                     result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                                    **projects_mod.resolve_ai_settings("deepseek"))
                 if expected is None:
@@ -850,7 +855,7 @@ class StreamlitWorkflow(unittest.TestCase):
                      relation_anchors=[], **{"class": code})
                 for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
                                             ("n2", "Output changed -0.3 percent", "Output"))])
-        with patch.object(app.host, "model", side_effect=transport):
+        with patch.object(host, "model", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
@@ -903,10 +908,10 @@ class StreamlitWorkflow(unittest.TestCase):
             other = dict(atom, source_id="n1", claim="甲减少4%。", subjects=["甲"])
             return dict(reviews={"1": dict(reason="已复核", edits=[dict(op="add", atom=other)])})
 
-        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
-                patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
+                patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "quote-by-number"}, [], Path(scratch),
-                                    app.job_generator(state, None), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, None), report_label="Report", on_progress=Mock())
         by_claim = {row["summary"]: row for row in bundle["evidence"]}
         self.assertEqual(by_claim["乙达到4%。"]["quote"], "乙达到4%。")
         self.assertEqual(by_claim["乙达到4%。"]["value_start"], text.rindex("4%"))
@@ -933,7 +938,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(list(data["context"]), ["c1"])
             return dict(reasons={"1": "两项指标"}, evidence=[atom])
 
-        with patch.object(app.chatgpt, "generate", side_effect=transport):
+        with patch.object(chatgpt, "generate", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, **projects_mod.resolve_ai_settings("chatgpt"))
         actual, = result["evidence"]
         self.assertEqual(actual["quote"], "乙达到4%。")
@@ -968,7 +973,7 @@ class StreamlitWorkflow(unittest.TestCase):
             invalid = dict(valid, edits=[dict(op="reject", id="unlisted", reason="Invalid ID")])
             return {"reviews": {"1": valid, "2": invalid}}
 
-        with patch.object(app.chatgpt, "generate", side_effect=transport):
+        with patch.object(chatgpt, "generate", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, **projects_mod.resolve_ai_settings("chatgpt"))
         self.assertEqual(list(result["reviews"]), ["a"])
         self.assertEqual(result["reviews"]["a"]["numbers"],
@@ -992,7 +997,7 @@ class StreamlitWorkflow(unittest.TestCase):
                      details=[{"field": "geography", "value": "阿联酋"}, {"field": "geography", "value": "中国"}],
                      **{"class": next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")})
         response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=money), dict(op="add", atom=trade)])}}
-        with patch.object(app.host, "model", return_value=response):
+        with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
@@ -1001,7 +1006,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(first["relation_anchors"], [dict(chunk_id="body", quote="阿联酋与中国贸易增长。",
                                                           quote_start=text.index("阿联酋"))])
         self.assertEqual(second["geography"], "阿联酋、中国")
-        with patch.object(app.host, "model", return_value={"reviews": {"1": {"reason": "No change"}}}):
+        with patch.object(host, "model", return_value={"reviews": {"1": {"reason": "No change"}}}):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual((result["review_errors"], result["reviews"]["body"]["add"]), ({}, []))
@@ -1018,7 +1023,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     details=[{"field": "value", "value": "3.0"}, {"field": "unit", "value": "%"},
                              {"field": "value_literal", "value": "3.0%"}], **{"class": code})
         response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
-        with patch.object(app.host, "model", return_value=response):
+        with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("occurs more than once in excerpt 1.1; use its exact number ID (n1 or n2)",
@@ -1036,9 +1041,9 @@ class StreamlitWorkflow(unittest.TestCase):
                 return dict(reasons={}, evidence=[atom])
             reviews.append(payload)
             return dict(reviews={"1": dict(reason="Checked", edits=[])})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "missing-reason"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(len(reviews), 1)
         self.assertIn("首轮未给出理由", reviews[0]["first_warnings"]["1"])
         self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
@@ -1060,7 +1065,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 dict(op="exclude_number", id="n2", decision="metadata", reason="Label"),
                 dict(op="add", atom=atom)]),
             "2": dict(reason="Checked", edits=[])}}
-        with patch.object(app.host, "model", return_value=response):
+        with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
@@ -1082,12 +1087,12 @@ class StreamlitWorkflow(unittest.TestCase):
         def review(extra):
             return {"reviews": {"1": dict(reason="Checked", edits=[
                 dict(op="add", atom=atom), dict(op="add", atom=extra)])}}
-        with patch.object(app.host, "model", return_value=review(foreign)):
+        with patch.object(host, "model", return_value=review(foreign)):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
         self.assertEqual([row["chunk_id"] for row in result["reviews"]["body"]["add"]], ["body"])
-        with patch.object(app.host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
+        with patch.object(host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("atom must belong", result["review_errors"]["body"])
@@ -1170,7 +1175,7 @@ class StreamlitWorkflow(unittest.TestCase):
         key, raw = word_fixture()
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
         compact = ingest.parse_document(raw, key, adapter)
-        self.assertEqual(compact["source_hash"], app.common.digest(raw))
+        self.assertEqual(compact["source_hash"], common.digest(raw))
         self.assertEqual(compact["parse_version"], "docx-6")
         validate.validate_parse(compact)
 
@@ -1178,7 +1183,7 @@ class StreamlitWorkflow(unittest.TestCase):
             grouped = {}
             for chunk in document["chunks"]:
                 if chunk["kind"] == "visual_transcription":
-                    location = app.common.visual_location(chunk["location"])
+                    location = common.visual_location(chunk["location"])
                     grouped[location] = grouped.get(location, "") + chunk["text"]
             return grouped
 
@@ -1263,10 +1268,10 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("outcome", _prompt)
             return {"numbers": {"n1": corrected}}
 
-        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
-                patch.object(app.chatgpt, "check_login"), \
-                patch.object(app.chatgpt, "generate", side_effect=transport) as model:
-            bundle = extract_bundle(doc, job, [], Path(scratch), app.job_generator(state, None),
+        with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
+                patch.object(chatgpt, "check_login"), \
+                patch.object(chatgpt, "generate", side_effect=transport) as model:
+            bundle = extract_bundle(doc, job, [], Path(scratch), jobs_mod.job_generator(state, None),
                                     report_label="Report", on_progress=Mock())
         self.assertEqual(model.call_count, 3)
         self.assertEqual({atom["summary"] for atom in bundle["evidence"]},
@@ -1286,7 +1291,7 @@ class StreamlitWorkflow(unittest.TestCase):
             review_calls.append(payload)
             if "numeric_only" not in payload:
                 if len(review_calls) <= 2:
-                    raise app.host.InvalidModelOutput("Simulated semantic response format error")
+                    raise host.InvalidModelOutput("Simulated semantic response format error")
                 self.assertEqual(len(review_calls), 3)
                 b, c, d = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8", "9"))
                 return dict(reviews={"1": dict(reason="Revise B, C and D", edits=[
@@ -1308,9 +1313,9 @@ class StreamlitWorkflow(unittest.TestCase):
             corrected = dict(atoms[3], why="Corrected D")
             corrected.pop("source_id")
             return dict(numbers={"n1": corrected})
-        with TemporaryDirectory() as scratch, patch.object(app.host, "model", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "same-id-repair"}, [], Path(scratch),
-                                    app.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(len(review_calls), 5)
         by_value = {row["value"]: row for row in bundle["evidence"]}
         self.assertEqual(set(by_value), {"4", "6", "8", "9"})
@@ -1328,10 +1333,10 @@ class StreamlitWorkflow(unittest.TestCase):
             events = [{"type": "item.completed", "item": {"type": "agent_message", "text": '{"answer":"ok"}'}},
                       {"type": "turn.completed"}]
             return Mock(returncode=0, stdout="\n".join(map(json.dumps, events)))
-        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
-            app.chatgpt.subprocess, "run", side_effect=run
+        with patch.object(chatgpt, "codex_process", return_value=("codex", {})), patch.object(
+            chatgpt.subprocess, "run", side_effect=run
         ):
-            self.assertEqual(app.chatgpt.generate("Return JSON.", {}, output_schema=schema), {"answer": "ok"})
+            self.assertEqual(chatgpt.generate("Return JSON.", {}, output_schema=schema), {"answer": "ok"})
 
     def test_compact_review_cannot_discard_every_anchored_figure_as_context(self):
         doc = ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
@@ -1348,10 +1353,10 @@ class StreamlitWorkflow(unittest.TestCase):
                 *[dict(op="reject", id=row["id"], reason="Context only") for row in payload["first"]],
                 *[dict(op="exclude_number", id=key, decision="context_only", reason="Context only")
                   for key in payload.get("numbers", {})]])})
-        with TemporaryDirectory() as scratch, patch.object(app.chatgpt, "local_mode", return_value=True), \
-                patch.object(app.chatgpt, "check_login"), patch.object(app.chatgpt, "generate", side_effect=transport):
+        with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
+                patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=transport):
             with self.assertRaisesRegex(passes_mod.BatchReviewError, "移除了本块所有已定位的数值证据"):
-                extract_bundle(doc, job, [], Path(scratch), app.job_generator(state, None),
+                extract_bundle(doc, job, [], Path(scratch), jobs_mod.job_generator(state, None),
                                report_label="Report", on_progress=Mock())
 
     def test_first_pass_validation_is_supplied_before_review(self):
@@ -1395,8 +1400,8 @@ class StreamlitWorkflow(unittest.TestCase):
             with self.assertRaises(passes_mod.BatchReviewError):
                 extract_bundle(document, job, [], checkpoint, generate, report_label="Report", on_progress=Mock())
             self.assertEqual(reviewed, {r["chunk_id"] for r in chunks[20:]})
-            self.assertEqual(len(app.common.load_record(records / "20.json")["accepted"]), 20)
-            self.assertEqual(len(app.common.load_record(records / "40.json")["accepted"]), 5)
+            self.assertEqual(len(common.load_record(records / "20.json")["accepted"]), 20)
+            self.assertEqual(len(common.load_record(records / "40.json")["accepted"]), 5)
 
     def test_long_request_flushes_actual_progress(self):
         from time import sleep
@@ -1424,7 +1429,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"):
+        ), patch.object(jobs_mod.BackgroundWorker, "submit"):
             folder = intake_fixture("Progress", [("first.txt", b"First report"), ("second.txt", b"Second report")],
                                 False, provider="chatgpt")
             state = projects_mod.read_project(folder)
@@ -1434,7 +1439,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                                   "block_start": 9, "block_end": 16, "blocks": 20,
                                                   "missing": 2, "attempt": 1}}})
             projects_mod.save(folder / "state.json", state)
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1474,7 +1479,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit"):
+        ), patch.object(jobs_mod.BackgroundWorker, "submit"):
             folder = intake_fixture("Progress", [("report.txt", b"Report")], False, provider="chatgpt")
             state = projects_mod.read_project(folder)
             document = dict(stage="batches", blocks=6, batches=3, completed_batches=1,
@@ -1485,7 +1490,7 @@ class StreamlitWorkflow(unittest.TestCase):
                          documents={"sources/001.txt": document}))
             path = folder / "state.json"
             projects_mod.save(path, state)
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1515,7 +1520,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([row[2] for row in batch_rows()], ["已校验"] * 3)
 
             raw = r"PermissionError: [WinError 5] 拒绝访问。: 'C:\data\tmp' -> 'C:\data\state.json'"
-            state.update(phase="blocked", retry="retrieve_queued", error=app.UNEXPECTED_ERROR,
+            state.update(phase="blocked", retry="retrieve_queued", error=jobs_mod.UNEXPECTED_ERROR,
                          error_detail=raw, error_type="PermissionError")
             state["progress"].update(stage="scan", done=0)
             document.update(stage="batches", completed_batches=1, verified_batches=[2], failed_batches=[1])
@@ -1538,7 +1543,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit") as submit:
+        ), patch.object(jobs_mod.BackgroundWorker, "submit") as submit:
             folder = intake_fixture("研究项目", [("report.txt", b"Annual report"),
                                 ("notes.txt", b"Project notes")], False,
                                 api_key="test-key", credential_secret=CREDENTIAL_SECRET)
@@ -1549,7 +1554,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 "value": "Annual report", "status": "原件提取", "source": "正文",
             }
             projects_mod.save(state_path, state)
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
 
@@ -1608,7 +1613,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("extraction_mode", queued)
             submitted_folder, work = submit.call_args.args
             self.assertEqual(submitted_folder, folder)
-            self.assertEqual((work.func, work.args), (app.work_once, (folder, "test-key", queued["revision"])))
+            self.assertEqual((work.func, work.args), (jobs_mod.work_once, (folder, "test-key", queued["revision"])))
             retrieval_submissions = submit.call_count
 
             def model(system, payload, *, api_key, **settings):
@@ -1623,8 +1628,8 @@ class StreamlitWorkflow(unittest.TestCase):
                 return {"reviews": {block: dict(
                     reason="Checked against the source", edits=[]) for block in payload["target"]}}
 
-            with patch.object(app.host, "model", side_effect=model):
-                app.work_once(folder, "test-key", queued["revision"])
+            with patch.object(host, "model", side_effect=model):
+                jobs_mod.work_once(folder, "test-key", queued["revision"])
             import streamlit
             from io import BytesIO
             from zipfile import ZipFile
@@ -1660,7 +1665,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                 "历史项目", [("test.txt", b"Title")], False)
             before = (old / "state.json").read_bytes()
             pid = library_projects.create(Path(scratch)/"unified", "新研究", "研究问题")
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
             self.assertEqual([heading.value for heading in ui.title], ["研究项目"])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
@@ -1685,10 +1690,10 @@ class StreamlitWorkflow(unittest.TestCase):
             state = projects_mod.read(state_path)
             intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             source = "sources/001.txt"
-            state["books"][source]["note"] = app.host.lookup({})[1]
+            state["books"][source]["note"] = host.lookup({})[1]
             projects_mod.save(state_path, state)
 
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1765,7 +1770,7 @@ class StreamlitWorkflow(unittest.TestCase):
             intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             projects_mod.save(state_path, state)
 
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1811,7 +1816,7 @@ class StreamlitWorkflow(unittest.TestCase):
             projects_mod.save(state_path, state)
             self.assertEqual(sorted(intake_mod.extraction_readiness(state)[1]), ["sources/a b.docx", "sources/a-b.docx"])
 
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/" + folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1823,7 +1828,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.BackgroundWorker, "submit") as submit:
+        ), patch.object(jobs_mod.BackgroundWorker, "submit") as submit:
             folder = intake_fixture("默认跳过图片", [("report.docx", self.image_document())],
                                 False, api_key="test-key", credential_secret=CREDENTIAL_SECRET)
             state = projects_mod.read_project(folder)
@@ -1831,7 +1836,7 @@ class StreamlitWorkflow(unittest.TestCase):
             source = state["sources"][0]["source"]
             state["books"][source]["confirmed"] = True
             projects_mod.save(folder / "state.json", state)
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1870,11 +1875,11 @@ class StreamlitWorkflow(unittest.TestCase):
                 output = [dict(events[0], item=message), events[1]]
             return Mock(returncode=0, stdout="\n".join(map(json.dumps, output)))
 
-        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), patch.object(
-            app.chatgpt.subprocess, "run", side_effect=run
+        with patch.object(chatgpt, "codex_process", return_value=("codex", {})), patch.object(
+            chatgpt.subprocess, "run", side_effect=run
         ):
-            self.assertEqual(app.chatgpt.transcribe_image(raw), expected)
-            self.assertEqual(app.chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
+            self.assertEqual(chatgpt.transcribe_image(raw), expected)
+            self.assertEqual(chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
                                                          reasoning_effort="high"), expected)
         self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="low"'),
                                     ("gpt-6.1-terra", 'model_reasoning_effort="high"')])
@@ -1890,17 +1895,17 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             folder = intake_fixture("图片识别", [("report.docx", self.image_document())],
                                 False, provider="chatgpt")
-            with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(app.chatgpt, "check_login") as login, patch.object(
-                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: {app.common.digest(image): text for (_, image), text in zip(ingest.images(self.image_document()), (first, second), strict=True)}[app.common.digest(raw)]
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login") as login, patch.object(
+                chatgpt, "transcribe_image", side_effect=lambda raw, **_: {common.digest(image): text for (_, image), text in zip(ingest.images(self.image_document()), (first, second), strict=True)}[common.digest(raw)]
             ) as transcribe:
-                app.work_once(folder, None)
+                jobs_mod.work_once(folder, None)
                 self.assertEqual(transcribe.call_count, 2)
                 login.assert_called_once()
             state_path = folder / "state.json"
             state = projects_mod.read(state_path)
             self.assertEqual(state["phase"], "bibliography_review")
             self.assertEqual(state["adapters"], {})
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -1993,13 +1998,13 @@ class StreamlitWorkflow(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         folder = intake_fixture("图片识别", [("report.docx", self.image_document())], False, provider="chatgpt")
-        drafts = dict(zip((app.common.digest(image) for _, image in ingest.images(self.image_document())),
+        drafts = dict(zip((common.digest(image) for _, image in ingest.images(self.image_document())),
                           (first, "原表单位：百分比")))
-        with patch.object(app.chatgpt, "generate", return_value={"fields": {}}), patch.object(
-                app.chatgpt, "check_login"), patch.object(
-                app.chatgpt, "transcribe_image", side_effect=lambda raw, **_: drafts[app.common.digest(raw)]):
-            app.work_once(folder, None)
-        ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"), default_timeout=12)
+        with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(
+                chatgpt, "check_login"), patch.object(
+                chatgpt, "transcribe_image", side_effect=lambda raw, **_: drafts[common.digest(raw)]):
+            jobs_mod.work_once(folder, None)
+        ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
         ui.session_state["route"] = "intake/" + folder.name
         ui.run()
         self.assertFalse(ui.exception)
@@ -2109,7 +2114,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
                 "RESEARCH_DATA_REPO": "", "RESEARCH_DATA_TOKEN": ""}), patch.object(streamlit,"secrets",{}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
             self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
@@ -2119,8 +2124,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+        ), patch.object(host, "model", return_value={"fields": {}}), patch.object(host, "lookup", return_value=([], "")):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertEqual({w.label for w in ui.checkbox}, {"确认仅发送上述公开搜索词", "确认获取该公开网页"})
@@ -2142,8 +2147,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_initialization_rolls_back_partial_results_and_storage_failure(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), patch.object(
-            app.host, "lookup", return_value=([], "")
-        ), patch.object(app.host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
+            host, "lookup", return_value=([], "")
+        ), patch.object(host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
             args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
             with self.assertRaisesRegex(ValueError, "second source failed"):
                 projects_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
@@ -2171,8 +2176,8 @@ class StreamlitWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as scratch, patch.dict(
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
-        ), patch.object(app.host, "model", return_value={"fields": {}}), patch.object(app.host, "lookup", return_value=([], "")):
-            ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py")).run()
+        ), patch.object(host, "model", return_value={"fields": {}}), patch.object(host, "lookup", return_value=([], "")):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
@@ -2193,7 +2198,7 @@ class StreamlitWorkflow(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
-            ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             next(b for b in ui.button if b.label=="创建研究项目").click().run()
             self.assertIn("请填写项目名称和研究问题", ui.error[0].value)
@@ -2210,30 +2215,30 @@ class ModelTransportRobustness(unittest.TestCase):
         return result
 
     def post(self, *outcomes):
-        session = app.host._session()
-        return patch.object(session, "post", side_effect=list(outcomes)), patch.object(app.host.time, "sleep")
+        session = host._session()
+        return patch.object(session, "post", side_effect=list(outcomes)), patch.object(host.time, "sleep")
 
     def test_transient_connection_failures_retry_with_bounded_backoff(self):
-        requests = app.host.requests
+        requests = host.requests
         post, sleep = self.post(requests.ConnectionError("reset"), requests.ConnectTimeout("connect"),
                                 self.response(200))
         with post as sent, sleep as waited:
-            self.assertEqual(app.host.model("test", {}, api_key="test-key"), {"ok": True})
+            self.assertEqual(host.model("test", {}, api_key="test-key"), {"ok": True})
         self.assertEqual(sent.call_count, 3)
         self.assertEqual([call.args[0] for call in waited.call_args_list], [2, 4])
 
     def test_exhausted_retries_keep_the_original_cause(self):
-        requests = app.host.requests
+        requests = host.requests
         failure = requests.ConnectionError("ProxyError: tunnel closed")
         post, sleep = self.post(failure, failure, failure)
-        with post as sent, sleep as waited, self.assertRaises(app.host.ModelTransportError) as raised:
-            app.host.model("test", {}, api_key="test-key")
-        self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
-        self.assertEqual(waited.call_count, app.host.MAX_ATTEMPTS - 1)
+        with post as sent, sleep as waited, self.assertRaises(host.ModelTransportError) as raised:
+            host.model("test", {}, api_key="test-key")
+        self.assertEqual(sent.call_count, host.MAX_ATTEMPTS)
+        self.assertEqual(waited.call_count, host.MAX_ATTEMPTS - 1)
         self.assertIn("已尝试 3 次", str(raised.exception))
         self.assertIs(raised.exception.__cause__, failure)
         state = {}
-        app.block_job(state, "synthesis_queued", raised.exception, "test-key")
+        jobs_mod.block_job(state, "synthesis_queued", raised.exception, "test-key")
         self.assertEqual(state["error"], str(raised.exception))
         self.assertEqual(state["error_type"], "ModelTransportError")
         self.assertIn("ConnectionError: ProxyError: tunnel closed", state["error_detail"])
@@ -2242,32 +2247,32 @@ class ModelTransportRobustness(unittest.TestCase):
         post, sleep = self.post(self.response(503), self.response(429, headers={"Retry-After": "7"}),
                                 self.response(200))
         with post as sent, sleep as waited:
-            self.assertEqual(app.host.model("test", {}, api_key="test-key"), {"ok": True})
+            self.assertEqual(host.model("test", {}, api_key="test-key"), {"ok": True})
         self.assertEqual(sent.call_count, 3)
         self.assertEqual([call.args[0] for call in waited.call_args_list], [2, 7])
         limited = self.response(429, headers={"Retry-After": "600"})
         post, sleep = self.post(limited, limited, limited)
-        with post, sleep as waited, self.assertRaisesRegex(app.host.ModelTransportError, "HTTP 429，已尝试 3 次"):
-            app.host.model("test", {}, api_key="test-key")
+        with post, sleep as waited, self.assertRaisesRegex(host.ModelTransportError, "HTTP 429，已尝试 3 次"):
+            host.model("test", {}, api_key="test-key")
         self.assertEqual([call.args[0] for call in waited.call_args_list], [30, 30])
 
     def test_non_transient_failures_are_not_retried(self):
-        requests = app.host.requests
-        cases = ((self.response(401), app.host.ModelAuthError, "API Key 无效"),
-                 (self.response(402), app.host.ModelTransportError, "余额不足"),
-                 (self.response(400), app.host.ModelTransportError, "HTTP 400"),
-                 (requests.ReadTimeout("deadline"), app.host.ModelTimeoutError, "请求超时"),
-                 (requests.exceptions.InvalidURL("bad"), app.host.ModelTransportError, "无法发送"))
+        requests = host.requests
+        cases = ((self.response(401), host.ModelAuthError, "API Key 无效"),
+                 (self.response(402), host.ModelTransportError, "余额不足"),
+                 (self.response(400), host.ModelTransportError, "HTTP 400"),
+                 (requests.ReadTimeout("deadline"), host.ModelTimeoutError, "请求超时"),
+                 (requests.exceptions.InvalidURL("bad"), host.ModelTransportError, "无法发送"))
         for outcome, error, message in cases:
             with self.subTest(error=message):
                 post, sleep = self.post(outcome)
                 with post as sent, sleep as waited, self.assertRaisesRegex(error, message) as raised:
-                    app.host.model("test", {}, api_key="test-key")
+                    host.model("test", {}, api_key="test-key")
                 self.assertEqual(sent.call_count, 1)
                 waited.assert_not_called()
                 if isinstance(outcome, Exception):
                     self.assertIs(raised.exception.__cause__, outcome)
-        self.assertFalse(issubclass(app.host.ModelTransportError, app.host.ModelAuthError))
+        self.assertFalse(issubclass(host.ModelTransportError, host.ModelAuthError))
 
     def test_blocked_job_hides_key_in_message_and_detail(self):
         key = "synthetic-test-api-key"
@@ -2275,10 +2280,10 @@ class ModelTransportRobustness(unittest.TestCase):
             try:
                 raise OSError(f"proxy rejected {key}")
             except OSError as cause:
-                raise app.host.ModelTransportError(f"无法连接 {key}") from cause
-        except app.host.ModelTransportError as exc:
+                raise host.ModelTransportError(f"无法连接 {key}") from cause
+        except host.ModelTransportError as exc:
             state = {}
-            app.block_job(state, "selection_queued", exc, key)
+            jobs_mod.block_job(state, "selection_queued", exc, key)
         self.assertEqual((state["phase"], state["retry"]), ("blocked", "selection_queued"))
         self.assertEqual(state["error"], "无法连接 [密钥已隐藏]")
         self.assertEqual(state["error_detail"],
@@ -2292,12 +2297,12 @@ class ModelTransportRobustness(unittest.TestCase):
                                        (event + "\ninvalid line", "", event_message)):
             with self.subTest(reason=reason):
                 failed = Mock(returncode=1, stdout=stdout, stderr=stderr)
-                with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
-                        patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
-                        self.assertRaises(app.host.ModelTransportError) as raised:
-                    app.chatgpt.generate("test", {})
+                with patch.object(chatgpt, "codex_process", return_value=("codex", {})), \
+                        patch.object(chatgpt.subprocess, "run", return_value=failed), \
+                        self.assertRaises(host.ModelTransportError) as raised:
+                    chatgpt.generate("test", {})
                 state = {}
-                app.block_job(state, "synthesis_queued", raised.exception, None)
+                jobs_mod.block_job(state, "synthesis_queued", raised.exception, None)
                 self.assertIn("订阅额度已用完", state["error"])
                 self.assertIn("等待额度恢复后续跑，或切换 AI 服务", state["error"])
                 self.assertEqual(state["error_type"], "ModelQuotaError")
@@ -2305,10 +2310,10 @@ class ModelTransportRobustness(unittest.TestCase):
 
     def test_chatgpt_network_failure_does_not_show_quota_switch_guidance(self):
         failed = Mock(returncode=1, stdout="", stderr="Error: connection reset")
-        with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
-                patch.object(app.chatgpt.subprocess, "run", return_value=failed), \
-                self.assertRaises(app.host.ModelTransportError) as raised:
-            app.chatgpt.generate("test", {})
+        with patch.object(chatgpt, "codex_process", return_value=("codex", {})), \
+                patch.object(chatgpt.subprocess, "run", return_value=failed), \
+                self.assertRaises(host.ModelTransportError) as raised:
+            chatgpt.generate("test", {})
         self.assertNotIn("DeepSeek", str(raised.exception))
 
     def test_chatgpt_quota_probe_reads_subscription_windows(self):
@@ -2319,9 +2324,9 @@ class ModelTransportRobustness(unittest.TestCase):
                 process.stdout = iter([json.dumps({"id": 1, "result": {"rateLimits": {
                     "primary": {"usedPercent": 12}, "secondary": {"usedPercent": usage},
                 }}})])
-                with patch.object(app.chatgpt, "codex_process", return_value=("codex", {})), \
-                        patch.object(app.chatgpt.subprocess, "Popen", return_value=process):
-                    self.assertIs(app.chatgpt.quota_available(), expected)
+                with patch.object(chatgpt, "codex_process", return_value=("codex", {})), \
+                        patch.object(chatgpt.subprocess, "Popen", return_value=process):
+                    self.assertIs(chatgpt.quota_available(), expected)
                 messages = process.stdin.write.call_args.args[0].splitlines()
                 self.assertEqual(json.loads(messages[-1])["method"], "account/rateLimits/read")
                 process.terminate.assert_called_once()
@@ -2331,19 +2336,19 @@ class ModelTransportRobustness(unittest.TestCase):
             path = Path(scratch) / "cassette.jsonl"
             failure = self.response(401)
             with patch.dict(os.environ, {"RESEARCH_MODEL_CASSETTE": f"record:{path}"}), \
-                    patch.object(app.host._session(), "post", return_value=failure), \
-                    self.assertRaises(app.host.ModelAuthError):
-                app.host.model("test", {}, api_key="test-key")
+                    patch.object(host._session(), "post", return_value=failure), \
+                    self.assertRaises(host.ModelAuthError):
+                host.model("test", {}, api_key="test-key")
             with patch.dict(os.environ, {"RESEARCH_MODEL_CASSETTE": f"replay:{path}"}), \
-                    self.assertRaises(app.host.ModelAuthError):
-                app.host.model("test", {}, api_key="test-key")
+                    self.assertRaises(host.ModelAuthError):
+                host.model("test", {}, api_key="test-key")
 
     def test_job_progress_counts_completed_model_calls_without_changing_identity(self):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="synthesis_queued")
-        progress = app.JobProgress()
-        with patch.object(app.host, "model", return_value={"ok": True}) as model:
-            plain = app.job_generator(state, "test-key")
-            counted = app.job_generator(state, "test-key", progress=progress)
+        progress = jobs_mod.JobProgress()
+        with patch.object(host, "model", return_value={"ok": True}) as model:
+            plain = jobs_mod.job_generator(state, "test-key")
+            counted = jobs_mod.job_generator(state, "test-key", progress=progress)
             counted("test", {})
             counted("test", {})
         self.assertEqual(counted.execution_identity, plain.execution_identity)
@@ -2352,39 +2357,39 @@ class ModelTransportRobustness(unittest.TestCase):
 
     def test_resumed_extraction_counts_reused_batches(self):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="retrieve_queued")
-        progress = app.JobProgress()
-        generate = app.job_generator(state, "test-key", progress=progress)
+        progress = jobs_mod.JobProgress()
+        generate = jobs_mod.job_generator(state, "test-key", progress=progress)
         self.assertTrue(protocol_mod.uses_compact_atom_protocol(generate))
-        app.note_reused(generate)
-        app.note_reused(generate)
+        calls_mod.note_reused(generate)
+        calls_mod.note_reused(generate)
         self.assertEqual(progress.reused, 2)
 
     def test_balance_probe_and_terminal_failure_stop_new_calls(self):
-        with patch.object(app.host.requests, "get", return_value=Mock(
+        with patch.object(host.requests, "get", return_value=Mock(
                 status_code=200, json=Mock(return_value={"is_available": False}))) as request:
-            self.assertIs(app.host.balance_available("test-key"), False)
+            self.assertIs(host.balance_available("test-key"), False)
             self.assertFalse(request.call_args.kwargs["allow_redirects"])
-        progress = app.JobProgress()
-        generate = progress.counted(Mock(side_effect=app.host.ModelBalanceError("余额不足")),
+        progress = jobs_mod.JobProgress()
+        generate = progress.counted(Mock(side_effect=host.ModelBalanceError("余额不足")),
                                     phase="selection_queued")
         for _ in range(4):
-            with self.assertRaises(app.host.ModelBalanceError):
+            with self.assertRaises(host.ModelBalanceError):
                 generate("选证", {})
         self.assertEqual(progress.calls, 1)
         self.assertEqual(generate.__wrapped__.call_count, 1)
 
     def test_balance_failure_cancels_another_request_during_transport_backoff(self):
-        progress = app.JobProgress()
+        progress = jobs_mod.JobProgress()
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="synthesis_queued")
-        generate = app.job_generator(state, "test-key", progress=progress)
-        post, _ = self.post(app.host.requests.ConnectionError("reset"))
+        generate = jobs_mod.job_generator(state, "test-key", progress=progress)
+        post, _ = self.post(host.requests.ConnectionError("reset"))
 
         def other_request_reports_empty_balance(_seconds):
-            progress.resource_error = app.host.ModelBalanceError("余额不足")
+            progress.resource_error = host.ModelBalanceError("余额不足")
 
-        with post as sent, patch.object(app.host.time, "sleep", other_request_reports_empty_balance), \
-                self.assertRaisesRegex(app.host.ModelBalanceError, "余额不足"):
+        with post as sent, patch.object(host.time, "sleep", other_request_reports_empty_balance), \
+                self.assertRaisesRegex(host.ModelBalanceError, "余额不足"):
             generate("test", {})
         sent.assert_called_once()
 
@@ -2392,16 +2397,16 @@ class ModelTransportRobustness(unittest.TestCase):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="synthesis_queued")
         with patch.dict(os.environ, {"RESEARCH_DEEPSEEK_SYNTHESIS_TIMEOUT": "240"}), \
-                patch.object(app.host, "model", return_value={}) as transport:
-            app.job_generator(state, "test-key")("test", {})
+                patch.object(host, "model", return_value={}) as transport:
+            jobs_mod.job_generator(state, "test-key")("test", {})
         self.assertEqual(transport.call_args.kwargs["timeout"], 240)
 
     def test_timeout_and_network_backoff_are_bounded_and_locate_section(self):
-        for error in (app.host.ModelTimeoutError, app.host.ModelNetworkError):
+        for error in (host.ModelTimeoutError, host.ModelNetworkError):
             transport = Mock(side_effect=error("连接中断"))
-            progress = app.JobProgress()
+            progress = jobs_mod.JobProgress()
             generate = progress.counted(transport, phase="synthesis_queued")
-            with patch.object(app, "sleep") as wait, self.assertRaisesRegex(error, "分节复核 · 财政"):
+            with patch.object(jobs_mod, "sleep") as wait, self.assertRaisesRegex(error, "分节复核 · 财政"):
                 generate("COLLABORATION independent review.", {"input": {"section": "财政"}})
             wait.assert_called_once_with(2)
             self.assertEqual(progress.calls, 2)
@@ -2409,15 +2414,15 @@ class ModelTransportRobustness(unittest.TestCase):
     def test_switch_preserves_checkpoint_identity_and_uses_new_transport(self):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="blocked", retry="synthesis_queued", synth_run="saved", model_calls=12)
-        old = app.job_generator(dict(state, phase=state["retry"]), "test-key")
+        old = jobs_mod.job_generator(dict(state, phase=state["retry"]), "test-key")
         changes = projects_mod.resume_settings(state, "chatgpt", projects_mod.resolve_ai_settings("chatgpt"))
         projects_mod.reset_execution(state, state["retry"], changes)
         resumed = dict(state, **changes)
         resumed["phase"] = state["retry"]
-        with patch.object(app.chatgpt, "local_mode", return_value=True), \
-                patch.object(app.chatgpt, "check_login"), \
-                patch.object(app.chatgpt, "generate", return_value={"ok": True}) as transport:
-            generate = app.job_generator(resumed, None)
+        with patch.object(chatgpt, "local_mode", return_value=True), \
+                patch.object(chatgpt, "check_login"), \
+                patch.object(chatgpt, "generate", return_value={"ok": True}) as transport:
+            generate = jobs_mod.job_generator(resumed, None)
             self.assertEqual(generate("continue", {}), {"ok": True})
             self.assertEqual(transport.call_args.kwargs["model_name"], "gpt-6-luna")
         self.assertEqual(generate.execution_identity, old.execution_identity)
@@ -2425,17 +2430,17 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(resumed["service_changes"][0]["previous"]["provider"], "deepseek")
 
     def test_empty_responses_share_the_bounded_attempt_budget(self):
-        requests = app.host.requests
+        requests = host.requests
         for outcomes, error in (
                 ((requests.ConnectionError("reset"), requests.ConnectionError("reset"), self.response(200, " ")),
-                 app.host.InvalidModelOutput),
+                 host.InvalidModelOutput),
                 ((self.response(200, " "), requests.ConnectionError("reset"), requests.ConnectionError("reset"),
-                  self.response(200)), app.host.ModelTransportError)):
+                  self.response(200)), host.ModelTransportError)):
             with self.subTest(first=type(outcomes[0]).__name__):
                 post, sleep = self.post(*outcomes)
                 with post as sent, sleep, self.assertRaises(error):
-                    app.host.model("test", {}, api_key="test-key")
-                self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
+                    host.model("test", {}, api_key="test-key")
+                self.assertEqual(sent.call_count, host.MAX_ATTEMPTS)
 
     def test_retrieval_progress_counts_compact_extraction_calls(self):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="retrieve_queued")
@@ -2444,16 +2449,16 @@ class ModelTransportRobustness(unittest.TestCase):
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         atom = dict(source_id="n1", claim="甲增长4%。", subjects=["甲"], why="增速", details=[],
                     relation_anchors=[], **{"class": code})
-        progress = app.JobProgress()
-        with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
-            plain = app.job_generator(state, "test-key")
-            generate = app.job_generator(state, "test-key", progress=progress)
+        progress = jobs_mod.JobProgress()
+        with patch.object(host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
+            plain = jobs_mod.job_generator(state, "test-key")
+            generate = jobs_mod.job_generator(state, "test-key", progress=progress)
             generate(contracts_mod.EXTRACT_PROMPT, payload)
         self.assertEqual(generate.execution_identity, plain.execution_identity)
         self.assertEqual(progress.calls, 1)
 
     def test_background_worker_runs_one_job_per_folder_and_exposes_progress(self):
-        worker = app.BackgroundWorker()
+        worker = jobs_mod.BackgroundWorker()
         started, release = Event(), Event()
         calls = []
 

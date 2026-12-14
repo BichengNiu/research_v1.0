@@ -9,11 +9,11 @@ from pathlib import Path
 from uuid import uuid4
 import shutil
 
-from research_app import library_changes, library_increments, storage, workflow
-from research_app.stages import analysis as analysis_mod
+from research_app import library_changes, library_increments, storage
 from research_app import projects as projects_mod
+import common
+from research_app import jobs as jobs_mod
 
-common = workflow.common
 import retrieve
 import information
 
@@ -40,7 +40,7 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
                 raise ValueError("请选择资料")
             return None, duplicates
         for state_path in intake.glob("*/state.json"):
-            if workflow.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
+            if projects_mod.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
                 raise ValueError("请先完成当前资料入库批次")
         folder = projects_mod.initialize_workspace(intake, "资料入库", accepted, provider=provider,
                     api_key=api_key, credential_secret=credential_secret, ai_settings=ai_settings,
@@ -55,7 +55,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
     intake.mkdir(parents=True, exist_ok=True)
     with projects_mod.project_lock(intake, timeout=5):
         for state_path in intake.glob("*/state.json"):
-            if workflow.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
+            if projects_mod.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
                 raise ValueError("请先完成当前资料入库批次")
         if provider == "deepseek" and not api_key:
             raise ValueError("请填写 DeepSeek API Key")
@@ -66,7 +66,7 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
                                            api_key=api_key, credential_secret=credential_secret,
                                            ai_settings=ai_settings)
             state["analysis_web_url"] = url
-            analysis_mod.analysis_web_job(folder, state, None, path_prefix=destination.name + "/web")
+            jobs_mod.JOBS["analysis_web_queued"](folder, state, None, path_prefix=destination.name + "/web")
             source = state["sources"][0]
             with closing(storage.open_library(root / "research.db")) as db:
                 if db.execute("SELECT 1 FROM source_versions WHERE hash=?", (source["hash"],)).fetchone():
@@ -81,7 +81,7 @@ def publish_batch(root, folder, generate):
     """Import a fully accepted batch once. Never scan the existing corpus."""
     root, folder = Path(root).resolve(), Path(folder).resolve()
     intake = root / ".intake"
-    if folder.parent != intake or not workflow.UUID.fullmatch(folder.name):
+    if folder.parent != intake or not projects_mod.UUID.fullmatch(folder.name):
         raise ValueError("not a shared-library intake batch")
     with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder, timeout=5):
         state = projects_mod.read_project(folder)
@@ -156,7 +156,7 @@ def finish_batch(root, folder):
     """Discard only committed staging after the caller has confirmed durability."""
     root, folder = Path(root).resolve(), Path(folder).resolve()
     intake = root / ".intake"
-    if folder.parent != intake or not workflow.UUID.fullmatch(folder.name):
+    if folder.parent != intake or not projects_mod.UUID.fullmatch(folder.name):
         raise ValueError("invalid intake batch")
     with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder, timeout=5), \
             projects_mod.project_lock(folder, "credential", timeout=5):
@@ -182,7 +182,7 @@ def finish_committed_batches(root):
     cleaned = []
     for path in sorted((Path(root) / ".intake").glob("*/state.json")):
         folder = path.parent
-        if workflow.UUID.fullmatch(folder.name) and projects_mod.read(path)["phase"] == "library_committed":
+        if projects_mod.UUID.fullmatch(folder.name) and projects_mod.read(path)["phase"] == "library_committed":
             finish_batch(root, folder)
             cleaned.append(folder.name)
     return cleaned

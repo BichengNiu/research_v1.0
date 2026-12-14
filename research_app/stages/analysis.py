@@ -1,13 +1,15 @@
 """Structured analysis stage."""
+from pathlib import Path
 
 import analyze
 import common
 import ingest
-from research_app import calls, chatgpt, host, intake, workflow
+from research_app import calls, chatgpt, host, intake
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 
-ANALYSIS_ROOT = workflow.ROOT / "skills/research-analyze"
+ROOT = Path(__file__).resolve().parents[2]
+ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 
 
 def analysis_prompt(*references):

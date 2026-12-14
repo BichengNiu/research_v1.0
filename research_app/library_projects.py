@@ -5,15 +5,14 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from research_app import library_admin, library_artifacts, library_changes, search, storage, workflow
+from research_app import library_admin, library_artifacts, library_changes, search, storage
+from research_app import jobs as jobs_mod
+from research_app import projects as projects_mod
+import common
 from research_app.stages import selection as selection_mod
-from research_app.stages.synthesis import pipeline as pipeline_mod
 import retrieve
 import validate
-from research_app.stages.extraction import batches as batches_mod
-from research_app import projects as projects_mod
 
-common = workflow.common
 import selection
 
 
@@ -35,7 +34,7 @@ def list_projects(db):
 
 
 def project(db, project_id):
-    if not isinstance(project_id,str) or not workflow.UUID.fullmatch(project_id):
+    if not isinstance(project_id,str) or not projects_mod.UUID.fullmatch(project_id):
         raise ValueError("invalid project ID")
     row = db.execute("SELECT name,objective FROM projects WHERE id=?", (project_id,)).fetchone()
     if row is None:
@@ -44,7 +43,7 @@ def project(db, project_id):
 
 
 def folder_for(root, project_id):
-    if not isinstance(project_id,str) or not workflow.UUID.fullmatch(project_id):
+    if not isinstance(project_id,str) or not projects_mod.UUID.fullmatch(project_id):
         raise ValueError("invalid project ID")
     return common.safe_path(Path(root).resolve() / "projects" / project_id)
 
@@ -177,7 +176,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
-                batches_mod.clear_run_checkpoints(folder,run)
+                projects_mod.clear_run_checkpoints(folder,run)
                 library_artifacts.capture_run(db,root,project_id,folder,run)
             state = read_state(db,project_id)
             unchanged = state.get("catalog_run") == run and state.get("retrieve_run") == run
@@ -294,7 +293,7 @@ def save_state(db,project_id,state):
 RESEARCH_JOBS = {"synthesis_queued","publish_queued","analysis_explore_queued",
                  "analysis_focus_queued","analysis_execute_queued"}
 BACKGROUND_JOBS = RESEARCH_JOBS | {SELECTION_JOB}
-AI_JOBS = (RESEARCH_JOBS & workflow.AI_JOBS) | {SELECTION_JOB}
+AI_JOBS = (RESEARCH_JOBS & jobs_mod.AI_JOBS) | {SELECTION_JOB}
 
 
 def queue_job(root,project_id,revision,phase,**updates):
@@ -315,10 +314,10 @@ def queue_job(root,project_id,revision,phase,**updates):
         if phase == "synthesis_queued" and (feedback := updates.get("feedback", state.get("feedback"))):
             if not (folder / "output").is_dir():
                 library_artifacts.materialize(db, root, project_id, folder)
-            pipeline_mod.check_synthesis_feedback(folder, feedback)
+            projects_mod.check_synthesis_feedback(folder, feedback)
         projects_mod.reset_execution(state, phase, updates)
         state.update(updates)
-        for field in workflow.ERROR_FIELDS:
+        for field in jobs_mod.ERROR_FIELDS:
             state.pop(field,None)
         state.update(phase=phase,revision=revision+1)
         with storage.transaction(db):
@@ -349,7 +348,7 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
         run = None
         try:
             if generate is None and phase in AI_JOBS:
-                generate = workflow.job_generator(state,api_key,compact=phase != SELECTION_JOB,progress=progress)
+                generate = jobs_mod.job_generator(state,api_key,compact=phase != SELECTION_JOB,progress=progress)
             if phase == SELECTION_JOB:
                 request = state["selection_request"]
                 _select(db,root,folder,project_id,request["scope"],request["confirmation"],generate,
@@ -365,9 +364,9 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
                 retrieve_run = state.get("retrieve_run",state["catalog_run"])
                 run = state.get("synth_run")
             read_selection(root,project_id,retrieve_run)
-            workflow.JOBS[phase](folder,state,generate)
+            jobs_mod.JOBS[phase](folder,state,generate)
         except Exception as exc:
-            workflow.block_job(state,phase,exc,api_key)
+            jobs_mod.block_job(state,phase,exc,api_key)
         if progress:
             state["model_calls"] = state.get("model_calls", 0) + progress.calls
             state["reused_steps"] = progress.reused

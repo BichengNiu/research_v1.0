@@ -7,6 +7,7 @@ from test_synthesize import project, retrieval, TASK, s
 import common
 import information
 import retrieve
+import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
 import analyze
 from research_app.stages import analysis as analysis_mod
 

@@ -128,7 +128,8 @@ class Recorder:
 
 def trial(number, args, recorder):
     from research_app import library_projects as lp, storage
-    from research_app import workflow as app
+
+    from research_app import jobs as jobs_mod
     from research_app import projects as projects_mod
     data = args.output / f"data{number}"
     if data.exists():
@@ -153,7 +154,7 @@ def trial(number, args, recorder):
     queued = lp.queue_job(root, project, state["revision"], "synthesis_queued", retrieve_run=frozen, synth_run=run,
                           task=task, feedback=[], frozen_books=state["frozen_books"], provider="chatgpt",
                           ai_settings=settings)
-    done = lp.execute_job(root, project, queued["revision"], progress=app.JobProgress())
+    done = lp.execute_job(root, project, queued["revision"], progress=jobs_mod.JobProgress())
     summary = dict(trial=number, run=run, project=project, data=str(data), phase=done["phase"],
                    cassette=os.environ["RESEARCH_MODEL_CASSETTE"].partition(":")[2],
                    seconds=round(time.monotonic() - began, 1), calls=len(recorder.calls) - first,

@@ -10,7 +10,7 @@ import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 
-from research_app import workflow
+from research_app import jobs as jobs_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app import calls as calls_mod
 
@@ -24,7 +24,7 @@ SELECTION = {"selection", "selection_review"}
 
 def category(instructions):
     return next((name for prefix, name in SELECTION_CATEGORIES if instructions.startswith(prefix)),
-                None) or workflow.model_category("synthesis_queued", instructions)
+                None) or jobs_mod.model_category("synthesis_queued", instructions)
 
 
 def cassette_counts(path):

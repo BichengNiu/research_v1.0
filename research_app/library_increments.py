@@ -6,7 +6,8 @@ if __name__ == "__main__":
 import json
 import re
 
-from research_app import search, storage, workflow
+from research_app import search, storage
+from research_app import host
 
 import increments
 POOL = 4 * increments.MAX_CANDIDATES
@@ -117,7 +118,7 @@ def assess(db, atoms, entries, generate, checkpoint):
 
     results, metrics = increments.compare_candidates(candidates(), generate, search.related_candidates,
                                      entries, origins, checkpoint, reference=reference,
-                                     invalid_output=(workflow.host.InvalidModelOutput,))
+                                     invalid_output=(host.InvalidModelOutput,))
     return {storage.atom_version(ordered[eid]["source_hash"], ordered[eid]): row
             for eid, row in results.items()}, metrics
 

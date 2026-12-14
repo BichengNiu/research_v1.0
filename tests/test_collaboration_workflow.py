@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import Mock, patch
 from collections import Counter
 
-from research_app import workflow as app
+from research_app import jobs as jobs_mod
+import common
+from research_app import host
 import analyze
 import ingest
 import selection
@@ -35,7 +37,7 @@ import test_analyze as analysis_fixture
 class CollaborationWorkflow(unittest.TestCase):
     def test_successful_model_response_is_cached_before_validation_and_reused(self):
         with TemporaryDirectory() as temp:
-            progress = app.JobProgress()
+            progress = jobs_mod.JobProgress()
             progress.response_dir = Path(temp) / "responses"
             progress.response_namespace = "test-namespace"
             calls = []
@@ -50,9 +52,9 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(progress.reused, 1)
             # An invalid response is not a paid success and must be requested again next time.
             def invalid(instructions, payload):
-                raise app.host.InvalidModelOutput("bad JSON")
+                raise host.InvalidModelOutput("bad JSON")
             failing = progress.counted(invalid, phase="synthesis_queued")
-            with self.assertRaises(app.host.InvalidModelOutput):
+            with self.assertRaises(host.InvalidModelOutput):
                 failing("Synthesize all evidence under this task.", {"evidence": {"other": {}}})
             self.assertEqual(len(list((Path(temp) / "responses").glob("*.json"))), 1)
 
@@ -157,8 +159,8 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_invalid_metadata_prevents_initialization(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
-            with patch.object(app.host, "model", return_value={"invalid": []}):
-                app.work_once(folder, "test-key")
+            with patch.object(host, "model", return_value={"invalid": []}):
+                jobs_mod.work_once(folder, "test-key")
             state = projects_mod.read_project(folder)
             self.assertEqual(state["phase"], "blocked")
             self.assertFalse(state["books"])
@@ -359,13 +361,13 @@ class CollaborationWorkflow(unittest.TestCase):
             draft = synthesis_fixture.model_draft(candidate, markdown)
             def model(prompt, data, **options):
                 return {"issues": []} if prompt.startswith("COLLABORATION independent") else draft
-            progress = app.JobProgress()
+            progress = jobs_mod.JobProgress()
             generate = progress.counted(synthesis_fixture.section_model(model), phase="synthesis_queued")
             state = dict(retrieve_run="r", synth_run="s", task=synthesis_fixture.TASK,
                          feedback=[], frozen_books=books, history=[])
             pipeline_mod.synthesis_job(folder, state, generate)
             synthesize.finish(folder, "s")
-            audit = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))["audit"]
+            audit = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))["audit"]
             self.assertEqual(audit["model_calls"], 7)
             self.assertEqual(audit["model_call_counts"],
                              {"outline": 1, "draft": 1, "review": 2, "global_audit": 1,
@@ -534,7 +536,7 @@ class CollaborationWorkflow(unittest.TestCase):
             ids = [row["chunk_id"] for row in pending]
             calls.append(ids)
             if len(ids) > 2:
-                raise app.host.OutputTruncated("output limit")
+                raise host.OutputTruncated("output limit")
             return {cid: cid for cid in ids}
         result = passes_mod.complete_blocks(chunks, evaluate, lambda *_: None, "failed",
                                      save_partial=lambda data: snapshots.append(dict(data)))
@@ -617,11 +619,11 @@ class CollaborationWorkflow(unittest.TestCase):
                     role = "A" if "source fidelity" in prompt else "B"
                     calls[role] += 1
                     if role == "A" and calls[role] == 1:
-                        raise app.host.ModelTransportError("transport unavailable")
+                        raise host.ModelTransportError("transport unavailable")
                     return {"issues": []}
                 calls["draft"] += 1
                 return synthesis_fixture.model_draft(candidate, markdown)
-            with self.assertRaises(app.host.ModelTransportError):
+            with self.assertRaises(host.ModelTransportError):
                 pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
             pipeline_mod.synthesis_job(folder, state, synthesis_fixture.section_model(model))
             self.assertEqual(calls, {"draft": 1, "A": 3})
@@ -646,7 +648,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertGreater(read.call_count, initial_reads)
 
     def test_synthesis_prompt_uses_section_output_contract(self):
-        model = app.ROOT / "skills/research-synthesize/references/model.md"
+        model = jobs_mod.ROOT / "skills/research-synthesize/references/model.md"
         self.assertEqual(synthesis_contracts_mod.SYNTHESIS, model.read_text(encoding="utf-8"))
         for key in ("abstract", "blocks", "claims", "important_evidence", "omissions", "limitations"):
             self.assertIn(key, synthesis_contracts_mod.SYNTHESIS)
@@ -942,9 +944,9 @@ class CollaborationWorkflow(unittest.TestCase):
 
     def test_merged_repeat_repair_propagates_a_model_quota_error(self):
         def quota_error(block, evidence, ids):
-            raise app.host.ModelQuotaError("quota exhausted")
+            raise host.ModelQuotaError("quota exhausted")
 
-        with self.assertRaisesRegex(app.host.ModelQuotaError, "quota exhausted"):
+        with self.assertRaisesRegex(host.ModelQuotaError, "quota exhausted"):
             self.run_merged_repeat(always=False, mixed=True, repair_response=quota_error)
 
     def test_merged_duplicate_subheading_gets_one_targeted_repair_of_the_later_section(self):
@@ -1002,10 +1004,10 @@ class CollaborationWorkflow(unittest.TestCase):
             snapshot, _ = synthesize.upstream(folder, state["retrieve_run"])
             old_run = "legacy"
             synthesize.prepare_snapshot(folder, old_run, state["task"], snapshot)
-            _, work = app.common.run_paths(folder, old_run, "synthesize")
+            _, work = common.run_paths(folder, old_run, "synthesize")
             candidate, markdown = synthesis_fixture.candidate(evidence)
             projects_mod.save(work / "candidate.json", candidate)
-            app.common.atomic(work / "candidate.md", markdown.encode("utf-8"))
+            common.atomic(work / "candidate.md", markdown.encode("utf-8"))
             feedback = [dict(paragraph=candidate["paragraphs"][0]["id"], note="修订建议", source_run=old_run)]
             original = dict(state, synth_run=old_run, phase="draft_review", revision=1)
             projects_mod.save(folder / "state.json", original)
@@ -1275,7 +1277,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
             pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
-            report = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
+            report = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
             self.assertTrue(any(text.endswith("修正第一组") for text in report["limitations"]))
             self.assertFalse(any("修正第一组" in text for text in checked))
 
@@ -1327,7 +1329,7 @@ class CollaborationWorkflow(unittest.TestCase):
             reviewing = "first" in payload
             calls.append((reviewing, len(ids)))
             if reviewing and len(ids) > 2:
-                raise app.host.OutputTruncated("fixture limit")
+                raise host.OutputTruncated("fixture limit")
             if reviewing:
                 return {"decisions": dict.fromkeys(ids)}
             return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
@@ -1347,7 +1349,7 @@ class CollaborationWorkflow(unittest.TestCase):
             calls.append((reviewing, ids))
             self.assertIn(json.dumps(ids), prompt)
             if len(calls) == 1:
-                raise app.host.InvalidModelOutput("malformed JSON")
+                raise host.InvalidModelOutput("malformed JSON")
             if len(calls) == 2:
                 self.assertIn("malformed JSON", prompt)
                 ids = ids[:2]
@@ -1399,10 +1401,10 @@ class CollaborationWorkflow(unittest.TestCase):
         calls = []
         def model(prompt, payload):
             calls.append(prompt)
-            raise app.host.ModelTransportError("offline")
+            raise host.ModelTransportError("offline")
         with TemporaryDirectory() as temp:
             request = dict(run="sel",objective="Research")
-            with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
+            with self.assertRaisesRegex(host.ModelTransportError, "offline"):
                 selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
             self.assertEqual(len(calls), 1)
             self.assertFalse(list(Path(temp).rglob("*.json")))
@@ -1446,11 +1448,11 @@ class CollaborationWorkflow(unittest.TestCase):
         calls = []
         def model(prompt, payload):
             calls.append(payload)
-            raise app.host.ModelTransportError("offline")
+            raise host.ModelTransportError("offline")
         def worker(item, generate):
             return generate("test", item)
         with patch.object(calls_mod, "retrieval_worker_count", return_value=1):
-            with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
+            with self.assertRaisesRegex(host.ModelTransportError, "offline"):
                 calls_mod.fan_out(range(12), worker, model)
         self.assertEqual(calls, [0])
 

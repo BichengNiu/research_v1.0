@@ -28,11 +28,12 @@ def valid_candidate(evidence):
 
 
 def fixture_collaboration(generate, prompt, data, **options):
-    from research_app import workflow as app
+
+    import common
     result = generate(prompt, data)
     if options.get("audit") is not None:
-        options["audit"].update(receipt_hash=app.common.key(["synthetic fixture", result]),
-                                result_hash=app.common.key(result))
+        options["audit"].update(receipt_hash=common.key(["synthetic fixture", result]),
+                                result_hash=common.key(result))
     return result
 
 
@@ -245,15 +246,16 @@ class AnalyzeContracts(unittest.TestCase):
 
     def test_public_search_only_approved_query_and_no_private_payload(self):
         from unittest.mock import patch
-        from research_app import workflow as app
+
+        from research_app import chatgpt
         from research_app.stages import analysis as analysis_mod
         from research_app import projects as projects_mod
         state=dict(online=True,provider='chatgpt',ai_settings=projects_mod.resolve_ai_settings('chatgpt'),analysis_web_query='UAE public statistics',
                    analysis_return_phase='analysis_review',phase='analysis_search_queued',private='SECRET')
         result=dict(results=[dict(title='Source',url='https://example.com/report',reason='统计资料')])
-        with patch.object(app.chatgpt,'local_mode',return_value=True), \
-                patch.object(app.chatgpt,'check_login') as login, \
-                patch.object(app.chatgpt,'generate',return_value=result) as generate:
+        with patch.object(chatgpt,'local_mode',return_value=True), \
+                patch.object(chatgpt,'check_login') as login, \
+                patch.object(chatgpt,'generate',return_value=result) as generate:
             analysis_mod.analysis_search_job(self.root,state,None)
             login.assert_called_once()
         self.assertEqual(generate.call_args.args[1],{'public_query':'UAE public statistics'})
@@ -264,14 +266,16 @@ class AnalyzeContracts(unittest.TestCase):
 
     def test_explicit_web_capture_uses_retrieve_importer(self):
         from unittest.mock import patch
-        from research_app import workflow as app
+
+        import common
+        from research_app import host
         from research_app.stages import analysis as analysis_mod
         from research_app import intake as intake_mod
         raw=b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
         url='https://example.com/report'
         state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
                    books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
-        with patch.object(app.host,'public_html',return_value=(raw,url,{'status':200})):
+        with patch.object(host,'public_html',return_value=(raw,url,{'status':200})):
             analysis_mod.analysis_web_job(self.root,state,None)
         self.assertEqual(state['phase'],'bibliography_review')
         self.assertNotIn('analysis_run',state)
@@ -283,11 +287,12 @@ class AnalyzeContracts(unittest.TestCase):
 
     def test_incomplete_web_preflight_does_not_change_corpus(self):
         from unittest.mock import patch
-        from research_app import workflow as app
+
+        from research_app import host
         from research_app.stages import analysis as analysis_mod
         url='https://example.com/preview'
         state=dict(online=True,sources=[],books={},analysis_web_url=url,analysis_run='a')
-        with patch.object(app.host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
+        with patch.object(host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
             with self.assertRaises(ValueError): analysis_mod.analysis_web_job(self.root,state,None)
         self.assertEqual(state['sources'],[])
         self.assertFalse((self.root/'sources/web').exists())

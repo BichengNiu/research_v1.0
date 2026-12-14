@@ -14,7 +14,10 @@ import os
 import unittest
 from unittest.mock import patch
 
-from research_app import workflow as app
+from research_app import jobs as jobs_mod
+from research_app import chatgpt
+import common
+from research_app import host
 import analyze
 import ingest
 import selection
@@ -52,7 +55,7 @@ class SimulatedModel:
         self.peak = 0
 
     def __call__(self, prompt, payload):
-        size = len(prompt.encode("utf-8")) + len(app.common.canonical(payload))
+        size = len(prompt.encode("utf-8")) + len(common.canonical(payload))
         with self.lock:
             self.calls += 1
             self.bytes += size
@@ -62,7 +65,7 @@ class SimulatedModel:
             sleep(self.delay)
             result = self.respond(prompt, payload)
             with self.lock:
-                self.output_bytes += len(app.common.canonical(result))
+                self.output_bytes += len(common.canonical(result))
             return result
         finally:
             with self.lock:
@@ -116,8 +119,8 @@ class BusinessProfile(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"RESEARCH_DATA_DIR": self.tmp.name,
                                                   "RESEARCH_RETRIEVAL_WORKERS": "4"}))
         # Fail closed if a stage accidentally invokes an external model or public lookup.
-        for module, name in ((app.host, "model"), (app.host, "lookup"),
-                             (app.chatgpt, "generate"), (app.chatgpt, "transcribe_image"), (app.host, "public_html")):
+        for module, name in ((host, "model"), (host, "lookup"),
+                             (chatgpt, "generate"), (chatgpt, "transcribe_image"), (host, "public_html")):
             self.enterContext(patch.object(module, name, side_effect=AssertionError("External AI/lookup forbidden")))
 
     def create(self, uploads):
@@ -229,7 +232,7 @@ class BusinessProfile(unittest.TestCase):
                 delta = {"decisions": {
                     eid: decision if data["first"][eid] != decision else None
                     for eid, decision in decisions.items()}}
-                self.assertLess(len(app.common.canonical(delta)), len(app.common.canonical({"decisions": decisions})))
+                self.assertLess(len(common.canonical(delta)), len(common.canonical({"decisions": decisions})))
                 return delta
             return {"decisions": decisions}
         request = dict(run="selection",objective="Oil output and its causes; exclude tourism")
@@ -399,12 +402,12 @@ class BusinessProfile(unittest.TestCase):
         self.assertNotEqual(document["parse_status"], "parsed")
         self.assertEqual(len(document["visuals"]), 2)
         texts = ["Industry | GDP growth\nRetail | 6%", "Unit: percent"]
-        mapping = {app.common.digest(raw): text for (_, raw), text in zip(ingest.images(raw_doc), texts, strict=True)}
+        mapping = {common.digest(raw): text for (_, raw), text in zip(ingest.images(raw_doc), texts, strict=True)}
         def transcribe(raw, **_settings):
             sleep(DELAY)
-            return mapping[app.common.digest(raw)]
+            return mapping[common.digest(raw)]
         with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}), patch.object(
-            app.chatgpt, "transcribe_image", side_effect=transcribe
+            chatgpt, "transcribe_image", side_effect=transcribe
         ) as call:
             state.update(provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
             timed("visual_transcription", lambda: intake_mod.bibliography(folder, state, lambda *_: {"fields": {}}),
@@ -432,14 +435,14 @@ class BusinessProfile(unittest.TestCase):
         raw = StreamlitWorkflow.image_document()
         images = ingest.images(raw)
         text = "Indicator | Percent\n" + "".join(f"Series {i} | {i}%\n" for i in range(220))
-        adapter = {"source_hash": app.common.digest(raw), "images": [
+        adapter = {"source_hash": common.digest(raw), "images": [
             dict(location=meta["location"], media_hash=meta["media_hash"], method="visual_transcription",
                  review_note="Fixture", status="transcribed", text=text if i==0 else "Other picture")
             for i,(meta,_) in enumerate(images)]}
         doc = ingest.parse_document(raw, "sources/large.docx", adapter)
         validate.validate_parse(doc)
         loc=images[0][0]["location"]
-        parts=[row for row in doc["chunks"] if app.common.visual_location(row["location"])==loc]
+        parts=[row for row in doc["chunks"] if common.visual_location(row["location"])==loc]
         self.assertGreater(len(parts), 1)
         self.assertEqual("".join(row["text"] for row in parts), text)
         self.assertTrue(all(len(row["text"]) <= 2500 and len(validate.numeric_spans(row)) <= 96 for row in parts))
@@ -480,9 +483,9 @@ class BusinessProfile(unittest.TestCase):
         self.assertLess(len(visible), len(chunks))
 
     def test_09_real_word_batch_replay(self):
-        qa = app.ROOT / "tests" / "fixtures"
+        qa = jobs_mod.ROOT / "tests" / "fixtures"
         adapters = qa / "word-visuals.json"
-        original = app.common.read_json(qa / "word-annotations.json")
+        original = common.read_json(qa / "word-annotations.json")
         gold = {row["id"]: row for row in original["evidence"]}
         reviews = {row["chunk_id"]: row for row in original["reviews"]}
         source, raw = word_fixture()
@@ -567,8 +570,8 @@ class BusinessProfile(unittest.TestCase):
             self.assertTrue(options["public_search"])
             sleep(DELAY)
             return search
-        with patch.object(app.chatgpt, "local_mode", return_value=True), patch.object(app.chatgpt, "check_login") as login, patch.object(
-                app.chatgpt, "generate", side_effect=fake_search) as call:
+        with patch.object(chatgpt, "local_mode", return_value=True), patch.object(chatgpt, "check_login") as login, patch.object(
+                chatgpt, "generate", side_effect=fake_search) as call:
             timed("public_search_mock", lambda: analysis_mod.analysis_search_job(folder, state, None), model_calls=1)
             self.assertEqual(call.call_count, 1)
             login.assert_called_once()
@@ -576,10 +579,10 @@ class BusinessProfile(unittest.TestCase):
         url = "https://example.com/report"
         raw = b'<html lang="en"><head><meta property="og:site_name" content="Example"/></head><body><article><h1>Public report</h1><p>Sample public research text. This complete synthetic report describes public statistical methodology, annual production estimates, data collection procedures, definitions, coverage, time periods, limitations, and revisions. It explains how published estimates can be compared over time and why the original data must be checked before using these estimates in a research report. The text is exclusively a testing fixture and makes no claim about any actual economy.</p></article></body></html>'
         state = dict(online=True, sources=[dict(source="sources/a.txt", label="a",
-                     hash=app.common.file_digest(folder / "sources/a.txt")[0])], books={},
+                     hash=common.file_digest(folder / "sources/a.txt")[0])], books={},
                      analysis_web_url=url, analysis_run="a", phase="analysis_web_queued",
                      history=[], feedback=[])
-        with patch.object(app.host, "public_html", return_value=(raw, url, {"status": 200})) as fetch:
+        with patch.object(host, "public_html", return_value=(raw, url, {"status": 200})) as fetch:
             timed("public_capture_mock", lambda: analysis_mod.analysis_web_job(folder, state, None), model_calls=0)
             self.assertEqual(fetch.call_count, 1)
         self.assertEqual(state["phase"], "bibliography_review")
@@ -589,7 +592,7 @@ class BusinessProfile(unittest.TestCase):
         state.update(analysis_web_url="https://example.com/preview", analysis_run="b")
         before = list(state["sources"])
         def incomplete():
-            with patch.object(app.host, "public_html", return_value=(
+            with patch.object(host, "public_html", return_value=(
                     b"<html><h1>Preview</h1></html>", state["analysis_web_url"], {})):
                 with self.assertRaises(ValueError):
                     analysis_mod.analysis_web_job(folder, state, None)
