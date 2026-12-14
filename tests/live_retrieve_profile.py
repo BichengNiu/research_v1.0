@@ -9,6 +9,9 @@ from contextlib import closing
 import shutil
 from functools import wraps
 from live_common import app, ai_settings, data_dir, observe_posts, require_key
+import retrieve
+import validate
+from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import library_ingest as intake, library_projects as projects, storage
 from word_fixture import word_fixture
@@ -54,19 +57,19 @@ for module, name, label in [
     (app, "bibliography", "bibliography"),
     (app, "candidate_pass", "first_pass_wall"),
     (app, "review_atoms", "review_wall"),
-    (app.retrieve, "plan", "parse_and_plan"),
-    (app.retrieve, "commit", "document_commit"),
-    (app.retrieve, "finish", "catalog_finish"),
-    (app.retrieve, "read_publication", "read_verify_publication"),
+    (retrieve, "plan", "parse_and_plan"),
+    (retrieve, "commit", "document_commit"),
+    (retrieve, "finish", "catalog_finish"),
+    (retrieve, "read_publication", "read_verify_publication"),
 ]:
     measured(module, name, label)
 
 original_model = app.host.model
 @wraps(original_model)
 def observed_model(instructions, payload, **kwargs):
-    if instructions == app.EXTRACT_PROMPT or ("taxonomy" in payload and "first" not in payload):
+    if instructions == contracts_mod.EXTRACT_PROMPT or ("taxonomy" in payload and "first" not in payload):
         label = "extract"
-    elif instructions == app.REVIEW_PROMPT or ("taxonomy" in payload and "first" in payload):
+    elif instructions == contracts_mod.REVIEW_PROMPT or ("taxonomy" in payload and "first" in payload):
         label = "review"
     elif "bibliographic metadata" in instructions:
         label = "bibliography"
@@ -133,8 +136,8 @@ def run():
         generate = app.job_generator(state, key)
         phase = "catalog"
         try:
-            step("retrieve_total", lambda: app.retrieve_job(folder, state, generate))
-            plan, audit, atoms, _ = step("catalog_verify", lambda: app.retrieve.read_publication(folder, "live-catalog"))
+            step("retrieve_total", lambda: batches_mod.retrieve_job(folder, state, generate))
+            plan, audit, atoms, _ = step("catalog_verify", lambda: retrieve.read_publication(folder, "live-catalog"))
             results["catalog"] = dict(status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]),
                                      progress=state.get("progress"))
             emit("catalog", status=audit["status"], evidence=len(atoms), jobs=len(plan["jobs"]))
@@ -157,7 +160,7 @@ def run():
             # Old annotations may include an adjacent qualifier in the literal.
             # Compare the same source occurrence, not an equivalent value elsewhere,
             # and require the qualifier to remain in the accepted record.
-            by_anchor = [(numeric_anchor(row), app.validate.qualifier_kinds(str(row.get("qualifier") or "")))
+            by_anchor = [(numeric_anchor(row), validate.qualifier_kinds(str(row.get("qualifier") or "")))
                          for row in atoms.values() if row.get("value") is not None]
             normalized_matches, missing = set(), []
             for row in historical:
@@ -165,12 +168,12 @@ def run():
                     continue
                 anchor = numeric_anchor(row)
                 literal = row["value_literal"]
-                tokens = list(app.validate.numeric_spans(dict(text=literal, kind="paragraph")))
+                tokens = list(validate.numeric_spans(dict(text=literal, kind="paragraph")))
                 loc, start, end = anchor
                 if len(tokens) == 1:
                     a, b, _ = tokens[0]
                     start, end = start + a, start + b
-                required = app.validate.qualifier_kinds(literal)
+                required = validate.qualifier_kinds(literal)
                 if any(loc == actual_loc and a <= start and end <= b and required <= qualifiers
                        for (actual_loc, a, b), qualifiers in by_anchor):
                     normalized_matches.add(anchor)
@@ -186,7 +189,7 @@ def run():
             assert all("relevance" not in atom for atom in atoms.values())
             phase = "reuse"
             before = len(calls)
-            step("catalog_reuse", lambda: app.retrieve_job(folder, state, generate))
+            step("catalog_reuse", lambda: batches_mod.retrieve_job(folder, state, generate))
             results["reuse_calls"] = len(calls)-before
             assert results["reuse_calls"] == 0
             publications = [p.name for p in (folder / "output").iterdir() if p.is_dir() and not p.name.startswith(".")]

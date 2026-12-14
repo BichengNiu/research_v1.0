@@ -4,8 +4,10 @@ import unittest
 from zipfile import ZipFile
 
 from research_app import workflow as app
+import retrieve
+import validate
+from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
 
-validate = app.validate
 ingest = app.ingest
 
 HEADER = "| 行业 | 实际增速 | GDP占比 |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |\n"
@@ -60,7 +62,7 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual([k for k, _ in kinds], ["heading", "paragraph", "visual_transcription", "heading"])
         visual = record["chunks"][2]
         self.assertEqual(validate.section_heading(record["chunks"], visual["chunk_id"])["text"], "Emirates NBD:")
-        context = app.required_context(record["chunks"])
+        context = batches_mod.required_context(record["chunks"])
         self.assertIn(0, context[2])
 
     def test_table_row_header_anchor_is_found_across_segments(self):
@@ -111,7 +113,7 @@ class ExtractionQuality(unittest.TestCase):
         first, second = visual_chunks()
         document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[first, second])
         visible = {"CHhead": first, "CHrows": second}
-        atom, = app.attach_candidates([raw_atom(second, "| 房地产业 | -2.5% | 11.8% |", "11.8%")],
+        atom, = passes_mod.attach_candidates([raw_atom(second, "| 房地产业 | -2.5% | 11.8% |", "11.8%")],
                                       document, visible, "Report").values()
         self.assertIn(dict(chunk_id="CHhead", quote="| 行业 | 实际增速 | GDP占比 |", quote_start=0), atom["relation_anchors"])
         self.assertEqual(validate.atom_issues(document, atom, second, visible), [])
@@ -137,7 +139,7 @@ class ExtractionQuality(unittest.TestCase):
         raw = dict(raw_atom(chunk, row, "1.8"), unit="unknown", reference_period="unknown",
                    summary="CPI通胀率预测为1.8", information_type="预测/估计数据", information_subtype="预测数据")
         raw["value_start"] = text.index(row) + row.rindex("1.8")
-        atom, = app.attach_candidates([raw], document, {"CHwb": chunk}, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, {"CHwb": chunk}, "Report").values()
         self.assertEqual(atom["reference_period"], "2027f")
         self.assertEqual((atom["value_min"], atom["value_max"]), (1.8, 1.8))
         self.assertEqual(validate.atom_issues(document, atom, {"CHwb": chunk}["CHwb"], {"CHwb": chunk}), [])
@@ -147,7 +149,7 @@ class ExtractionQuality(unittest.TestCase):
         row = "| 北京 | 5.2 | 5.0 |"
         raw = dict(raw_atom(chunk, row, "5.0"), unit="unknown", reference_period="unknown", summary="北京2024年为5.0")
         raw["value_start"] = regional.index(row) + row.rindex("5.0")
-        atom, = app.attach_candidates([raw], dict(document, chunks=[chunk]), {"CHrg": chunk}, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], dict(document, chunks=[chunk]), {"CHrg": chunk}, "Report").values()
         self.assertEqual((atom["reference_period"], atom["indicator"]), ("2024年", "unknown"))
 
     def test_institution_and_publication_date_anchor_to_section_heading(self):
@@ -161,11 +163,11 @@ class ExtractionQuality(unittest.TestCase):
                    classification_reason="机构预测", reference_period="2027年", value="2.5", unit="%",
                    value_literal="2.5%", value_start=text.index("2.5%"),
                    original_institution="IMF", publication_date="2026年10月")
-        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, visible, "Report").values()
         self.assertEqual((atom["original_institution"], atom["publication_date"]), ("IMF", "2026年10月"))
         self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), atom["relation_anchors"])
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
-        translated, = app.attach_candidates([dict(raw, original_institution="国际货币基金组织")],
+        translated, = passes_mod.attach_candidates([dict(raw, original_institution="国际货币基金组织")],
                                             document, visible, "Report").values()
         self.assertIsNone(translated["original_institution"])
         unanchored = dict(atom, relation_anchors=[])
@@ -177,7 +179,7 @@ class ExtractionQuality(unittest.TestCase):
         record = dict(raw, chunk_id="CHc", quote=cited["text"], value="4", value_literal="4%",
                       value_start=cited["text"].index("4%"), original_institution="摩根大通", publication_date=None,
                       reference_period="2026年", summary="摩根大通预计2026年阿联酋经济收缩4%")
-        atom, = app.attach_candidates([record], dict(document, chunks=[heading, body, cited]),
+        atom, = passes_mod.attach_candidates([record], dict(document, chunks=[heading, body, cited]),
                                       dict(visible, CHc=cited), "Report").values()
         self.assertEqual(atom["original_institution"], "摩根大通")
         self.assertEqual(atom["attribution"], "IMF")
@@ -191,7 +193,7 @@ class ExtractionQuality(unittest.TestCase):
                      subjects=["基准利率"], information_type="事实数据", information_subtype="变化数据",
                      classification_reason="利率调整", reference_period="unknown", value=v, unit="%",
                      value_literal=v + "%", value_start=text.index(v + "%")) for v in ("3.65", "3.9")]
-        atoms = list(app.attach_candidates(rows, document, {"CHr": chunk}, "Report").values())
+        atoms = list(passes_mod.attach_candidates(rows, document, {"CHr": chunk}, "Report").values())
         self.assertEqual(validate.duplicate_summaries(atoms), {a["id"] for a in atoms})
         distinct = [dict(atoms[0], summary="阿联酋基准利率调整前为3.65%"), dict(atoms[1], summary="阿联酋基准利率提高到3.9%")]
         self.assertEqual(validate.duplicate_summaries(distinct), set())
@@ -214,7 +216,7 @@ class ExtractionQuality(unittest.TestCase):
                     dict(base, id="E4", summary="E4", chunk_id="CHb", quote=second["text"], quote_start=0, **number(second, "5%")),
                     dict(base, id="E5", summary="E5", chunk_id="CHc", quote=third["text"], quote_start=0)]
         review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass={}, second_pass={}, final_ids=["E1", "E2"])
-        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
+        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
         rows = {row["id"]: row for row in result["evidence"]}
         self.assertEqual(rows["E2"]["original_institution"], "惠誉")
         self.assertIn(dict(chunk_id="CHh", quote="惠誉评级：", quote_start=0), rows["E2"]["relation_anchors"])
@@ -234,7 +236,7 @@ class ExtractionQuality(unittest.TestCase):
                          original_institution=None, attribution="CaixaBank"),
                     dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
                          original_institution=None, attribution=None, value="4.5", geography="阿联酋")]
-        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[]))
+        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[]))
         rows = {row["id"]: row for row in result["evidence"]}
         self.assertEqual((rows["E1"]["original_institution"], rows["E2"]["original_institution"]), ("CaixaBank", "CaixaBank"))
 
@@ -248,7 +250,7 @@ class ExtractionQuality(unittest.TestCase):
                          original_institution="世界银行"),
                     dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
                          original_institution="IMF")]
-        rows = {row["id"]: row for row in app.inherit_document_context(document, dict(evidence=evidence, reviews=[]))["evidence"]}
+        rows = {row["id"]: row for row in passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[]))["evidence"]}
         self.assertEqual(rows["E1"]["publication_date"], "2026年10月")
         self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), rows["E1"]["relation_anchors"])
         self.assertTrue(validate.anchored_source_field(rows["E1"], "publication_date"))
@@ -264,7 +266,7 @@ class ExtractionQuality(unittest.TestCase):
         passes = dict(decision="include", candidates=["E1", "E2"], reason="r")
         review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass=passes, second_pass=passes,
                       final_ids=["E1", "E2"], numeric_dispositions=[], unresolved=[])
-        result = app.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
+        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
         self.assertEqual([row["id"] for row in result["evidence"]], ["E2"])
         row, = result["reviews"]
         self.assertEqual(row["final_ids"], ["E2"])
@@ -276,25 +278,25 @@ class ExtractionQuality(unittest.TestCase):
 
     def test_clause_and_row_label_periods_and_table_indicators(self):
         text = "2026年第一季度实际GDP增长3.0%，非石油经济增长4.8%。"
-        self.assertEqual(app.clause_period(dict(quote=text, quote_start=0, value_start=text.index("3.0%"))), "2026年第一季度")
-        self.assertIsNone(app.clause_period(dict(quote=text, quote_start=0, value_start=text.index("4.8%"))))
+        self.assertEqual(passes_mod.clause_period(dict(quote=text, quote_start=0, value_start=text.index("3.0%"))), "2026年第一季度")
+        self.assertIsNone(passes_mod.clause_period(dict(quote=text, quote_start=0, value_start=text.index("4.8%"))))
         listed = "1. 迪拜10月通胀率已达5.5%，交通费加速上涨。"
-        self.assertEqual(app.clause_period(dict(quote=listed, quote_start=0, value_start=listed.index("5.5%"))), "10月")
+        self.assertEqual(passes_mod.clause_period(dict(quote=listed, quote_start=0, value_start=listed.index("5.5%"))), "10月")
         budget = "内阁批准2027—2029年总额2925亿迪拉姆的预算"
-        self.assertEqual(app.clause_period(dict(quote=budget, quote_start=0, value_start=budget.index("2925"))), "2027—2029年")
+        self.assertEqual(passes_mod.clause_period(dict(quote=budget, quote_start=0, value_start=budget.index("2925"))), "2027—2029年")
         paired = "涨幅由9月的14.7%加快至10月的19.3%。"
-        self.assertIsNone(app.clause_period(dict(quote=paired, quote_start=0, value_start=paired.index("19.3%"))))
+        self.assertIsNone(passes_mod.clause_period(dict(quote=paired, quote_start=0, value_start=paired.index("19.3%"))))
         decimal = "1.5%的增速"
-        self.assertIsNone(app.clause_period(dict(quote=decimal, quote_start=0, value_start=0)))
+        self.assertIsNone(passes_mod.clause_period(dict(quote=decimal, quote_start=0, value_start=0)))
         row = "| 2026年底石油日产量 | 430万桶 | 870万桶 |"
-        self.assertEqual(app.clause_period(dict(quote=row, quote_start=0, value_start=row.index("430"))), "2026年底")
+        self.assertEqual(passes_mod.clause_period(dict(quote=row, quote_start=0, value_start=row.index("430"))), "2026年底")
         table = "| 指标 | 阿联酋 | 沙特 |\n| --- | --- | --- |\n" + row
         chunk = dict(chunk_id="CHt", kind="visual_transcription", text=table, location=IMAGE)
         document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
         raw = dict(raw_atom(chunk, row, "430万桶"), value="430", unit="万桶/日", reference_period="unknown",
                    summary="阿联酋2026年底石油日产量预计为430万桶", information_type="预测/估计数据",
                    information_subtype="预测数据")
-        atom, = app.attach_candidates([raw], document, {"CHt": chunk}, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, {"CHt": chunk}, "Report").values()
         self.assertEqual((atom["reference_period"], atom["indicator"]), ("2026年底", "2026年底石油日产量"))
 
     def test_value_bounds_normalize_ranges_and_fractions(self):
@@ -317,7 +319,7 @@ class ExtractionQuality(unittest.TestCase):
                    subjects=["通胀率"], information_type="预测/估计数据", information_subtype="预测数据",
                    classification_reason="预测区间", reference_period="2027年", value="1.7—1.8", unit="%",
                    value_literal="1.7%—1.8%", value_start=text.index("1.7%"), qualifier="约", geography="海合会")
-        atom, = app.attach_candidates([raw], document, {"CHo": chunk}, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, {"CHo": chunk}, "Report").values()
         self.assertEqual((atom["value_min"], atom["value_max"]), (1.7, 1.8))
         self.assertEqual(validate.atom_issues(document, atom, chunk, {"CHo": chunk}), [])
         self.assertIn("value_min/value_max must equal the bounds of value",
@@ -368,7 +370,7 @@ class ExtractionQuality(unittest.TestCase):
                    classification_reason="机构预测", reference_period="2027年", value="2.5", unit="%",
                    value_literal="2.5%", value_start=text.index("2.5%"),
                    original_institution="IMF", publication_date="2026年10月", attribution="IMF")
-        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, visible, "Report").values()
         self.assertNotIn("attribution", atom)
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
 
@@ -381,14 +383,14 @@ class ExtractionQuality(unittest.TestCase):
         chunks = [imf, ispi, between, body]
         document = dict(source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=chunks)
         # The batch starts at Y; only its required context is visible besides Y itself.
-        visible = {c["chunk_id"]: c for c in [body, *(chunks[i] for i in app.required_context(chunks)[3])]}
+        visible = {c["chunk_id"]: c for c in [body, *(chunks[i] for i in batches_mod.required_context(chunks)[3])]}
         self.assertIn("P", visible)
         raw = dict(chunk_id="Y", quote=text, quote_start=0, summary="摩根大通预计2026年阿联酋经济收缩4%",
                    subjects=["经济增长"], information_type="预测/估计数据", information_subtype="预测数据",
                    classification_reason="机构预测", reference_period="2026年", value="4", unit="%",
                    value_literal="4%", value_start=text.index("4%"), original_institution="摩根大通",
                    attribution="ISPI")
-        atom, = app.attach_candidates([raw], document, visible, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], document, visible, "Report").values()
         self.assertEqual(atom["attribution"], "ISPI")
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
 
@@ -418,7 +420,7 @@ class ExtractionQuality(unittest.TestCase):
         review = dict(chunk_id="CHb", final_ids=["E1"])
         review["review_receipt"] = validate.review_record_hash(review, [row])
         forged = dict(review, review_receipt="0" * 64)
-        result = app.retrieve.host_bundle(dict(evidence=[row], reviews=[review, forged]),
+        result = retrieve.host_bundle(dict(evidence=[row], reviews=[review, forged]),
                                           dict(chunks=[heading, body]))
         completed, = result["evidence"]
         self.assertEqual(completed["report_title"], "2026年10月《世界经济展望》")

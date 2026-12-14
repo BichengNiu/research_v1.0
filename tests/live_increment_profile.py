@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from live_common import app, observe_posts, require_key
+from research_app.stages.extraction import passes as passes_mod
 from research_app.search import related_candidates
 import common
 import increments
@@ -63,7 +64,7 @@ def publish(root, run, count):
                    publication_date=date, attribution=f"{publisher} reports BEA {vintage}",
                    information_type="预测/估计数据", information_subtype="估计数据",
                    classification_reason="published estimate", attribute_tags=[], relation_anchors=[])
-        atoms = app.attach_candidates([raw], doc, {chunk["chunk_id"]:chunk}, title)
+        atoms = passes_mod.attach_candidates([raw], doc, {chunk["chunk_id"]:chunk}, title)
         atom, = atoms.values()
         numeric = validate.number_candidates(doc["chunks"], [atom])
         # Metadata years and any non-claim numbers are explicitly disposed of.

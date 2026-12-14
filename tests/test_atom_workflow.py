@@ -9,6 +9,9 @@ from zipfile import ZipFile
 from uuid import uuid4
 
 from research_app import workflow as app
+import retrieve
+import validate
+from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
 from research_app import projects as projects_mod
 
 
@@ -58,7 +61,7 @@ def fixture_collaboration(generate, prompt, data, **options):
 def extract_bundle(document, job, feedback, checkpoint, generate, *, report_label, on_progress):
     """Test helper; exercise the production multi-document dispatcher."""
     result = []
-    app.extract_documents([(document, job, feedback, checkpoint, report_label)], generate,
+    batches_mod.extract_documents([(document, job, feedback, checkpoint, report_label)], generate,
                       lambda _, stage, **details: on_progress(stage, **details),
                       lambda _, bundle: result.append(bundle))
     return result[0]
@@ -77,7 +80,7 @@ class AtomWorkflow(unittest.TestCase):
         ):
             with self.subTest(text=text, kind=kind):
                 issues = []
-                app.validate.check_numeric(
+                validate.check_numeric(
                     {"value": "4.3", "unit": "unknown", "value_literal": literal,
                      "value_start": text.index(literal), "qualifier": None},
                     text, 0, len(text), issues.append, kind)
@@ -87,13 +90,13 @@ class AtomWorkflow(unittest.TestCase):
         text = "全年均价较上年上涨约三分之一。二十三分之一。"
         chunk = dict(kind="paragraph", text=text)
         offset = text.index("三分之一")
-        self.assertEqual(app.validate.numeric_spans(chunk), [(offset, offset + 4, "三分之一")])
+        self.assertEqual(validate.numeric_spans(chunk), [(offset, offset + 4, "三分之一")])
         base = dict(value="1/3", unit="比例", value_literal="三分之一")
         for start, qualifier, expected in ((offset, "约", []),
                                            (text.rindex("三分之一"), None, ["partial numeric token"])):
             with self.subTest(start=start):
                 issues = []
-                app.validate.check_numeric(dict(base, value_start=start, qualifier=qualifier),
+                validate.check_numeric(dict(base, value_start=start, qualifier=qualifier),
                                            text, 0, len(text), issues.append, chunk["kind"])
                 self.assertEqual(issues, expected)
 
@@ -106,8 +109,8 @@ class AtomWorkflow(unittest.TestCase):
                    information_type="事实数据", information_subtype="水平数据", classification_reason="原文数值",
                    subjects=["全市"], value="4", unit="%", reference_period="unknown",
                    value_literal="4%", value_start=text.index("4%"))
-        atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
-        issues = app.validate.atom_issues(doc, atom, chunk, {cid: chunk})
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+        issues = validate.atom_issues(doc, atom, chunk, {cid: chunk})
         self.assertIn("value span mismatch", issues)
 
     def test_event_time_is_source_anchored_and_not_inferred(self):
@@ -119,17 +122,17 @@ class AtomWorkflow(unittest.TestCase):
                    information_type="事实事件", information_subtype="行动",
                    classification_reason="announcement", subjects=["ministry"],
                    event_time="6 December 2026")
-        atom, = app.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
         self.assertEqual(atom["event_time"], "6 December 2026")
         self.assertIsNone(atom["reference_period"])
         self.assertIsNone(atom["publication_date"])
-        self.assertEqual(app.validate.atom_issues(doc, atom, chunk, {cid: chunk}), [])
+        self.assertEqual(validate.atom_issues(doc, atom, chunk, {cid: chunk}), [])
         for invalid in ("2026-12-07", 2026, ""):
             modified = dict(atom, event_time=invalid)
-            self.assertTrue(any("event time" in e for e in app.validate.atom_issues(doc, modified, chunk, {cid: chunk})))
+            self.assertTrue(any("event time" in e for e in validate.atom_issues(doc, modified, chunk, {cid: chunk})))
         unknown = dict(raw)
         del unknown["event_time"]
-        legacy, = app.attach_candidates([unknown], doc, {cid: chunk}, "Report").values()
+        legacy, = passes_mod.attach_candidates([unknown], doc, {cid: chunk}, "Report").values()
         self.assertNotIn("event_time", legacy)
         self.assertEqual(legacy["id"], atom["id"])
 
@@ -138,14 +141,14 @@ class AtomWorkflow(unittest.TestCase):
         text = "| 行业 | 同比变化 |\n" + row
         atom = dict(quote="医疗卫生与社会工作：14.3%", value_literal="+14.3%",
                     value_start=text.index("+14.3%"))
-        app.anchor_visual_quote(atom, text)
-        start, end = app.validate.locate(text, atom["quote"], atom["quote_start"])
+        protocol_mod.anchor_visual_quote(atom, text)
+        start, end = validate.locate(text, atom["quote"], atom["quote_start"])
         self.assertEqual(text[start:end], row)
         self.assertEqual(atom["value_start"], text.index("+14.3%"))
 
         unbound = dict(quote="医疗卫生与社会工作：14.3%", value_literal="-14.3%",
                        value_start=text.index("+14.3%"))
-        app.anchor_visual_quote(unbound, text)
+        protocol_mod.anchor_visual_quote(unbound, text)
         self.assertNotIn("quote_start", unbound)
 
     def test_chart_cell_quote_recovers_only_a_unique_original_row(self):
@@ -153,12 +156,12 @@ class AtomWorkflow(unittest.TestCase):
         text = "| 指标 | 阿联酋 | 沙特 |\n" + row
         quote = "2026年全年石油GDP增速 | 两位数负增长"
         atom = dict(quote=quote)
-        app.anchor_visual_quote(atom, text)
+        protocol_mod.anchor_visual_quote(atom, text)
         self.assertEqual(atom["quote"], row)
-        app.validate.locate(text, atom["quote"], atom["quote_start"])
+        validate.locate(text, atom["quote"], atom["quote_start"])
 
         ambiguous = dict(quote=quote)
-        app.anchor_visual_quote(ambiguous, text + "\n" + row)
+        protocol_mod.anchor_visual_quote(ambiguous, text + "\n" + row)
         self.assertEqual(ambiguous, {"quote": quote})
 
     def test_compact_plan_groups_numeric_blocks_within_output_budget(self):
@@ -173,9 +176,9 @@ class AtomWorkflow(unittest.TestCase):
         ]
         chunks = [dict(chunk_id=str(i), location=f"paragraph/{i}", text=text, kind=kind)
                   for i, (kind, text) in enumerate(blocks)]
-        plan = list(app.batch_context(chunks, output_limit=app.COMPACT_ATOM_OUTPUT_LIMIT, compact=True))
+        plan = list(batches_mod.batch_context(chunks, output_limit=contracts_mod.COMPACT_ATOM_OUTPUT_LIMIT, compact=True))
         self.assertEqual([(start, end) for start, end, _, _ in plan], [(0, 7)])
-        limited = list(app.batch_context(chunks, output_limit=1500, compact=True))
+        limited = list(batches_mod.batch_context(chunks, output_limit=1500, compact=True))
         self.assertGreater(len(limited), 1)
         self.assertEqual([row for _, _, group, _ in limited for row in group], chunks)
 
@@ -184,10 +187,10 @@ class AtomWorkflow(unittest.TestCase):
             project = Path(scratch)
             (project / "sources").mkdir()
             (project / "sources" / "note.txt").write_text("Oil output increased.", encoding="utf8")
-            plan = app.retrieve.plan(project, "fraction-scan")
+            plan = retrieve.plan(project, "fraction-scan")
         previous = dict(plan, retrieval_version="retrieve-7")
-        with self.assertRaises(app.retrieve.RetrieveRulesChanged):
-            app.retrieve.validate_plan(previous)
+        with self.assertRaises(retrieve.RetrieveRulesChanged):
+            retrieve.validate_plan(previous)
 
     def extraction(self, instructions, payload):
         self.assertNotIn("topic", payload)
@@ -226,10 +229,10 @@ class AtomWorkflow(unittest.TestCase):
 
     def run_catalog(self, folder, state, run, generate):
         state.update(retrieve_run=run, feedback=[], correct=[])
-        app.retrieve_job(folder, state, generate)
+        batches_mod.retrieve_job(folder, state, generate)
         self.assertEqual(state["catalog_run"], run)
         self.assertEqual(state["phase"], "evidence_review")
-        return app.retrieve.read_publication(folder, run)
+        return retrieve.read_publication(folder, run)
 
     def test_atom_review_adds_missed_evidence_and_repairs_only_invalid_chunk(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
@@ -412,9 +415,9 @@ class AtomWorkflow(unittest.TestCase):
                 for item in result.get("evidence", []):
                     item["summary"] = "Tourism demand is expected to improve."
                 return result
-            app.retrieve_job(folder, state, corrected)
+            batches_mod.retrieve_job(folder, state, corrected)
             self.assertEqual(calls, [[target["chunk_id"]], [target["chunk_id"]]])
-            revised = app.retrieve.read_publication(folder, "targeted")[2]
+            revised = retrieve.read_publication(folder, "targeted")[2]
             self.assertEqual(len(revised), len(original))
             self.assertEqual({eid: row for eid,row in original.items() if eid != target["id"]},
                              {eid: row for eid,row in revised.items() if eid in original})
@@ -435,10 +438,10 @@ class AtomWorkflow(unittest.TestCase):
                         atom["summary"] = "The table reports a 4% increase in oil output."
                 return response
 
-            app.retrieve_job(folder, state, corrected)
-            _, corrected_audit, revised, _ = app.retrieve.read_publication(folder, "correction")
+            batches_mod.retrieve_job(folder, state, corrected)
+            _, corrected_audit, revised, _ = retrieve.read_publication(folder, "correction")
             self.assertEqual(corrected_audit["profiles"][0]["supersedes_record_checksum"], checksum)
             archive = folder / "library" / "atom-revisions" / (checksum.split(":")[1] + ".json")
             self.assertEqual(app.common.read_record(archive)[1], checksum)
             self.assertEqual(len(original.keys() & revised.keys()), len(original) - 1)
-            self.assertEqual(app.retrieve.read_publication(folder, "catalog")[2], original)
+            self.assertEqual(retrieve.read_publication(folder, "catalog")[2], original)

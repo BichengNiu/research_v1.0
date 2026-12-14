@@ -15,6 +15,9 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+import retrieve
+import validate
+from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 import test_atom_workflow as atom_fixture
 import test_synthesize as synthesis_fixture
@@ -175,11 +178,11 @@ class BusinessProfile(unittest.TestCase):
             return result
         transport = SimulatedModel(respond)
         start = perf_counter()
-        with patch.object(app.retrieve, "load_plan", wraps=app.retrieve.load_plan) as load_plan:
-            app.retrieve_job(folder, state, calls_mod.bounded(transport))
+        with patch.object(retrieve, "load_plan", wraps=retrieve.load_plan) as load_plan:
+            batches_mod.retrieve_job(folder, state, calls_mod.bounded(transport))
         self.assertEqual(load_plan.call_count, 1)  # finish checks the frozen plan; each submit reuses it.
         elapsed = perf_counter() - start
-        _, audit, atoms, _ = app.retrieve.read_publication(folder, "catalog")
+        _, audit, atoms, _ = retrieve.read_publication(folder, "catalog")
         actual = {(row["quote"], row["information_type"]) for row in atoms.values()}
         expected = set(GOLD.items())
         self.assertEqual(actual, expected)
@@ -199,9 +202,9 @@ class BusinessProfile(unittest.TestCase):
         _, _, repaired = self.catalog(omit=True)
         self.assertEqual(set(atoms), set(repaired))
         state["retrieve_run"] = "catalog-reuse"
-        timed("atom_catalog_reuse", lambda: app.retrieve_job(folder, state,
+        timed("atom_catalog_reuse", lambda: batches_mod.retrieve_job(folder, state,
               lambda *_: self.fail("Accepted catalog must not call AI")), model_calls=0)
-        self.assertEqual(app.retrieve.read_publication(folder, "catalog-reuse")[2], atoms)
+        self.assertEqual(retrieve.read_publication(folder, "catalog-reuse")[2], atoms)
 
     def test_03_selection(self):
         folder, _, atoms = self.catalog()
@@ -307,8 +310,8 @@ class BusinessProfile(unittest.TestCase):
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="profile", feedback=[], correct=[])
             with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": str(workers)}):
-                app.retrieve_job(folder, state, generate)
-            _, audit, atoms, _ = app.retrieve.read_publication(folder, "profile")
+                batches_mod.retrieve_job(folder, state, generate)
+            _, audit, atoms, _ = retrieve.read_publication(folder, "profile")
             elapsed = perf_counter() - start
             self.assertEqual(audit["status"], "provisional")
             self.assertEqual({row["quote"] for row in atoms.values()}, gold)
@@ -345,7 +348,7 @@ class BusinessProfile(unittest.TestCase):
                 problems = []
                 atom = dict(value=value, unit=unit, value_literal=literal,
                             value_start=text.index(literal), qualifier=None, relation_anchors=[])
-                app.validate.check_numeric(atom, text, 0, len(text), problems.append, "paragraph")
+                validate.check_numeric(atom, text, 0, len(text), problems.append, "paragraph")
                 valid = not problems
                 correct += valid == allowed
                 false_accept += valid and not allowed
@@ -363,7 +366,7 @@ class BusinessProfile(unittest.TestCase):
         html = b'<article><h1>Report</h1><table><tr><td>1,200</td><td>3</td></tr></table></article>'
         def parse_html():
             doc = app.ingest.parse_document(html, "sources/a.html")
-            app.validate.validate_parse(doc)
+            validate.validate_parse(doc)
             self.assertEqual(doc["parse_status"], "parsed")
             self.assertEqual(doc["chunks"][1]["text"], '"1,200",3')
         timed("parse_html", parse_html, model_calls=0)
@@ -375,7 +378,7 @@ class BusinessProfile(unittest.TestCase):
         workbook.save(raw)
         def parse_xlsx():
             doc = app.ingest.parse_document(raw.getvalue(), "sources/a.xlsx")
-            app.validate.validate_parse(doc)
+            validate.validate_parse(doc)
             self.assertEqual(doc["parse_status"], "partial")
             self.assertEqual(doc["chunks"][0]["location"], "Production!A1:B1")
             self.assertIn("Forecast!B1", doc["issues"][0])
@@ -427,13 +430,13 @@ class BusinessProfile(unittest.TestCase):
                  review_note="Fixture", status="transcribed", text=text if i==0 else "Other picture")
             for i,(meta,_) in enumerate(images)]}
         doc = app.ingest.parse_document(raw, "sources/large.docx", adapter)
-        app.validate.validate_parse(doc)
+        validate.validate_parse(doc)
         loc=images[0][0]["location"]
         parts=[row for row in doc["chunks"] if app.common.visual_location(row["location"])==loc]
         self.assertGreater(len(parts), 1)
         self.assertEqual("".join(row["text"] for row in parts), text)
-        self.assertTrue(all(len(row["text"]) <= 2500 and len(app.validate.numeric_spans(row)) <= 96 for row in parts))
-        contexts = {chunk["chunk_id"]: group + adjacent for _,_,group,adjacent in app.batch_context(doc["chunks"])
+        self.assertTrue(all(len(row["text"]) <= 2500 and len(validate.numeric_spans(row)) <= 96 for row in parts))
+        contexts = {chunk["chunk_id"]: group + adjacent for _,_,group,adjacent in batches_mod.batch_context(doc["chunks"])
                     for chunk in group}
         self.assertTrue(all(parts[0]["chunk_id"] in {row["chunk_id"] for row in contexts[part["chunk_id"]]} for part in parts[1:]))
         for index, part in enumerate(parts):
@@ -461,8 +464,8 @@ class BusinessProfile(unittest.TestCase):
         document = app.ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
         chunks = document["chunks"]
         target = chunks[-1]["chunk_id"]
-        with patch.object(app, "ATOM_OUTPUT_TOKENS", 1400):
-            group, adjacent = next((group, adjacent) for _, _, group, adjacent in app.batch_context(chunks)
+        with patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 1400):
+            group, adjacent = next((group, adjacent) for _, _, group, adjacent in batches_mod.batch_context(chunks)
                                    if any(row["chunk_id"] == target for row in group))
         visible = {row["chunk_id"] for row in group + adjacent}
         self.assertIn(chunks[0]["chunk_id"], visible)
@@ -484,9 +487,9 @@ class BusinessProfile(unittest.TestCase):
                 path = folder / source
                 path.parent.mkdir(parents=True)
                 path.write_bytes(raw)
-                plan = app.retrieve.plan(folder, "word", adapter_path=adapters)
+                plan = retrieve.plan(folder, "word", adapter_path=adapters)
                 job, = plan["jobs"]
-                document = app.retrieve.read_parse(folder / "library", job)
+                document = retrieve.read_parse(folder / "library", job)
                 self.assertEqual(len(document["chunks"]), 83)
 
                 def respond(prompt, payload):
@@ -517,16 +520,16 @@ class BusinessProfile(unittest.TestCase):
                     return {"reviews": result}
 
                 model = SimulatedModel(respond, delay=.1)
-                with patch.multiple(app, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]):
-                    batches = len(list(app.batch_context(document["chunks"])))
+                with patch.multiple(contracts_mod, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]):
+                    batches = len(list(batches_mod.batch_context(document["chunks"])))
                     start = perf_counter()
                     bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",
                         calls_mod.bounded(model), report_label="Word fixture",
                         on_progress=lambda *args, **kwargs: None)
-                    app.retrieve.commit(folder, "word", job["key"], bundle)
-                    app.retrieve.finish(folder, "word")
+                    retrieve.commit(folder, "word", job["key"], bundle)
+                    retrieve.finish(folder, "word")
                     elapsed = perf_counter() - start
-                _, audit, atoms, _ = app.retrieve.read_publication(folder, "word")
+                _, audit, atoms, _ = retrieve.read_publication(folder, "word")
                 self.assertEqual(audit["status"], "provisional")
                 self.assertEqual(set(atoms), set(gold))
                 self.assertEqual(len(bundle["reviews"]), 83)
@@ -538,8 +541,8 @@ class BusinessProfile(unittest.TestCase):
                        **model.metrics(), **scores(set(gold), set(atoms)))
                 return batches, model.calls, model.bytes, elapsed
 
-        baseline = trial((app.ATOM_INPUT_BYTES, 2200))
-        optimized = trial((app.ATOM_INPUT_BYTES, app.ATOM_OUTPUT_TOKENS))
+        baseline = trial((contracts_mod.ATOM_INPUT_BYTES, 2200))
+        optimized = trial((contracts_mod.ATOM_INPUT_BYTES, contracts_mod.ATOM_OUTPUT_TOKENS))
         self.assertLess(optimized[0], baseline[0])
         self.assertLess(optimized[2], baseline[2])
         metric("word_replay_comparison", optimized[3], baseline_batches=baseline[0],

@@ -8,6 +8,7 @@ from threading import Lock
 from time import monotonic
 
 from live_common import app, ai_settings, observe_posts, require_key
+import retrieve
 
 
 def main():
@@ -39,7 +40,7 @@ def main():
                     folder = Path(scratch)
                     final = folder / "output" / "frozen-selection"
                     shutil.copytree(args.selection, final)
-                    plan, audit, evidence, audit_hash = app.retrieve.read_publication(folder, final.name)
+                    plan, audit, evidence, audit_hash = retrieve.read_publication(folder, final.name)
                     assert audit["status"] in {"passed", "provisional"} and evidence
                     result.update(evidence=len(evidence), selection_hash=audit_hash,
                                   evidence_hash=audit["files"]["evidence.jsonl"])

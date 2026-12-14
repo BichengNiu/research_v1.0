@@ -7,7 +7,7 @@ from research_app import library_changes, storage, workflow
 from research_app import intake as intake_mod
 
 information = workflow.information
-validate = workflow.validate
+import validate
 common = workflow.common
 
 

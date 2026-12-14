@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import workflow as app
+import retrieve
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 from test_atom_workflow import staged_project
 from word_fixture import word_fixture
@@ -93,7 +94,7 @@ class Initialization(unittest.TestCase):
                     self.assertTrue(any(start < book[2] and end > book[1] for kind, start, end in events if kind == "image"))
                 print(f"INITIALIZATION {provider}: {len(events)} calls, {elapsed:.3f}s; no formal parse or lookup", flush=True)
                 # Only a later retrieval plan creates the canonical parse record.
-                plan = app.retrieve.plan(folder, "formal-parse")
+                plan = retrieve.plan(folder, "formal-parse")
                 self.assertEqual(plan["metrics"]["parsed"], 1)
                 self.assertEqual(plan["jobs"][0]["action"], "blocked")
 

@@ -17,6 +17,8 @@ from filelock import Timeout
 
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app import workflow as app
+import retrieve
+import validate
 from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
 
 route = st.session_state.get("route", "home")
@@ -1631,11 +1633,11 @@ def intake_batch_page(folder):
             st.rerun()
         return
     if phase == "evidence_review":
-        _, audit, atoms, _ = app.retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
+        _, audit, atoms, _ = retrieve.read_publication(folder, state["catalog_run"], allow_selection=False)
         st.caption(f"已完成 {len(atoms)} 条信息的提取与复核。确认后评估增量价值并保存。")
         titles = source_titles(state)
         st.dataframe([{"信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
-                       "原文": app.validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
+                       "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         st.download_button("下载结果", lambda: result_archive(folder / "output" / state["catalog_run"], audit),
                            "retrieval.zip", mime="application/zip", type="primary")
         if st.button("确认入库", type="primary"):
@@ -1825,7 +1827,7 @@ def shared_project_page(pid):
                 term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
                 titles = dict(sources)
                 rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
-                         "原文": app.validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
+                         "原文": validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
                         for a in atoms.values()
                         if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
                 st.dataframe(rows, hide_index=True, width="stretch")
@@ -1976,7 +1978,7 @@ def shared_catalog_page():
         for version, atom in rows:
             delta = deltas.get(version, {})
             results.append({"信息": atom["summary"], "分类": atom.get("information_type", ""),
-                            "来源": names.get(atom["source"], atom["source"]), "原文": app.validate.display_quote(atom),
+                            "来源": names.get(atom["source"], atom["source"]), "原文": validate.display_quote(atom),
                             "增量关系": labels.get(delta.get("relation", "pending"), "待判断"),
                             "新增内容": delta.get("increment", "")})
         st.dataframe(results, hide_index=True, width="stretch")

@@ -6,6 +6,9 @@ import shutil
 from uuid import uuid4
 
 from research_app import library_admin, library_artifacts, library_changes, search, storage, workflow
+import retrieve
+import validate
+from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 
 common = workflow.common
@@ -156,7 +159,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                 row = db.execute("SELECT payload FROM increments WHERE target_hash=?",(versions[eid],)).fetchone()
                 if row:
                     delta[eid] = json.loads(row[0])
-            plan = dict(selection_version=selection.SHARED_SELECTION,atom_version=workflow.validate.ATOM_VERSION,
+            plan = dict(selection_version=selection.SHARED_SELECTION,atom_version=validate.ATOM_VERSION,
                         objective=info["objective"],method="shared_scope",scope=scope,
                         scope_confirmation=confirmation,candidate_versions=versions,decisions=decisions,
                         review_receipts=receipts,policy=policy,inventory=inventory,jobs=jobs,
@@ -172,7 +175,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                 published = True
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
-                workflow.clear_run_checkpoints(folder,run)
+                batches_mod.clear_run_checkpoints(folder,run)
                 library_artifacts.capture_run(db,root,project_id,folder,run)
             state = read_state(db,project_id)
             unchanged = state.get("catalog_run") == run and state.get("retrieve_run") == run
@@ -262,7 +265,7 @@ def read_selection(root,project_id,run):
 def _read_selection(db,root,project_id,folder,run,audit_hash):
     if not (folder/"output"/run).is_dir():
         library_artifacts.materialize(db,root,project_id,folder,run=run)
-    verified = workflow.retrieve.read_publication(folder,run)
+    verified = retrieve.read_publication(folder,run)
     if verified[3] != audit_hash:
         raise ValueError("selection publication does not match database")
     actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
