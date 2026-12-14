@@ -12,7 +12,7 @@ from research_core import common
 from research_core import analyze
 from research_core import ingest
 from research_core import selection
-from research_core import synthesize
+from research_core import document
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import retrieve
@@ -347,8 +347,8 @@ class AtomWorkflow(unittest.TestCase):
                 publish(second, select)
             self.assertFalse(final.exists())
             publish(second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
-            _, first_atoms = synthesize.upstream(folder, first["run"])
-            snapshot, second_atoms = synthesize.upstream(folder, second["run"])
+            _, first_atoms = document.upstream(folder, first["run"])
+            snapshot, second_atoms = document.upstream(folder, second["run"])
             self.assertEqual(set(first_atoms), {datum["id"]})
             self.assertEqual(len(second_atoms), 2)
             self.assertEqual(first_atoms[datum["id"]], second_atoms[datum["id"]])
@@ -364,7 +364,7 @@ class AtomWorkflow(unittest.TestCase):
                              {"sources/001.docx": "reuse", "sources/new.txt": "scan"})
             self.assertEqual(extraction.call_count, 4)
             self.assertTrue(atoms.keys() < next_atoms.keys())
-            self.assertEqual(synthesize.upstream(folder, second["run"])[1], second_atoms)
+            self.assertEqual(document.upstream(folder, second["run"])[1], second_atoms)
 
     def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):

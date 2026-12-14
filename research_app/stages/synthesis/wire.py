@@ -1,13 +1,13 @@
 """Synthesis wire protocol: transport short numbering."""
 import re
 
-from research_core import synthesize
+from research_core import document
 from research_app import host
 from research_app.stages.synthesis import context as context_mod
 
 def compact_synthesis_call(instructions, payload, *, generate):
     """Transport-only aliases; the workflow, checkpoints and publications use full IDs."""
-    full = re.compile(r"(?<![A-Za-z0-9_])" + synthesize.EID + r"(?![A-Za-z0-9_])")
+    full = re.compile(r"(?<![A-Za-z0-9_])" + document.EID + r"(?![A-Za-z0-9_])")
     short = re.compile(r"(?<![A-Za-z0-9_])@E[1-9]\d*(?![A-Za-z0-9_])")
     source_text = {"quote", "summary", "value_literal", "text", "statement"}
     ids = set()

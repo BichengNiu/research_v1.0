@@ -4,7 +4,7 @@ from copy import deepcopy
 import re
 
 from research_core import common
-from research_core import synthesize
+from research_core import document
 from research_app import calls
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
@@ -31,7 +31,7 @@ def synthesis_outline(ctx, path):
                for i, row in enumerate(evidence.values())]
     def title(value):
         return (common.nonempty(value) and "\n" not in value and "\r" not in value
-                and not re.search(r"[<>#]|" + synthesize.EID, value))
+                and not re.search(r"[<>#]|" + document.EID, value))
     def validate_outline(outline):
         common.fields(outline, ("title", "sections"), label="synthesis outline")
         if not title(outline["title"]) or not isinstance(outline["sections"], list) or not outline["sections"]:

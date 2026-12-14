@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_synthesis_baseline as baseline
 import synthesis_quality_metrics as metrics
 
-common, synthesize = metrics.common, metrics.synthesize
+common, document = metrics.common, metrics.document
 EID, OTHER = "E" + "a" * 24, "E" + "b" * 24
 
 
@@ -100,7 +100,7 @@ class Metrics(unittest.TestCase):
         coverage = metrics.m1_coverage(candidate, evidence, dict(language="zh-CN"))
         self.assertEqual((coverage["important"], coverage["important_covered"], coverage["omitted_important"],
                           coverage["omitted_important_undisclosed"]), (2, 1, 1, 1))
-        candidate["limitations"] = [synthesize.omission_notice(evidence[OTHER], "范围外", True)]
+        candidate["limitations"] = [document.omission_notice(evidence[OTHER], "范围外", True)]
         self.assertEqual(metrics.m1_coverage(candidate, evidence, dict(language="zh-CN"))
                          ["omitted_important_undisclosed"], 0)
         numbers = metrics.m2_numbers(candidate, evidence)

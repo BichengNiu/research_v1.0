@@ -2,7 +2,7 @@
 from copy import deepcopy
 import re
 
-from research_core import synthesize
+from research_core import document
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 
@@ -49,7 +49,7 @@ def claim_errors(block, evidence, zh):
         else:
             trial["items"] = [[claim]]
         try:
-            synthesize.compile_block(trial, evidence, zh, [], [])
+            document.compile_block(trial, evidence, zh, [], [])
         except (ValueError, KeyError, TypeError) as exc:
             failed[ordinal] = str(exc)
     return failed
@@ -178,7 +178,7 @@ class ReviewPatch:
         blocks, targets, flagged = self.blocks(draft), self.targets(draft, issues), self.flagged(draft, issues)
         named = {eid for issue in issues.values()
                  for text in (issue.get("problem"), issue.get("evidence"), issue.get("suggestion"), issue.get("target"))
-                 if isinstance(text, str) for eid in re.findall(synthesize.EID, text)}
+                 if isinstance(text, str) for eid in re.findall(document.EID, text)}
         shown, cited = [], set()
         for (section, number), claims in sorted(targets.items(), key=lambda row: (row[0][0] is None, row[0][0] or 0, row[0][1])):
             block = blocks[(section, number)]

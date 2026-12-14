@@ -4,7 +4,7 @@ import re
 
 from research_core import common
 from research_core import retrieve
-from research_core import synthesize
+from research_core import document
 from research_app import host
 
 
@@ -13,11 +13,11 @@ def report_work(row):
 
     The issuer of a relayed figure's report is the citing institution (ISPI's report citing 摩根大通).
     """
-    title = synthesize.known(row.get("report_title"))
+    title = document.known(row.get("report_title"))
     if not title:
         return None
-    issuer = synthesize.relay(row) or synthesize.known(row.get("original_institution"))
-    return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
+    issuer = document.relay(row) or document.known(row.get("original_institution"))
+    return issuer, title, document.release_date(row.get("publication_date"), row["id"])
 
 
 def upload_work(book):

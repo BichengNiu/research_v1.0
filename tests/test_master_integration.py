@@ -11,7 +11,7 @@ import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # direct run: the repository root holds research_core
 from research_core import retrieve
-from research_core import synthesize as synth
+from research_core import document as synth
 from research_core.retrieve import plan as rplan, commit as rcommit, finish as rfinish
 from research_core.common import seal, unseal
 from word_fixture import word_fixture

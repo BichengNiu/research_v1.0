@@ -9,7 +9,7 @@ from typing import Callable
 from research_core import common
 from research_core import increments
 from research_core import information
-from research_core import synthesize
+from research_core import document
 from research_app import host
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import collaboration
@@ -104,13 +104,13 @@ def retained_evidence(candidate):
 
 
 def finding_disclosures(opinions):
-    return [f"{collaboration.OPEN_PREFIX}{synthesize.TRACKED_FINDING}{i}】"
+    return [f"{collaboration.OPEN_PREFIX}{document.TRACKED_FINDING}{i}】"
             + text.removeprefix(collaboration.OPEN_PREFIX) for i, text in enumerate(opinions, 1)]
 
 
 def check_finding_disclosures(limitations, disclosures):
     actual = [text for text in limitations
-              if text.startswith(collaboration.OPEN_PREFIX + synthesize.TRACKED_FINDING)]
+              if text.startswith(collaboration.OPEN_PREFIX + document.TRACKED_FINDING)]
     if len(actual) != len(disclosures) or set(actual) != set(disclosures):
         raise ValueError("终稿未逐条披露全部未决复核意见")
 
@@ -159,14 +159,14 @@ def synthesis_call_estimate(evidence):
 def unit_scoped(value, evidence):
     """Remove other units' evidence IDs from a section request so the model cannot cite them."""
     def foreign(item):
-        return isinstance(item, str) and re.fullmatch(synthesize.EID, item) and item not in evidence
+        return isinstance(item, str) and re.fullmatch(document.EID, item) and item not in evidence
     if isinstance(value, dict):
         return {key: unit_scoped(item, evidence) for key, item in value.items() if not foreign(key)}
     if isinstance(value, list):
         return [unit_scoped(item, evidence) for item in value if not foreign(item)]
     if isinstance(value, str):
         # Feedback text (e.g. global audit problems) may name other units' IDs; keep the meaning, not the ID.
-        return re.sub(rf"(?<![0-9A-Za-z]){synthesize.EID}(?![0-9a-f])",
+        return re.sub(rf"(?<![0-9A-Za-z]){document.EID}(?![0-9a-f])",
                       lambda match: match[0] if match[0] in evidence else "其他章节证据", value)
     return value
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from research_core import common
 from research_core import information
 from research_core import increments
-from research_core import synthesize
+from research_core import document
 
 VERSION = '0.1.0'
 SCHEMA = 'analysis-2'
@@ -65,13 +65,13 @@ def contract_config(contract):
 
 
 def upstream(project, retrieve_run, synthesis_run=None):
-    snapshot, evidence = synthesize.upstream(project, retrieve_run)
+    snapshot, evidence = document.upstream(project, retrieve_run)
     result = {'retrieve': snapshot, 'synthesis': None, 'status': snapshot['retrieval_status']}
     if synthesis_run is not None:
         folder, _ = common.run_paths(project, synthesis_run, 'synthesize')
         data = common.unseal(common.read_json(folder / 'synthesis.json'))
         require(data['input']['retrieve_run'] == retrieve_run, 'synthesis does not use requested retrieval')
-        checked = synthesize._reuse(project, retrieve_run, synthesis_run, data['task'], verified=(snapshot, evidence), historical=True)
+        checked = document._reuse(project, retrieve_run, synthesis_run, data['task'], verified=(snapshot, evidence), historical=True)
         require(checked['status'] in QUALITY and 'output' in checked, 'synthesis validation failed')
         result['synthesis'] = {'run': synthesis_run, 'hash': common.file_digest(folder / 'synthesis.json')[0],
                                'status': checked['status']}

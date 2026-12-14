@@ -8,7 +8,7 @@ import unittest
 from research_app import jobs as jobs_mod
 from research_core import common
 from research_app import host
-from research_core import synthesize
+from research_core import document
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
@@ -825,7 +825,7 @@ class Importance(unittest.TestCase):
         for eid in suggestions:
             disposition = candidate["dispositions"][eid]
             self.assertEqual(disposition["status"], "omitted")
-            self.assertIn(synthesize.omission_notice(evidence[eid], disposition["reason"], True), notices)
+            self.assertIn(document.omission_notice(evidence[eid], disposition["reason"], True), notices)
 
     def test_program_required_missing_still_raises_with_only_required_ids(self):
         evidence = self.explanation_evidence()
@@ -840,14 +840,14 @@ class Importance(unittest.TestCase):
         body = [dict(kind="paragraph", claims=[wide_claim(0)])]
         candidate, *_ = self.validate(body, importance=[], evidence=evidence, allow_open=True)
         reason = synthesis_contracts_mod.UNRESOLVED_OMISSION[True] + synthesis_contracts_mod.OMISSION_UNWRITTEN[True]
-        self.assertIn(synthesize.omission_notice(evidence[WIDE_IDS[1]], reason, True), candidate["limitations"])
+        self.assertIn(document.omission_notice(evidence[WIDE_IDS[1]], reason, True), candidate["limitations"])
 
     def test_audit_reports_required_and_suggested_separately(self):
         evidence = self.explanation_evidence()
         body = [dict(kind="paragraph", claims=[wide_claim(0), wide_claim(1)])]
         candidate, markdown, *_ = self.validate(body, importance=[WIDE_IDS[2]], evidence=evidence)
-        stats = synthesize.validate_candidate(
-            candidate, synthesize.parse_document(markdown, zh=True), evidence, synthesis_fixture.TASK,
+        stats = document.validate_candidate(
+            candidate, document.parse_document(markdown, zh=True), evidence, synthesis_fixture.TASK,
             body_only=True, finalizing=True)
         self.assertEqual((stats["required_important_count"], stats["required_important_included_count"],
                           stats["required_inclusion_rate"]), (2, 2, 1.0))
@@ -1007,7 +1007,7 @@ class ReviewPatchTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         folder = synthesis_fixture.project(Path(self.temp.name) / "project")
         synthesis_fixture.retrieval(folder, "r")
-        _, self.evidence = synthesize.upstream(folder, "r")
+        _, self.evidence = document.upstream(folder, "r")
         candidate, markdown = synthesis_fixture.candidate(self.evidence)
         self.draft = synthesis_fixture.model_draft(candidate, markdown)
         books = {row["source"]: {"fields": {}} for row in self.evidence.values()}

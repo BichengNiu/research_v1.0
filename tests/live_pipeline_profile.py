@@ -7,7 +7,7 @@ from live_common import ai_settings, data_dir, observe_posts, require_key
 from research_app import jobs as jobs_mod
 from research_core import common
 from research_core import analyze
-from research_core import synthesize
+from research_core import document
 from research_core import retrieve
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import storage, library_ingest as intake, library_projects as projects
@@ -151,7 +151,7 @@ def run():
             assert len(calls)==before and second==run
             return second
         run=step("selection-reuse-no-ai",reuse)
-        task=synthesize.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
+        task=document.task_config(dict(objective=objective,language="zh-CN",methods=["thematic","comparative"],scope_confirmation="测试研究者确认冻结证据范围"))
         def job(stage,expected,**updates):
             return check(projects.run_job(root,pid,state()["revision"],stage,api_key=key,**updates),expected)
         sr="live-synthesis"
@@ -197,8 +197,8 @@ def run():
             projects.read_selection(root,pid,run)
             if args.skip_analysis:
                 assert previous["phase"]=="published"
-                snapshot,evidence=synthesize.upstream(folder,run)
-                assert synthesize._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
+                snapshot,evidence=document.upstream(folder,run)
+                assert document._reuse(folder,run,sr,task,verified=(snapshot,evidence))["status"] in {"passed","provisional"}
             else:
                 assert analyze.verify(folder,ar)==checked
             ui=AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"),default_timeout=30).run()

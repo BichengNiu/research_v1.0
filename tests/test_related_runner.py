@@ -53,7 +53,7 @@ class RelatedRunner(unittest.TestCase):
                           "test_synthesis_repair", "test_synthesis_scheduling"])
 
     def test_contract_changes_keep_specialized_regression_coverage(self):
-        names = related(["research_core/synthesize.py",
+        names = related(["research_core/document/validate.py",
                          "research_core/increments.py"])
         for name in ("test_synthesize", "test_collaboration_workflow", "test_information_increments",
                      "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync"):

@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from research_core import common
-from research_core import synthesize
+from research_core import document
 from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
@@ -17,7 +17,7 @@ def repair_support(evidence, messages, cited):
     for message in messages:
         # One block message lists every failing sentence of the section ("S002: ...: 91, 2027; S008: ...: 5, 6").
         for numbers in re.findall(r"unsupported numbers in cited sentence: ([^;]+)", message):
-            wanted.update(str(number) for number in synthesize.amount_tokens(numbers))
+            wanted.update(str(number) for number in document.amount_tokens(numbers))
     if not wanted:
         return {}
     candidates = []
@@ -26,7 +26,7 @@ def repair_support(evidence, messages, cited):
             continue
         fields = ("quote", "value_literal", "reference_period", "report_title", "publication_date")
         numbers = {str(number) for field in fields
-                   for number in synthesize.amount_tokens(str(row.get(field) or ""))}
+                   for number in document.amount_tokens(str(row.get(field) or ""))}
         if matched := wanted & numbers:
             candidates.append((len(matched), eid))
     candidates.sort(key=lambda item: (-item[0], item[1]))
@@ -46,15 +46,15 @@ def locate_missing(draft, evidence, missing):
     found = {}
     for eid in missing:
         row = evidence[eid]
-        if not synthesize.known(row.get("value_literal")):
+        if not document.known(row.get("value_literal")):
             continue
-        institution = synthesize.known(row.get("original_institution"))
+        institution = document.known(row.get("original_institution"))
         for index, block in enumerate(draft["blocks"]):
             slots = patch_mod.claim_slots(block)
             for ordinal, (group, position) in enumerate(slots or ()):
                 text = patch_mod.claim_sentence(group[position])
-                if synthesize.stated_values(text, row) and (
-                        not institution or synthesize.names_institution(text, institution, row.get("quote", ""))):
+                if document.stated_values(text, row) and (
+                        not institution or document.names_institution(text, institution, row.get("quote", ""))):
                     found.setdefault(eid, []).append((index, ordinal))
     return found
 
@@ -112,7 +112,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 located.setdefault(ordinal, dict(claim=ordinal))
             if not located:
                 try:
-                    synthesize.compile_block(deepcopy(block), evidence, zh, [], [])
+                    document.compile_block(deepcopy(block), evidence, zh, [], [])
                 except (ValueError, KeyError, TypeError):
                     # Every sentence compiles alone but the block does not: the fault is in a block-level
                     # field (for example its note), which no sentence patch can reach.
@@ -344,7 +344,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
 
 def abstract_claim_errors(abstract, evidence, included, zh):
     """Mechanical check of the whole abstract; the same check, claim by claim, locates the failing sentences."""
-    synthesize.validate_abstract(synthesize.render_claims(abstract, evidence, zh), included, evidence)
+    document.validate_abstract(document.render_claims(abstract, evidence, zh), included, evidence)
 
 
 def repair_global_abstract(generate, root, abstract, evidence, included, zh):

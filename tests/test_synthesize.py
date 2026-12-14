@@ -16,7 +16,10 @@ from research_core.retrieve import plan, commit, finish as retrieve_finish
 from research_core.common import read_record, RETRIEVE_VERSION
 from research_core.validate import ATOM_VERSION, evidence_id
 from research_core.selection import catalog, publish
-from research_core import synthesize as s
+from decimal import Decimal
+from research_core import common as core
+from research_core import document as s
+from research_core.document import attribution as document_attribution, claims as document_claims, handoff as document_handoff, validate as document_validate
 TASK = {'objective':'综合示例石油经济预测和增长动力','language':'zh-CN','scope_confirmation':'已核对合成测试主题覆盖所需范围','methods':['thematic','mechanism']}
 
 
@@ -170,14 +173,14 @@ class Tests(unittest.TestCase):
         root=root or self.root
         Tests.counter+=1; run=f'S{Tests.counter:03}'
         s.prepare(root,retrieve,run,task or TASK)
-        _,work=s.run_paths(root,run,'synthesize')
+        _,work=core.run_paths(root,run,'synthesize')
         _,es=s.upstream(root,retrieve)
         c,md=candidate(es)
         self.write(work,c,md)
         return run,work,c,md
 
     def write(self,work,c,md):
-        s.write_json(work/'candidate.json',c,overwrite=True); (work/'candidate.md').write_text(md,encoding='utf-8')
+        core.write_json(work/'candidate.json',c,overwrite=True); (work/'candidate.md').write_text(md,encoding='utf-8')
 
     def invalid(self,mutate):
         c,md=copy.deepcopy(self.c),self.md
@@ -404,14 +407,14 @@ class Tests(unittest.TestCase):
     def test_strict_json_both_readers(self):
         from research_core.common import decode
         for data in (b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":1e999}'):
-            for reader in (decode,s.decode):
+            for reader in (decode,core.decode):
                 with self.assertRaises(ValueError): reader(data)
 
     def test_corrupted_export_classification_rejected(self):
         f=self.root/'output/R/evidence.jsonl'; before=f.read_bytes()
         try:
-            rows=before.splitlines(); e=s.decode(rows[0]); e['information_subtype']='INVALID'
-            rows[0]=s.canonical(e); f.write_bytes(b'\n'.join(rows)+b'\n')
+            rows=before.splitlines(); e=core.decode(rows[0]); e['information_subtype']='INVALID'
+            rows[0]=core.canonical(e); f.write_bytes(b'\n'.join(rows)+b'\n')
             with self.assertRaisesRegex(ValueError,'selection publication file mismatch'): s.upstream(self.root,'R')
         finally: f.write_bytes(before)
 
@@ -421,13 +424,13 @@ class Tests(unittest.TestCase):
         c['review']=dict(c['review'],unresolved=['预测性质不清楚'])
         self.write(work,c,md); s.finish(self.root,run)
         path=self.root/'output'/run/'synthesis.json'
-        current=s.unseal(s.decode(path.read_bytes()))
+        current=core.unseal(core.decode(path.read_bytes()))
         self.assertEqual(current['review_disclosure'],s.REVIEW_DISCLOSURE)
         s.reuse(self.root,'R',run,TASK)
         def rewrite(**changes):
             obj={k:v for k,v in current.items() if k!='review_disclosure'}
             obj['review']=dict(obj['review'],**changes)
-            s.write_json(path,s.sealed(obj),overwrite=True)
+            core.write_json(path,core.seal(obj),overwrite=True)
         # Before the marker, open findings lived only in limitations with an empty review.unresolved.
         rewrite(unresolved=[])
         s.reuse(self.root,'R',run,TASK)
@@ -437,8 +440,8 @@ class Tests(unittest.TestCase):
     def test_reuse_missing_disposition_rejected(self):
         run,_,_,_=self.newrun(); s.finish(self.root,run)
         path=self.root/'output'/run/'synthesis.json'
-        obj=s.decode(path.read_bytes()); obj['dispositions'].pop(next(iter(obj['dispositions'])))
-        s.write_json(path,obj,overwrite=True)
+        obj=core.decode(path.read_bytes()); obj['dispositions'].pop(next(iter(obj['dispositions'])))
+        core.write_json(path,obj,overwrite=True)
         with self.assertRaisesRegex(ValueError,'publication checksum mismatch'): s.reuse(self.root,'R',run,TASK)
 
     def test_independent_requires_distinct_ids(self):
@@ -498,12 +501,12 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); sources=root/'sources'; store=root/'library/web'; url='https://example.com/a'
             capture=root/'capture.json'
-            s.write_json(capture,dict(schema=SCHEMA,url=url,title='Example',publisher='Example',publication_date=None,language='en',canonical_hint=None,capture_kind='host_rendered',status='parsed',issues=[],assets=[],units=[{'kind':'paragraph','text':'A complete sample paragraph.'}]))
+            core.write_json(capture,dict(schema=SCHEMA,url=url,title='Example',publisher='Example',publication_date=None,language='en',canonical_hint=None,capture_kind='host_rendered',status='parsed',issues=[],assets=[],units=[{'kind':'paragraph','text':'A complete sample paragraph.'}]))
             self.assertEqual(import_web(url,sources,store,host=capture)['status'],'parsed')
             capture.write_text('invalid',encoding='utf-8')
             result=import_web(url,sources,store,refresh=True,host=capture)
             self.assertEqual(result['status'],'failed')
-            self.assertEqual(s.decode((sources/result['path']).read_bytes())['status'],'failed')
+            self.assertEqual(core.decode((sources/result['path']).read_bytes())['status'],'failed')
             def fail(url): raise OSError('synthetic failure')
             self.assertNotEqual(import_web(url,sources,store,fetcher=fail)['action'],'reuse_snapshot')
 
@@ -545,7 +548,7 @@ class Tests(unittest.TestCase):
             root=Path(temp); sources=root/'sources'; store=root/'library'/'web'
             url='https://example.com/article'
             capture=root/'capture.json'
-            s.write_json(capture,dict(schema=SCHEMA,url=url,title='Example',publisher='Example',publication_date=None,language='en',canonical_hint=None,capture_kind='host_rendered',status='parsed',issues=[],assets=[],units=[{'kind':'paragraph','text':'A complete sample paragraph.'}]))
+            core.write_json(capture,dict(schema=SCHEMA,url=url,title='Example',publisher='Example',publication_date=None,language='en',canonical_hint=None,capture_kind='host_rendered',status='parsed',issues=[],assets=[],units=[{'kind':'paragraph','text':'A complete sample paragraph.'}]))
             first=import_web(url,sources,store,host=capture)
             self.assertEqual(first['status'],'parsed')
             def fail(url): raise OSError('synthetic fetch failure')
@@ -566,7 +569,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(result['status'],'provisional'); self.assertEqual(result['disposition_coverage'],1)
         self.assertEqual(result['important_inclusion_rate'],1); self.assertFalse(work.exists())
         self.assertEqual({p.name for p in final.iterdir()},{'synthesis.md','synthesis.json','synthesis.html'})
-        data=json.loads((final/'synthesis.json').read_text(encoding='utf-8')); self.assertEqual(data['audit']['markdown_hash'],s.digest((final/'synthesis.md').read_bytes()))
+        data=json.loads((final/'synthesis.json').read_text(encoding='utf-8')); self.assertEqual(data['audit']['markdown_hash'],core.digest((final/'synthesis.md').read_bytes()))
         self.assertIn('未进行独立复查',(final/'synthesis.md').read_text(encoding='utf-8'))
         with self.assertRaises(ValueError): s.finish(self.root,run)
         self.assertEqual(s.upstream(self.root,'R')[0],self.snap)
@@ -590,7 +593,7 @@ class Tests(unittest.TestCase):
         run,_,_,_=self.newrun();s.finish(self.root,run)
         path=self.root/'output'/run/'synthesis.json'
         data=json.loads(path.read_text(encoding='utf-8'));data['review']['unresolved']=['synthetic unresolved']
-        obj=s.unseal(json.loads(path.read_text(encoding='utf-8'))); obj['review']=data['review']; s.write_json(path,s.sealed(obj),overwrite=True)
+        obj=core.unseal(json.loads(path.read_text(encoding='utf-8'))); obj['review']=data['review']; core.write_json(path,core.seal(obj),overwrite=True)
         with self.assertRaisesRegex(ValueError,'unresolved semantic review'):
             s.reuse(self.root,'R',run,TASK)
 
@@ -741,7 +744,9 @@ class Tests(unittest.TestCase):
     def test_all_claim_support_errors_are_reported_together(self):
         def fail(text, refs, evidence, label):
             raise ValueError(label + ': unsupported test number')
-        with patch.object(s, 'validate_claim_support', side_effect=fail):
+        with patch.object(document_attribution, 'validate_claim_support', side_effect=fail), \
+                patch.object(document_claims, 'validate_claim_support', side_effect=fail), \
+                patch.object(document_validate, 'validate_claim_support', side_effect=fail):
             with self.assertRaises(ValueError) as caught:
                 validate(self.c, self.md, self.es, TASK)
         message = str(caught.exception)
@@ -825,7 +830,7 @@ class Tests(unittest.TestCase):
         s.validate_claim_support('IMF预计2027年增长3%-4%', ['R'], {'R': upward}, 'claim')
         low, high = (dict(upward, quote=f'IMF预计2027年增长{n}%。', value_literal=f'{n}%') for n in (3, 4))
         s.validate_claim_support('IMF预计2027年增长3%-4%', ['L', 'H'], {'L': low, 'H': high}, 'claim')
-        self.assertEqual(s.amount_tokens('2026-2027年增速为-3.9%'), [2026, 2027, s.Decimal('-3.9')])
+        self.assertEqual(s.amount_tokens('2026-2027年增速为-3.9%'), [2026, 2027, Decimal('-3.9')])
 
     def test_release_dates_are_normalized_or_rejected(self):
         self.assertEqual([s.release_date(v) for v in ('2026年10月', '2026年3月5日', '2026-10', None, 'unknown')],
@@ -929,9 +934,9 @@ class Tests(unittest.TestCase):
     def test_bad_version_and_count(self):
         path=self.root/'output/R/audit.json'; before=path.read_bytes()
         try:
-            data=s.unseal(json.loads(before)); data['skill_version']='invalid-version'; s.write_json(path,s.sealed(data),overwrite=True)
+            data=core.unseal(json.loads(before)); data['skill_version']='invalid-version'; core.write_json(path,core.seal(data),overwrite=True)
             with self.assertRaisesRegex(ValueError,'unsupported Retrieve version'): s.upstream(self.root,'R')
-            data=s.unseal(json.loads(before)); data['evidence_count']=9; s.write_json(path,s.sealed(data),overwrite=True)
+            data=core.unseal(json.loads(before)); data['evidence_count']=9; core.write_json(path,core.seal(data),overwrite=True)
             with self.assertRaisesRegex(ValueError,'selection audit differs from frozen input'): s.upstream(self.root,'R')
         finally: path.write_bytes(before)
 
@@ -945,7 +950,7 @@ class Tests(unittest.TestCase):
     def test_plan_checksum(self):
         path=self.root/'output/R-catalog/plan.json'; before=path.read_bytes()
         try:
-            data=json.loads(before); data['payload']['skill_version']='invalid-version'; s.write_json(path,data,overwrite=True)
+            data=json.loads(before); data['payload']['skill_version']='invalid-version'; core.write_json(path,data,overwrite=True)
             with self.assertRaisesRegex(ValueError,'(?:checksum|file hash) mismatch'): s.upstream(self.root,'R')
         finally: path.write_bytes(before)
 
@@ -953,7 +958,7 @@ class Tests(unittest.TestCase):
         # Explicit mutation is a synthetic negative contract test, not a real report failure.
         path=self.root/'output/R/audit.json'; before=path.read_bytes()
         try:
-            data=s.unseal(json.loads(before)); data['report']['report_status']='blocked'; data['report']['issues']=['模拟报告验收失败']; data['status']='blocked'; s.write_json(path,s.sealed(data),overwrite=True)
+            data=core.unseal(json.loads(before)); data['report']['report_status']='blocked'; data['report']['issues']=['模拟报告验收失败']; data['status']='blocked'; core.write_json(path,core.seal(data),overwrite=True)
             with self.assertRaisesRegex(ValueError,'selection audit differs from frozen input'): s.prepare(self.root,'R','RFAIL',TASK)
             self.assertFalse((self.root/'output/RFAIL').exists())
             self.assertFalse((self.root/'output/.synthesize-RFAIL').exists())
@@ -1001,7 +1006,7 @@ class Tests(unittest.TestCase):
         run,work,c,md=self.newrun(); c['notes']=[{'id':'N001','text':'示例口径说明'}]; md=md.rstrip()+'[!N001]\n';self.write(work,c,md);s.finish(self.root,run)
         path=self.root/'output'/run; h=(path/'synthesis.html').read_text(encoding='utf-8'); l=Links(); l.feed(h)
         self.assertEqual(len(l.ids),len(set(l.ids)));self.assertTrue(set(l.targets)<=set(l.ids));self.assertNotIn('说明与局限',h)
-        self.assertEqual(json.loads((path/'synthesis.json').read_text(encoding='utf-8'))['audit']['html_hash'],s.digest((path/'synthesis.html').read_bytes()))
+        self.assertEqual(json.loads((path/'synthesis.json').read_text(encoding='utf-8'))['audit']['html_hash'],core.digest((path/'synthesis.html').read_bytes()))
     def test_metadata_year_and_apa_types(self):
         c,md=copy.deepcopy(self.c),self.md
         r=c['references'][0];r.update(date='2026',title='Synthetic paper',type='journal_article',container='Synthetic Journal',volume='8',issue='2',pages='10–21',short_author='A',url='https://example.invalid/paper')
@@ -1081,7 +1086,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(s.chinese_number(n),expected)
 
     def test_duplicate_json_keys(self):
-        with self.assertRaisesRegex(ValueError,'duplicate JSON key'): s.decode('{"a":1,"a":2}')
+        with self.assertRaisesRegex(ValueError,'duplicate JSON key'): core.decode('{"a":1,"a":2}')
 
     def test_structured_abstract_preserves_multisentence_evidence_mapping(self):
         first, second = list(self.es)[:2]
@@ -1283,7 +1288,7 @@ class Tests(unittest.TestCase):
 
     def test_prepare_failure_does_not_leave_workdir(self):
         from unittest.mock import patch
-        with patch.object(s,'save_record',side_effect=OSError('simulated write failure')):
+        with patch.object(document_handoff,'save_record',side_effect=OSError('simulated write failure')):
             with self.assertRaises(OSError):s.prepare(self.root,'R','PREPFAIL',TASK)
         self.assertFalse((self.root/'output/.synthesize-PREPFAIL').exists())
         self.assertFalse(list((self.root/'output').glob('.prepare-*')))

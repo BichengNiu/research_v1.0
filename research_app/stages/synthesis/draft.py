@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from research_core import common
-from research_core import synthesize
+from research_core import document
 from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
@@ -60,7 +60,7 @@ def block_evidence(block):
         elif isinstance(value, list):
             for item in value:
                 walk(item)
-        elif isinstance(value, str) and re.fullmatch(synthesize.EID, value):
+        elif isinstance(value, str) and re.fullmatch(document.EID, value):
             found.add(value)
 
     walk(block)
@@ -74,7 +74,7 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
     sentences = defaultdict(list)
     for match in re.finditer(r"block:(\d+):\s*(?:[^;]*)", message):
         blocks[int(match[1])].append(message)
-    paragraph_blocks = synthesize.paragraph_blocks(draft, task)
+    paragraph_blocks = document.paragraph_blocks(draft, task)
     paragraph_index = {f"P{index + 1:03}": block for index, block in enumerate(paragraph_blocks)}
     unit_index, unit_rows, unit_claim = {}, {}, {}
     if body is not None:
@@ -123,7 +123,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
                 clean.append(eid)
         revision["important_evidence"] = clean
     try:
-        synthesize.draft_fields(revision, ("title", "blocks", "abstract"),
+        document.draft_fields(revision, ("title", "blocks", "abstract"),
                                 ("important_evidence", "omissions", "limitations"), label="synthesis draft")
     except (ValueError, KeyError, TypeError) as exc:
         raise SynthesisDefect(str(exc), documents=["document"]) from exc
@@ -134,21 +134,21 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
         # A repeated or empty entry is a serialization artifact, like a repeated important-evidence ID.
         revision["limitations"] = list(dict.fromkeys(item for item in revision["limitations"] if item.strip()))
     declared_limitations = ([text for text in
-                             synthesize.strings(revision["limitations"], "limitations", allow_empty=True)
-                             if not text.startswith((collaboration.OPEN_PREFIX, synthesize.OMISSION_PREFIX[True],
-                                                     synthesize.OMISSION_PREFIX[False]))]
+                             document.strings(revision["limitations"], "limitations", allow_empty=True)
+                             if not text.startswith((collaboration.OPEN_PREFIX, document.OMISSION_PREFIX[True],
+                                                     document.OMISSION_PREFIX[False]))]
                             if "limitations" in revision else [])
     limitations = list(dict.fromkeys([*limitations, *declared_limitations]))
-    declared = (synthesize.strings(revision.get("important_evidence", []), "important evidence",
+    declared = (document.strings(revision.get("important_evidence", []), "important evidence",
                                    allow_empty=True) if "important_evidence" in revision else [])
     if not set(declared) <= evidence.keys():
         raise SynthesisDefect("unknown important evidence", documents=["document"])
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
-    required = {eid for eid, row in evidence.items() if synthesize.required_importance(row)}
+    required = {eid for eid, row in evidence.items() if document.required_importance(row)}
     try:
-        body, markdown, used = synthesize.compile_body(
+        body, markdown, used = document.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
     except (ValueError, KeyError, TypeError) as exc:
         raise locate_defect(exc, revision, task) from exc
@@ -160,7 +160,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
         limitations = list(dict.fromkeys([*limitations, "初稿未标注重要证据，程序按正文实际引用的证据记录。"]))
     revision["limitations"] = list(limitations)
     revision["important_evidence"] = list(importance)
-    covered = synthesize.covered_evidence(body["units"], evidence)
+    covered = document.covered_evidence(body["units"], evidence)
     missing = sorted(required - covered)  # hard: the program's own floor
     suggested = sorted(set(importance) - required - covered)  # the model's own report: advice, never a block
     if retained:
@@ -176,13 +176,13 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     try:
-        candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
+        candidate, markdown = document.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
         candidate["references"] = references.reference_rows(candidate, evidence, books)
-        synthesize.validate_candidate(candidate, synthesize.parse_document(markdown, zh=zh),
+        document.validate_candidate(candidate, document.parse_document(markdown, zh=zh),
                                       evidence, task, body_only=section_title is not None)
     except (ValueError, KeyError, TypeError) as exc:
         defect = locate_defect(exc, revision, task, body=body,
-                               abstract=isinstance(exc, synthesize.InvalidAbstract))
+                               abstract=isinstance(exc, document.InvalidAbstract))
         # One bounded repair handles the located blocks and the missing required items together.
         defect.missing, defect.suggested = missing, suggested
         raise defect from exc
