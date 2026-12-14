@@ -1,5 +1,6 @@
 """Extraction passes: block completion, candidate attachment, source context and atom review."""
 from collections import defaultdict
+from functools import partial
 import json
 import re
 
@@ -400,6 +401,198 @@ def inherit_document_context(document, bundle):
     return dict(bundle, evidence=evidence, reviews=reviews)
 
 
+def review_stage(attempt, pending, *, show_stage):
+    show_stage("second_missing" if attempt else "second_pass",
+               **({"missing": len(pending), "attempt": attempt} if attempt else {}))
+
+
+def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, bundle, candidate_issues, compact, document, feedback,
+             first_by_chunk, first_reasons, generate, group, instructions, numeric_repairs, related, report_label,
+             show_stage, tokens_by_chunk, **request_options):
+    ids = {row["chunk_id"] for row in pending}
+    candidates = [row for chunk in pending if chunk["chunk_id"] not in numeric_repairs
+                  for row in first_by_chunk[chunk["chunk_id"]].values()]
+    visible_atoms = candidates + [atom for cid in ids if cid in numeric_repairs
+                                  for atom in numeric_repairs[cid][0].values()]
+    linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
+    nearby = adjacent + batches.pending_context(group, related, ids, linked)
+    request_visible = {row["chunk_id"]: row for row in nearby + pending}
+    number_ids = {}
+    for chunk in pending:
+        cid = chunk["chunk_id"]
+        if cid in numeric_repairs:
+            number_ids[cid] = numeric_repairs[cid][4]
+        else:
+            number_ids[cid] = list(tokens_by_chunk[cid])
+    response = generate(instructions, {
+        "chunks": [model_block(row) for row in pending],
+        "adjacent": [model_block(row) for row in nearby],
+        "first": [{key: value for key, value in row.items() if key not in
+                   {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
+                   and value is not None}
+                  for row in candidates],
+        "numeric_tokens": {index: (dict(tokens_by_chunk[cid][index], evidence_ids=[])
+                                    if cid in numeric_repairs else tokens_by_chunk[cid][index])
+                           for cid in number_ids for index in number_ids[cid]},
+        **({"first_warnings": {cid: first_reasons[cid].split("；首轮待复查：", 1)[1] for cid in ids
+                               if cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]}}
+           if compact and any(cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]
+                              for cid in ids) else {}),
+        **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
+           if ids & numeric_repairs.keys() else {}),
+        **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
+                                 if row["id"] in candidate_issues}}
+           if any(row["id"] in candidate_issues for row in candidates) else {}),
+        "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
+    }, **request_options)
+    if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
+        return {}
+    response_errors = response.get("review_errors", {})
+    response = response["reviews"]
+    show_stage("validate_batch")
+    completed = {}
+    for chunk in pending:
+        cid = chunk["chunk_id"]
+        current = first_by_chunk[cid]
+        try:
+            if cid in response_errors:
+                raise ValueError(response_errors[cid])
+            if cid not in response:
+                raise ValueError("no review was returned for this block; return exactly one review per target block")
+            review = response[cid]
+            reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
+            if (not common.nonempty(reason) or not isinstance(reject, dict)
+                    or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
+                    or not isinstance(additions, list) or not isinstance(dispositions, dict)):
+                raise ValueError("invalid review decisions")
+            draft = numeric_repairs.get(cid)
+            earlier_unresolved = []
+            if draft:
+                if reject or not set(dispositions) <= set(number_ids[cid]):
+                    raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
+                kept, previous_reason, reject, earlier_dispositions, _, earlier_unresolved = draft
+                retained = dict(kept)
+                reason = previous_reason + "\n" + reason
+                dispositions = earlier_dispositions | dispositions
+            else:
+                retained = {eid: item for eid, item in current.items() if eid not in reject}
+            if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
+                raise ValueError("new evidence must belong to the reviewed chunk")
+            numeric_errors = []
+            if draft:
+                # Validate each requested occurrence independently; keep valid siblings.
+                target_positions = {tokens_by_chunk[cid][index]["start"]: index for index in number_ids[cid]}
+                numeric_errors = [
+                    {"token": tokens_by_chunk[cid][index]["token"], "error": error}
+                    for index, error in review.get("numeric_errors", {}).items()
+                ]
+                added = {}
+                for item in additions:
+                    index = target_positions.get(item.get("value_start"))
+                    if index is None:
+                        continue
+                    try:
+                        atoms = attach_candidates([dict(item, chunk_id=cid)], document,
+                                                  request_visible, report_label)
+                        atom, = atoms.values()
+                        defects = validate.atom_issues(document, atom, chunk, anchor_chunks)
+                        if defects:
+                            raise ValueError("; ".join(defects))
+                        if atom["id"] not in retained:
+                            added.update(atoms)
+                    except (KeyError, TypeError, ValueError) as exc:
+                        numeric_errors.append({"token": tokens_by_chunk[cid][index]["token"], "error": str(exc)})
+            else:
+                added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
+                                          request_visible, report_label)
+            overlap = retained.keys() & added.keys()
+            if overlap and not compact:
+                raise ValueError("mark the existing candidate in reject when correcting its fields")
+            if overlap:
+                # The same ID binds the same quote and claim. Normalize compact review duplicates or revisions.
+                reject = dict(reject)
+                for eid in sorted(overlap):
+                    if retained[eid] == added[eid]:
+                        del added[eid]
+                    else:
+                        reject[eid] = reason
+                        del retained[eid]
+            final = retained | added
+            spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
+            numbers = validate.number_candidates([chunk], list(final.values()), spans={cid: spans})
+            unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
+            if compact:
+                covered = {(token["start"], token["end"]) for token in tokens_by_chunk[cid].values()
+                           if any(eid not in candidate_issues for eid in token["evidence_ids"])}
+                if len(covered) > 1 and len(unmapped) == len(numbers):
+                    raise ValueError("复查移除了本块所有已定位的数值证据。请保留或修正原文明示的量化结果。")
+            numeric = []
+            for index, decision in dispositions.items():
+                token = tokens_by_chunk[cid][index]
+                if (token["start"], token["end"]) in unmapped:
+                    if validate.unit_bearing(token["token"]):
+                        raise ValueError(f"「{token['token']}」带计量单位，是实质数值，不能标为 {decision['decision']}；"
+                                         "请在本块该处原文提取为证据，其他段落的相同数值不算覆盖。")
+                    if validate.table_value_cell(chunk, token["start"], document["chunks"]):
+                        raise ValueError(f"「{token['token']}」位于有表头的表格数据单元格，表头已给出列义，是实质数值，"
+                                         f"不能标为 {decision['decision']}；请按表头列名提取为证据。")
+                    numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
+            row = dict(chunk_id=cid,
+                       first_pass=dict(decision="include" if current else "exclude",
+                                       candidates=list(current), reason=first_reasons[cid]),
+                       second_pass=dict(decision="include" if final else "exclude",
+                                        candidates=list(final), reason=reason),
+                       final_ids=list(final), numeric_dispositions=numeric,
+                       unresolved=[*earlier_unresolved, *review.get("unresolved", [])])
+            if current.keys() != final.keys() or reject:
+                row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
+            rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
+                        | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in final]
+            if rejected:
+                row["rejected_candidates"] = rejected
+            result = dict(evidence=list(final.values()), reviews=[row])
+            row["review_receipt"] = validate.review_record_hash(row, result["evidence"])
+            audit = validate.validate(dict(document, chunks=[chunk]), dict(bundle, **result),
+                                      parsed_checksum=bundle["parse_checksum"], anchor_chunks=anchor_chunks,
+                                      checked_numbers=numbers)
+            if audit["status"] == "blocked":
+                omitted = [token for token in numbers if not token["evidence_ids"]]
+                missing = [index for index, token in tokens_by_chunk[cid].items()
+                           if (token["start"], token["end"]) in unmapped and index not in dispositions]
+                if (compact and missing and audit["issues"] == [
+                    f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
+                ]):
+                    numeric_repairs[cid] = (final, reason, reject, dispositions, missing, row["unresolved"])
+                    omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
+                detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
+                if numeric_errors:
+                    detail["numeric_errors"] = numeric_errors
+                if compact:
+                    bad = defaultdict(list)
+                    for issue in audit["issues"]:
+                        eid, _, problem = issue.partition(": ")
+                        if eid in added:
+                            bad[eid].append(problem)
+                    invalid = [{field: added[eid][field] for field in
+                                ("summary", "quote", "subjects", "value", "unit", "value_literal", "relation_anchors")
+                                if field in added[eid]} | {"issues": problems}
+                               for eid, problems in sorted(bad.items())]
+                    if invalid:
+                        detail["invalid_additions"] = invalid
+                raise ValueError(json.dumps(detail, ensure_ascii=False))
+        except (KeyError, TypeError, ValueError) as exc:
+            errors[cid] = str(exc)
+        else:
+            completed[cid] = result
+            numeric_repairs.pop(cid, None)
+            errors.pop(cid, None)
+    return completed
+
+
+def review_timeout_split(count, part, *, show_stage):
+    show_stage("review_timeout_split", split_blocks=count, split_part=part)
+
+
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
                  *, report_label, show_stage, accepted=None, save_accepted=None, spans=None):
     instructions = contracts.REVIEW_PROMPT
@@ -436,198 +629,12 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                 "another candidate in this block has the identical summary; state what this value is "
                 "in its own distinct claim, or reject the duplicate")
 
-    def stage(attempt, pending):
-        show_stage("second_missing" if attempt else "second_pass",
-                   **({"missing": len(pending), "attempt": attempt} if attempt else {}))
-
-    def evaluate(pending, done, errors, attempt, **request_options):
-        ids = {row["chunk_id"] for row in pending}
-        candidates = [row for chunk in pending if chunk["chunk_id"] not in numeric_repairs
-                      for row in first_by_chunk[chunk["chunk_id"]].values()]
-        visible_atoms = candidates + [atom for cid in ids if cid in numeric_repairs
-                                      for atom in numeric_repairs[cid][0].values()]
-        linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
-        nearby = adjacent + batches.pending_context(group, related, ids, linked)
-        request_visible = {row["chunk_id"]: row for row in nearby + pending}
-        number_ids = {}
-        for chunk in pending:
-            cid = chunk["chunk_id"]
-            if cid in numeric_repairs:
-                number_ids[cid] = numeric_repairs[cid][4]
-            else:
-                number_ids[cid] = list(tokens_by_chunk[cid])
-        response = generate(instructions, {
-            "chunks": [model_block(row) for row in pending],
-            "adjacent": [model_block(row) for row in nearby],
-            "first": [{key: value for key, value in row.items() if key not in
-                       {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
-                       and value is not None}
-                      for row in candidates],
-            "numeric_tokens": {index: (dict(tokens_by_chunk[cid][index], evidence_ids=[])
-                                        if cid in numeric_repairs else tokens_by_chunk[cid][index])
-                               for cid in number_ids for index in number_ids[cid]},
-            **({"first_warnings": {cid: first_reasons[cid].split("；首轮待复查：", 1)[1] for cid in ids
-                                   if cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]}}
-               if compact and any(cid not in numeric_repairs and "；首轮待复查：" in first_reasons[cid]
-                                  for cid in ids) else {}),
-            **({"numeric_only": [cid for cid in number_ids if cid in numeric_repairs]}
-               if ids & numeric_repairs.keys() else {}),
-            **({"candidate_issues": {row["id"]: candidate_issues[row["id"]] for row in candidates
-                                     if row["id"] in candidate_issues}}
-               if any(row["id"] in candidate_issues for row in candidates) else {}),
-            "human_feedback": feedback, "validation_feedback": {cid: errors[cid] for cid in ids if cid in errors},
-        }, **request_options)
-        if not isinstance(response, dict) or not isinstance(response.get("reviews"), dict):
-            return {}
-        response_errors = response.get("review_errors", {})
-        response = response["reviews"]
-        show_stage("validate_batch")
-        completed = {}
-        for chunk in pending:
-            cid = chunk["chunk_id"]
-            current = first_by_chunk[cid]
-            try:
-                if cid in response_errors:
-                    raise ValueError(response_errors[cid])
-                if cid not in response:
-                    raise ValueError("no review was returned for this block; return exactly one review per target block")
-                review = response[cid]
-                reason, reject, additions, dispositions = (review[k] for k in ("reason", "reject", "add", "numbers"))
-                if (not common.nonempty(reason) or not isinstance(reject, dict)
-                        or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
-                        or not isinstance(additions, list) or not isinstance(dispositions, dict)):
-                    raise ValueError("invalid review decisions")
-                draft = numeric_repairs.get(cid)
-                earlier_unresolved = []
-                if draft:
-                    if reject or not set(dispositions) <= set(number_ids[cid]):
-                        raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
-                    kept, previous_reason, reject, earlier_dispositions, _, earlier_unresolved = draft
-                    retained = dict(kept)
-                    reason = previous_reason + "\n" + reason
-                    dispositions = earlier_dispositions | dispositions
-                else:
-                    retained = {eid: item for eid, item in current.items() if eid not in reject}
-                if any(not isinstance(item, dict) or item.get("chunk_id", cid) != cid for item in additions):
-                    raise ValueError("new evidence must belong to the reviewed chunk")
-                numeric_errors = []
-                if draft:
-                    # Validate each requested occurrence independently; keep valid siblings.
-                    target_positions = {tokens_by_chunk[cid][index]["start"]: index for index in number_ids[cid]}
-                    numeric_errors = [
-                        {"token": tokens_by_chunk[cid][index]["token"], "error": error}
-                        for index, error in review.get("numeric_errors", {}).items()
-                    ]
-                    added = {}
-                    for item in additions:
-                        index = target_positions.get(item.get("value_start"))
-                        if index is None:
-                            continue
-                        try:
-                            atoms = attach_candidates([dict(item, chunk_id=cid)], document,
-                                                      request_visible, report_label)
-                            atom, = atoms.values()
-                            defects = validate.atom_issues(document, atom, chunk, anchor_chunks)
-                            if defects:
-                                raise ValueError("; ".join(defects))
-                            if atom["id"] not in retained:
-                                added.update(atoms)
-                        except (KeyError, TypeError, ValueError) as exc:
-                            numeric_errors.append({"token": tokens_by_chunk[cid][index]["token"], "error": str(exc)})
-                else:
-                    added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
-                                              request_visible, report_label)
-                overlap = retained.keys() & added.keys()
-                if overlap and not compact:
-                    raise ValueError("mark the existing candidate in reject when correcting its fields")
-                if overlap:
-                    # The same ID binds the same quote and claim. Normalize compact review duplicates or revisions.
-                    reject = dict(reject)
-                    for eid in sorted(overlap):
-                        if retained[eid] == added[eid]:
-                            del added[eid]
-                        else:
-                            reject[eid] = reason
-                            del retained[eid]
-                final = retained | added
-                spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
-                numbers = validate.number_candidates([chunk], list(final.values()), spans={cid: spans})
-                unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
-                if compact:
-                    covered = {(token["start"], token["end"]) for token in tokens_by_chunk[cid].values()
-                               if any(eid not in candidate_issues for eid in token["evidence_ids"])}
-                    if len(covered) > 1 and len(unmapped) == len(numbers):
-                        raise ValueError("复查移除了本块所有已定位的数值证据。请保留或修正原文明示的量化结果。")
-                numeric = []
-                for index, decision in dispositions.items():
-                    token = tokens_by_chunk[cid][index]
-                    if (token["start"], token["end"]) in unmapped:
-                        if validate.unit_bearing(token["token"]):
-                            raise ValueError(f"「{token['token']}」带计量单位，是实质数值，不能标为 {decision['decision']}；"
-                                             "请在本块该处原文提取为证据，其他段落的相同数值不算覆盖。")
-                        if validate.table_value_cell(chunk, token["start"], document["chunks"]):
-                            raise ValueError(f"「{token['token']}」位于有表头的表格数据单元格，表头已给出列义，是实质数值，"
-                                             f"不能标为 {decision['decision']}；请按表头列名提取为证据。")
-                        numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
-                row = dict(chunk_id=cid,
-                           first_pass=dict(decision="include" if current else "exclude",
-                                           candidates=list(current), reason=first_reasons[cid]),
-                           second_pass=dict(decision="include" if final else "exclude",
-                                            candidates=list(final), reason=reason),
-                           final_ids=list(final), numeric_dispositions=numeric,
-                           unresolved=[*earlier_unresolved, *review.get("unresolved", [])])
-                if current.keys() != final.keys() or reject:
-                    row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
-                rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
-                            | dict(decision="exclude", reason=why) for eid, why in reject.items() if eid not in final]
-                if rejected:
-                    row["rejected_candidates"] = rejected
-                result = dict(evidence=list(final.values()), reviews=[row])
-                row["review_receipt"] = validate.review_record_hash(row, result["evidence"])
-                audit = validate.validate(dict(document, chunks=[chunk]), dict(bundle, **result),
-                                          parsed_checksum=bundle["parse_checksum"], anchor_chunks=anchor_chunks,
-                                          checked_numbers=numbers)
-                if audit["status"] == "blocked":
-                    omitted = [token for token in numbers if not token["evidence_ids"]]
-                    missing = [index for index, token in tokens_by_chunk[cid].items()
-                               if (token["start"], token["end"]) in unmapped and index not in dispositions]
-                    if (compact and missing and audit["issues"] == [
-                        f"unadjudicated or extra numeric dispositions: missing {len(missing)}, extra 0"
-                    ]):
-                        numeric_repairs[cid] = (final, reason, reject, dispositions, missing, row["unresolved"])
-                        omitted = [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in missing]
-                    detail = {"issues": audit["issues"], "unmapped": omitted, "unresolved": row["unresolved"]}
-                    if numeric_errors:
-                        detail["numeric_errors"] = numeric_errors
-                    if compact:
-                        bad = defaultdict(list)
-                        for issue in audit["issues"]:
-                            eid, _, problem = issue.partition(": ")
-                            if eid in added:
-                                bad[eid].append(problem)
-                        invalid = [{field: added[eid][field] for field in
-                                    ("summary", "quote", "subjects", "value", "unit", "value_literal", "relation_anchors")
-                                    if field in added[eid]} | {"issues": problems}
-                                   for eid, problems in sorted(bad.items())]
-                        if invalid:
-                            detail["invalid_additions"] = invalid
-                    raise ValueError(json.dumps(detail, ensure_ascii=False))
-            except (KeyError, TypeError, ValueError) as exc:
-                errors[cid] = str(exc)
-            else:
-                completed[cid] = result
-                numeric_repairs.pop(cid, None)
-                errors.pop(cid, None)
-        return completed
-
-    def timeout_split(count, part):
-        show_stage("review_timeout_split", split_blocks=count, split_part=part)
-
     # Semantic review and numeric adjudication are separate tasks. A validated
     # semantic draft may enter numeric adjudication even on its last attempt.
-    verified = complete_blocks(group, evaluate, stage, "原子信息复核仍有", accepted, save_accepted,
-                               handoff=numeric_repairs, on_timeout_split=timeout_split)
+    review = partial(review_evaluate, adjacent=adjacent, anchor_chunks=anchor_chunks, bundle=bundle, candidate_issues=candidate_issues, compact=compact, document=document, feedback=feedback, first_by_chunk=first_by_chunk, first_reasons=first_reasons, generate=generate, group=group, instructions=instructions, numeric_repairs=numeric_repairs, related=related, report_label=report_label, show_stage=show_stage, tokens_by_chunk=tokens_by_chunk)
+    verified = complete_blocks(group, review, partial(review_stage, show_stage=show_stage), "原子信息复核仍有", accepted, save_accepted,
+                               handoff=numeric_repairs, on_timeout_split=partial(review_timeout_split, show_stage=show_stage))
     if not numeric_repairs:
         return verified
-    return complete_blocks(group, evaluate, lambda attempt, pending: stage(attempt + 1, pending),
-                           "指定数值补查仍有", verified, save_accepted, on_timeout_split=timeout_split)
+    return complete_blocks(group, review, lambda attempt, pending: review_stage(attempt + 1, pending, show_stage=show_stage),
+                           "指定数值补查仍有", verified, save_accepted, on_timeout_split=partial(review_timeout_split, show_stage=show_stage))
