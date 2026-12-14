@@ -1477,9 +1477,10 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         except ValueError as exc:
             raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}
-    require(not important or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     required={eid for eid in important if required_importance(evidence[eid])}  # program floor; the rest is model-reported
     suggested=important-required
+    # The check is unchanged for a section with program-required evidence; one holding only model suggestions is not blocked.
+    require(not required or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     tree = document['tree']
     validate_publication(candidate, document['text'], evidence, included)
     validate_paragraph_lengths(candidate, document, evidence, zh)

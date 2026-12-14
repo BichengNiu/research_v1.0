@@ -804,6 +804,20 @@ class Importance(unittest.TestCase):
         self.assertEqual(len(notice), 1)
         self.assertIn("模型自报", notice[0])
 
+    def test_section_with_only_suggestions_discloses_all_omissions(self):
+        evidence = {eid: dict(WIDE_EVIDENCE[eid], information_type="分析解释",
+                              value_literal=None, value=None, unit=None)
+                    for eid in WIDE_IDS[:3]}
+        body = [dict(kind="paragraph", claims=[wide_claim(0)])]
+        suggestions = WIDE_IDS[1:3]
+        candidate, *_ = self.validate(body, importance=suggestions, evidence=evidence)
+        notices = [text for text in candidate["limitations"] if "模型自报" in text]
+        self.assertEqual(len(notices), len(suggestions))
+        for eid in suggestions:
+            disposition = candidate["dispositions"][eid]
+            self.assertEqual(disposition["status"], "omitted")
+            self.assertIn(app.synthesize.omission_notice(evidence[eid], disposition["reason"], True), notices)
+
     def test_program_required_missing_still_raises_with_only_required_ids(self):
         evidence = self.explanation_evidence()
         body = [dict(kind="paragraph", claims=[wide_claim(0)])]
