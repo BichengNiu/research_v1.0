@@ -2,7 +2,7 @@
 from copy import deepcopy
 import re
 
-import synthesize
+from research_core import synthesize
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 

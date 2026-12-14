@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app import calls, host
-import common
+from research_core import common
 
 
 class Scripted:

@@ -10,11 +10,11 @@ import unittest
 from unittest.mock import patch
 
 from research_app import chatgpt
-import common
+from research_core import common
 from research_app import host
-import ingest
+from research_core import ingest
 from research_app.stages.synthesis import collaboration as collaboration_mod
-import retrieve
+from research_core import retrieve
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 from test_atom_workflow import staged_project
 from word_fixture import word_fixture

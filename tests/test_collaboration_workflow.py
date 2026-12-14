@@ -9,12 +9,12 @@ from unittest.mock import Mock, patch
 from collections import Counter
 
 from research_app import jobs as jobs_mod
-import common
+from research_core import common
 from research_app import host
-import analyze
-import ingest
-import selection
-import synthesize
+from research_core import analyze
+from research_core import ingest
+from research_core import selection
+from research_core import synthesize
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -26,7 +26,7 @@ from research_app.stages.synthesis import repair as repair_mod
 from research_app.stages.synthesis import review as review_mod
 from research_app.stages.synthesis import wire as wire_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-import retrieve
+from research_core import retrieve
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod, references as references_mod
 import test_atom_workflow as atoms_fixture

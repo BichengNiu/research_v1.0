@@ -5,6 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "research_app"
+CORE = ROOT / "research_core"
 # Task entry points registered in the job table; only jobs.py and the UI may call them.
 JOB_ENTRY_POINTS = {"retrieve_job", "synthesis_job", "publish", "analysis_dialogue_job",
                     "analysis_execute_job", "analysis_search_job", "analysis_web_job"}
@@ -57,6 +58,19 @@ class Dependencies(unittest.TestCase):
         cls.files = source_files()
         cls.known = {module_name(path) for path in cls.files}
         cls.graph = {module_name(path): internal_targets(path, cls.known) for path in cls.files}
+
+    def test_core_does_not_import_the_application(self):
+        bad = []
+        for path in sorted(CORE.rglob("*.py")):
+            for module, _, line in imports(path):
+                if module == "research_app" or module.startswith("research_app."):
+                    bad.append(f"{path.relative_to(ROOT).as_posix()}:{line} imports {module}")
+        self.assertEqual(bad, [])
+
+    def test_the_skill_directories_hold_no_code(self):
+        bad = [path.relative_to(ROOT).as_posix() for path in sorted((ROOT / "skills").rglob("*"))
+               if path.is_file() and path.suffix == ".py"]
+        self.assertEqual(bad, [])
 
     def test_calls_does_not_import_stages_or_jobs(self):
         bad = {target for target in self.graph["research_app.calls"]

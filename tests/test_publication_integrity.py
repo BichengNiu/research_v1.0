@@ -3,7 +3,7 @@ import html, io, json, os, re, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest.mock import patch
 from test_synthesize import project, retrieval, candidate, s, TASK, symlink_fixture, validate
-import common, ingest, retrieve as r, validate as v, report
+from research_core import common, ingest, retrieve as r, validate as v, report
 
 
 class RetrievalCase(unittest.TestCase):
@@ -64,7 +64,7 @@ class AuditFixes(RetrievalCase):
         def fail(path,data):
             if path.name=='registry.json': raise OSError('injected registry failure')
             return real(path,data)
-        with patch('ingest.atomic',side_effect=fail), self.assertRaises(OSError): self.web(host=f,refresh=True)
+        with patch('research_core.ingest.atomic',side_effect=fail), self.assertRaises(OSError): self.web(host=f,refresh=True)
         self.assertTrue((self.root/'library/web/pending.json').exists())
         with self.assertRaisesRegex(ValueError,'unfinished web import'): r.plan(self.root,'bad')
         result=self.web(host=f,refresh=True); self.assertEqual(result['status'],'parsed'); self.assertFalse((self.root/'library/web/pending.json').exists())
@@ -149,7 +149,7 @@ class AuditFixes(RetrievalCase):
         self.assertIn('symlink', str(result['issues']))
     def test_P1_10_atomic_cleanup(self):
         p=self.root/'target'; p.write_bytes(b'old'); before=set(self.root.iterdir())
-        with patch('common.os.fsync',side_effect=OSError('test')), self.assertRaises(OSError): common.atomic(p,b'new')
+        with patch('research_core.common.os.fsync',side_effect=OSError('test')), self.assertRaises(OSError): common.atomic(p,b'new')
         self.assertEqual(set(self.root.iterdir()),before); self.assertEqual(p.read_bytes(),b'old')
     def test_P1_11_markdown(self):
         for text in ('`code`','![image](x)','**`code`**','**![image]**','~~text~~'):
@@ -185,7 +185,7 @@ class AuditFixes(RetrievalCase):
         f=self.host(); self.web(host=f); a=r.plan(self.root,'A'); self.web(host=f,refresh=True); b=r.plan(self.root,'B'); self.assertEqual(a['inventory'],b['inventory']); self.assertNotEqual(a['web_captures'],b['web_captures']); self.assertEqual(a['web_captures'][0]['source_hash'],b['web_captures'][0]['source_hash'])
     def test_P2_05_and_06_frozen_acceptance(self):
         self.baseline(); r.plan(self.root,'reuse')
-        with patch('retrieve.validate',side_effect=AssertionError('unnecessary revalidation')): a=r.finish(self.root,'reuse')
+        with patch('research_core.retrieve.validate',side_effect=AssertionError('unnecessary revalidation')): a=r.finish(self.root,'reuse')
         self.assertEqual(a['metrics']['reused'],2); self.assertTrue(all('coverage' in p for p in a['profiles']))
 
 
@@ -205,7 +205,7 @@ class AuditFixes(RetrievalCase):
         f=self.root.parent/'raw.html'; f.write_text('<title>Article</title><article><p>A substantive article body with research information about the economy.</p></article>', encoding='utf-8'); result=self.web(html=f)
         reg=self.root/'library/web/registry.json'; data=common.read_json(reg); data['https://example.com/alias']=next(iter(data.values())); common.write_json(reg,data,overwrite=True)
         row={'source':'sources/'+result['path'],'source_hash':result['source_hash']}
-        with patch('ingest.file_digest',wraps=ingest.file_digest) as check:
+        with patch('research_core.ingest.file_digest',wraps=ingest.file_digest) as check:
             self.assertEqual(len(ingest.capture_receipts(reg.parent,[row])),1)
             self.assertEqual(check.call_count,1)
 

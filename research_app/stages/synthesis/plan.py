@@ -3,8 +3,8 @@ from collections import Counter
 from copy import deepcopy
 import re
 
-import common
-import synthesize
+from research_core import common
+from research_core import synthesize
 from research_app import calls
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod

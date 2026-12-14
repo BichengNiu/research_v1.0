@@ -60,25 +60,28 @@ ROUTES = {
     "research_app/references.py": WORKFLOW,
     "research_app/stages/": WORKFLOW,
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
-    "skills/research-retrieve/scripts/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
+    "research_core/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),
     "research_app/transcription.py": UI,
     "research_app/chatgpt.py": UI + COLLAB,
     "research_app/host.py": UI + COLLAB,
     "research_app/credentials.py": UI,
     "research_app/local.py": UI,
-    "skills/research-retrieve/scripts/selection.py": ATOM + COLLAB + UPSTREAM + ("test_library_projects",),
-    "skills/research-retrieve/scripts/information.py": ATOM + UPSTREAM + ("test_information_identity", "test_information_verification", "test_library_admin"),
-    "skills/research-retrieve/scripts/validate.py": ATOM + COLLAB + (
+    "research_core/selection.py": ATOM + COLLAB + UPSTREAM + ("test_library_projects",),
+    "research_core/information.py": ATOM + UPSTREAM + ("test_information_identity", "test_information_verification", "test_library_admin"),
+    "research_core/validate.py": ATOM + COLLAB + (
         "test_publication_integrity.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
         "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",
         "test_master_integration.MasterContracts.test_02_current_inventory_reuses_valid_cache",
     ),
-    "skills/research-retrieve/scripts/common.py": ATOM + ("test_master_integration", "test_publication_integrity", "test_file_sharing"),
-    "skills/research-retrieve/scripts/": ATOM + ("test_master_integration", "test_publication_integrity"),
-    "skills/research-synthesize/scripts/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
-    "skills/research-synthesize/scripts/": ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
-    "skills/research-analyze/scripts/": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
+    "research_core/common.py": ATOM + ("test_master_integration", "test_publication_integrity", "test_file_sharing"),
+    "research_core/ingest.py": ATOM + ("test_master_integration", "test_publication_integrity"),
+    "research_core/local_sources.py": ATOM + ("test_master_integration", "test_publication_integrity"),
+    "research_core/report.py": ATOM + ("test_master_integration", "test_publication_integrity"),
+    "research_core/retrieve.py": ATOM + ("test_master_integration", "test_publication_integrity"),
+    "research_core/synthesize.py": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
+    "research_core/analyze.py": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
+    "research_core/__init__.py": ("test_dependencies",),
     "tests/fixtures/": ("test_master_integration", "test_analysis_word", "test_synthesize"),
     "requirements": UI + ATOM,
 }
@@ -104,10 +107,9 @@ def related(paths, *, deleted_paths=()):
                 names.update(tests)
                 matched = True
         if not matched and not deleted and (
-            (path.startswith("research_app/") and path.endswith(".py"))
+            (path.startswith(("research_app/", "research_core/")) and path.endswith(".py"))
             or (path.startswith("skills/") and (
-                ("/scripts/" in path and path.endswith(".py"))
-                or ("/references/" in path and path.endswith(".md"))
+                ("/references/" in path and path.endswith(".md"))
                 or path.endswith("/SKILL.md")))
             or (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")))
         ):

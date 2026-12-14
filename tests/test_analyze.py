@@ -1,5 +1,4 @@
 """Actual producer/consumer contract integration; synthetic evidence, no model-quality claims."""
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,9 +6,8 @@ from pathlib import Path
 from test_synthesize import project, retrieval, candidate, TASK, s
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'skills/research-analyze/scripts'))
-import analyze as a
-import common
+from research_core import analyze as a
+from research_core import common
 
 TASK_A = dict(objective='分析增长机制', language='zh-CN', scope_confirmation='合成测试范围')
 CONTRACT = dict(question='为何增长？', scope='示例经济体2026', purpose='解释', criteria='机制证据', constraints='仅合成证据')
@@ -29,7 +27,7 @@ def valid_candidate(evidence):
 
 def fixture_collaboration(generate, prompt, data, **options):
 
-    import common
+    from research_core import common
     result = generate(prompt, data)
     if options.get("audit") is not None:
         options["audit"].update(receipt_hash=common.key(["synthetic fixture", result]),
@@ -267,7 +265,7 @@ class AnalyzeContracts(unittest.TestCase):
     def test_explicit_web_capture_uses_retrieve_importer(self):
         from unittest.mock import patch
 
-        import common
+        from research_core import common
         from research_app import host
         from research_app.stages import analysis as analysis_mod
         from research_app import intake as intake_mod

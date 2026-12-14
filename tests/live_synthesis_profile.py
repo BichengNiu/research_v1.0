@@ -9,10 +9,10 @@ from time import monotonic
 
 from live_common import ai_settings, observe_posts, require_key
 from research_app import jobs as jobs_mod
-import common
+from research_core import common
 from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
-import retrieve
+from research_core import retrieve
 
 
 def main():

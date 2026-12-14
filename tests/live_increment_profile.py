@@ -14,10 +14,10 @@ from live_common import observe_posts, require_key
 from research_app import host
 from research_app.stages.extraction import passes as passes_mod
 from research_app.search import related_candidates
-import common
-import increments
-import retrieve
-import validate
+from research_core import common
+from research_core import increments
+from research_core import retrieve
+from research_core import validate
 
 # date, publisher, URL, exact short excerpt, period, printed magnitude, expected relation.
 CASES = [

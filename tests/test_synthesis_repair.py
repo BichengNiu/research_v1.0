@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app import jobs as jobs_mod
-import common
+from research_core import common
 from research_app import host
-import synthesize
+from research_core import synthesize
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
@@ -1177,7 +1177,7 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(list(audit["open_issues"]), ["A1"])
 
     def test_rejected_reply_is_kept_for_offline_diagnosis(self):
-        from common import load_record
+        from research_core.common import load_record
         wrong = {"patches": [dict(block=1, claim=0, text="别处。", evidence_ids=self.second["evidence_ids"])]}
         checkpoint = Path(self.temp.name) / "collaboration"
         c.run(self.model(verdicts=[wrong, self.good("改写后的句子。")]), "synthesize", {"evidence": self.evidence},

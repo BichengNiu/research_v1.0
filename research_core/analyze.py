@@ -2,17 +2,13 @@
 """Evidence-grounded analysis workflow. Host makes semantic decisions; stdlib gates publication."""
 import html
 import re
-import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'research-retrieve/scripts'))
-sys.path.insert(0, str(ROOT / 'research-synthesize/scripts'))
-import common
-import information
-import increments
-import synthesize
+from research_core import common
+from research_core import information
+from research_core import increments
+from research_core import synthesize
 
 VERSION = '0.1.0'
 SCHEMA = 'analysis-2'

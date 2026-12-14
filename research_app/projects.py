@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock
 
-import common
+from research_core import common
 from research_app import chatgpt, credentials, host, intake
 
 ROOT = Path(__file__).resolve().parents[1]

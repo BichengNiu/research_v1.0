@@ -35,7 +35,7 @@ class RelatedRunner(unittest.TestCase):
                          related(["skills/research-synthesize/references/model.md"]))
 
     def test_runtime_files_have_explicit_test_routes(self):
-        patterns = ("research_app/*.py", "skills/*/scripts/*.py", "skills/*/SKILL.md",
+        patterns = ("research_app/*.py", "research_core/*.py", "skills/*/SKILL.md",
                     "skills/*/references/*.md", ".github/workflows/*.yml")
         for pattern in patterns:
             for path in ROOT.glob(pattern):
@@ -53,14 +53,14 @@ class RelatedRunner(unittest.TestCase):
                           "test_synthesis_repair", "test_synthesis_scheduling"])
 
     def test_contract_changes_keep_specialized_regression_coverage(self):
-        names = related(["skills/research-synthesize/scripts/synthesize.py",
-                         "skills/research-retrieve/scripts/increments.py"])
+        names = related(["research_core/synthesize.py",
+                         "research_core/increments.py"])
         for name in ("test_synthesize", "test_collaboration_workflow", "test_information_increments",
                      "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync"):
             self.assertIn(name, names)
 
     def test_selection_includes_downstream(self):
-        names = related(["skills/research-retrieve/scripts/selection.py"])
+        names = related(["research_core/selection.py"])
         self.assertIn("test_atom_workflow", names)
         self.assertIn("test_synthesize.Tests.test_changed_upstream_after_prepare", names)
         self.assertNotIn("test_streamlit_workflow", names)

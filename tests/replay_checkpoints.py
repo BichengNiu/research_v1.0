@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from research_app import library_projects
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
-import common
+from research_core import common
 from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import repair as repair_mod

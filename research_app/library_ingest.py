@@ -11,11 +11,11 @@ import shutil
 
 from research_app import library_changes, library_increments, storage
 from research_app import projects as projects_mod
-import common
+from research_core import common
 from research_app import jobs as jobs_mod
 
-import retrieve
-import information
+from research_core import retrieve
+from research_core import information
 
 
 def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_settings=None):

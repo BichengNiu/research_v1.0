@@ -4,7 +4,7 @@ import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from collections import defaultdict
-from common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
+from research_core.common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
                     nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
 W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
@@ -102,7 +102,7 @@ def parse_pdf(raw):
 
 def parse(raw,suffix):
     if suffix in ('.html', '.xlsx'):
-        from local_sources import html_units, xlsx_units
+        from research_core.local_sources import html_units, xlsx_units
         return (html_units if suffix == '.html' else xlsx_units)(raw)
     if suffix in ('.csv','.tsv'):
         text=raw.decode('utf-8-sig')
@@ -537,7 +537,7 @@ def parse_document(raw, source, adapter=None):
             if not all(nonempty(x) for x in (loc,kind,text)) or loc in seen: raise ValueError('invalid or duplicate unit')
             seen.add(loc)
             if kind=='visual_transcription':
-                from validate import visual_segments
+                from research_core.validate import visual_segments
                 segments=visual_segments(text)
             elif kind in ('table_row','csv_row','tsv_row','visual_text'):
                 segments=[(0,text)]

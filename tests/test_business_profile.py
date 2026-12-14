@@ -16,17 +16,17 @@ from unittest.mock import patch
 
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
-import common
+from research_core import common
 from research_app import host
-import analyze
-import ingest
-import selection
-import synthesize
+from research_core import analyze
+from research_core import ingest
+from research_core import selection
+from research_core import synthesize
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod
 from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod
 import test_atom_workflow as atom_fixture
@@ -453,7 +453,7 @@ class BusinessProfile(unittest.TestCase):
             visible = {row["chunk_id"] for row in contexts[part["chunk_id"]]}
             self.assertTrue({row["chunk_id"] for row in parts[max(0, index-1):index+2]} <= visible)
         # Render the actual original image for a claim located in a later segment.
-        from report import render
+        from research_core.report import render
         evidence=[]
         for i,chunk in enumerate((parts[0],parts[-1]),1):
             line=chunk["text"].splitlines()[0]

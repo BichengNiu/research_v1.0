@@ -1,8 +1,8 @@
 """Evidence selection stage."""
 import json
 
-import common
-import selection
+from research_core import common
+from research_core import selection
 from research_app import calls, host
 from research_app.stages.extraction import contracts as contracts_mod
 

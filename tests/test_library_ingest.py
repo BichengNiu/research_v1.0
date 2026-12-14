@@ -7,9 +7,9 @@ import unittest
 
 from research_app import library_changes, library_ingest, storage
 from research_app import projects as projects_mod
-import common
+from research_core import common
 from research_app import host
-import ingest
+from research_core import ingest
 from test_synthesize import retrieval
 
 

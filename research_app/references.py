@@ -2,9 +2,9 @@
 from pathlib import Path
 import re
 
-import common
-import retrieve
-import synthesize
+from research_core import common
+from research_core import retrieve
+from research_core import synthesize
 from research_app import host
 
 

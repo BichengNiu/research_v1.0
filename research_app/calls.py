@@ -6,7 +6,7 @@ import os
 from threading import BoundedSemaphore, Event, Lock
 
 from research_app import host
-import common
+from research_core import common
 
 
 def model_call_slots():

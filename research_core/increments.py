@@ -3,9 +3,9 @@ from datetime import datetime, timezone
 from collections import Counter
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
-from information import evidence_version, verification_context, source_id
-from selection import catalog
+from research_core.common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
+from research_core.information import evidence_version, verification_context, source_id
+from research_core.selection import catalog
 
 LABELS = {"new": "全新信息", "supplement": "补充信息", "update": "更新信息",
           "correction": "修正信息", "conflict": "矛盾或差异信息", "corroboration": "独立佐证（待核实）",
@@ -697,7 +697,7 @@ def context(project, run, evidence):
     """Read immutable assessment for the selected catalog; never count it as evidence."""
     path, _ = run_paths(project, run, "retrieve")
     plan = load_record(path / "plan.json")
-    from selection import SHARED_SELECTION
+    from research_core.selection import SHARED_SELECTION
     if plan.get("selection_version") == SHARED_SELECTION:
         return restrict_context(plan["increments"], evidence)
     catalog_run = plan.get("catalog_run", run)

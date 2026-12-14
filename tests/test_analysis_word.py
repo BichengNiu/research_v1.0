@@ -1,14 +1,12 @@
 """Cold-start real Word parsing plus new same-context analysis cases; not a live model test."""
 import json
-import sys
 import unittest
 from pathlib import Path
 import test_master_integration as master
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'skills/research-analyze/scripts'))
-import analyze as a
-import common
+from research_core import analyze as a
+from research_core import common
 
 
 class WordAnalysisCases(unittest.TestCase):

@@ -3,12 +3,11 @@ import io
 import unittest
 from zipfile import ZipFile
 
-import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
-import retrieve
-import validate
+from research_core import retrieve
+from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
 
-import ingest
+from research_core import ingest
 
 HEADER = "| 行业 | 实际增速 | GDP占比 |\n| --- | --- | --- |\n| GDP总量 | -2.3% | 100% |\n"
 ROWS = "| 房地产业 | -2.5% | 11.8% |\n| 制造业 | -0.9% | — |\n"
@@ -517,7 +516,7 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual((record["information_type"], record["information_subtype"]), ("观点判断", "评价判断"))
 
     def test_duplicate_numeric_occurrence_preserves_review_and_distinct_values(self):
-        import information
+        from research_core import information
 
         first = dict(id="E1", chunk_id="C", quote="基准利率从3.65%提高到3.9%", quote_start=0,
                      value="3.65", value_start=5, summary="基准利率从3.65%提高到3.9%")
@@ -533,7 +532,7 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(row["review_receipt"], validate.review_record_hash(row, result["evidence"]))
 
     def test_report_links_matching_chart_and_prose_occurrences(self):
-        from report import parallel_occurrences
+        from research_core.report import parallel_occurrences
 
         row = dict(source="sources/uae.docx", original_institution="Emirates NBD", geography="阿联酋",
                    indicator="石油GDP增速", reference_period="2027年", value="25.1", unit="%",
@@ -583,7 +582,7 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(result["geography"], "unknown")
 
     def test_report_filters_by_institution_without_embedding_records(self):
-        from report import figure, search_text
+        from research_core.report import figure, search_text
 
         row = dict(summary="IMF预计2027年通胀率降至2.5%", quote="预计2027年通胀率降至2.5%。", indicator="通胀率",
                    geography="阿联酋", reference_period="2027年", value="2.5", unit="%", qualifier=None,

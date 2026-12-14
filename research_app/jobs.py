@@ -10,7 +10,7 @@ from threading import Lock
 
 from filelock import Timeout
 
-import common
+from research_core import common
 from research_app import chatgpt, host
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ from research_app.stages.synthesis import pipeline as pipeline_mod, wire as wire
 
 WORKER_VERSION = tuple(
     (path.relative_to(ROOT).as_posix(), common.file_digest(path))
-    for pattern in ("research_app/**/*.py", "skills/*/scripts/**/*.py")
+    for pattern in ("research_app/**/*.py", "research_core/**/*.py")
     for path in sorted(ROOT.glob(pattern))
 )
 

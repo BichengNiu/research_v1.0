@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from common import key, load_record, save_record, nonempty
+from research_core.common import key, load_record, save_record, nonempty
 from research_app.host import ModelTransportError, OutputTruncated
 
 VERSION = 6

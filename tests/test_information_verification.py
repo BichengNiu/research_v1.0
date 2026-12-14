@@ -4,11 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_synthesize import project, retrieval, TASK, s
-import common
-import information
-import retrieve
-import research_app  # noqa: F401  (puts the Skill scripts on sys.path)
-import analyze
+from research_core import common
+from research_core import information
+from research_core import retrieve
+from research_core import analyze
 from research_app.stages import analysis as analysis_mod
 
 

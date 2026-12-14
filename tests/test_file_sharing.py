@@ -1,6 +1,5 @@
 """Atomic writes, reads and project publication survive transient Windows sharing denials."""
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -14,8 +13,7 @@ from research_app import host
 from research_app import projects as projects_mod
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "skills" / "research-retrieve" / "scripts"))
-import common
+from research_core import common
 
 REAL_REPLACE = os.replace
 REAL_READ_BYTES = Path.read_bytes

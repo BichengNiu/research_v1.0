@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-- `skills/research-master/SKILL.md` coordinates the research workflow. `skills/research-retrieve/` contains ingestion, retrieval, validation, and reporting code. `skills/research-synthesize/` contains synthesis and reuse code. `skills/research-analyze/` contains structured analysis, dialogue and publication. Keep the four active skill directories adjacent and consult each skill’s `references/` for its contracts.
+- skills/research-master/SKILL.md coordinates the research workflow. The four active skill directories (research-master, research-retrieve, research-synthesize, research-analyze) now hold only SKILL.md and references/, which define each skill's contracts. The Python code they describe lives in research_core/ (ingestion, retrieval, validation, reporting, synthesis, analysis, publication) and research_app/ (the application, in per-stage packages). Keep the four skill directories adjacent and consult each skill's references/ for its contracts.
 - `project/` contains the original Word source under `sources/` and the synthesis task at `task.json`.
 - `tests/` contains Python tests, simulated inputs in `fixtures/`, and focused regression tests. See `docs/acceptance.md` for release acceptance checks.
 
@@ -19,7 +19,7 @@ Run commands from the repository root.
 
 ## Coding Style and Contracts
 
-Use four-space Python indentation and `snake_case` for modules, functions, and variables. Reuse `research-retrieve/scripts/common.py` helpers for shared serialization, integrity checks, and file operations. Keep CLI behavior and schema references aligned when changing a contract. Preserve the shared run ID and single-writer workflow. Use a separate project when working with a subset of sources.
+Use four-space Python indentation and `snake_case` for modules, functions, and variables. Reuse research_core/common.py helpers for shared serialization, integrity checks, and file operations. Keep CLI behavior and schema references aligned when changing a contract. Preserve the shared run ID and single-writer workflow. Use a separate project when working with a subset of sources.
 
 ## Testing
 

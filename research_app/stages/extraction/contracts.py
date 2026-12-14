@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-import validate
+from research_core import validate
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
