@@ -988,8 +988,15 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = synthesis_fixture.candidate(evidence)
             app.save(work / "candidate.json", candidate)
             app.common.atomic(work / "candidate.md", markdown.encode("utf-8"))
-            state["feedback"] = [dict(paragraph=candidate["paragraphs"][0]["id"],
-                                      note="修订建议", source_run=old_run)]
+            feedback = [dict(paragraph=candidate["paragraphs"][0]["id"], note="修订建议", source_run=old_run)]
+            original = dict(state, synth_run=old_run, phase="draft_review", revision=1)
+            app.save(folder / "state.json", original)
+            with self.assertRaisesRegex(ValueError, "旧版未分节草稿不支持段落修订，请重新综合"):
+                app.mutate(folder, 1, "draft_review", phase="synthesis_queued",
+                           synth_run=state["synth_run"], feedback=feedback)
+            self.assertEqual(app.read(folder / "state.json"), original)
+
+            state["feedback"] = feedback
             model = Mock(side_effect=AssertionError("legacy feedback must not call the model"))
             with self.assertRaisesRegex(ValueError, "旧版未分节草稿不支持段落修订，请重新综合"):
                 app.synthesis_job(folder, state, model)

@@ -299,6 +299,8 @@ def mutate(folder, revision, expected, **changes):
             for source, adapter in changes["adapters"].items():
                 if state["adapters"].get(source) != adapter:
                     validate_visual_confirmation(folder, state, source, adapter)
+        if changes.get("phase") == "synthesis_queued":
+            check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
         reset_execution(state, changes.get("phase"), changes)
         updated = dict(state, **changes) | {"revision": revision + 1}
         if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
@@ -4270,15 +4272,26 @@ def opinion_context(units, evidence):
                         | {"quote": evidence[eid]["quote"][:SEMANTIC_QUOTE_LIMIT]} for eid in cited}
 
 
+def check_synthesis_feedback(folder, feedback):
+    """Check that paragraph feedback can use the source draft's section mapping."""
+    if feedback and (source_run := feedback[-1].get("source_run")):
+        common.run_paths(folder, source_run, "synthesize")
+        require_synthesis_mapping(folder / "checkpoints" / source_run / "large")
+
+
+def require_synthesis_mapping(section_root):
+    if section_root is None or not (mapping := section_root / "mapping.json").is_file():
+        raise ValueError("旧版未分节草稿不支持段落修订，请重新综合")
+    return mapping
+
+
 def large_synthesis(task, evidence, books, instructions, payload, generate, root, *, previous_large=None):
     """Plan a global outline, validate sections independently and review the merged draft."""
     ids = list(evidence)
     outline_path = root / "outline.json"
     previous_mapping, affected = {}, None
     if "previous_candidate" in payload:
-        if previous_large is None or not (previous_large / "mapping.json").is_file():
-            raise ValueError("旧版未分节草稿不支持段落修订，请重新综合")
-        previous_receipt = common.load_record(previous_large / "mapping.json")
+        previous_receipt = common.load_record(require_synthesis_mapping(previous_large))
         if previous_receipt["draft_hash"] != common.key(payload["previous_candidate"]):
             raise ValueError("原分节映射与冻结候选稿不一致")
         previous_mapping = previous_receipt["paragraphs"]

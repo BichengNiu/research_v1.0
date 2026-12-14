@@ -306,6 +306,10 @@ def queue_job(root,project_id,revision,phase,**updates):
             raise ValueError("unsupported shared research phase")
         if phase in RESEARCH_JOBS and not state.get("catalog_run"):
             raise ValueError("select evidence before starting research")
+        if phase == "synthesis_queued" and (feedback := updates.get("feedback", state.get("feedback"))):
+            if not (folder / "output").is_dir():
+                library_artifacts.materialize(db, root, project_id, folder)
+            workflow.check_synthesis_feedback(folder, feedback)
         workflow.reset_execution(state, phase, updates)
         state.update(updates)
         for field in workflow.ERROR_FIELDS:
