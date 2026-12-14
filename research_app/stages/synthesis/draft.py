@@ -197,10 +197,6 @@ def stored_draft(generate, checkpoint, instructions, payload, expected, *, valid
     if validation_feedback:
         identity = common.key([identity, validation_feedback])
     path = checkpoint / "drafts" / (identity + ".json")
-    if path.is_file():
-        response = common.load_record(path)
-        calls.note_reused(generate)
-        return response
 
     def shape(response):
         if not isinstance(response, dict):
@@ -213,24 +209,15 @@ def stored_draft(generate, checkpoint, instructions, payload, expected, *, valid
             raise ValueError("draft limitations must be a list")
         return response
 
-    error = validation_feedback
-    for _ in range(3):
-        try:
-            response = generate(instructions, dict(payload, validation_feedback=error))
-        except (host.ModelTransportError, host.OutputTruncated):
-            raise
-        except host.InvalidModelOutput as exc:
-            error = collaboration.feedback(exc)
-            continue
-        try:
-            shape(response)
-        except (ValueError, KeyError, TypeError) as exc:
-            save_rejected(checkpoint, "draft", response, exc)
-            error = collaboration.feedback(exc)
-            continue
-        common.save_record(path, response)
-        return response
-    raise ValueError("综合草稿校验失败：" + error)
+    def generate_draft():
+        response, _ = calls.checked_call(
+            generate, instructions, payload, shape, attempts=3, error_prefix="综合草稿校验失败：",
+            feedback=collaboration.feedback, error=validation_feedback,
+            reject=lambda response, exc: save_rejected(checkpoint, "draft", response, exc),
+            call_errors=(host.InvalidModelOutput,))
+        return response, response
+
+    return calls.cached(path, generate_draft, reused=generate)
 
 
 def save_rejected(checkpoint, stage, response, reason, request=None):

@@ -5,7 +5,7 @@ import re
 
 import common
 import synthesize
-from research_app import calls, host
+from research_app import calls
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
 
@@ -82,22 +82,10 @@ def synthesis_outline(evidence, payload, generate, path):
         calls.note_reused(generate)
         return outline
     def checked(checkpoint, prompt, data, validate, call=generate):
-        if checkpoint.is_file():
-            result = validate(common.load_record(checkpoint))
-            calls.note_reused(call)
-            return result
-        error = ""
-        for _ in range(3):
-            try:
-                result = validate(call(prompt, dict(data, validation_feedback=error)))
-            except (host.ModelTransportError, host.OutputTruncated):
-                raise
-            except (ValueError, KeyError, TypeError) as exc:
-                error = str(exc)
-                continue
-            common.save_record(checkpoint, result)
-            return result
-        raise ValueError("综合逻辑架构校验失败：" + error)
+        def generate_checked():
+            _, result = calls.checked_call(call, prompt, data, validate, attempts=3, error_prefix="综合逻辑架构校验失败：")
+            return result, result
+        return calls.cached(checkpoint, generate_checked, read=validate, reused=call)
 
     def validate_topics(result):
         common.fields(result, ("title", "topics"), label="synthesis topics")

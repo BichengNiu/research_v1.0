@@ -38,10 +38,7 @@ def build_section(item, generate, prior=None, *, affected, books, evidence, ids,
     if paragraphs := context_mod.source_paragraphs(evidence, {row["source"] + "#" + row["location"]
                                                   for row in subset.values()}):
         section_payload["paragraphs"] = paragraphs
-    if verification := information.restrict_context(payload.get("verification", {}), subset):
-        section_payload["verification"] = verification
-    if delta := increments.restrict_context(payload.get("increments", {}), subset):
-        section_payload["increments"] = delta
+    section_payload.update(context_mod.restricted_context(payload, subset))
     section_instructions = instructions + (
         "\nWrite only the assigned section body. Its title is supplied by the host; omit title and abstract. "
         "Use at most two levels of subordinate headings (level 2 or 3). "
@@ -115,12 +112,23 @@ def merged_validation(candidate_sections, *, evidence, outline, task, zh):
     return draft, dispositions, mapping, summaries, body, markdown
 
 
+def strip(text):
+    return re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
+
+
+def revalidated(draft, subset, task, books, *, title, part):
+    """Validate a repaired section draft against its own evidence and return it as a section record."""
+    candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
+        draft, subset, task, books, section_title=title, importance=part.get("important_evidence"),
+        limitations=part.get("limitations", []), allow_open_omissions=True)
+    return dict(candidate=candidate, markdown=markdown, draft=normalized)
+
+
 def repeated_heading_repair(candidate_sections, message, attempt, *, books, evidence, generate, outline, root, task):
     """Rename only the later subheading that duplicates an earlier section's heading."""
     match = re.fullmatch(r"duplicate section headings: (.+) / (.+)", message)
     if not match:
         return None
-    strip = lambda text: re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
     earlier, later = strip(match[1]), strip(match[2])
     for index in reversed(range(len(candidate_sections))):
         section = candidate_sections[index]
@@ -137,19 +145,14 @@ def repeated_heading_repair(candidate_sections, message, attempt, *, books, evid
         title = outline["sections"][index]["title"]
         repaired = repair_mod.targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
                                    task, section_title=title, attempt=attempt)
-        part = section["draft"]
-        candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
-            repaired, subset, task, books, section_title=title, importance=part.get("important_evidence"),
-            limitations=part.get("limitations", []), allow_open_omissions=True)
         updated = list(candidate_sections)
-        updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
+        updated[index] = revalidated(repaired, subset, task, books, title=title, part=section["draft"])
         return updated
     return None
 
 
 def repeated_fact_repair(candidate_sections, exc, attempt, *, books, evidence, generate, outline, root, task):
     """Remove a pure repeat or patch the repeated portion of a sentence with other evidence."""
-    strip = lambda text: re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
     found = re.findall(r"repeated quantitative fact across sections: ([^;]+?) / ([^;]+?) \(S\d+, (E\w+)\)", str(exc))
     if not found:
         return repeated_heading_repair(candidate_sections, str(exc), attempt, books=books, evidence=evidence, generate=generate, outline=outline, root=root, task=task)
@@ -226,17 +229,14 @@ def repeated_fact_repair(candidate_sections, exc, attempt, *, books, evidence, g
             if not any(block.get("kind") != "heading" for block in pruned):
                 return None
             try:
-                candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
-                    dict(part, blocks=pruned), subset, task, books, section_title=later,
-                    importance=part.get("important_evidence"), limitations=part.get("limitations", []),
-                    allow_open_omissions=True)
+                revised = revalidated(dict(part, blocks=pruned), subset, task, books, title=later, part=part)
             except draft_mod.SynthesisDefect:
                 if not sentences:
                     raise
                 return None
-            if preserve - synthesize.covered_evidence(candidate["units"], subset):
+            if preserve - synthesize.covered_evidence(revised["candidate"]["units"], subset):
                 return None
-            updated[index] = dict(candidate=candidate, markdown=markdown, draft=normalized)
+            updated[index] = revised
         if pending:
             return None
     return updated
@@ -397,59 +397,49 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             global_payload[key] = payload[key]
     issue_path = root / "global-issues.json"
     identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate)])
-    if issue_path.is_file():
-        record = common.load_record(issue_path)
+    def validate_global(result):
+        common.fields(result, ("issues",), label="global body audit")
+        issues = result["issues"]
+        for issue in issues:
+            common.fields(issue, ("sections", "problem"),
+                          ("block", "claim", "type", "evidence_ids", "suggestion"), label="global section issue")
+            indices = issue["sections"]
+            if (not isinstance(indices, list) or not indices
+                    or any(type(i) is not int or not 0 <= i < len(sections) for i in indices)
+                    or len(set(indices)) != len(indices) or not common.nonempty(issue["problem"])):
+                raise ValueError("全局问题必须定位到有效分节")
+            block, claim = issue.get("block"), issue.get("claim")
+            if block is not None and type(block) is not int:
+                raise ValueError("全局问题的 block 必须是整数块序号或 null")
+            if block is not None and not 0 <= block < len(sections[indices[0]]["draft"]["blocks"]):
+                # block only locates the finding; one outside sections[0] leaves it unlocated, not lost.
+                issue["block"] = None
+            if claim is not None and type(claim) is not int:
+                raise ValueError("全局问题的 claim 必须是整数句子序号或 null")
+            if issue.get("block") is not None:
+                slots = patch_mod.claim_slots(sections[indices[0]]["draft"]["blocks"][block])
+                if not slots or claim is None or not 0 <= claim < len(slots):
+                    issue["claim"] = None
+            if issue.get("type", "other") not in synthesis_contracts_mod.SEMANTIC_ISSUE_TYPES:
+                raise ValueError("全局问题类型无效")
+            if (not isinstance(issue.get("evidence_ids", []), list)
+                    or any(eid not in evidence for eid in issue.get("evidence_ids", []))
+                    or not isinstance(issue.get("suggestion", ""), str)):
+                raise ValueError("全局问题的 evidence_ids 必须是已提供的证据 ID，suggestion 必须是字符串")
+        return issues
+
+    def read_global(record):
         if record["identity"] != identity:
             raise ValueError("全局审查断点与当前分节不一致")
-        issues = record["issues"]
-        calls.note_reused(generate)
-    else:
-        error = ""
-        for _ in range(3):
-            raw = None
-            try:
-                result = generate(global_prompt, dict(global_payload, validation_feedback=error))
-                raw = deepcopy(result)
-                common.fields(result, ("issues",), label="global body audit")
-                issues = result["issues"]
-                for issue in issues:
-                    common.fields(issue, ("sections", "problem"),
-                                  ("block", "claim", "type", "evidence_ids", "suggestion"), label="global section issue")
-                    indices = issue["sections"]
-                    if (not isinstance(indices, list) or not indices
-                            or any(type(i) is not int or not 0 <= i < len(sections) for i in indices)
-                            or len(set(indices)) != len(indices) or not common.nonempty(issue["problem"])):
-                        raise ValueError("全局问题必须定位到有效分节")
-                    block, claim = issue.get("block"), issue.get("claim")
-                    if block is not None and type(block) is not int:
-                        raise ValueError("全局问题的 block 必须是整数块序号或 null")
-                    if block is not None and not 0 <= block < len(sections[indices[0]]["draft"]["blocks"]):
-                        # block only locates the finding; one outside sections[0] leaves it unlocated, not lost.
-                        issue["block"] = None
-                    if claim is not None and type(claim) is not int:
-                        raise ValueError("全局问题的 claim 必须是整数句子序号或 null")
-                    if issue.get("block") is not None:
-                        slots = patch_mod.claim_slots(sections[indices[0]]["draft"]["blocks"][block])
-                        if not slots or claim is None or not 0 <= claim < len(slots):
-                            issue["claim"] = None
-                    if issue.get("type", "other") not in synthesis_contracts_mod.SEMANTIC_ISSUE_TYPES:
-                        raise ValueError("全局问题类型无效")
-                    if (not isinstance(issue.get("evidence_ids", []), list)
-                            or any(eid not in evidence for eid in issue.get("evidence_ids", []))
-                            or not isinstance(issue.get("suggestion", ""), str)):
-                        raise ValueError("全局问题的 evidence_ids 必须是已提供的证据 ID，suggestion 必须是字符串")
-            except (host.ModelTransportError, host.OutputTruncated):
-                raise
-            except (ValueError, KeyError, TypeError) as exc:
-                if raw is not None:
-                    draft_mod.save_rejected(root, "global-audit", raw, exc)
-                error = str(exc)
-                continue
-            break
-        else:
-            raise ValueError("全局正文审查校验失败：" + error)
-        record = dict(identity=identity, issues=issues)
-        common.save_record(issue_path, record)
+        return record["issues"]
+
+    def audit_global():
+        _, found = calls.checked_call(
+            generate, global_prompt, global_payload, validate_global, attempts=3, error_prefix="全局正文审查校验失败：",
+            reject=lambda response, exc: draft_mod.save_rejected(root, "global-audit", response, exc))
+        return dict(identity=identity, issues=found), found
+
+    issues = calls.cached(issue_path, audit_global, read=read_global, reused=generate)
     # Located AI findings go to the existing bounded targeted repair; the repaired section must pass every
     # program check (section and merged) or the original stays. Findings left unrepaired are disclosed.
     located = {}
@@ -523,7 +513,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
     opinions = [*global_notes, *review_opinions, *collaboration.open_notes(audit)]
     disclosures = context_mod.finding_disclosures(opinions)
     draft["limitations"] = [*kept, *review_notes, *disclosures]
-    review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + common.key(record)
+    review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + common.key(dict(identity=identity, issues=issues))
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
                   fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])

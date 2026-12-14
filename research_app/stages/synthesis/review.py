@@ -2,8 +2,6 @@
 from copy import deepcopy
 
 import common
-import information
-import increments
 from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
@@ -38,29 +36,19 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
                 raise ValueError(f"stale[{key}].of must point to a supplied key that stays out of stale")
         return stale
 
-    if path.is_file():
-        record = common.load_record(path)
+    def read(record):
         if record["identity"] != identity:
             raise ValueError("限制说明一致性断点与当前稿件不一致")
-        stale = checked(record["result"])
-    else:
-        error = ""
-        for _ in range(3):
-            result = None
-            try:
-                result = generate(synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, dict(data, validation_feedback=error))
-                stale = checked(result)
-            except (host.ModelTransportError, host.OutputTruncated):
-                raise
-            except (ValueError, KeyError, TypeError) as exc:
-                if result is not None:
-                    draft_mod.save_rejected(path.parent, "limitations", result, exc)
-                error = str(exc)
-                continue
-            break
-        else:
-            raise ValueError("限制说明一致性检查校验失败：" + error)
-        common.save_record(path, dict(identity=identity, result=result))
+        return checked(record["result"])
+
+    def check_limitations():
+        result, stale = calls.checked_call(
+            generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
+            error_prefix="限制说明一致性检查校验失败：",
+            reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
+        return dict(identity=identity, result=result), stale
+
+    stale = calls.cached(path, check_limitations, read=read)
     return [text for key, text in list(keys.items())[len(retained):] if key not in stale]
 
 
@@ -105,10 +93,7 @@ def review_sections(sections, task, evidence, books, payload, generate, root):
                             evidence={eid: context_mod.synthesis_evidence_view(row) for eid, row in subset.items()})
         if paragraphs := context_mod.source_paragraphs(subset):
             unit_payload["paragraphs"] = paragraphs
-        if verification := information.restrict_context(payload.get("verification", {}), subset):
-            unit_payload["verification"] = verification
-        if delta := increments.restrict_context(payload.get("increments", {}), subset):
-            unit_payload["increments"] = delta
+        unit_payload.update(context_mod.restricted_context(payload, subset))
         if context := context_mod.synthesis_source_context(subset, books):
             unit_payload["source_context"] = context
         if related := context_mod.related_candidates(subset, evidence):
