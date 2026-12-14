@@ -77,11 +77,12 @@ def review_unit_groups(sections):
     return [part for group in groups for part in split(group)]
 
 
-def review_sections(sections, task, evidence, books, payload, generate, root):
+def review_sections(ctx, sections):
     """Advisory review of merged units; a revision that violates program rules is rejected, never accepted.
 
     Returns the sections, program process notes, and the AI review opinions left open after bounded revision.
     """
+    task, evidence, books, payload, generate, root = ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root
     notes, opinions, material = [], [], []
 
     def review_unit(item, generate):

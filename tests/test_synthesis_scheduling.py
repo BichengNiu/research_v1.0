@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from research_app import jobs as jobs_mod
 from research_app import host
-from research_app.stages.synthesis import contracts as synthesis_contracts_mod
+from research_app.stages.synthesis import context as context_mod, contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import repair as repair_mod
@@ -33,8 +33,9 @@ class ReviewUnits(unittest.TestCase):
         with patch.object(review_mod, "review_unit_groups", lambda rows: [[i] for i in range(len(rows))]), \
                 patch.object(collaboration, "run", run), \
                 patch.object(draft_mod, "validate_draft", side_effect=draft_mod.SynthesisDefect("bad")):
-            return review_mod.review_sections(sections, {"language": "zh"}, {}, {}, {"scope": {}}, lambda prompt, data: {},
-                                       Path("review"))
+            return review_mod.review_sections(context_mod.SynthesisContext(
+                task={"language": "zh"}, evidence={}, books={}, instructions="", payload={"scope": {}},
+                generate=lambda prompt, data: {}, root=Path("review")), sections)
 
     def test_units_run_concurrently_and_merge_in_unit_order(self):
         barrier = Barrier(3, timeout=5)  # all three units must be inside run at once
@@ -111,7 +112,7 @@ class ReviewUnits(unittest.TestCase):
 
 
 class LargeSynthesisSchedule(unittest.TestCase):
-    """Real large_synthesis with scripted model responses; two sections, as in the existing orchestration tests."""
+    """Real pipeline.run with scripted model responses; two sections, as in the existing orchestration tests."""
 
     def setUp(self):
         self.model_maker = lambda calls, write: workflow_tests.CollaborationWorkflow.large_synthesis_model(

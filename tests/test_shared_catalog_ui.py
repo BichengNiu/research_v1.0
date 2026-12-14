@@ -297,7 +297,7 @@ class SharedCatalogUI(unittest.TestCase):
             next(b for b in ui.button if b.label == "信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
-            with patch.object(pipeline_mod, "large_synthesis", return_value=(compiled, markdown)), patch.object(
+            with patch.object(pipeline_mod, "run", return_value=(compiled, markdown)), patch.object(
                     jobs_mod, "job_generator", return_value=model):
                 next(w for w in ui.button if w.label == "开始综合").click().run()
             self.assertFalse(ui.exception)

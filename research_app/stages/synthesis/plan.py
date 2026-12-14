@@ -20,8 +20,9 @@ def stated_fact(row):
     return value, institution, indicator, geography, annual[1] if annual else period
 
 
-def synthesis_outline(evidence, payload, generate, path):
+def synthesis_outline(ctx, path):
     """Plan semantic topics, assign bounded batches, then allocate section capacity."""
+    evidence, payload, generate = ctx.evidence, ctx.payload, ctx.generate
     ids = list(evidence)
     costs = [context_mod.synthesis_atom_cost(evidence[eid]) for eid in ids]
     compact = [dict(index=i, **{k: row[k] for k in

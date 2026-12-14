@@ -300,7 +300,7 @@ class SharedProjects(unittest.TestCase):
         synth_run = "shared-synthesis"
         task = dict(TASK,objective=verified[0]["objective"])
         compiled, markdown = candidate(verified[2])
-        with patch.object(pipeline_mod, "large_synthesis",return_value=(compiled, markdown)):
+        with patch.object(pipeline_mod, "run",return_value=(compiled, markdown)):
             state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
                 generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
         self.assertEqual(state["phase"],"draft_review",state.get("error"))
