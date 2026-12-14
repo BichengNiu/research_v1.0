@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 from openpyxl import Workbook
 
 from research_app import workflow as app
+from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
 from test_atom_workflow import extract_bundle, stage_fixture, staged_project
 from word_fixture import word_fixture
 
@@ -30,13 +31,13 @@ def fixture_collaboration(generate, prompt, data, **options):
 
 def intake_fixture(name, uploads, online, *, provider="deepseek", api_key=None, credential_secret=None, ai_settings=None):
     from uuid import uuid4
-    folder = app.data_root() / "unified" / ".intake" / uuid4().hex
+    folder = projects_mod.data_root() / "unified" / ".intake" / uuid4().hex
     return stage_fixture(folder, name, uploads, online, provider=provider, api_key=api_key,
                          credential_secret=credential_secret, ai_settings=ai_settings)
 
 
 def intake_paths():
-    return sorted((app.data_root() / "unified" / ".intake").glob("*/state.json"))
+    return sorted((projects_mod.data_root() / "unified" / ".intake").glob("*/state.json"))
 
 
 class StreamlitWorkflow(unittest.TestCase):
@@ -50,11 +51,11 @@ class StreamlitWorkflow(unittest.TestCase):
         key = "synthetic-test-api-key"
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Failure", [("report.txt", b"Test report")], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             phase = state["phase"]
             with patch.dict(app.JOBS, {phase: Mock(side_effect=RuntimeError(key + " backend failure"))}):
                 app.work_once(folder, key)
-            blocked = app.read_project(folder)
+            blocked = projects_mod.read_project(folder)
             self.assertEqual(blocked["phase"], "blocked")
             self.assertEqual(blocked["retry"], phase)
             # Researchers see an actionable message; the raw cause is kept for diagnosis.
@@ -80,12 +81,12 @@ class StreamlitWorkflow(unittest.TestCase):
                 app.host, "lookup", side_effect=[([], ""), ([{"matched": True, "conflicts": ["author"]}], "")]
             ):
                 app.work_once(folder, "test-key")
-                state = app.read(folder / "state.json")
+                state = projects_mod.read(folder / "state.json")
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertTrue(state["books"]["sources/001.txt"]["auto_confirmed"])
                 self.assertTrue(state["books"]["sources/002.txt"]["confirmed"])
-                self.assertTrue(app.lookup_book(state["books"]["sources/001.txt"])["confirmed"])
-                self.assertFalse(app.lookup_book(state["books"]["sources/002.txt"])["confirmed"])
+                self.assertTrue(intake_mod.lookup_book(state["books"]["sources/001.txt"])["confirmed"])
+                self.assertFalse(intake_mod.lookup_book(state["books"]["sources/002.txt"])["confirmed"])
 
     def test_codex_provider_is_available_only_locally(self):
         def metadata(_instructions, payload, **settings):
@@ -99,13 +100,13 @@ class StreamlitWorkflow(unittest.TestCase):
                     cloud = staged_project("cloud", "Cloud", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(cloud, None)
-                    self.assertEqual(app.read(cloud / "state.json")["phase"], "blocked")
+                    self.assertEqual(projects_mod.read(cloud / "state.json")["phase"], "blocked")
                     generate.assert_not_called()
                 with patch.dict(os.environ, {"RESEARCH_LOCAL_DEV": "1"}):
                     local = staged_project("local-dev", "Local", [("source.txt", b"Report")], False,
                                        provider="chatgpt")
                     app.work_once(local, None)
-                    state = app.read(local / "state.json")
+                    state = projects_mod.read(local / "state.json")
                     self.assertEqual(state["phase"], "bibliography_review")
                     self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
                                      "Report")
@@ -215,7 +216,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(any(widget.label == "AI 模型" for widget in ui.selectbox))
             state_path, = intake_paths()
             folder = state_path.parent
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             self.assertEqual(state["ai_settings"], {"model_name": "deepseek-v4-pro", "reasoning_effort": "high"})
             generate.assert_called_once()
             self.assertEqual(generate.call_args.kwargs, {"api_key": "test-key", **state["ai_settings"]})
@@ -224,9 +225,9 @@ class StreamlitWorkflow(unittest.TestCase):
         lines = ["Cover title", *(f"Body paragraph {index}" for index in range(60)), "Publisher: Example Press"]
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Long file", [("report.txt", "\n".join(lines).encode())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             generate = Mock(return_value={"fields": {}})
-            app.bibliography(folder, state, generate)
+            intake_mod.bibliography(folder, state, generate)
             generate.assert_called_once()
             submitted = [row["text"] for row in generate.call_args.args[1]["blocks"]]
             self.assertLessEqual(len(submitted), 20)
@@ -240,9 +241,9 @@ class StreamlitWorkflow(unittest.TestCase):
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ):
             folder = intake_fixture("Parse problems", [("report.txt", b"Report")], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(folder / "state.json", dict(state, phase="blocked", retry="retrieve_queued",
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(folder / "state.json", dict(state, phase="blocked", retry="retrieve_queued",
                      parse_issues=[{"source": "sources/001.txt", "reason": "无法读取正文"}]))
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
@@ -312,23 +313,23 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(app.host, "model", side_effect=section_model(
                     fake_model, title="Sales outlook", topic="Sales trends")):
                 folder = staged_project("alice", "Test", [("annual.txt", b"Annual report\nSales recovered.")], False)
-                self.assertFalse((app.data_root() / "test-workspaces" / "bob").exists())
+                self.assertFalse((projects_mod.data_root() / "test-workspaces" / "bob").exists())
                 state_path = folder / "state.json"
                 app.work_once(folder, "test-key")
-                state = app.read(state_path)
+                state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "bibliography_review", state)
                 self.assertEqual(state["books"]["sources/001.txt"]["fields"]["title"]["value"],
                                  "Annual report")
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
                 with self.assertRaisesRegex(ValueError, "请先确认"):
-                    app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
+                    projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
                 state["books"]["sources/001.txt"]["confirmed"] = True
-                app.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
+                projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
                            retrieve_run="retrieve", books=state["books"],
                            frozen_books=state["books"], feedback=[])
                 app.work_once(folder, "test-key")
-                state = app.read(state_path)
+                state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "evidence_review", state)
                 _, audit, evidence, _ = app.retrieve.read_publication(folder, "retrieve")
                 self.assertEqual(audit["evidence_count"], 1)
@@ -337,7 +338,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertTrue(all("context_for" not in row for row in evidence.values()))
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
-                    app.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
+                    projects_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
                 _,_,atoms,checksum = app.selection.catalog(folder,state["catalog_run"])
                 request = dict(run="selection",objective=task["objective"])
                 generate = app.job_generator(state,"test-key",compact=False)
@@ -345,19 +346,19 @@ class StreamlitWorkflow(unittest.TestCase):
                 decisions, receipts = app.review_selection(folder,request,generate,atoms,{},policy)
                 app.selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
                                       catalog_hash=checksum,review_receipts=receipts,policy=policy)
-                app.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
+                projects_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
                            synth_run="synth", task=task, retrieve_run=request["run"])
                 app.work_once(folder, "test-key")
-                state = app.read(state_path)
+                state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)
                 self.assertFalse((folder / "output/synth").is_dir())
-                app.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
+                projects_mod.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
                 app.work_once(folder, None)
-                state = app.read(state_path)
+                state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "published", state)
                 self.assertEqual(state["history"][0]["audit"]["source_truth"], "unverified")
                 self.assertTrue((folder / "output/synth/synthesis.html").is_file())
-                publication = app.read(folder / "output/synth/synthesis.json")
+                publication = projects_mod.read(folder / "output/synth/synthesis.json")
                 self.assertEqual(publication["publication"]["references"][0]["title"], "Annual report")
                 self.assertNotIn("test-key", state_path.read_text(encoding="utf-8"))
 
@@ -622,7 +623,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_deepseek_retrieval_uses_same_compact_contract_and_review(self):
         doc = app.ingest.parse_document("阿联酋石油GDP增长4%。".encode(), "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         first = dict(reasons={"1": "数据"}, evidence=[dict(source_id="n1",
             claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"],
@@ -647,7 +648,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_review_unresolved_note_is_kept_without_retry(self):
         doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"],
                     why="Announcement", details=[], relation_anchors=[], **{"class": code})
@@ -670,7 +671,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_compact_optional_event_time_and_empty_candidate(self):
         text = "2026年12月6日发布政策。"
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim=text, subjects=["政策"],
                     why="政策发布", details=[dict(field="event_time", value="2026-12-06")],
@@ -698,7 +699,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_compact_unanchored_optional_date_is_not_published(self):
         doc = app.ingest.parse_document("6 December 2026: Policy announced.".encode(), "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")
         atom = dict(source_id="1.1", claim="Policy announced.", subjects=["policy"],
                     why="announcement", details=[dict(field="event_time", value="2026-12-06")],
@@ -724,7 +725,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     **{"class": code})
         with patch.object(app.host, "model", return_value=dict(reasons={"1": "评级"}, evidence=[atom])):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         accepted, = app.attach_candidates(result["evidence"], doc, {chunk["chunk_id"]: chunk}, "Report").values()
         self.assertNotIn("edits", accepted)
         self.assertNotIn("value_literal", accepted)
@@ -743,7 +744,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据", "2": "数据"},
                                                                evidence=[valid, invalid])):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["a"])
         self.assertIn("unassigned first-pass atom", result["extraction_errors"]["b"])
 
@@ -761,7 +762,7 @@ class StreamlitWorkflow(unittest.TestCase):
             return dict(reasons={"1": "数据"}, evidence=[atom, extra])
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([row["chunk_id"] for row in result["evidence"]], ["body"])
         self.assertEqual(result["extraction_errors"], {})
         self.assertEqual(result["evidence"][0]["relation_anchors"], [
@@ -771,7 +772,7 @@ class StreamlitWorkflow(unittest.TestCase):
         with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"},
                                                                evidence=[dict(atom, relation_anchors=["n99"])])):
             invalid = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                            **app.resolve_ai_settings("deepseek"))
+                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertFalse(invalid["evidence"])
         self.assertIn("unknown supporting source ID", invalid["extraction_errors"]["body"])
 
@@ -796,7 +797,7 @@ class StreamlitWorkflow(unittest.TestCase):
             return dict(reviews={"1": dict(reason="已核对", edits=[])})
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("body", result["reviews"])
 
     def test_compact_recovers_missing_numeric_literal_only_when_unambiguous(self):
@@ -814,7 +815,7 @@ class StreamlitWorkflow(unittest.TestCase):
                             relation_anchors=[], **{"class": code})
                 with patch.object(app.host, "model", return_value=dict(reasons={"1": "数据"}, evidence=[atom])):
                     result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                                   **app.resolve_ai_settings("deepseek"))
+                                                   **projects_mod.resolve_ai_settings("deepseek"))
                 if expected is None:
                     self.assertFalse(result["evidence"])
                     self.assertIn("ambiguous numeric occurrence", result["extraction_errors"]["body"])
@@ -843,7 +844,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                             ("n2", "Output changed -0.3 percent", "Output"))])
         with patch.object(app.host, "model", side_effect=transport):
             result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
                          [("0.2", "%", "0.2 percent"), ("-0.3", "%", "-0.3 percent")])
         for atom in result["evidence"]:
@@ -877,7 +878,7 @@ class StreamlitWorkflow(unittest.TestCase):
         text = "甲减少4%。乙达到4%。"
         doc = app.ingest.parse_document(text.encode(), "sources/001.txt")
         chunk, = doc["chunks"]
-        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         atom = dict(source_id="n2", claim="乙达到4%。", subjects=["乙"],
                     why="原文水平", details=[], relation_anchors=[], **{"class": "水平数据"})
 
@@ -925,7 +926,7 @@ class StreamlitWorkflow(unittest.TestCase):
             return dict(reasons={"1": "两项指标"}, evidence=[atom])
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):
-            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, **app.resolve_ai_settings("chatgpt"))
+            result = app.compact_atom_call(app.EXTRACT_PROMPT, payload, **projects_mod.resolve_ai_settings("chatgpt"))
         actual, = result["evidence"]
         self.assertEqual(actual["quote"], "乙达到4%。")
         self.assertEqual(actual["quote_start"], text.index("乙"))
@@ -960,7 +961,7 @@ class StreamlitWorkflow(unittest.TestCase):
             return {"reviews": {"1": valid, "2": invalid}}
 
         with patch.object(app.chatgpt, "generate", side_effect=transport):
-            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, **app.resolve_ai_settings("chatgpt"))
+            result = app.compact_atom_call(app.REVIEW_PROMPT, payload, **projects_mod.resolve_ai_settings("chatgpt"))
         self.assertEqual(list(result["reviews"]), ["a"])
         self.assertEqual(result["reviews"]["a"]["numbers"],
                          {"1": dict(decision="metadata", reason="Local label")})
@@ -985,7 +986,7 @@ class StreamlitWorkflow(unittest.TestCase):
         response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=money), dict(op="add", atom=trade)])}}
         with patch.object(app.host, "model", return_value=response):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
         first, second = result["reviews"]["body"]["add"]
         self.assertEqual((first["unit"], first["qualifier"], first["geography"]), ("万亿迪拉姆", "超过", "阿联酋"))
@@ -994,7 +995,7 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(second["geography"], "阿联酋、中国")
         with patch.object(app.host, "model", return_value={"reviews": {"1": {"reason": "No change"}}}):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual((result["review_errors"], result["reviews"]["body"]["add"]), ({}, []))
 
     def test_repeated_value_literal_names_its_number_ids(self):
@@ -1011,13 +1012,13 @@ class StreamlitWorkflow(unittest.TestCase):
         response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
         with patch.object(app.host, "model", return_value=response):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("occurs more than once in excerpt 1.1; use its exact number ID (n1 or n2)",
                       result["review_errors"]["body"])
 
     def test_missing_first_pass_reason_is_rechecked_not_retried(self):
         doc = app.ingest.parse_document(b"Policy was announced.", "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"], why="Announcement",
                     details=[], relation_anchors=[],
                     **{"class": next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "行动")})
@@ -1053,7 +1054,7 @@ class StreamlitWorkflow(unittest.TestCase):
             "2": dict(reason="Checked", edits=[])}}
         with patch.object(app.host, "model", return_value=response):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
         self.assertEqual((result["reviews"]["a"]["reject"], result["reviews"]["a"]["numbers"],
                           result["reviews"]["a"]["add"]), ({}, {}, []))
@@ -1075,12 +1076,12 @@ class StreamlitWorkflow(unittest.TestCase):
                 dict(op="add", atom=atom), dict(op="add", atom=extra)])}}
         with patch.object(app.host, "model", return_value=review(foreign)):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
         self.assertEqual([row["chunk_id"] for row in result["reviews"]["body"]["add"]], ["body"])
         with patch.object(app.host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
             result = app.compact_atom_call(app.REVIEW_PROMPT, payload, api_key="test-key",
-                                           **app.resolve_ai_settings("deepseek"))
+                                           **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("atom must belong", result["review_errors"]["body"])
 
     def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):
@@ -1232,7 +1233,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_compact_numeric_repair_keeps_reviewed_evidence_and_requests_only_missing_number(self):
         doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "numeric-repair-test"}
-        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.",
                       subjects=[subject], why="Observed rate", **{"class": "水平数据"})
                  for index, (subject, rate) in enumerate((("A", 4), ("B", 6)), 1)]
@@ -1265,7 +1266,7 @@ class StreamlitWorkflow(unittest.TestCase):
 
     def test_numeric_repair_preserves_corrected_same_id_and_receipts(self):
         doc = app.ingest.parse_document(b"A was 4%, B was 6%, C was 8%, D was 9%.", "sources/001.txt")
-        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("deepseek"))
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "水平数据")
         atoms = [dict(source_id=f"n{index}", claim=f"{subject} was {rate}%.", subjects=[subject],
                       why="Observed rate", details=[], relation_anchors=[], **{"class": code})
@@ -1327,7 +1328,7 @@ class StreamlitWorkflow(unittest.TestCase):
     def test_compact_review_cannot_discard_every_anchored_figure_as_context(self):
         doc = app.ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "compact-numbers-test"}
-        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=app.resolve_ai_settings("chatgpt"))
+        state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
         def transport(_prompt, payload, **_options):
             if "first" not in payload:
                 return dict(reasons={"1": "Two reported rates"}, evidence=[{
@@ -1393,19 +1394,19 @@ class StreamlitWorkflow(unittest.TestCase):
         from time import sleep
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder=staged_project("alice","Progress",[("source.txt",b"Report")],False)
-            state=app.read_project(folder)
+            state=projects_mod.read_project(folder)
             state.update(retrieve_run="progress", feedback=[], correct=[])
             observed=[]
             def model(prompt,payload):
                 if "extraction pass" in prompt:
                     sleep(.6)
-                    current=app.read_project(folder)["progress"]["documents"]["sources/001.txt"]
+                    current=projects_mod.read_project(folder)["progress"]["documents"]["sources/001.txt"]
                     observed.append(current["active_batches"][0]["stage"])
                     return {"evidence":[],"reasons":{row["chunk_id"]:"Title" for row in payload["target"]}}
                 return {"reviews":{row["chunk_id"]:{"reason":"Checked","reject":{},"add":[],"numbers":{}} for row in payload["chunks"]}}
             app.retrieve_job(folder,state,model)
             self.assertEqual(observed,["first_pass"])
-            document = app.read_project(folder)["progress"]["documents"]["sources/001.txt"]
+            document = projects_mod.read_project(folder)["progress"]["documents"]["sources/001.txt"]
             self.assertEqual(document["stage"], "done")
             self.assertEqual(document["verified_batches"], [1])
             self.assertEqual(document["batch_ranges"], [{"batch": 1, "block_start": 1, "block_end": 1}])
@@ -1418,13 +1419,13 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.BackgroundWorker, "submit"):
             folder = intake_fixture("Progress", [("first.txt", b"First report"), ("second.txt", b"Second report")],
                                 False, provider="chatgpt")
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(phase="retrieve_queued", progress={"done": 1, "total": 2, "stage": "scan",
                 "documents": {"sources/001.txt": {"stage": "done"},
                               "sources/002.txt": {"stage": "second_missing", "batch": 2, "batches": 3,
                                                   "block_start": 9, "block_end": 16, "blocks": 20,
                                                   "missing": 2, "attempt": 1}}})
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
@@ -1440,7 +1441,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 "active_batches": [old_batch, dict(old_batch, stage="validate_batch", batch=3,
                                                   block_start=17, block_end=20, missing=0)],
             }
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             ui.run()
             self.assertFalse(ui.exception)
             self.assertTrue(any(item.proto.text == "已校验 1 / 3 批" for item in ui.get("progress")))
@@ -1452,7 +1453,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                         dict(batch=2, block_start=9, block_end=16),
                                         dict(batch=3, block_start=17, block_end=20)],
                 verified_batches=[1], failed_batches=[])
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("second.txt", [row.label for row in ui.expander])
@@ -1467,7 +1468,7 @@ class StreamlitWorkflow(unittest.TestCase):
             os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
         ), patch.object(app.BackgroundWorker, "submit"):
             folder = intake_fixture("Progress", [("report.txt", b"Report")], False, provider="chatgpt")
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             document = dict(stage="batches", blocks=6, batches=3, completed_batches=1,
                             batch_ranges=[dict(batch=n, block_start=2*n-1, block_end=2*n) for n in (1, 2, 3)],
                             verified_batches=[2], failed_batches=[],
@@ -1475,7 +1476,7 @@ class StreamlitWorkflow(unittest.TestCase):
             state.update(phase="retrieve_queued", progress=dict(stage="scan", done=0, total=1,
                          documents={"sources/001.txt": document}))
             path = folder / "state.json"
-            app.save(path, state)
+            projects_mod.save(path, state)
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
@@ -1494,13 +1495,13 @@ class StreamlitWorkflow(unittest.TestCase):
                                            ["第 2 批", "3–4", "已校验"], ["第 3 批", "5–6", "等待处理"]])
 
             document.update(active_batches=[dict(batch=1, stage="review_timeout_split", split_blocks=2, split_part=2)])
-            app.save(path, state)
+            projects_mod.save(path, state)
             ui.run()
             self.assertEqual(batch_rows()[0][2], "原文复查超时，分段补跑 · 2 个原文块，正在处理第 2 / 2 组")
 
             state["progress"].update(stage="finish", done=1)
             document.update(stage="done", completed_batches=3, verified_batches=[1, 2, 3], active_batches=[])
-            app.save(path, state)
+            projects_mod.save(path, state)
             ui.run()
             self.assertIn("正在验收证据并生成报告", [row.value for row in ui.info])
             self.assertEqual([row[2] for row in batch_rows()], ["已校验"] * 3)
@@ -1510,7 +1511,7 @@ class StreamlitWorkflow(unittest.TestCase):
                          error_detail=raw, error_type="PermissionError")
             state["progress"].update(stage="scan", done=0)
             document.update(stage="batches", completed_batches=1, verified_batches=[2], failed_batches=[1])
-            app.save(path, state)
+            projects_mod.save(path, state)
             ui.run()
             self.assertFalse(ui.exception)
             notice = " ".join(row.value for row in ui.warning)
@@ -1534,12 +1535,12 @@ class StreamlitWorkflow(unittest.TestCase):
                                 ("notes.txt", b"Project notes")], False,
                                 api_key="test-key", credential_secret=CREDENTIAL_SECRET)
             state_path = folder / "state.json"
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             state["books"]["sources/001.txt"]["fields"]["title"] = {
                 "value": "Annual report", "status": "原件提取", "source": "正文",
             }
-            app.save(state_path, state)
+            projects_mod.save(state_path, state)
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
@@ -1575,12 +1576,12 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn("标题 · Annual report", notice.text[0].value)
             self.assertIn("作者 / 机构 · 暂无记录", notice.text[0].value)
             self.assertIn("标题 · 暂无记录", notice.text[1].value)
-            self.assertEqual(app.read_project(folder), state)
+            self.assertEqual(projects_mod.read_project(folder), state)
             submit.assert_not_called()
 
             metadata_tab = ui
             next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
-            self.assertTrue(app.read_project(folder)["books"]["sources/001.txt"]["confirmed"])
+            self.assertTrue(projects_mod.read_project(folder)["books"]["sources/001.txt"]["confirmed"])
             self.assertEqual(ui.radio(key=f"bibliography-source-{folder.name}").options,
                              ["report.txt · 已确认", "notes.txt · 资料信息待确认"])
             self.assertEqual([element.proto.body for element in pending_notice().get("html")],
@@ -1588,11 +1589,11 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.radio(key=f"bibliography-source-{folder.name}").set_value("sources/002.txt").run()
             metadata_tab = ui
             next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
-            self.assertTrue(app.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
+            self.assertTrue(projects_mod.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
             self.assertIsNone(pending_notice())
             button("开始提取").click().run()
             self.assertFalse(ui.exception)
-            queued = app.read_project(folder)
+            queued = projects_mod.read_project(folder)
             self.assertEqual(queued["phase"], "retrieve_queued")
             self.assertNotIn("task", queued)
             self.assertNotIn("scope", queued)
@@ -1633,7 +1634,7 @@ class StreamlitWorkflow(unittest.TestCase):
                     for filename in archive.namelist():
                         self.assertEqual(archive.read(filename),
                                          (folder / "output" / queued["retrieve_run"] / filename).read_bytes())
-            setup = app.read_project(folder)
+            setup = projects_mod.read_project(folder)
             self.assertEqual(setup["phase"], "evidence_review")
             self.assertFalse(ui.exception)
             self.assertTrue(any(w.label == "确认入库" for w in ui.button))
@@ -1673,11 +1674,11 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             folder = intake_fixture("书目核对", [("report.txt", b"Example report")], False)
             state_path = folder / "state.json"
-            state = app.read(state_path)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             source = "sources/001.txt"
             state["books"][source]["note"] = app.host.lookup({})[1]
-            app.save(state_path, state)
+            projects_mod.save(state_path, state)
 
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
@@ -1702,11 +1703,11 @@ class StreamlitWorkflow(unittest.TestCase):
             next(field for field in more.text_input if field.label == "DOI").set_value("10.1234/example")
             next(button for button in journal.button if button.label == "确认资料信息").click().run()
             self.assertFalse(ui.exception)
-            saved = app.read(state_path)["books"][source]
+            saved = projects_mod.read(state_path)["books"][source]
             self.assertTrue(saved["confirmed"])
             self.assertEqual(saved["source_type"], "journal_article")
             self.assertEqual(saved["fields"]["doi"]["value"], "10.1234/example")
-            reference, = app.reference_rows({"units": [{"evidence_ids": ["evidence"]}]},
+            reference, = references_mod.reference_rows({"units": [{"evidence_ids": ["evidence"]}]},
                                            {"evidence": {"source": source, "id": "evidence"}}, {source: saved})
             self.assertEqual(reference["type"], "journal_article")
             self.assertEqual(reference["container"], "Example Journal")
@@ -1752,9 +1753,9 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             folder = intake_fixture("图片核对", [("report.docx", self.image_document())], False)
             state_path = folder / "state.json"
-            state = app.read(state_path)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(state_path, state)
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(state_path, state)
 
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
@@ -1767,7 +1768,7 @@ class StreamlitWorkflow(unittest.TestCase):
             next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(ui.warning)
-            saved = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
+            saved = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([entry["status"] for entry in saved], ["transcribed", "no_research_text"])
             self.assertEqual(saved[0]["text"], "Industry | GDP growth\nRetail | 6%")
             self.assertNotIn("text", saved[1])
@@ -1790,8 +1791,8 @@ class StreamlitWorkflow(unittest.TestCase):
             # File names that normalize alike must still get distinct image-review containers.
             folder = intake_fixture("图片核对", [("a b.docx", first), ("a-b.docx", second.getvalue())], False)
             state_path = folder / "state.json"
-            state = app.read(state_path)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             # Give the sources keys that a lossy key normalization would merge.
             encoded = json.dumps(state, ensure_ascii=False)
             for index, name in ((1, "a b"), (2, "a-b")):
@@ -1799,8 +1800,8 @@ class StreamlitWorkflow(unittest.TestCase):
                 encoded = encoded.replace(f"sources/{index:03}.docx", f"sources/{name}.docx")
             state = json.loads(encoded)
             state.update(phase="blocked", retry="retrieve_queued", error="提取暂停")
-            app.save(state_path, state)
-            self.assertEqual(sorted(app.extraction_readiness(state)[1]), ["sources/a b.docx", "sources/a-b.docx"])
+            projects_mod.save(state_path, state)
+            self.assertEqual(sorted(intake_mod.extraction_readiness(state)[1]), ["sources/a b.docx", "sources/a-b.docx"])
 
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/" + folder.name
@@ -1817,11 +1818,11 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.BackgroundWorker, "submit") as submit:
             folder = intake_fixture("默认跳过图片", [("report.docx", self.image_document())],
                                 False, api_key="test-key", credential_secret=CREDENTIAL_SECRET)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             source = state["sources"][0]["source"]
             state["books"][source]["confirmed"] = True
-            app.save(folder / "state.json", state)
+            projects_mod.save(folder / "state.json", state)
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"))
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
@@ -1829,12 +1830,12 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue(any("开始提取时默认跳过" in item.value for item in ui.caption))
             next(button for button in ui.button if button.label == "开始提取").click().run()
             self.assertFalse(ui.exception)
-            saved = app.read_project(folder)
+            saved = projects_mod.read_project(folder)
             self.assertEqual(saved["phase"], "retrieve_queued")
             adapter = saved["adapters"][source]
             self.assertEqual([entry["status"] for entry in adapter["images"]], ["no_research_text"] * 2)
             self.assertTrue(all("DeepSeek 未识别" in entry["review_note"] for entry in adapter["images"]))
-            self.assertEqual(app.extraction_readiness(saved), ([], {}))
+            self.assertEqual(intake_mod.extraction_readiness(saved), ([], {}))
             submit.assert_called()
 
     def test_chatgpt_image_is_attached_to_cli_and_parsed_as_text(self):
@@ -1888,7 +1889,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(transcribe.call_count, 2)
                 login.assert_called_once()
             state_path = folder / "state.json"
-            state = app.read(state_path)
+            state = projects_mod.read(state_path)
             self.assertEqual(state["phase"], "bibliography_review")
             self.assertEqual(state["adapters"], {})
             ui = AppTest.from_file(str(app.ROOT / "streamlit_app.py"), default_timeout=12)
@@ -1907,7 +1908,7 @@ class StreamlitWorkflow(unittest.TestCase):
             image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1", "图片 2"}]
             self.assertEqual([len(tab.divider) for tab in image_tabs], [1, 1])
             self.assertEqual([checkbox.label for tab in image_tabs for checkbox in tab.checkbox], ["该图无需录入"] * 2)
-            self.assertEqual(app.read(state_path)["adapters"], {})
+            self.assertEqual(projects_mod.read(state_path)["adapters"], {})
 
             def edit_cell(frame, **options):
                 updated = frame.copy()
@@ -1920,7 +1921,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
             edited = first.replace("-1.6", "-1.8").replace("2026e", "2026 估计值")
             self.assertFalse(ui.exception)
-            images = app.read(state_path)["adapters"]["sources/001.docx"]["images"]
+            images = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
 
@@ -1967,9 +1968,9 @@ class StreamlitWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
             folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(folder / "state.json", state)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(folder / "state.json", state)
             source = state["sources"][0]["source"]
             texts = ["| 指标 | 2026e\tGDP\t-1.6 |\n| --- | --- |\n| GDP | -1.6 |", "经核对的转录"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"], status="transcribed",
@@ -1977,8 +1978,8 @@ class StreamlitWorkflow(unittest.TestCase):
                       for (meta, _), text in zip(app.ingest.images(original), texts, strict=True)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
             with self.assertRaisesRegex(ValueError, "图片 1 的转录有误，不能保存为已核对：表格 1 第 2 列表头"):
-                app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
-            self.assertEqual(app.read_project(folder)["adapters"], {})
+                projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+            self.assertEqual(projects_mod.read_project(folder)["adapters"], {})
 
     def chatgpt_draft_review(self, scratch, first):
         from streamlit.testing.v1 import AppTest
@@ -2007,7 +2008,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             error, = [item.value for item in ui.error]
             self.assertIn("图片 1 的转录有误，未保存：表格 1 第 2 列表头含多列内容", error)
-            self.assertEqual(app.read_project(folder)["adapters"], {})
+            self.assertEqual(projects_mod.read_project(folder)["adapters"], {})
             self.assertNotIn("图片已全部核对", [caption.value for caption in ui.caption])
 
     def test_pasted_table_is_previewed_then_written_into_the_transcription(self):
@@ -2035,7 +2036,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(ui.dataframe[1].value.values.tolist(), [["GDP", "-1.8", "5.0"], ["非石油", "4.5", "4.8"]])
             self.assertTrue(any("行列数与原表不符：原表 2 列 × 1 行，粘贴的表 3 列 × 2 行" in item.value
                                 for item in ui.warning))
-            self.assertEqual(app.read_project(folder)["adapters"], {})
+            self.assertEqual(projects_mod.read_project(folder)["adapters"], {})
 
             next(button for button in ui.button if button.label == "确认写入转录").click().run()
             self.assertFalse(ui.exception)
@@ -2043,7 +2044,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([field.value for field in ui.text_area if field.label == "粘贴的表格内容"], ["", ""])
             next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
             self.assertFalse(ui.exception)
-            saved = app.read_project(folder)["adapters"]["sources/001.docx"]["images"]
+            saved = projects_mod.read_project(folder)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual(saved[0]["text"], "单位：%\n\n| 指标 | 2026e | 2027f |\n| --- | --- | --- |\n"
                                                "| GDP | -1.8 | 5.0 |\n| 非石油 | 4.5 | 4.8 |\n\n说明：初值")
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
@@ -2068,15 +2069,15 @@ class StreamlitWorkflow(unittest.TestCase):
             original = self.image_document()
             with self.assertRaisesRegex(ValueError, "内容完全相同"):
                 staged_project("alice", "重复资料", [("report.docx", original), ("copy.docx", original)], False)
-            self.assertFalse(list((app.data_root() / "test-workspaces").rglob("state.json")))
+            self.assertFalse(list((projects_mod.data_root() / "test-workspaces").rglob("state.json")))
 
     def test_confirmed_visual_adapter_defers_parser_cache_until_retrieval(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             original = self.image_document()
             folder = staged_project("alice", "图表核对", [("report.docx", original)], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, lambda *_: {"fields": {}})
-            app.save(folder / "state.json", state)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(folder / "state.json", state)
             source = state["sources"][0]["source"]
             images = [dict(location=meta["location"], media_hash=meta["media_hash"],
                            status="transcribed", method="visual_transcription",
@@ -2085,13 +2086,13 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature formal parse")), patch.object(
                 app.ingest, "images", side_effect=AssertionError("Repeated image scan")
             ):
-                app.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+                projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
             self.assertFalse((folder / "library" / "parsed").exists())
             adapter_path = folder / "adapters.json"
-            app.save(adapter_path, {source: adapter})
+            projects_mod.save(adapter_path, {source: adapter})
             self.assertEqual(app.retrieve.plan(folder, "first-parse", adapter_path=adapter_path)["metrics"]["parsed"], 1)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
-                self.assertEqual(app.parsed_upload(folder, source, adapter)["parse_status"], "parsed")
+                self.assertEqual(intake_mod.parsed_upload(folder, source, adapter)["parse_status"], "parsed")
                 self.assertEqual(app.retrieve.plan(folder, "cached-adapter", adapter_path=adapter_path)["metrics"]["parse_reused"], 1)
 
     def test_cloud_access_without_login_or_secrets(self):
@@ -2127,7 +2128,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
             self.assertEqual("intake/"+state_path.parent.name, ui.session_state["route"])
-            state = app.read(state_path)
+            state = projects_mod.read(state_path)
             self.assertEqual(state["phase"], "bibliography_review")
             self.assertTrue(state["online"])
 
@@ -2137,11 +2138,11 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(app.host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
             args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
             with self.assertRaisesRegex(ValueError, "second source failed"):
-                app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
+                projects_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
-            with patch.object(app, "save_project_key", side_effect=OSError("disk failure")):
+            with patch.object(projects_mod, "save_project_key", side_effect=OSError("disk failure")):
                 with self.assertRaises(OSError):
-                    app.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
+                    projects_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_hosted_encrypted_keys_are_bound_to_a_project(self):
@@ -2152,9 +2153,9 @@ class StreamlitWorkflow(unittest.TestCase):
             second = staged_project("bob", "Second", [("second.txt", b"Second report")], False)
             protected = (first / ".deepseek-key").read_bytes()
             (second / ".deepseek-key").write_bytes(protected)
-            self.assertEqual(app.read_project_key(first, secret), "first-key")
-            self.assertIsNone(app.read_project_key(first, "changed-deployment-secret"))
-            self.assertIsNone(app.read_project_key(second, secret))
+            self.assertEqual(projects_mod.read_project_key(first, secret), "first-key")
+            self.assertIsNone(projects_mod.read_project_key(first, "changed-deployment-secret"))
+            self.assertIsNone(projects_mod.read_project_key(second, secret))
 
 
     def test_new_project_accepts_directory_upload(self):
@@ -2177,7 +2178,7 @@ class StreamlitWorkflow(unittest.TestCase):
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
-            state = app.read(state_path)
+            state = projects_mod.read(state_path)
             self.assertEqual([item["label"] for item in state["sources"]], ["first.txt", "second.txt"])
 
     def test_new_project_reports_each_missing_field(self):
@@ -2330,7 +2331,7 @@ class ModelTransportRobustness(unittest.TestCase):
                 app.host.model("test", {}, api_key="test-key")
 
     def test_job_progress_counts_completed_model_calls_without_changing_identity(self):
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="synthesis_queued")
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="synthesis_queued")
         progress = app.JobProgress()
         with patch.object(app.host, "model", return_value={"ok": True}) as model:
             plain = app.job_generator(state, "test-key")
@@ -2342,7 +2343,7 @@ class ModelTransportRobustness(unittest.TestCase):
         self.assertEqual(progress.calls, 2)
 
     def test_resumed_extraction_counts_reused_batches(self):
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="retrieve_queued")
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="retrieve_queued")
         progress = app.JobProgress()
         generate = app.job_generator(state, "test-key", progress=progress)
         self.assertTrue(app.uses_compact_atom_protocol(generate))
@@ -2366,7 +2367,7 @@ class ModelTransportRobustness(unittest.TestCase):
 
     def test_balance_failure_cancels_another_request_during_transport_backoff(self):
         progress = app.JobProgress()
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="synthesis_queued")
         generate = app.job_generator(state, "test-key", progress=progress)
         post, _ = self.post(app.host.requests.ConnectionError("reset"))
@@ -2380,7 +2381,7 @@ class ModelTransportRobustness(unittest.TestCase):
         sent.assert_called_once()
 
     def test_step_timeout_is_applied_to_the_configured_transport(self):
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="synthesis_queued")
         with patch.dict(os.environ, {"RESEARCH_DEEPSEEK_SYNTHESIS_TIMEOUT": "240"}), \
                 patch.object(app.host, "model", return_value={}) as transport:
@@ -2398,11 +2399,11 @@ class ModelTransportRobustness(unittest.TestCase):
             self.assertEqual(progress.calls, 2)
 
     def test_switch_preserves_checkpoint_identity_and_uses_new_transport(self):
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"),
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"),
                      phase="blocked", retry="synthesis_queued", synth_run="saved", model_calls=12)
         old = app.job_generator(dict(state, phase=state["retry"]), "test-key")
-        changes = app.resume_settings(state, "chatgpt", app.resolve_ai_settings("chatgpt"))
-        app.reset_execution(state, state["retry"], changes)
+        changes = projects_mod.resume_settings(state, "chatgpt", projects_mod.resolve_ai_settings("chatgpt"))
+        projects_mod.reset_execution(state, state["retry"], changes)
         resumed = dict(state, **changes)
         resumed["phase"] = state["retry"]
         with patch.object(app.chatgpt, "local_mode", return_value=True), \
@@ -2429,7 +2430,7 @@ class ModelTransportRobustness(unittest.TestCase):
                 self.assertEqual(sent.call_count, app.host.MAX_ATTEMPTS)
 
     def test_retrieval_progress_counts_compact_extraction_calls(self):
-        state = dict(provider="deepseek", ai_settings=app.resolve_ai_settings("deepseek"), phase="retrieve_queued")
+        state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="retrieve_queued")
         blocks = [dict(chunk_id="a", location="a", kind="paragraph", text="甲增长4%。")]
         payload = dict(target=blocks, adjacent=[], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in app.COMPACT_SUBTYPES.items() if subtype == "变化数据")

@@ -1,10 +1,7 @@
 """Bounded producer/reviewer collaboration; never substitutes for a stage validator."""
 from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
-from functools import wraps
-from threading import BoundedSemaphore
 import json
-import os
 from pathlib import Path
 
 from common import key, load_record, save_record, nonempty
@@ -15,16 +12,6 @@ VERSION = 6
 _PROTOCOL = "68a1e9bb5972fdd86d5998bb83cdd44c59c0f45b4839648c00a7fcbaa84c39be"
 
 
-def model_call_slots():
-    """Concurrent model calls; RESEARCH_MODEL_CALLS overrides the default of 4."""
-    raw = os.environ.get("RESEARCH_MODEL_CALLS", "4")
-    if not raw.isdecimal() or not 1 <= int(raw) <= 16:
-        raise ValueError("RESEARCH_MODEL_CALLS 必须是 1 到 16 的整数")
-    return int(raw)
-
-
-MAX_MODEL_CALLS = model_call_slots()
-_SLOTS = BoundedSemaphore(MAX_MODEL_CALLS)
 ROLES = {
     "A": "Check source fidelity, numeric accuracy, attribution, missing evidence and coverage.",
     "B": "Challenge reasoning, classification, scope, alternative explanations and unsupported conclusions.",
@@ -70,27 +57,6 @@ def open_note(issue):
 def open_notes(audit):
     """Disclosed model findings that remained unresolved after bounded correction."""
     return [open_note(issue) for issue in audit.get("open_issues", {}).values()]
-
-
-def bounded(generate, *, identity=None, before_call=None):
-    """Use one global slot, checking job cancellation after acquiring it."""
-    if getattr(generate, "_research_bounded", False) is True:
-        if identity is None:
-            identity = generate.execution_identity
-        if before_call is None and identity == generate.execution_identity:
-            return generate
-        generate = generate.__wrapped__
-    @wraps(generate)
-    def call(*args, **kwargs):
-        if before_call is not None:
-            before_call()
-        with _SLOTS:
-            if before_call is not None:
-                before_call()
-            return generate(*args, **kwargs)
-    call.execution_identity = identity
-    call._research_bounded = True
-    return call
 
 
 def execution_key(generate):

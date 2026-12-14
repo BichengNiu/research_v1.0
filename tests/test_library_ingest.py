@@ -6,6 +6,7 @@ from unittest.mock import patch
 import unittest
 
 from research_app import library_changes, library_ingest, storage, workflow
+from research_app import projects as projects_mod
 from test_synthesize import retrieval
 
 
@@ -29,9 +30,9 @@ class SharedIntake(unittest.TestCase):
     def accepted(self, folder):
         # Existing deterministic annotations exercise the actual Retrieve plan/commit/finish.
         retrieval(folder, "fixture")
-        state = workflow.read_project(folder)
+        state = projects_mod.read_project(folder)
         state.update(phase="evidence_review", catalog_run="fixture-catalog")
-        workflow.save(folder / "state.json", state)
+        projects_mod.save(folder / "state.json", state)
 
     def test_two_independent_batches_and_pre_ai_dedup(self):
         first = "机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。\n".encode()
@@ -44,7 +45,7 @@ class SharedIntake(unittest.TestCase):
         self.accepted(folder)
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 0)
-        with patch.object(workflow, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
+        with patch.object(projects_mod, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
             self.assertEqual(self.initialize([("renamed.txt", first)]), (None, ["renamed.txt"]))
         later, duplicates = self.initialize([("duplicate.txt", first), ("second.txt", second)])
         self.assertEqual(duplicates, ["duplicate.txt"])
@@ -72,13 +73,13 @@ class SharedIntake(unittest.TestCase):
             again, _ = library_ingest.initialize_batch(Path(other), uploads, provider="deepseek",
                         api_key="fixture-key", credential_secret="fixture-secret")
             self.assertEqual(again.name, first.name)
-            self.assertEqual(workflow.read_project(again)["sources"], workflow.read_project(first)["sources"])
+            self.assertEqual(projects_mod.read_project(again)["sources"], projects_mod.read_project(first)["sources"])
             changed, _ = library_ingest.initialize_batch(Path(other) / "changed", uploads[:1],
                         provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
             self.assertNotEqual(changed.name, first.name)
         self.assertTrue(workflow.UUID.fullmatch(first.name))
         with self.assertRaisesRegex(ValueError, "入库批次已存在"):
-            workflow.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
+            projects_mod.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
                 api_key="fixture-key", credential_secret="fixture-secret", scoped_sources=True)
 
     def test_web_intake_scoped_capture_and_duplicate(self):
@@ -88,7 +89,7 @@ class SharedIntake(unittest.TestCase):
             folder, duplicates = library_ingest.initialize_web_batch(self.root, url,
                 provider="deepseek", api_key="fixture-key", credential_secret="fixture-secret")
         self.assertEqual(duplicates, [])
-        state = workflow.read_project(folder)
+        state = projects_mod.read_project(folder)
         self.assertEqual(state["phase"], "bibliography_review")
         self.assertTrue(state["sources"][0]["source"].startswith("sources/" + folder.name + "/web/"))
         source = state["sources"][0]
@@ -105,7 +106,7 @@ class SharedIntake(unittest.TestCase):
             library_ingest.finish_batch(self.root, folder)
         self.accepted(folder)
         library_ingest.publish_batch(self.root, folder, self.compare)
-        source = workflow.read_project(folder)["sources"][0]["source"]
+        source = projects_mod.read_project(folder)["sources"][0]["source"]
         self.assertFalse((self.root / source).exists())
         self.assertTrue((folder / source).exists())
         with closing(storage.open_library(self.root / "research.db")) as db:
@@ -131,7 +132,7 @@ class SharedIntake(unittest.TestCase):
             ("second.txt", "机构B认为生产配额放宽促进产出增长。".encode()),
         ])
         self.accepted(folder)
-        state = workflow.read_project(folder)
+        state = projects_mod.read_project(folder)
         second = state["sources"][1]["source"]
         (folder / second).write_text("tampered", encoding="utf8")
         with self.assertRaises(ValueError):
@@ -174,7 +175,7 @@ class SharedIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             library_ingest.publish_batch(self.root, folder, self.compare)
         self.accepted(folder)
-        source = workflow.read_project(folder)["sources"][0]["source"]
+        source = projects_mod.read_project(folder)["sources"][0]["source"]
         (folder / source).write_text("tampered", encoding="utf8")
         with self.assertRaises(ValueError):
             library_ingest.publish_batch(self.root, folder, self.compare)

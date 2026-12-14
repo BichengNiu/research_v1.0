@@ -1,12 +1,9 @@
 """Persistent, per-project Streamlit workflow around the existing Skills."""
-import csv
 from collections import defaultdict, deque, Counter
 from time import monotonic, sleep
 from functools import partial, wraps
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from io import BytesIO
 from itertools import islice
 import json
 import os
@@ -16,19 +13,17 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 import shutil
 from threading import Event, Lock
-from uuid import uuid4
-from zipfile import BadZipFile, ZipFile
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
-from research_app import chatgpt, credentials, host, transcription
+from research_app import chatgpt, host
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(ROOT / "skills" / "research-synthesize" / "scripts"))
 import common
-from research_app import collaboration
+from research_app import calls, collaboration, intake, projects, references
 import ingest
 import information
 import increments
@@ -48,9 +43,6 @@ TAXONOMY = validate.TAXONOMY_PROMPT
 # The semantic contract is a standalone model-readable source.
 SYNTHESIS = collaboration.SYNTHESIS
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
-FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
-MAX_PROJECT_SOURCES = 20
-MAX_PROJECT_BYTES = 60 * 1024 * 1024
 ATOM_CHECKPOINT_VERSION = "atom-direct-8"
 # Planning estimates; explicit output truncation still triggers local splitting.
 ATOM_INPUT_BYTES = 128000
@@ -114,541 +106,7 @@ COMPACT_ATOM_FIELDS = (
     'is a forecast or estimate, not a fact. Give each atom its own distinct claim; for 从A到B state what each value is.'
 )
 
-MAX_RETRIEVAL_WORKERS = collaboration.MAX_MODEL_CALLS
 UUID = re.compile(r"[a-f0-9]{32}")
-SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
-AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt}
-
-
-def data_root():
-    return Path(os.environ.get("RESEARCH_DATA_DIR", ROOT / ".research-data")).resolve()
-
-
-def project_lock(folder, name="write", *, timeout=0):
-    # Keep locks outside the project directory so it can be moved while locked on Windows.
-    return FileLock(folder.parent / f".{folder.name}.{name}.lock", timeout=timeout)
-
-
-def read(path):
-    return common.read_json(path)
-
-
-def read_project(folder):
-    path = folder / "state.json"
-    try:
-        return read(path)
-    except (FileNotFoundError, ValueError):
-        if path.exists():
-            raise
-        return None
-
-
-def save(path, value):
-    common.write_json(path, value, overwrite=True)
-
-
-def save_project_key(folder, key, secret):
-    with project_lock(folder, "credential", timeout=5):
-        if not folder.is_dir():
-            raise ValueError("项目不存在或已删除。")
-        common.atomic(folder / ".deepseek-key", credentials.protect(folder, key, secret))
-        return key
-
-
-def read_project_key(folder, secret):
-    try:
-        protected = common.read_bytes(folder / ".deepseek-key")
-    except (OSError, ValueError):
-        return None
-    return credentials.unprotect(folder, protected, secret)
-
-
-def project_input_errors(name, uploads):
-    errors = []
-    if not name.strip():
-        errors.append("请填写项目名称")
-    if not uploads:
-        errors.append("请上传资料")
-    return errors
-
-
-def upload_inventory(uploads, prefix):
-    if len(uploads) > MAX_PROJECT_SOURCES:
-        raise ValueError("资料数量超过 20 份，请减少上传文件")
-    if sum(len(raw) for _, raw in uploads) > MAX_PROJECT_BYTES:
-        raise ValueError("资料总大小超过 60 MiB，请减少上传文件")
-    inventory = []
-    seen = set()
-    for index, (filename, raw) in enumerate(uploads, 1):
-        filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
-        suffix = Path(filename).suffix.lower().lstrip(".")
-        if suffix not in FORMATS:
-            raise ValueError(f"不支持「{filename}」的文件格式")
-        if not raw:
-            raise ValueError(f"「{filename}」是空文件，请重新上传")
-        if len(raw) > 20 * 1024 * 1024:
-            raise ValueError(f"「{filename}」超过单份 20 MiB 的大小限制")
-        if suffix in {"docx", "xlsx"}:
-            try:
-                with ZipFile(BytesIO(raw)) as archive:
-                    if sum(item.file_size for item in archive.infolist()) > 64 * 1024 * 1024:
-                        raise ValueError(f"{filename} 解压后超过 64 MiB")
-            except (BadZipFile, OSError) as exc:
-                raise ValueError(f"{filename} 无法打开") from exc
-        digest = common.digest(raw)
-        if digest in seen:
-            raise ValueError(f"「{filename}」与已上传资料内容完全相同，请移除重复文件")
-        seen.add(digest)
-        inventory.append(dict(label=filename, source=f"{prefix}/{index:03}.{suffix}", hash=digest))
-    return inventory
-
-
-def resolve_ai_settings(provider, settings=None):
-    if provider not in AI_PROVIDERS:
-        raise ValueError("不支持的 AI 服务。")
-    service = AI_PROVIDERS[provider]
-    settings = {} if settings is None else settings
-    model_name = settings.get("model_name", service.MODEL)
-    reasoning_effort = settings.get("reasoning_effort", service.DEFAULT_REASONING_EFFORT)
-    if model_name not in service.MODELS or reasoning_effort not in service.REASONING_EFFORTS:
-        raise ValueError("当前 AI 服务不支持所选模型或推理强度。")
-    return {"model_name": model_name, "reasoning_effort": reasoning_effort}
-
-
-def stage_project(folder, name, uploads, online, *, provider, api_key, credential_secret,
-                  ai_settings=None, stage=nullcontext, source_prefix="sources"):
-    with stage("核验 AI 设置和上传资料"):
-        settings = resolve_ai_settings(provider, ai_settings)
-        inventory = upload_inventory(uploads, source_prefix)
-    with stage("创建资料目录"):
-        (folder / "sources").mkdir(parents=True)
-    for record, (_, raw) in zip(inventory, uploads, strict=True):
-        with stage(f"保存原件 {record['source']} ({len(raw)} 字节)"):
-            common.atomic(folder / record["source"], raw)
-    if provider == "deepseek" and api_key:
-        with stage("加密保存项目凭据"):
-            save_project_key(folder, api_key, credential_secret)
-    return dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
-                revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
-                ai_settings=settings)
-
-
-@contextmanager
-def initialization_stage(project_id, label):
-    prefix = f"[项目初始化 {project_id}] {label}"
-
-    def emit(message):
-        sys.stderr.write(f"{prefix} | {message}\n")
-        sys.stderr.flush()
-
-    start = monotonic()
-    emit("开始")
-    try:
-        yield
-    except BaseException as exc:
-        emit(f"失败 {type(exc).__name__} ({monotonic() - start:.3f}s)")
-        raise
-    else:
-        emit(f"完成 ({monotonic() - start:.3f}s)")
-
-
-def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
-                         ai_settings=None, scoped_sources=False):
-    """Publish an intake workspace only after its bibliography job succeeds."""
-    # Keep upload order in the ID because source paths are numbered in that order.
-    project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
-                  if scoped_sources else uuid4().hex)
-    stage = partial(initialization_stage, project_id)
-    with stage(f"初始化项目 ({len(uploads)} 份资料)"):
-        with stage("检查必填项并准备工作区"):
-            errors = project_input_errors(name, uploads)
-            if errors:
-                raise ValueError("\n".join(errors))
-            if provider == "deepseek" and not api_key:
-                raise ValueError("请填写项目的 DeepSeek API Key。")
-            workspace = Path(workspace).resolve()
-            workspace.mkdir(parents=True, exist_ok=True)
-            destination = workspace / project_id
-            if destination.exists():
-                raise ValueError("相同资料的入库批次已存在，请先完成或清理该批次。")
-        with common.temporary_directory(prefix=".initializing-", dir=workspace) as temporary:
-            # The same owner and project basenames preserve the encryption context after rename.
-            folder = Path(temporary) / workspace.name / destination.name
-            state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
-                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
-                                  source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
-            with stage(f"准备 AI 连接 ({state['provider']})"):
-                generate = job_generator(state, api_key)
-            with stage("识别书目与图表"):
-                bibliography(folder, state, generate, stage=stage)
-            with stage("保存核对状态"):
-                state["revision"] += 1
-                save(folder / "state.json", state)
-            with stage("发布项目"):
-                common.shared(folder.rename, destination)
-    return destination
-
-
-def mutate(folder, revision, expected, **changes):
-    with project_lock(folder):
-        path = folder / "state.json"
-        state = read_project(folder)
-        if state is None or state["revision"] != revision or state["phase"] != expected:
-            raise ValueError("运行已更新，请刷新后重试")
-        if "adapters" in changes:
-            for source, adapter in changes["adapters"].items():
-                if state["adapters"].get(source) != adapter:
-                    validate_visual_confirmation(folder, state, source, adapter)
-        if changes.get("phase") == "synthesis_queued":
-            check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
-        reset_execution(state, changes.get("phase"), changes)
-        updated = dict(state, **changes) | {"revision": revision + 1}
-        if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
-            books, images = extraction_readiness(updated)
-            if books or images:
-                raise ValueError("请先确认全部资料信息及图片。")
-        save(path, updated)
-
-
-def validate_visual_confirmation(folder, state, source, adapter):
-    record = next((item for item in state["sources"] if item["source"] == source), None)
-    if record is None or not source.endswith(".docx"):
-        raise ValueError("图片核对资料不存在或格式不支持")
-    raw = (folder / source).read_bytes()
-    if common.digest(raw) != record["hash"]:
-        raise ValueError("原件已变化")
-    ingest.validate_adapter(adapter, record["hash"])
-    book = state["books"].get(source, {})
-    if not isinstance(book.get("images"), list):
-        raise ValueError("资料核对记录不完整，请重新初始化资料。")
-    expected = {meta["location"]: meta["media_hash"] for meta in book["images"]}
-    supplied = {entry["location"]: entry["media_hash"] for entry in adapter["images"]}
-    if supplied != expected:
-        raise ValueError("请核对所有图片及原件标识")
-    for number, entry in enumerate(adapter["images"], 1):
-        issues = transcription.problems(entry.get("text", ""))
-        if issues:
-            raise ValueError(f"图片 {number} 的转录有误，不能保存为已核对：" + "；".join(issues))
-
-
-def prepare_upload_parse(folder, source, adapter):
-    source_file = common.source_path(folder / "sources", source)
-    h, size = common.file_digest(source_file)
-    row = dict(source=source, source_hash=h, size=size)
-    metrics = dict(parsed=0, parse_reused=0, quarantined=0)
-    return retrieve.prepare_parse(folder / "library", row, source_file, adapter, metrics), metrics
-
-
-def parsed_upload(folder, source, adapter=None, *, persist=False):
-    """Read Retrieve parse records; persist only under the project writer lock."""
-    prepared, metrics = prepare_upload_parse(folder, source, adapter)
-    if persist:
-        return retrieve.publish_parse(folder / "library", prepared, metrics)[1]
-    return prepared[1]
-
-
-def publication_sample(units):
-    """Keep bounded beginning, publication clues and ending, not a full unit list."""
-    clue = re.compile(r"\b(?:doi|isbn|issn|author|publisher|copyright|published by)\b|作者|出版社|版权所有|出版日期|发布机构|©", re.I)
-    first, middle, last = [], [], deque(maxlen=4)
-    for unit in units:
-        if not unit["text"].strip():
-            continue
-        unit = dict(unit, text=unit["text"][:4000])
-        if len(first) < 12:
-            first.append(unit)
-        else:
-            if len(last) == last.maxlen and len(middle) < 4 and clue.search(last[0]["text"]):
-                middle.append(last[0])
-            last.append(unit)
-    return first + middle + list(last)
-
-
-def initial_scan(folder, source, *, include_images=False):
-    """Read bounded publication clues and image inventory, without formal parsing."""
-    path = folder / source
-    suffix = path.suffix.lower()
-    pictures = []
-    def unit(location, text):
-        return dict(location=location, text=text)
-    if suffix == ".docx":
-        with ZipFile(path) as archive:
-            parts = ingest.word_parts(archive)
-            if "word/document.xml" not in parts:
-                raise ValueError("Word 缺少正文文件")
-            root = parts["word/document.xml"]
-            if root.find(ingest.W + "body") is None:
-                raise ValueError("Word 缺少正文")
-            def paragraphs():
-                for name, part in sorted(parts.items(), key=lambda item: (item[0] != "word/document.xml", item[0])):
-                    if not re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
-                        continue
-                    for index, paragraph in enumerate(part.iter(ingest.W + "p"), 1):
-                        yield unit(f"{name}/paragraph {index}", ingest.word_text(paragraph))
-            units = publication_sample(paragraphs())
-            pictures = list(ingest.image_occurrences(archive, parts, include_data=include_images))
-    elif suffix == ".pdf":
-        import fitz
-        with fitz.open(path) as pdf:
-            if pdf.needs_pass:
-                raise ValueError("PDF 已加密")
-            indices = sorted(set(range(min(4, len(pdf)))) | set(range(max(0, len(pdf) - 2), len(pdf))))
-            units = publication_sample(unit(f"page {index + 1}/line {line}", text)
-                for index in indices for line, text in enumerate(pdf[index].get_text().splitlines(), 1))
-    elif suffix == ".html":
-        from bs4 import BeautifulSoup
-        with path.open("rb") as stream:
-            soup = BeautifulSoup(stream, "html.parser")
-        head = soup.head
-        clues = []
-        if head:
-            if head.title:
-                clues.append("title: " + head.title.get_text(" ", strip=True))
-            for tag in head.find_all("meta"):
-                name = tag.get("name") or tag.get("property") or ""
-                if (name.startswith(("citation_", "article:", "og:", "dc.")) or name in {"author", "publisher"}) and tag.get("content"):
-                    clues.append(name + ": " + tag["content"])
-            canonical = head.find("link", rel="canonical")
-            if canonical and canonical.get("href"):
-                clues.append("canonical URL: " + canonical["href"])
-        for tag in soup(["script", "style", "noscript", "head"]):
-            tag.decompose()
-        metadata = [unit("HTML head", text[:4000]) for text in clues[:12]]
-        units = metadata + publication_sample(unit(f"HTML text {i}", str(text))
-                    for i, text in enumerate(soup.stripped_strings, 1))[:20-len(metadata)]
-    elif suffix == ".xlsx":
-        from openpyxl import load_workbook
-        book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
-        try:
-            props = [unit("XLSX properties", f"{name}: {getattr(book.properties, name)}")
-                     for name in ("title", "creator", "subject", "description")
-                     if getattr(book.properties, name)]
-            units = (props + [unit(f"{sheet.title}/row {index}", " | ".join(str(v) if v is not None else "" for v in row))
-                    for sheet in book.worksheets[:3]
-                    for index, row in enumerate(sheet.iter_rows(max_row=min(sheet.max_row or 12, 12), max_col=min(sheet.max_column or 20, 20), values_only=True), 1)
-                    if any(v is not None for v in row)])[:20]
-        finally:
-            book.close()
-    elif suffix in (".txt", ".csv"):
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
-            if suffix == ".csv":
-                reader = csv.reader(stream, strict=True)
-                units = publication_sample(unit(f"line {reader.line_num}", " | ".join(row)) for row in reader)
-            else:
-                units = publication_sample(unit(f"line {i}", line.rstrip("\r\n")) for i, line in enumerate(stream, 1))
-    else:
-        raise ValueError("不支持的资料格式")
-    blocks = [dict(chunk_id=f"metadata-{index}", location=row["location"], text=row["text"][:4000])
-              for index, row in enumerate(units, 1) if row["text"].strip()]
-    if not blocks and not pictures:
-        raise ValueError("资料没有可读取的出版信息线索或正文，请检查原件")
-    return blocks, pictures
-
-
-def pending_visuals(state, source):
-    completed = {row["location"]: row["media_hash"] for row in state["adapters"].get(source, {}).get("images", [])}
-    return [row for row in state["books"].get(source, {}).get("images", [])
-            if completed.get(row["location"]) != row["media_hash"]]
-
-
-def bibliography_ready(book):
-    return bool(book.get("confirmed") and isinstance(book.get("images"), list)
-                and book.get("source_type") in SOURCE_TYPES)
-
-
-def extraction_readiness(state):
-    books = [row for row in state["sources"] if not bibliography_ready(state["books"].get(row["source"], {}))]
-    images = {row["source"]: pending_visuals(state, row["source"]) for row in state["sources"]}
-    return books, {source: rows for source, rows in images.items() if rows}
-
-
-def extract_bibliography(blocks, generate):
-    if not blocks:
-        return {}, None
-    # Limit model input separately from the human-readable preview.
-    per_block = min(1200, 16000 // len(blocks))
-    blocks = [dict(row, text=row["text"][:per_block]) for row in blocks]
-    result = generate(
-        "Read the supplied excerpts for bibliographic metadata of the uploaded work itself. "
-        'Ignore works cited within it. Return JSON like {"fields":{"title":'
-        '{"value":"Report","chunk_id":"metadata-1","quote":"Title: Report"}}}. '
-        "Quote verbatim and omit unknown fields. Never infer author, publication year or URL "
-        "from unrelated material. If the excerpts establish publication type, return source_type "
-        "from the supplied types; otherwise omit it. Preserve a printed page range only when "
-        "it occurs verbatim in a single excerpt.",
-        {"fields": host.FIELDS, "source_types": SOURCE_TYPES, "blocks": blocks})
-    if not isinstance(result, dict) or not isinstance(result.get("fields"), dict):
-        raise host.InvalidModelOutput("AI 返回的书目字段格式错误，请重试。")
-    by_id = {row["chunk_id"]: row for row in blocks}
-    fields = {}
-    for key, entry in result["fields"].items():
-        if key not in host.FIELDS or not isinstance(entry, dict):
-            continue
-        block = by_id.get(entry.get("chunk_id"))
-        value, quote = entry.get("value"), entry.get("quote")
-        if not (block and isinstance(value, str) and value.strip()
-                and isinstance(quote, str) and quote and quote in block["text"]
-                and host.norm(value) and host.norm(value) in host.norm(quote)):
-            continue
-        fields[key] = dict(value=value.strip(), status="原件提取",
-                           source=block["location"], quote=quote)
-    kind = result.get("source_type")
-    return fields, kind if kind in SOURCE_TYPES else None
-
-
-def metadata_confirmed(fields, source_type):
-    """Unknown publication type requires human review; missing optional fields stay unknown."""
-    if not (source_type in SOURCE_TYPES and fields.get("title")
-            and (fields.get("author") or fields.get("publisher"))):
-        return False
-    if source_type in {"journal_article", "chapter"}:
-        return bool(fields.get("author") and fields.get("container"))
-    if source_type == "webpage":
-        return bool(fields.get("url"))
-    return True
-
-
-def bibliography(folder, state, generate, *, stage=nullcontext):
-    pending = [item for item in state["sources"] if item["source"] not in state["books"]]
-    if not pending:
-        state["phase"] = "bibliography_review"
-        return
-    local_vision = state["provider"] == "chatgpt" and chatgpt.local_mode()
-    scans = {}
-    drafts = {row["media_hash"]: row["draft"] for book in state["books"].values()
-              for row in book.get("images", []) if "draft" in row}
-    stopped = Event()
-    failure_lock = Lock()
-    failures = []
-
-    def check_stop():
-        if stopped.is_set():
-            raise RuntimeError("资料初始化已停止")
-
-    def guarded(label, queued_at, function, *args, **kwargs):
-        try:
-            check_stop()
-            with stage(f"{label} (线程排队 {monotonic() - queued_at:.3f}s)"):
-                return function(*args, **kwargs)
-        except Exception as exc:
-            with failure_lock:
-                if not stopped.is_set():
-                    failures.append(exc)
-                    stopped.set()
-            raise
-
-    generate = collaboration.bounded(generate, before_call=check_stop)
-    transcribe = collaboration.bounded(chatgpt.transcribe_image, before_call=check_stop) if local_vision else None
-    transcribe_pair = collaboration.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if local_vision else None
-
-    def retried(label, function, *args, **kwargs):
-        """Retry one malformed model result once; truncation would repeat on the same input."""
-        try:
-            return function(*args, **kwargs)
-        except host.InvalidModelOutput as exc:
-            if isinstance(exc, host.OutputTruncated):
-                raise
-            check_stop()
-            with stage(f"重试{label}（AI 返回结构不合规）"):
-                return function(*args, **kwargs)
-
-    def transcribe_with_fallback(source, first, second):
-        first_index, _, first_raw = first
-        second_index, _, second_raw = second
-        try:
-            return transcribe_pair(first_raw, second_raw, **state["ai_settings"])
-        except host.InvalidModelOutput:
-            with stage(f"双图输出不完整，改为逐图转录 {source} #{first_index}、#{second_index}"):
-                return (retried(f"转录图片 {source} #{first_index}", transcribe, first_raw, **state["ai_settings"]),
-                        retried(f"转录图片 {source} #{second_index}", transcribe, second_raw, **state["ai_settings"]))
-
-    pool = ThreadPoolExecutor(max_workers=collaboration.MAX_MODEL_CALLS)
-    tasks = {}
-    submitted_images = set(drafts)
-    try:
-        # Submit each scanned source immediately; no all-source scan barrier.
-        for item in pending:
-            check_stop()
-            source = item["source"]
-            with stage(f"扫描资料 {source}"):
-                blocks, pictures = initial_scan(folder, source, include_images=local_vision)
-            scans[source] = (blocks, [meta for meta, _ in pictures])
-            check_stop()
-            with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):
-                book_stage = "识别书目" if blocks else "跳过书目识别（无线索）"
-                future = pool.submit(guarded, f"{book_stage} {source}", monotonic(),
-                                     retried, f"{book_stage} {source}", extract_bibliography, blocks, generate)
-                tasks[future] = ("book", source)
-                if local_vision:
-                    unique = []
-                    for index, (meta, raw) in enumerate(pictures, 1):
-                        digest = meta["media_hash"]
-                        if digest not in submitted_images:
-                            submitted_images.add(digest)
-                            unique.append((index, digest, raw))
-                    # Pair only overflow images, keeping the remaining first-wave slots independent.
-                    available = collaboration.MAX_MODEL_CALLS - bool(blocks)
-                    pairs = min(len(unique) // 2, max(0, len(unique) - available))
-                    singles = len(unique) - 2 * pairs
-                    for index, digest, raw in unique[:singles]:
-                        label = f"转录图片 {source} #{index}"
-                        future = pool.submit(guarded, label, monotonic(),
-                                             retried, label, transcribe, raw, **state["ai_settings"])
-                        tasks[future] = ("image", digest)
-                    for offset in range(singles, len(unique), 2):
-                        first, second = unique[offset:offset + 2]
-                        label = f"合批转录图片 {source} #{first[0]}、#{second[0]}"
-                        future = pool.submit(guarded, label, monotonic(), transcribe_with_fallback,
-                                             source, first, second)
-                        tasks[future] = ("image_pair", (first[1], second[1]))
-                    del unique
-            del pictures
-        metadata = {}
-        image_jobs = sum(kind != "book" for kind, _ in tasks.values())
-        with stage(f"汇总识别结果 ({image_jobs} 个新图片任务)"):
-            for future in as_completed(tasks):
-                kind, key = tasks[future]
-                if kind == "book":
-                    metadata[key] = future.result()
-                elif kind == "image_pair":
-                    drafts.update(zip(key, future.result(), strict=True))
-                else:
-                    drafts[key] = future.result()
-                for source in list(metadata):
-                    blocks, inventory = scans[source]
-                    if local_vision and any(meta["media_hash"] not in drafts for meta in inventory):
-                        continue
-                    with stage(f"核对并合并资料 {source}"):
-                        fields, source_type = metadata.pop(source)
-                        confirmed = metadata_confirmed(fields, source_type)
-                        state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
-                            images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
-                                    for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
-                            source_type=source_type or "other")
-    except BaseException:
-        stopped.set()
-        pool.shutdown(wait=False, cancel_futures=True)
-        if failures:
-            raise failures[0]
-        raise
-    else:
-        pool.shutdown(wait=True)
-    state["phase"] = "bibliography_review"
-
-
-def lookup_book(book):
-    """Explicit publication lookup; keep source-anchored fields and expose conflicts."""
-    candidates, note = host.lookup(book["fields"])
-    fields = book["fields"].copy()
-    matched = len(candidates) == 1 and candidates[0]["matched"] and not candidates[0]["conflicts"]
-    if matched:
-        for field, value in candidates[0]["fields"].items():
-            fields.setdefault(field, dict(value=value, status="联网校验",
-                                          source=candidates[0]["source"], checked=candidates[0]["checked"]))
-    confirmed = bool(metadata_confirmed(fields, book.get("source_type"))
-                     and not note and (not candidates or matched))
-    return dict(book, fields=fields, candidates=candidates, note=note,
-                confirmed=confirmed, auto_confirmed=confirmed)
 
 
 def model_block(row):
@@ -1831,14 +1289,6 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                            "指定数值补查仍有", verified, save_accepted, on_timeout_split=timeout_split)
 
 
-def retrieval_worker_count():
-    try:
-        workers = int(os.environ.get("RESEARCH_RETRIEVAL_WORKERS", MAX_RETRIEVAL_WORKERS))
-    except ValueError as exc:
-        raise ValueError("RESEARCH_RETRIEVAL_WORKERS must be an integer") from exc
-    return min(MAX_RETRIEVAL_WORKERS, max(1, workers))
-
-
 def table_context(chunks):
     tables = {}
     for index, chunk in enumerate(chunks):
@@ -2052,7 +1502,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
         if stopped.is_set():
             raise DispatchStopped("提取已暂停")
 
-    call = collaboration.bounded(generate, before_call=check_stop)
+    call = calls.bounded(generate, before_call=check_stop)
     for index in range(max((len(work["tasks"]) for work in works), default=0)):
         for work in works:
             if index < len(work["tasks"]):
@@ -2139,7 +1589,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
 
     active, failure = 0, None
     batch_failures = []
-    workers = retrieval_worker_count()
+    workers = calls.retrieval_worker_count()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         def start_next():
             nonlocal active
@@ -2227,10 +1677,10 @@ def retrieve_job(folder, state, generate):
         return
     plan = retrieve.load_plan(work) if work.exists() else None
     state["progress"] = {"done": 0, "total": len(state["sources"]), "stage": "plan"}
-    save(folder / "state.json", state)
+    projects.save(folder / "state.json", state)
     adapter = folder / "adapters.json"
     if not work.exists():
-        save(adapter, state["adapters"])
+        projects.save(adapter, state["adapters"])
     if plan is None:
         plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []))
     state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
@@ -2238,7 +1688,7 @@ def retrieve_job(folder, state, generate):
     state["progress"] = {"done": 0, "total": len(plan["jobs"]), "stage": "scan",
                          "documents": {job["source"]: {"stage": "blocked" if job["action"] == "blocked"
                                                        else "pending"} for job in plan["jobs"]}}
-    save(folder / "state.json", state)
+    projects.save(folder / "state.json", state)
     if state["parse_issues"]:
         raise ValueError("以下资料尚未完整解析，请处理后新建检索运行")
     filenames = {row["source"]: row["label"] for row in state["sources"]}
@@ -2261,7 +1711,7 @@ def retrieve_job(folder, state, generate):
         nonlocal last_progress, dirty
         now = monotonic()
         if dirty and now - last_progress >= .25:
-            save(folder / "state.json", state)
+            projects.save(folder / "state.json", state)
             last_progress, dirty = now, False
 
     def progress(job, stage, **details):
@@ -2276,150 +1726,17 @@ def retrieve_job(folder, state, generate):
         state["progress"]["done"] += 1
         documents = state["progress"]["documents"]
         documents[job["source"]] = dict(documents[job["source"]], stage="done")
-        save(folder / "state.json", state)
+        projects.save(folder / "state.json", state)
         last_progress, dirty = monotonic(), False
 
     extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     state["progress"]["stage"] = "finish"
-    save(folder / "state.json", state)
+    projects.save(folder / "state.json", state)
     audit = retrieve.finish(folder, run, books=state.get("frozen_books", state["books"]))
     if audit["status"] == "blocked":
         issues = audit["issues"] + audit.get("report", {}).get("issues", [])
         raise ValueError("检索结果未通过验收。\n" + "\n".join(issues))
     finish_catalog(folder, state, run)
-
-
-def report_work(row):
-    """(issuer, report title, ISO release date) of a titled institutional report, else None.
-
-    The issuer of a relayed figure's report is the citing institution (ISPI's report citing 摩根大通).
-    """
-    title = synthesize.known(row.get("report_title"))
-    if not title:
-        return None
-    issuer = synthesize.relay(row) or synthesize.known(row.get("original_institution"))
-    return issuer, title, synthesize.release_date(row.get("publication_date"), row["id"])
-
-
-def upload_work(book):
-    """(author, title, ISO date) the user confirmed for an uploaded source."""
-    value = {key: field["value"] for key, field in book["fields"].items()}
-    date = re.match(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", value.get("date", ""))
-    return value.get("author"), value.get("title"), date[0] if date else None
-
-
-def identity_part(part):
-    """A bibliography author or title as publication validation compares it."""
-    return re.sub(r"\s+", "", part or "").strip("《》").casefold()
-
-
-def same_work(first, second):
-    """Same author and title (normalized as publication validation does) and dates agreeing at their shared
-    precision (2026-10 and 2026-10-15), or both undated."""
-    (*names, date), (*other_names, other_date) = first, second
-    if [identity_part(part) for part in names] != [identity_part(part) for part in other_names]:
-        return False
-    if not (date and other_date):
-        return not (date or other_date)
-    return date.startswith(other_date) or other_date.startswith(date)
-
-
-def reference_rows(candidate, evidence, books):
-    included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
-    groups = {}
-    for row in evidence.values():
-        if row["id"] in included:
-            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
-    # Titled sections of a standalone report are the uploaded work itself, not separate entries, unless
-    # they are releases whose dates disagree (October and November editions under a year-only upload).
-    for source in dict.fromkeys(source for source, _ in groups):
-        matching = [work for origin, work in groups if origin == source and work
-                    and same_work(work, upload_work(books[source]))]
-        if matching and all(same_work(first, second) for first in matching for second in matching):
-            for work in matching:
-                groups.setdefault((source, None), []).extend(groups.pop((source, work)))
-    references = []
-    embedded = {}  # one entry per identical embedded report, whichever uploads quote it
-    for (source, work), ids in groups.items():
-        book = books[source]
-        fields = book["fields"]
-        value = {key: field["value"] for key, field in fields.items()}
-        origins = list(dict.fromkeys(field["source"] for field in fields.values()))
-        _, _, date = upload_work(book)
-        label = evidence[ids[0]].get("report_label") or Path(source).name
-        if work:
-            # A report inside a compilation is its own work, identified from the source text itself.
-            issuer, title, released = work
-            identity = (identity_part(issuer), identity_part(title), released)
-            if identity in embedded:
-                reference = embedded[identity]
-                reference["evidence_ids"] = [*reference["evidence_ids"], *ids]
-                labels = reference["provenance"].split(" · ", 1)[0].split("；")
-                if label not in labels:
-                    reference["provenance"] = label + "；" + reference["provenance"]
-                continue
-            embedded[identity] = reference = dict(
-                author=issuer, date=released, title=title, evidence_ids=ids, type="report",
-                provenance=f"{label} · 汇编内报告：机构、报告标题与发布日期来自原文")
-            references.append(reference)
-            continue
-        reference = dict(author=value.get("author"), date=date,
-                         title=value.get("title"), evidence_ids=ids,
-                         provenance=label + " · "
-                         + ("书目信息来源：" + "、".join(origins) if origins else "用户确认书目信息缺失"))
-        if evidence[ids[0]].get("web_source", {}).get("capture_kind") == "article_excerpt":
-            reference["provenance"] += " · 网页正文摘录"
-        if not reference["title"]:
-            reference["description"] = f"标题未注明的上传资料（{source}）"
-        if value.get("publisher"):
-            reference["publisher"] = value["publisher"]
-        source_type = book.get("source_type")
-        if source_type in {"book", "report", "webpage"}:
-            reference["type"] = source_type
-        elif source_type == "journal_article" and value.get("container"):
-            reference["type"] = source_type
-            reference.update({key: value[key] for key in ("container", "volume", "issue", "pages")
-                              if value.get(key)})
-        elif source_type == "chapter" and value.get("container") and value.get("editors"):
-            reference["type"] = source_type
-            reference.update({key: value[key] for key in ("container", "editors", "pages") if value.get(key)})
-        if reference.get("type") in {"book", "report", "chapter"}:
-            report_number = value.get("report_number") if source_type == "report" else None
-            edition = ", ".join(filter(None, (report_number, value.get("version"))))
-            if edition:
-                reference["edition"] = edition
-        url = value.get("url") or (host.works_url(value["doi"]) if host.DOI.fullmatch(value.get("doi", "")) else "")
-        if re.fullmatch(r"https?://[^\s]+", url):
-            reference["url"] = url
-        references.append(reference)
-    return references
-
-
-def publication_view(folder, run, cache):
-    """One read-only UI snapshot per session; publication gates still verify full bytes."""
-    def signature(runs):
-        records = []
-        for name in runs:
-            path, _ = common.run_paths(folder, name, "retrieve")
-            for item in [path, *sorted(path.rglob("*"))]:
-                common.safe_path(item)
-                stat = item.stat()
-                records.append((str(item), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino))
-        return tuple(records)
-
-    identity = (str(folder.resolve()), run)
-    if cache.get("identity") == identity and cache["signature"] == signature(cache["runs"]):
-        return cache["publication"]
-    path, _ = common.run_paths(folder, run, "retrieve")
-    preview = common.load_record(path / "plan.json")
-    catalog_run = preview.get("catalog_run") if preview.get("selection_version") else None
-    runs = (run, catalog_run) if catalog_run else (run,)
-    before = signature(runs)
-    result = retrieve.read_publication(folder, run)
-    if result[0].get("selection", {}).get("catalog_run") != catalog_run or signature(runs) != before:
-        raise ValueError("资料快照在读取期间变化，请重新打开。")
-    cache.update(identity=identity, runs=runs, signature=before, publication=result)
-    return result
 
 
 SELECTION_PROMPT = (
@@ -2442,59 +1759,6 @@ SELECTION_REVIEW = (
     "with role and concise specific reason if it needs correction; also replace a first decision whose reason "
     "is not written in the language of the research question. "
     "Roles: direct, indirect, necessary_context, exclude. Do not edit or invent evidence.")
-
-
-def ordered_model_tasks(items, worker, generate):
-    """Preserve result order, stop queued work on failure, retain completed checkpoints."""
-    items = list(items)
-    stopped = Event()
-    failures = []
-    failure_lock = Lock()
-
-    def fail(exc):
-        with failure_lock:
-            if not stopped.is_set():
-                failures.append(exc)
-                stopped.set()
-
-    def check_stop():
-        if stopped.is_set():
-            raise RuntimeError("并行模型任务已停止")
-
-    call = collaboration.bounded(generate, before_call=check_stop)
-
-    def guarded_model(*args, **kwargs):
-        try:
-            return call(*args, **kwargs)
-        except host.ModelTransportError as exc:
-            fail(exc)
-            raise
-
-    guarded_model.execution_identity = call.execution_identity
-    guarded_model.run_progress = getattr(generate, "run_progress", None)
-
-    def guarded(item):
-        try:
-            check_stop()
-            return worker(item, guarded_model)
-        except BaseException as exc:
-            fail(exc)
-            raise
-
-    results = [None] * len(items)
-    with ThreadPoolExecutor(max_workers=retrieval_worker_count()) as pool:
-        tasks = {pool.submit(guarded, item): index for index, item in enumerate(items)}
-        try:
-            for future in as_completed(tasks):
-                results[tasks[future]] = future.result()
-        except BaseException:
-            stopped.set()
-            for future in tasks:
-                future.cancel()
-            if failures:
-                raise failures[0]
-            raise
-    return results
 
 
 def selection_batches(rows, *, max_bytes=None):
@@ -2639,7 +1903,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
         return [(result, receipt)]
 
     decisions, receipts = {}, []
-    for batches in ordered_model_tasks(selection_batches(rows), batch_selection, generate):
+    for batches in calls.fan_out(selection_batches(rows), batch_selection, generate):
         for result, receipt in batches:
             decisions.update(result)
             receipts.append(receipt)
@@ -2837,7 +2101,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])
     try:
         candidate, markdown = synthesize.complete_draft(revision, evidence, task, dict(review), body, markdown, used)
-        candidate["references"] = reference_rows(candidate, evidence, books)
+        candidate["references"] = references.reference_rows(candidate, evidence, books)
         synthesize.validate_candidate(candidate, synthesize.parse_document(markdown, zh=zh),
                                       evidence, task, body_only=section_title is not None)
     except (ValueError, KeyError, TypeError) as exc:
@@ -3939,7 +3203,7 @@ def synthesis_outline(evidence, payload, generate, path):
             return [(i, result["assignments"][str(i)]) for i in range(start, stop)]
 
         assigned = {}
-        for batch in ordered_model_tasks(selection_batches(compact, max_bytes=90000), classify, generate):
+        for batch in calls.fan_out(selection_batches(compact, max_bytes=90000), classify, generate):
             assigned.update(batch)
         # One stated fact (value, institution, years) extracted from both text and a table belongs to
         # the topic of its first atom, so a single section states it instead of two sections repeating it.
@@ -4200,7 +3464,7 @@ def review_sections(sections, task, evidence, books, payload, generate, root):
 
     # Units cover disjoint sections and read only shared evidence, so they run in parallel;
     # their results are applied in unit order, keeping notes and opinions in the serial order.
-    for group, result, unit_notes, audit in ordered_model_tasks(
+    for group, result, unit_notes, audit in calls.fan_out(
             enumerate(review_unit_groups(sections)), review_unit, generate):
         notes.extend(unit_notes)
         if result is None:
@@ -4369,7 +3633,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         if cached or inherited:
             candidate, markdown = synthesize.compile_draft(result["draft"], subset, task,
                                                             result["candidate"]["review"], max_heading_level=3)
-            candidate["references"] = reference_rows(candidate, subset, books)
+            candidate["references"] = references.reference_rows(candidate, subset, books)
             if cached and candidate != result["candidate"]:
                 raise ValueError("分节结构化内容与已验收证据映射不一致")
             synthesize.validate_candidate(candidate, synthesize.parse_document(markdown,
@@ -4399,7 +3663,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
             prior["statements"].extend(unit["statement"] for unit in result["candidate"]["units"])
         return built
 
-    sections = [section for group in ordered_model_tasks(groups, build_group, generate) for section in group]
+    sections = [section for group in calls.fan_out(groups, build_group, generate) for section in group]
     before_review = deepcopy(sections)
     sections, review_notes, review_opinions, review_material = review_sections(sections, task, evidence, books, payload, generate, root)
     reverted = []
@@ -4693,7 +3957,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
         except ValueError as exc:
             return exc
 
-    with ThreadPoolExecutor(max_workers=collaboration.model_call_slots()) as pool:
+    with ThreadPoolExecutor(max_workers=calls.model_call_slots()) as pool:
         generated = list(pool.map(generate_repair, repair_indices))
     for index, repaired in zip(repair_indices, generated):
         section, title = sections[index], outline["sections"][index]["title"]
@@ -4787,7 +4051,7 @@ def large_synthesis(task, evidence, books, instructions, payload, generate, root
                   fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])
     candidate, markdown = synthesize.compile_draft(draft, evidence, task, review)
     check_finding_disclosures(candidate["limitations"], disclosures)
-    candidate["references"] = reference_rows(candidate, evidence, books)
+    candidate["references"] = references.reference_rows(candidate, evidence, books)
     synthesize.validate_candidate(candidate, synthesize.parse_document(markdown, zh=zh), evidence, task)
     receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
                    section_paths=section_paths, section_hashes=[common.key(section) for section in sections])
@@ -4855,7 +4119,7 @@ def synthesis_job(folder, state, generate):
                 or previous_request.get("source_context", {}) != source_context):
             raise ValueError("核验、增量或来源上下文已更新，请重新综合而非沿用原稿局部修订。")
         payload["previous_candidate"] = {
-            "candidate": read(previous_work / "candidate.json"),
+            "candidate": projects.read(previous_work / "candidate.json"),
             "markdown": common.read_bytes(previous_work / "candidate.md").decode("utf-8")}
         instructions += ("\nRevise the supplied previous_candidate according to the latest human feedback. "
                          "Preserve unaffected paragraphs, units, citations and evidence dispositions; "
@@ -4876,17 +4140,16 @@ def synthesis_job(folder, state, generate):
                                       + (progress.skipped_repairs if progress else Counter())),
                  reused_steps=state.get("reused_steps", 0) + (progress.reused if progress else 0))
     common.save_record(work / "usage.json", usage, overwrite=True)
-    save(work / "candidate.json", candidate)
+    projects.save(work / "candidate.json", candidate)
     common.atomic(work / "candidate.md", markdown.encode())
     state["phase"] = "draft_review"
-
 
 
 def publish(folder, state, _generate):
     final, _ = common.run_paths(folder, state["synth_run"], "synthesize")
     if not final.exists():
         synthesize.finish(folder, state["synth_run"])
-    result = read(final / "synthesis.json")
+    result = projects.read(final / "synthesis.json")
     previous = [row for row in state["history"] if row["synth_run"] != state["synth_run"]]
     state["history"] = previous + [dict(retrieve_run=state["retrieve_run"],
                                        synth_run=state["synth_run"], task=state["task"],
@@ -4899,7 +4162,6 @@ def publish(folder, state, _generate):
                                        reused_steps=state.get("reused_steps", 0))]
     clear_run_checkpoints(folder, state["synth_run"])
     state["phase"] = "published"
-
 
 
 def analysis_prompt(*references):
@@ -5042,7 +4304,6 @@ def analysis_execute_job(folder, state, generate):
     state["phase"] = "analysis_published"
 
 
-
 def analysis_search_job(folder, state, _generate):
     if not state["online"] or state["provider"] != "chatgpt" or not chatgpt.local_mode():
         raise ValueError("当前宿主不支持通用联网搜索；可输入已知公开网页地址")
@@ -5050,7 +4311,7 @@ def analysis_search_job(folder, state, _generate):
     if not isinstance(query,str) or not query.strip() or len(query)>1000:
         raise ValueError("公开检索词不能为空或超过 1000 字符")
     chatgpt.check_login()
-    result = collaboration.bounded(chatgpt.generate)(
+    result = calls.bounded(chatgpt.generate)(
         "Search the public web for the approved query. Prefer primary sources. "
         "Return {results:[{title,url,reason}]}, at most 8; no private project data. "
         "Links are discovery leads, not accepted evidence.",
@@ -5104,7 +4365,7 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     if receipt["status"]!="parsed":
         raise ValueError("网页正式导入失败")
     source="sources/"+receipt["path"]
-    document=parsed_upload(folder,source,persist=True)
+    document=intake.parsed_upload(folder,source,persist=True)
     metadata=document["web"]
     fields={}
     for k,value in (("title",metadata.get("title")),("publisher",metadata.get("publisher")),
@@ -5122,7 +4383,7 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     state.update(phase="bibliography_review",feedback=[])
 
 
-JOBS = {"bibliography_queued": bibliography,
+JOBS = {"bibliography_queued": intake.bibliography,
         "retrieve_queued": retrieve_job,
         "synthesis_queued": synthesis_job, "publish_queued": publish,
         "analysis_explore_queued": analysis_dialogue_job, "analysis_focus_queued": analysis_dialogue_job,
@@ -5339,30 +4600,6 @@ def model_step(phase, instructions, payload):
     return {"bibliography_queued": "识别书目"}.get(phase, "研究分析")
 
 
-def resume_settings(state, provider, settings):
-    """Preserve the original checkpoint namespace and record the actual service change."""
-    settings = resolve_ai_settings(provider, settings)
-    before = dict(provider=state["provider"], ai_settings=state["ai_settings"])
-    after = dict(provider=provider, ai_settings=settings)
-    if before == after:
-        return {}
-    changes = state.get("service_changes", [])
-    return dict(after, checkpoint_service=state.get("checkpoint_service") or before,
-                service_changes=[*changes, dict(phase=state["retry"], previous=before, current=after)])
-
-
-def reset_execution(state, phase, updates):
-    if phase not in AI_JOBS and phase != "selection_queued":
-        return
-    if state["phase"] == "blocked" and phase == state.get("retry") and not (
-        {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
-    ):
-        return
-    for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
-                  "skipped_repairs", "reused_steps"):
-        state.pop(field, None)
-
-
 def job_generator(state, api_key, *, compact=True, progress=None):
     provider, settings = state["provider"], state["ai_settings"]
     if provider == "chatgpt" and chatgpt.local_mode():
@@ -5392,7 +4629,7 @@ def job_generator(state, api_key, *, compact=True, progress=None):
         if phase == "synthesis_queued":
             generate = partial(compact_synthesis_call, generate=generate)
             identity.append("synthesis-wire-3")
-    call = collaboration.bounded(generate, identity=identity)
+    call = calls.bounded(generate, identity=identity)
     call.run_progress = progress
     return call
 
@@ -5423,9 +4660,9 @@ def block_job(state, phase, exc, api_key):
 
 def work_once(folder, api_key, expected_revision=None, progress=None):
     try:
-        with project_lock(folder):
+        with projects.project_lock(folder):
             path = folder / "state.json"
-            state = read_project(folder)
+            state = projects.read_project(folder)
             if state is None:
                 return
             phase = state["phase"]
@@ -5453,7 +4690,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 state["skipped_repairs"] = dict(Counter(state.get("skipped_repairs", {})) + progress.skipped_repairs)
                 state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
             state["revision"] += 1
-            save(path, state)
+            projects.save(path, state)
     except Timeout:
         return
 

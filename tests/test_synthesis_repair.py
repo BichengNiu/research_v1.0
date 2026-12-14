@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from research_app import workflow as app
+from research_app import calls as calls_mod, projects as projects_mod
 import test_synthesize as synthesis_fixture
 
 c = app.collaboration
@@ -84,7 +85,7 @@ class Run:
             self.candidate, self.markdown = app.large_synthesis(
                 synthesis_fixture.TASK, self.evidence, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": self.evidence, "feedback": []},
-                app.collaboration.bounded(self.model), self.root)
+                calls_mod.bounded(self.model), self.root)
         return self
 
     @staticmethod
@@ -249,7 +250,7 @@ class SemanticReview(unittest.TestCase):
             return app.large_synthesis(
                 synthesis_fixture.TASK, EVIDENCE, {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": EVIDENCE, "feedback": []},
-                app.collaboration.bounded(model), root)
+                calls_mod.bounded(model), root)
 
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -857,7 +858,7 @@ class SkipAudit(unittest.TestCase):
 
     def test_skips_are_reset_with_the_other_execution_counters(self):
         state = {"skipped_repairs": {"large_missing_set": 1}, "model_calls": 3, "phase": "x"}
-        app.reset_execution(state, "synthesis_queued", {})
+        projects_mod.reset_execution(state, "synthesis_queued", {})
         self.assertNotIn("skipped_repairs", state)
 
 

@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from research_app import library_ingest, workflow
+from research_app import projects as projects_mod
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills" / "research-retrieve" / "scripts"))
@@ -19,7 +20,7 @@ REAL_REPLACE = os.replace
 REAL_READ_BYTES = Path.read_bytes
 REAL_RENAME = Path.rename
 REAL_CLEANUP = tempfile.TemporaryDirectory.cleanup
-REAL_SAVE = workflow.save
+REAL_SAVE = projects_mod.save
 WEB_URL = "https://example.org/research"
 WEB_HTML = (b"<html><head><title>Energy study</title></head><body><article><p>Energy output expands as producers "
             b"increase investment and improve the reliability of electricity supplies across the region.</p>"
@@ -42,7 +43,7 @@ class SharingRetry(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name) / "state.json"
-        workflow.save(self.state, {"n": 0})
+        projects_mod.save(self.state, {"n": 0})
 
     def leftovers(self):
         return sorted(p.name for p in self.state.parent.iterdir() if p != self.state)
@@ -50,9 +51,9 @@ class SharingRetry(unittest.TestCase):
     def test_replace_retries_transient_denial_on_windows(self):
         replace, calls = denied(3, REAL_REPLACE)
         with patch.object(common, "WINDOWS", True), patch.object(common.os, "replace", replace):
-            workflow.save(self.state, {"n": 1})
+            projects_mod.save(self.state, {"n": 1})
         self.assertEqual(len(calls), 4)
-        self.assertEqual(workflow.read(self.state), {"n": 1})
+        self.assertEqual(projects_mod.read(self.state), {"n": 1})
         self.assertEqual(self.leftovers(), [])
 
     def test_replace_denial_past_deadline_raises_and_keeps_old_state(self):
@@ -61,18 +62,18 @@ class SharingRetry(unittest.TestCase):
                 patch.object(common.os, "replace", replace):
             started = time.monotonic()
             with self.assertRaises(PermissionError):
-                workflow.save(self.state, {"n": 1})
+                projects_mod.save(self.state, {"n": 1})
         self.assertLess(time.monotonic() - started, 1)
         self.assertGreater(len(calls), 1)
-        self.assertEqual(workflow.read(self.state), {"n": 0})
+        self.assertEqual(projects_mod.read(self.state), {"n": 0})
         self.assertEqual(self.leftovers(), [])
 
     def test_non_windows_permission_error_is_not_retried(self):
         replace, calls = denied(1, REAL_REPLACE)
         with patch.object(common, "WINDOWS", False), patch.object(common.os, "replace", replace),                 self.assertRaises(PermissionError):
-            workflow.save(self.state, {"n": 1})
+            projects_mod.save(self.state, {"n": 1})
         self.assertEqual(len(calls), 1)
-        self.assertEqual(workflow.read(self.state), {"n": 0})
+        self.assertEqual(projects_mod.read(self.state), {"n": 0})
 
     def test_other_errors_are_not_retried(self):
         calls = []
@@ -81,20 +82,20 @@ class SharingRetry(unittest.TestCase):
             calls.append(args)
             raise FileNotFoundError(2, "gone")
         with patch.object(common, "WINDOWS", True), patch.object(common.os, "replace", replace),                 self.assertRaises(FileNotFoundError):
-            workflow.save(self.state, {"n": 1})
+            projects_mod.save(self.state, {"n": 1})
         self.assertEqual(len(calls), 1)
 
     def test_read_retries_transient_denial_on_windows(self):
         read_bytes, calls = denied(2, REAL_READ_BYTES)
         with patch.object(common, "WINDOWS", True), patch.object(Path, "read_bytes", read_bytes):
-            self.assertEqual(workflow.read(self.state), {"n": 0})
+            self.assertEqual(projects_mod.read(self.state), {"n": 0})
         self.assertEqual(len(calls), 3)
 
     def test_read_denial_past_deadline_raises(self):
         read_bytes, _ = denied(10**6, REAL_READ_BYTES)
         with patch.object(common, "WINDOWS", True), patch.object(common, "SHARING_RETRY_SECONDS", 0.05), \
                 patch.object(Path, "read_bytes", read_bytes), self.assertRaises(PermissionError):
-            workflow.read(self.state)
+            projects_mod.read(self.state)
 
 
 @unittest.skipUnless(os.name == "nt", "real Windows sharing semantics")
@@ -103,7 +104,7 @@ class WindowsHandles(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name) / "state.json"
-        workflow.save(self.state, {"n": 0})
+        projects_mod.save(self.state, {"n": 0})
 
     def test_save_waits_for_open_reader_handle(self):
         opened = threading.Event()
@@ -116,10 +117,10 @@ class WindowsHandles(unittest.TestCase):
         reader.start()
         try:
             opened.wait()
-            workflow.save(self.state, {"n": 1})
+            projects_mod.save(self.state, {"n": 1})
         finally:
             reader.join()
-        self.assertEqual(workflow.read(self.state), {"n": 1})
+        self.assertEqual(projects_mod.read(self.state), {"n": 1})
 
     def test_concurrent_saves_and_reads_never_fail(self):
         errors, counts = [], {"save": 0, "read": 0}
@@ -132,9 +133,9 @@ class WindowsHandles(unittest.TestCase):
                     counts[kind] += 1
                 except (OSError, ValueError) as error:
                     errors.append(repr(error))
-        threads = [threading.Thread(target=run, args=("save", lambda i=i: workflow.save(
+        threads = [threading.Thread(target=run, args=("save", lambda i=i: projects_mod.save(
             self.state, {"n": i, "pad": "x" * 4000}))) for i in range(4)]
-        threads += [threading.Thread(target=run, args=("read", lambda: workflow.read(self.state)))
+        threads += [threading.Thread(target=run, args=("read", lambda: projects_mod.read(self.state)))
                     for _ in range(2)]
         for thread in threads:
             thread.start()
@@ -157,7 +158,7 @@ class PublicationRetry(unittest.TestCase):
         self.enterContext(patch.object(workflow.host, "public_html", return_value=(WEB_HTML, WEB_URL, {})))
 
     def publish_project(self):
-        return workflow.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],
+        return projects_mod.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],
                                              provider="deepseek", api_key="key", credential_secret="secret")
 
     def publish_web_batch(self):
@@ -197,7 +198,7 @@ class PublicationRetry(unittest.TestCase):
                 with patch.object(common, "WINDOWS", True), patch.object(Path, "rename", rename):
                     folder = publish()
                 self.assertEqual(len(calls), 3)
-                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(projects_mod.read_project(folder)["phase"], "bibliography_review")
                 self.assertEqual(self.leftovers(), [])
 
     def test_staging_cleanup_retries_transient_denial_after_publication(self):
@@ -207,7 +208,7 @@ class PublicationRetry(unittest.TestCase):
                 with patch.object(common, "WINDOWS", True), patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
                     folder = publish()
                 self.assertEqual(len(calls), 3)
-                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(projects_mod.read_project(folder)["phase"], "bibliography_review")
                 self.assertEqual(self.leftovers(), [])
 
     def test_staging_cleanup_denial_past_deadline_raises(self):
@@ -252,12 +253,12 @@ class PublicationRetry(unittest.TestCase):
         for publish in (self.publish_project, self.publish_web_batch):
             with self.subTest(publish=publish.__name__):
                 try:
-                    with patch.object(workflow, "save", save):
+                    with patch.object(projects_mod, "save", save):
                         folder = publish()
                 finally:
                     for holder in holders:
                         holder.join()
-                self.assertEqual(workflow.read_project(folder)["phase"], "bibliography_review")
+                self.assertEqual(projects_mod.read_project(folder)["phase"], "bibliography_review")
                 self.assertEqual(self.leftovers(), [])
 
 

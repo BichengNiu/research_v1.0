@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from research_app import workflow as app, library_projects
+from research_app import calls as calls_mod, projects as projects_mod
 
 
 def diagnostic_repairs(replayed):
@@ -32,7 +33,7 @@ def diagnostic_repairs(replayed):
             replayed.append(checkpoint.name)
             return matches[0]["response"]
 
-        offline = app.collaboration.bounded(recorded, identity=generate.execution_identity)
+        offline = calls_mod.bounded(recorded, identity=generate.execution_identity)
         return original(offline, checkpoint, *args, **kwargs)
 
     return patch.object(app, "targeted_repair", repair)
@@ -41,7 +42,7 @@ def diagnostic_repairs(replayed):
 def replay(project, run, *, diagnose=False):
     project = project.resolve()
     if (project / "state.json").exists():
-        state = app.read(project / "state.json")
+        state = projects_mod.read(project / "state.json")
     else:
         database = project.parents[1] / "research.db"
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
@@ -72,7 +73,7 @@ def replay(project, run, *, diagnose=False):
               patch.object(app.chatgpt, "check_login", return_value=None),
               patch.object(app.chatgpt, "generate", reject), patch.object(app.host, "model", reject)):
             identity = app.job_generator(state, "offline").execution_identity
-        generate = app.collaboration.bounded(reject, identity=identity)
+        generate = calls_mod.bounded(reject, identity=identity)
         with diagnostic_repairs(replayed) if diagnose else nullcontext():
             try:
                 app.synthesis_job(folder, state, generate)

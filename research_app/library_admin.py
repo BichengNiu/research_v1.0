@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from research_app import library_changes, storage, workflow
+from research_app import intake as intake_mod
 
 information = workflow.information
 validate = workflow.validate
@@ -34,7 +35,7 @@ def require_reason(reason):
 
 def update_book(db, digest, values, source_type, reason):
     require_reason(reason)
-    if source_type not in workflow.SOURCE_TYPES or not isinstance(values, dict) or not set(values) <= set(workflow.host.FIELDS):
+    if source_type not in intake_mod.SOURCE_TYPES or not isinstance(values, dict) or not set(values) <= set(workflow.host.FIELDS):
         raise ValueError("invalid bibliography fields")
     with storage.transaction(db):
         _, _, metadata = source_version(db, digest)

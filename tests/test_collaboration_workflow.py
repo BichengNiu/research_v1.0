@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from collections import Counter
 
 from research_app import workflow as app
+from research_app import calls as calls_mod, intake as intake_mod, projects as projects_mod, references as references_mod
 import test_atom_workflow as atoms_fixture
 import test_synthesize as synthesis_fixture
 import test_analyze as analysis_fixture
@@ -56,8 +57,8 @@ class CollaborationWorkflow(unittest.TestCase):
 
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
-            app.bibliography(folder, state, model)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, model)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             self.assertEqual(state["phase"], "evidence_review")
@@ -141,7 +142,7 @@ class CollaborationWorkflow(unittest.TestCase):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
             with patch.object(app.host, "model", return_value={"invalid": []}):
                 app.work_once(folder, "test-key")
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             self.assertEqual(state["phase"], "blocked")
             self.assertFalse(state["books"])
 
@@ -162,7 +163,7 @@ class CollaborationWorkflow(unittest.TestCase):
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             _, audit, evidence, _ = app.retrieve.read_publication(folder, "catalog")
@@ -185,7 +186,7 @@ class CollaborationWorkflow(unittest.TestCase):
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="missing", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             self.assertEqual(len(app.retrieve.read_publication(folder, "missing")[2]), 4)
@@ -195,7 +196,7 @@ class CollaborationWorkflow(unittest.TestCase):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="retry", feedback=[], correct=[])
             failed = []
             def bad(prompt, payload):
@@ -231,7 +232,7 @@ class CollaborationWorkflow(unittest.TestCase):
             return result
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             app.retrieve_job(folder, state, model)
             _, audit, evidence, _ = app.retrieve.read_publication(folder, "catalog")
@@ -251,7 +252,7 @@ class CollaborationWorkflow(unittest.TestCase):
             "P": dict(id="P", source=source, original_institution="惠誉评级"),
         }
         book = {"fields": {"title": {"value": "阿联酋经济材料", "source": "用户确认"}}}
-        refs = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: book})
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: book})
         by_ids = {tuple(r["evidence_ids"]): r for r in refs}
         self.assertEqual(set(by_ids), {("W",), ("M",), ("P",)})
         self.assertEqual((by_ids[("W",)]["author"], by_ids[("W",)]["title"], by_ids[("W",)]["date"]),
@@ -263,20 +264,20 @@ class CollaborationWorkflow(unittest.TestCase):
                                  "title": {"value": "《宏观经济与贫困展望》", "source": "用户确认"},
                                  "date": {"value": "2026-10", "source": "用户确认"}}}
         rows = {eid: rows[eid] for eid in ("W", "P")}
-        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
         self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
         # Dates agreeing at their shared precision identify the same work.
         rows["W"] = dict(rows["W"], publication_date="2026-10-15")
-        reference, = app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
         self.assertEqual(reference["date"], "2026-10")
         rows["W"] = dict(rows["W"], publication_date="2026-09")
-        self.assertEqual(len(app.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
+        self.assertEqual(len(references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
         # Releases of a recurring report keep their own entries under a year-only upload.
         yearly = deepcopy(standalone)
         yearly["fields"]["date"]["value"] = "2026"
         editions = {"O": dict(rows["W"], id="O", publication_date="2026-10"),
                     "N": dict(rows["W"], id="N", publication_date="2026-11"), "P": rows["P"]}
-        refs = app.reference_rows({"units": [{"evidence_ids": list(editions)}]}, editions, {source: yearly})
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(editions)}]}, editions, {source: yearly})
         self.assertEqual(sorted((r["date"], tuple(r["evidence_ids"])) for r in refs),
                          [("2026", ("P",)), ("2026-10", ("O",)), ("2026-11", ("N",))])
         # Two uploads quoting the same dated report share one entry; each atom keeps its own source.
@@ -284,16 +285,16 @@ class CollaborationWorkflow(unittest.TestCase):
         quoted = {"W": rows["W"] | {"publication_date": "2026-10"},
                   "X": dict(rows["W"], id="X", source=other, publication_date="2026-10")}
         books = {source: book, other: {"fields": {"title": {"value": "另一份汇编", "source": "用户确认"}}}}
-        reference, = app.reference_rows({"units": [{"evidence_ids": list(quoted)}]}, quoted, books)
+        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(quoted)}]}, quoted, books)
         self.assertEqual((reference["evidence_ids"], reference["title"]), (["W", "X"], "宏观经济与贫困展望"))
         self.assertEqual(reference["provenance"].count("汇编内报告"), 1)
 
     def test_initialization_defers_parse_until_retrieve(self):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Report")], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Premature parse")):
-                app.bibliography(folder, state, lambda *_: {"fields": {}})
+                intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
             self.assertEqual(app.retrieve.plan(folder, "first")["metrics"]["parsed"], 1)
             with patch.object(app.ingest, "parse_document", side_effect=AssertionError("Unexpected reparse")):
                 self.assertEqual(app.retrieve.plan(folder, "cached")["metrics"]["parse_reused"], 1)
@@ -303,7 +304,7 @@ class CollaborationWorkflow(unittest.TestCase):
         calls = []
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Oil output increased.")], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             def model(prompt, data):
                 calls.append(prompt)
                 self.assertFalse(prompt.startswith("COLLABORATION"))
@@ -320,7 +321,7 @@ class CollaborationWorkflow(unittest.TestCase):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Oil output increased 4%.")], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             def model(prompt, data):
                 if "extraction pass" in prompt:
                     return {"evidence": [], "reasons": {row["chunk_id"]: "No claim extracted" for row in data["target"]}}
@@ -347,7 +348,7 @@ class CollaborationWorkflow(unittest.TestCase):
                          feedback=[], frozen_books=books, history=[])
             app.synthesis_job(folder, state, generate)
             app.synthesize.finish(folder, "s")
-            audit = app.common.unseal(app.read(folder / "output/s/synthesis.json"))["audit"]
+            audit = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))["audit"]
             self.assertEqual(audit["model_calls"], 7)
             self.assertEqual(audit["model_call_counts"],
                              {"outline": 1, "draft": 1, "review": 2, "global_audit": 1,
@@ -531,7 +532,7 @@ class CollaborationWorkflow(unittest.TestCase):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Resume", [("report.docx", atoms_fixture.word_document())], False)
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
             completed = set()
             def first(prompt, payload):
@@ -578,7 +579,7 @@ class CollaborationWorkflow(unittest.TestCase):
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
                 patch.object(app, "ATOM_OUTPUT_TOKENS", 24 * 80):
             request = dict(run="sel",objective="Research")
-            decisions, receipts = app.review_selection(Path(temp),request,app.collaboration.bounded(model),
+            decisions, receipts = app.review_selection(Path(temp),request,calls_mod.bounded(model),
                                                        atoms,{},app.selection_policy(None))
             self.assertEqual((peak, calls), (4, 8))
             self.assertEqual(list(decisions), list(atoms))
@@ -615,16 +616,16 @@ class CollaborationWorkflow(unittest.TestCase):
             synthesis_fixture.retrieval(folder, "r")
             cache = {}
             with patch.object(app.retrieve, "read_publication", wraps=app.retrieve.read_publication) as read:
-                first = app.publication_view(folder, "r", cache)
-                self.assertIs(app.publication_view(folder, "r", cache), first)
+                first = references_mod.publication_view(folder, "r", cache)
+                self.assertIs(references_mod.publication_view(folder, "r", cache), first)
                 initial_reads = read.call_count
                 self.assertEqual(initial_reads, 2)  # selection and its frozen catalog
-                self.assertIs(app.publication_view(folder, "r", cache), first)
+                self.assertIs(references_mod.publication_view(folder, "r", cache), first)
                 self.assertEqual(read.call_count, initial_reads)
                 path = folder / "output/r-catalog/report.html"
                 path.write_bytes(path.read_bytes() + b"changed")
                 with self.assertRaises(ValueError):
-                    app.publication_view(folder, "r", cache)
+                    references_mod.publication_view(folder, "r", cache)
                 self.assertGreater(read.call_count, initial_reads)
 
     def test_synthesis_prompt_uses_section_output_contract(self):
@@ -794,7 +795,7 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                app.collaboration.bounded(model), Path(temp))
+                calls_mod.bounded(model), Path(temp))
             self.assertEqual(set(candidate["dispositions"]), set(evidence))
             self.assertEqual(len(candidate["units"]), 70)
             self.assertEqual(calls, {"outline": 1, "section": 3, "audit": 1, "abstract": 1})
@@ -869,7 +870,7 @@ class CollaborationWorkflow(unittest.TestCase):
             result = app.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                app.collaboration.bounded(model), Path(temp))
+                calls_mod.bounded(model), Path(temp))
         return result, calls, ids
 
     def test_merged_repeated_fact_is_removed_once_by_program_from_the_later_section(self):
@@ -973,7 +974,7 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = app.large_synthesis(synthesis_fixture.TASK, evidence,
                 {"sources/a.txt": {"fields": {}}}, "Synthesize all evidence",
                 {"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
-                app.collaboration.bounded(model), Path(temp))
+                calls_mod.bounded(model), Path(temp))
         self.assertEqual(calls, {"section": 2, "repair": 1})
         self.assertIn("石油出口通道的具体约束", markdown)
         self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 1)
@@ -986,15 +987,15 @@ class CollaborationWorkflow(unittest.TestCase):
             app.synthesize.prepare_snapshot(folder, old_run, state["task"], snapshot)
             _, work = app.common.run_paths(folder, old_run, "synthesize")
             candidate, markdown = synthesis_fixture.candidate(evidence)
-            app.save(work / "candidate.json", candidate)
+            projects_mod.save(work / "candidate.json", candidate)
             app.common.atomic(work / "candidate.md", markdown.encode("utf-8"))
             feedback = [dict(paragraph=candidate["paragraphs"][0]["id"], note="修订建议", source_run=old_run)]
             original = dict(state, synth_run=old_run, phase="draft_review", revision=1)
-            app.save(folder / "state.json", original)
+            projects_mod.save(folder / "state.json", original)
             with self.assertRaisesRegex(ValueError, "旧版未分节草稿不支持段落修订，请重新综合"):
-                app.mutate(folder, 1, "draft_review", phase="synthesis_queued",
+                projects_mod.mutate(folder, 1, "draft_review", phase="synthesis_queued",
                            synth_run=state["synth_run"], feedback=feedback)
-            self.assertEqual(app.read(folder / "state.json"), original)
+            self.assertEqual(projects_mod.read(folder / "state.json"), original)
 
             state["feedback"] = feedback
             model = Mock(side_effect=AssertionError("legacy feedback must not call the model"))
@@ -1034,7 +1035,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
             app.synthesis_job(folder, state, model)
             work = folder / "output/.synthesize-s"
-            first = app.read(work / "candidate.json")
+            first = projects_mod.read(work / "candidate.json")
             self.assertEqual(set(first["dispositions"]), set(evidence))
             self.assertEqual(len(first["units"]), len({row["id"] for row in first["units"]}))
             self.assertIn("## 二、第二组判断", (work / "candidate.md").read_text(encoding="utf-8"))
@@ -1081,7 +1082,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
 
             app.synthesis_job(folder, state, model)
-            first = app.read(folder / "output/.synthesize-s/candidate.json")
+            first = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual(calls, {"outline": 1, "第一组判断": 1, "第二组判断": 1, "global": 1, "abstract": 1})
             self.assertTrue(any(text.endswith("修正第一组跨节逻辑") for text in first["limitations"]))
             app.synthesis_job(folder, state, model)
@@ -1167,7 +1168,7 @@ class CollaborationWorkflow(unittest.TestCase):
 
             app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            candidate = app.read(folder / "output/.synthesize-s/candidate.json")
+            candidate = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
             self.assertTrue(any(text.startswith(app.collaboration.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
                                 for text in candidate["limitations"]))
@@ -1179,17 +1180,17 @@ class CollaborationWorkflow(unittest.TestCase):
             folder, evidence, state = self.large_synthesis_state(temp)
             calls = Counter()
             model = self.large_synthesis_model(calls, write=lambda section, payload: payload["evidence"])
-            current = app.reference_rows
+            current = references_mod.reference_rows
             legacy = lambda *args: [dict(row, provenance="旧版来源路径/" + row["provenance"]) for row in current(*args)]
-            with patch.object(app, "reference_rows", legacy):
+            with patch.object(references_mod, "reference_rows", legacy):
                 app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            first = app.read(folder / "output/.synthesize-s/candidate.json")
+            first = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
             state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
                          note="修订第一组", source_run="s")])
             app.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review", state.get("error"))
-            revised = app.read(folder / "output/.synthesize-rev/candidate.json")
+            revised = projects_mod.read(folder / "output/.synthesize-rev/candidate.json")
             self.assertTrue(revised["references"])
             self.assertFalse(any(row["provenance"].startswith("旧版来源路径/") for row in revised["references"]))
             self.assertEqual(calls["第二组"], 1)
@@ -1206,7 +1207,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 return model(prompt, payload)
             app.synthesis_job(folder, state, without_repair)
             self.assertEqual(state["phase"], "draft_review")
-            decision = app.read(folder / "output/.synthesize-s/candidate.json")["dispositions"][skipped]
+            decision = projects_mod.read(folder / "output/.synthesize-s/candidate.json")["dispositions"][skipped]
             self.assertEqual(decision["status"], "omitted")
             self.assertTrue(decision["important"])
             self.assertEqual(decision["reason"],
@@ -1257,7 +1258,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
             app.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
-            report = app.common.unseal(app.read(folder / "output/s/synthesis.json"))
+            report = app.common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
             self.assertTrue(any(text.endswith("修正第一组") for text in report["limitations"]))
             self.assertFalse(any("修正第一组" in text for text in checked))
 
@@ -1298,7 +1299,7 @@ class CollaborationWorkflow(unittest.TestCase):
             note = "abstract：摘要数值无正文支持"
             self.assertFalse(any(note in text for text in checked))
             self.assertTrue(any(text.endswith(note) for text in
-                                app.read(folder / "output/.synthesize-s/candidate.json")["limitations"]))
+                                projects_mod.read(folder / "output/.synthesize-s/candidate.json")["limitations"]))
 
     def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
         atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
@@ -1431,9 +1432,9 @@ class CollaborationWorkflow(unittest.TestCase):
             raise app.host.ModelTransportError("offline")
         def worker(item, generate):
             return generate("test", item)
-        with patch.object(app, "retrieval_worker_count", return_value=1):
+        with patch.object(calls_mod, "retrieval_worker_count", return_value=1):
             with self.assertRaisesRegex(app.host.ModelTransportError, "offline"):
-                app.ordered_model_tasks(range(12), worker, model)
+                calls_mod.fan_out(range(12), worker, model)
         self.assertEqual(calls, [0])
 
     def test_document_batch_concurrency_profile(self):
@@ -1462,10 +1463,10 @@ class CollaborationWorkflow(unittest.TestCase):
                 "RESEARCH_DATA_DIR": temp, "RESEARCH_RETRIEVAL_WORKERS": "4"
             }):
                 folder = atoms_fixture.staged_project("alice", "Concurrency", uploads, False)
-                state = app.read_project(folder)
+                state = projects_mod.read_project(folder)
                 state.update(retrieve_run="catalog", feedback=[], correct=[])
                 start = time.perf_counter()
-                app.retrieve_job(folder, state, app.collaboration.bounded(model))
+                app.retrieve_job(folder, state, calls_mod.bounded(model))
                 elapsed = time.perf_counter() - start
                 self.assertEqual(state["phase"], "evidence_review")
                 return peak, calls, round(elapsed, 3)

@@ -17,6 +17,7 @@ from filelock import Timeout
 
 from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
 from research_app import workflow as app
+from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
 
 route = st.session_state.get("route", "home")
 if route in {"home", "new"} or route.startswith("shared-project/"):
@@ -131,7 +132,7 @@ def background_worker():
 
 def project_provider(state):
     provider = state["provider"]
-    if provider not in app.AI_PROVIDERS or (provider == "chatgpt" and not chatgpt.local_mode()):
+    if provider not in projects_mod.AI_PROVIDERS or (provider == "chatgpt" and not chatgpt.local_mode()):
         raise ValueError("当前环境不支持项目保存的 AI 服务，不会自动切换。")
     return provider
 
@@ -164,7 +165,7 @@ def shared_deepseek_key():
     if shared_online():
         return config_value("RESEARCH_DEEPSEEK_API_KEY") or None
     try:
-        return app.read_project_key(library_key_folder(), credential_secret())
+        return projects_mod.read_project_key(library_key_folder(), credential_secret())
     except (ValueError, OSError, Timeout):
         return None
 
@@ -172,9 +173,9 @@ def shared_deepseek_key():
 def save_deepseek_key(key, folder=None):
     secret = credential_secret()
     if folder is not None:
-        app.save_project_key(folder, key, secret)
+        projects_mod.save_project_key(folder, key, secret)
     if not shared_online():
-        app.save_project_key(library_key_folder(), key, secret)
+        projects_mod.save_project_key(library_key_folder(), key, secret)
 
 
 def credential(provider, folder):
@@ -182,7 +183,7 @@ def credential(provider, folder):
         try:
             if not shared_online() and (key := shared_deepseek_key()):
                 return key
-            return app.read_project_key(folder, credential_secret()) or shared_deepseek_key()
+            return projects_mod.read_project_key(folder, credential_secret()) or shared_deepseek_key()
         except (ValueError, OSError, Timeout):
             return None
 
@@ -259,7 +260,7 @@ def transition(folder, state, phase, *, resume_key=None, **changes):
         queue_shared(folder, key, partial(library_projects.queue_job, **changes), state["revision"], phase)
         return
     try:
-        app.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
+        projects_mod.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
     except (ValueError, Timeout) as exc:
         st.warning(str(exc) if isinstance(exc, ValueError) else "后台仍在处理，请稍后重试。")
     else:
@@ -269,7 +270,7 @@ def transition(folder, state, phase, *, resume_key=None, **changes):
 
 
 def active_project(folder):
-    state = app.read_project(folder)
+    state = projects_mod.read_project(folder)
     if state is None:
         st.session_state["route"] = "shared-library"
         st.rerun()
@@ -426,7 +427,7 @@ def live_status(folder, key, shared=False):
 def upload_materials(key, label="上传资料"):
     upload_mode = st.radio("上传方式", ("文件", "文件夹"), horizontal=True, key=f"{key}-upload-mode")
     directory = upload_mode == "文件夹"
-    return st.file_uploader(label, type=list(app.FORMATS), accept_multiple_files="directory" if directory else True,
+    return st.file_uploader(label, type=list(projects_mod.FORMATS), accept_multiple_files="directory" if directory else True,
                             key=f"{key}-folder" if directory else f"{key}-files",
                             help="支持 DOCX、PDF、HTML、TXT、XLSX、CSV。"
                                  "每份最多 20 MiB，每批最多 20 份、共 60 MiB。")
@@ -447,7 +448,7 @@ def new_intake():
                     search = st.form_submit_button("搜索公开资料")
                 if search and approved:
                     state = dict(online=True, provider="chatgpt", analysis_web_query=query,
-                                 ai_settings=app.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
+                                 ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
                     try:
                         app.analysis_search_job(None, state, None)
                         st.session_state["public_leads"] = state["analysis_web_results"]
@@ -473,7 +474,7 @@ def new_intake():
             project_key = ""
             if provider == "chatgpt":
                 chatgpt_connection("new")
-            service = app.AI_PROVIDERS[provider]
+            service = projects_mod.AI_PROVIDERS[provider]
             with st.form("initialize-project", border=False):
                 model_col, effort_col = st.columns(2)
                 model_name = model_col.selectbox("AI 模型", service.MODELS, key=f"new-ai-{provider}-model")
@@ -489,7 +490,7 @@ def new_intake():
                     project_key = project_key or saved_key or ""
                 initialize = st.form_submit_button("开始处理资料", type="primary")
     if initialize:
-        errors = app.project_input_errors(name, files or ([url] if url else []))
+        errors = projects_mod.project_input_errors(name, files or ([url] if url else []))
         if url and (files or not approved_url):
             errors.append("请单独提交并确认公开网页。")
         if provider == "deepseek" and not project_key:
@@ -795,7 +796,7 @@ def bibliography_page(folder, state):
             if state["online"] and (book["fields"].get("title") or book["fields"].get("doi")):
                 if st.button("联网核对出版信息", key="lookup-" + key):
                     with st.spinner("正在联网核对出版信息……"):
-                        updated = app.lookup_book(book)
+                        updated = intake_mod.lookup_book(book)
                     transition(folder, state, state["phase"], books=state["books"] | {source: updated})
             note = book["note"]
             candidates = book["candidates"]
@@ -852,7 +853,7 @@ def bibliography_page(folder, state):
 
 def inline_parse_warnings(folder, state):
     labels = {row["source"]: row["label"] for row in state["sources"]}
-    _, pending = app.extraction_readiness(state)
+    _, pending = intake_mod.extraction_readiness(state)
     for source, images in pending.items():
         if state["provider"] == "deepseek":
             st.caption(f"{labels[source]} 有 {len(images)} 张未转录图片，开始提取时默认跳过。需要纳入时请先手动转录并保存。")
@@ -872,7 +873,7 @@ def inline_parse_warnings(folder, state):
 
 
 def extraction_form(folder, state):
-    pending_books, pending_images = app.extraction_readiness(state)
+    pending_books, pending_images = intake_mod.extraction_readiness(state)
     notice_key = f"pending-bibliography-{folder.name}"
     if not pending_books:
         st.session_state.pop(notice_key, None)
@@ -966,7 +967,7 @@ def show_quote(row, chunks, label=None):
 
 def verified_publication_view(folder, run):
     cache = st.session_state.setdefault("_verified_publication_view", {})
-    return app.publication_view(folder, run, cache)
+    return references_mod.publication_view(folder, run, cache)
 
 
 VERIFICATION_LABELS = {"unverified": "未核实", "partially_verified": "部分核实",
@@ -1087,7 +1088,7 @@ def draft_view(folder, state, published=False):
     final, work = app.common.run_paths(folder, run, "synthesize")
     retrieval = state["retrieve_run"]
     plan, audit, by_id, _ = verified_publication_view(folder, retrieval)
-    view = app.read((final / "synthesis.json") if published else (work / "candidate.json"))
+    view = projects_mod.read((final / "synthesis.json") if published else (work / "candidate.json"))
     language = state["task"]["language"]
     numbers = evidence_numbers(view["units"])
     if published:
@@ -1277,8 +1278,8 @@ def resume_run(folder, state, *, label="继续此运行"):
             options = list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"]
             provider = st.selectbox("续跑 AI 服务", options, index=options.index(provider) if provider in options else 0,
                                     format_func=AI_LABELS.get, key=scope + "-provider")
-            service = app.AI_PROVIDERS[provider]
-            defaults = settings if provider == state["provider"] else app.resolve_ai_settings(provider)
+            service = projects_mod.AI_PROVIDERS[provider]
+            defaults = settings if provider == state["provider"] else projects_mod.resolve_ai_settings(provider)
             model = st.selectbox("续跑 AI 模型", service.MODELS,
                                  index=service.MODELS.index(defaults["model_name"]), key=f"{scope}-{provider}-model")
             effort = st.selectbox("续跑推理强度", service.REASONING_EFFORTS,
@@ -1318,7 +1319,7 @@ def resume_run(folder, state, *, label="继续此运行"):
         if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
             st.session_state[marker] = False
             st.rerun()
-        changes = app.resume_settings(state, provider, settings)
+        changes = projects_mod.resume_settings(state, provider, settings)
         transition(folder, state, retry, resume_key=key, **changes)
 
 
@@ -1419,7 +1420,7 @@ def analysis_page(folder, state):
         try:
             checked = app.analyze.verify(folder, selected["run"])
             final, _ = app.analyze.paths(folder, selected["run"])
-            body = app.common.unseal(app.read(final/"analysis.json"))
+            body = app.common.unseal(projects_mod.read(final/"analysis.json"))
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
         else:
@@ -1487,11 +1488,11 @@ def open_library_host(data_root, repository="", token=""):
 
 def shared_host():
     if chatgpt.local_mode():
-        return open_library_host(str(app.data_root()))
+        return open_library_host(str(projects_mod.data_root()))
     repository, token = (config_value(k) for k in ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN"))
     if not repository or not token:
         raise ValueError("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
-    return open_library_host(str(app.data_root()), repository, token)
+    return open_library_host(str(projects_mod.data_root()), repository, token)
 
 
 def shared_root():
@@ -1597,7 +1598,7 @@ def shared_intake_page():
         st.info("当前还有未完成的资料处理任务。完成后可继续添加新资料。")
         st.button("返回共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"})
         for folder in batches:
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             with st.container(border=True):
                 st.write("、".join(row["label"] for row in state["sources"]))
                 st.caption(PHASES.get(state["phase"], "等待处理"))
@@ -1675,7 +1676,7 @@ def shared_projects_page(*, create=False):
                 st.caption("将复用已保存的 DeepSeek API Key。" if shared_deepseek_key() else
                            "尚未保存 DeepSeek API Key，创建项目后在项目页填写一次即可，之后入库和其他项目共用。"
                            if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
-            service = app.AI_PROVIDERS[provider]
+            service = projects_mod.AI_PROVIDERS[provider]
             model = st.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
                                  key="shared-project-model-" + provider)
             effort = st.selectbox("推理强度", service.REASONING_EFFORTS,

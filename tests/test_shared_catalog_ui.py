@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import library_projects, storage, workflow as app
+from research_app import projects as projects_mod
 from streamlit.testing.v1 import AppTest
 
 # The UI protects project keys with DPAPI on Windows and RESEARCH_LOCAL_KEY elsewhere; store them the same way.
@@ -180,11 +181,11 @@ class SharedCatalogUI(unittest.TestCase):
             # Empty metadata is explained instead of shown as silently blank fields.
             self.assertTrue(any("不会编造" in row.value for row in ui.info))
             retrieval(folder, "fixture")
-            state = app.read_project(folder)
+            state = projects_mod.read_project(folder)
             source = state["sources"][0]["source"]
             state["books"][source]["fields"]["title"] = dict(value="石油预测笔记", status="人工修订", source="研究者录入")
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
-            app.save(folder/"state.json", state)
+            projects_mod.save(folder/"state.json", state)
             ui.run()
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
@@ -218,9 +219,9 @@ class SharedCatalogUI(unittest.TestCase):
                     ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             retrieval(batch, "fixture")
-            state = app.read_project(batch)
+            state = projects_mod.read_project(batch)
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
-            app.save(batch/"state.json", state)
+            projects_mod.save(batch/"state.json", state)
             library_ingest.publish_batch(root, batch, lambda *_: {})
             ui = AppTest.from_file(str(app.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
@@ -237,7 +238,7 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(root/"research.db")) as db:
                 pid = library_projects.list_projects(db)[0]["id"]
             folder = library_projects.folder_for(root, pid)
-            app.save_project_key(folder, "fixture-key", UI_SECRET)
+            projects_mod.save_project_key(folder, "fixture-key", UI_SECRET)
             def model(prompt, payload):
                 ids = [row["id"] for row in payload["atoms"]]
                 return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
@@ -334,11 +335,11 @@ class SharedCatalogUI(unittest.TestCase):
 
     def assertDraftIsReadable(self, ui, folder, run, evidence):
         _, work = app.common.run_paths(folder, run, "synthesize")
-        original = app.read(work / "candidate.json")
+        original = projects_mod.read(work / "candidate.json")
         eid = next(iter(evidence))
         note = (app.collaboration.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
-        app.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
+        projects_mod.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
         try:
             ui.run()
             self.assertFalse(ui.exception)
@@ -354,7 +355,7 @@ class SharedCatalogUI(unittest.TestCase):
             cited = next(row for row in ui.expander if row.label.startswith("查看本段引用的证据"))
             self.assertTrue(cited.selectbox[0].options[0].startswith("证据 1 · "))
         finally:
-            app.save(work / "candidate.json", original)
+            projects_mod.save(work / "candidate.json", original)
             ui.run()
 
 
@@ -398,7 +399,7 @@ class SharedCatalogUI(unittest.TestCase):
 
     def test_chatgpt_resume_stays_disabled_until_quota_probe_confirms_recovery(self):
         blocked = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture",
-                       provider="chatgpt", ai_settings=app.resolve_ai_settings("chatgpt"),
+                       provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"),
                        error="ChatGPT 订阅额度已用完", error_type="ModelQuotaError")
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
@@ -427,7 +428,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
             submit.assert_not_called()
             # A key saved once for the library lets the queued job start without a project key.
-            app.save_project_key(root / ".credentials", "fixture-key", UI_SECRET)
+            projects_mod.save_project_key(root / ".credentials", "fixture-key", UI_SECRET)
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("正在生成并校验综合稿", [row.value for row in ui.info])
@@ -450,7 +451,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui, _ = self.shared_project(scratch, phase=library_projects.SELECTION_JOB, retry="synthesis_queued",
                                         selection_request=dict(scope={}, confirmation="确认", return_phase="new"))
             self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
-            app.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
+            projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("AI 正在逐项审查共享证据", [row.value for row in ui.info])
@@ -474,7 +475,7 @@ class SharedCatalogUI(unittest.TestCase):
             next(button for button in ui.button if button.label == "开始处理资料").click().run()
             self.assertFalse(ui.exception)
             root = Path(scratch) / "unified"
-            self.assertEqual(app.read_project_key(root / ".credentials", UI_SECRET), "fixture-key")
+            self.assertEqual(projects_mod.read_project_key(root / ".credentials", UI_SECRET), "fixture-key")
             # A second batch and a new research project need no second key entry.
             ui.session_state["route"] = "home"
             ui.run()
@@ -550,9 +551,9 @@ class SharedCatalogUI(unittest.TestCase):
                         ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
                         provider="deepseek", api_key="fixture-key", credential_secret="fixture-token")
                 retrieval(folder, "fixture")
-                state = app.read_project(folder)
+                state = projects_mod.read_project(folder)
                 state.update(phase="evidence_review", catalog_run="fixture-catalog")
-                app.save(folder/"state.json", state)
+                projects_mod.save(folder/"state.json", state)
                 ui.button(key="nav-shared-library").click().run()
                 ui.button(key="nav-shared-intake").click().run()
                 with patch.object(app, "job_generator", return_value=lambda p,x: {
@@ -633,8 +634,8 @@ class SharedCatalogUI(unittest.TestCase):
                 next(w for w in ui.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
                 next(b for b in ui.button if b.label == "保存密钥").click().run()
                 self.assertFalse(ui.exception)
-                self.assertEqual(app.read_project_key(folder, "fixture-token"), "fixture-ai-key")
-                self.assertIsNone(app.read_project_key(folder, "rotated-token"))
+                self.assertEqual(projects_mod.read_project_key(folder, "fixture-token"), "fixture-ai-key")
+                self.assertIsNone(projects_mod.read_project_key(folder, "rotated-token"))
                 self.assertNotIn(b"fixture-ai-key", (folder/".deepseek-key").read_bytes())
                 self.assertNotIn(".deepseek-key", git(remote, "ls-tree", "-r", "--name-only", "main"))
                 with patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch+"/cold"}):
