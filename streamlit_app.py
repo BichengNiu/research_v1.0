@@ -105,6 +105,13 @@ SIDEBAR_STYLE = """
     display: none;
 }
 .st-key-project-steps button { white-space: nowrap; }
+@media (min-width: 641px) {
+    .st-key-project-steps [data-testid="stColumn"]:not(:last-child) { position: relative; }
+    .st-key-project-steps [data-testid="stColumn"]:not(:last-child)::after {
+        content: "→"; position: absolute; top: 50%; right: .15rem;
+        transform: translateY(-50%); color: #61788c; pointer-events: none;
+    }
+}
 :is(.st-key-project-step-active-1, .st-key-project-step-active-2, .st-key-project-step-active-3) button {
     color: #1a5284; background: #e6f0f9; font-weight: 700;
 }
