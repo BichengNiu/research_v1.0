@@ -24,7 +24,6 @@ from research_core import common
 from research_core import analyze
 from research_core import increments
 from research_core import ingest
-from research_core import selection
 from research_core import document
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
@@ -95,16 +94,22 @@ SIDEBAR_STYLE = """
 .st-key-project-interface h2 { font-size: 1.65rem; padding-block: .15rem; }
 .st-key-project-interface h3 { font-size: 1.25rem; padding-block: .15rem; }
 .st-key-project-interface [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-field { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-field strong { margin-inline-end: .65rem; }
+.st-key-project-reselect button { text-decoration: underline; text-underline-offset: .2em; }
+.st-key-project-ai-settings { width: max-content; max-width: 100%; }
 .project-list-question {
     margin: 0; color: #46596d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .project-list-name { margin: 0 0 .25rem; line-height: 1.3; overflow-wrap: anywhere; }
 [class*="st-key-project-card-"] [data-testid="stHtml"] { min-width: 0; }
+[class*="st-key-project-card-"] { border-bottom: 1px solid #dce4ec; padding-block: .8rem; }
 [class*="st-key-shared-open-"] button { color: #1a5284; border-color: #b9d1e8; white-space: nowrap; }
 :is([class*="st-key-list-menu-"], [class*="st-key-project-menu-"]) [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
     display: none;
 }
 .st-key-project-steps button { white-space: nowrap; }
+.st-key-project-steps { border-bottom: 1px solid #dce4ec; padding-bottom: .45rem; }
 @media (min-width: 641px) {
     .st-key-project-steps [data-testid="stColumn"]:not(:last-child) { position: relative; }
     .st-key-project-steps [data-testid="stColumn"]:not(:last-child)::after {
@@ -1136,42 +1141,38 @@ def synthesis_setup_form(folder, state):
     previous = state.get("task") or {}
     languages = {"zh-CN": "中文", "en": "英文"}
     catalog = state.get("catalog_run")
-    with st.container(border=True):
-        st.markdown("#### 综合设置")
-        if catalog:
-            _, _, atoms, _ = library_projects.read_selection(shared_root(), folder.name, catalog)
-            calls, sections = context_mod.synthesis_call_estimate(atoms)
-            st.caption(f"按 {len(atoms)} 条冻结证据初估 {sections} 节、约 {calls} 次 AI 调用。"
-                       "实际分节、审查修订和重试会影响次数。")
-        with st.form("synthesis-setup-" + folder.name, border=False):
-            question = state["objective"]
-            objective = st.text_area("综合目标与用途", value=previous.get("objective", question)).strip()
-            language_column, method_column = st.columns(2)
-            with language_column:
-                language = st.selectbox("输出语言", list(languages), index=int(previous.get("language") == "en"),
-                                        format_func=languages.get)
-            with method_column:
-                methods = st.multiselect("综合方法", list(METHODS), default=previous.get("methods", ["thematic"]),
-                                         format_func=METHODS.get)
-            if st.form_submit_button("开始综合", type="primary"):
-                if not question:
-                    st.error("请填写研究问题与纳入范围。")
-                elif not objective:
-                    st.error("请填写综合目标与用途。")
-                elif not methods:
-                    st.error("请至少选择一种综合方法。")
-                else:
-                    task = document.task_config(dict(objective=objective, language=language, methods=methods,
-                        scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
-                    transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
-                               retrieve_run=catalog,
-                               feedback=[])
+    if catalog:
+        _, _, atoms, _ = library_projects.read_selection(shared_root(), folder.name, catalog)
+        calls, sections = context_mod.synthesis_call_estimate(atoms)
+        st.markdown(f"{len(atoms)} 条冻结证据 · 预计综合 {sections} 节、调用 AI {calls} 次",
+                    help="实际分节、审查修订和重试会影响次数。")
+    with st.form("synthesis-setup-" + folder.name, border=False):
+        question = state["objective"]
+        objective = st.text_area("综合目标与用途", value=previous.get("objective", question)).strip()
+        language_column, method_column = st.columns(2)
+        with language_column:
+            language = st.selectbox("输出语言", list(languages), index=int(previous.get("language") == "en"),
+                                    format_func=languages.get)
+        with method_column:
+            methods = st.multiselect("综合方法", list(METHODS), default=previous.get("methods", ["thematic"]),
+                                     format_func=METHODS.get)
+        if st.form_submit_button("开始综合", type="primary"):
+            if not question:
+                st.error("请填写研究问题与纳入范围。")
+            elif not objective:
+                st.error("请填写综合目标与用途。")
+            elif not methods:
+                st.error("请至少选择一种综合方法。")
+            else:
+                task = document.task_config(dict(objective=objective, language=language, methods=methods,
+                    scope_confirmation=f"研究者确认研究问题「{question}」及所选冻结资料范围。"))
+                transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, task=task,
+                           retrieve_run=catalog, feedback=[])
 
 
 EVIDENCE_ID = re.compile(r"E[0-9a-f]{24}")
 CITATION_GROUP = re.compile(r"(?:\[E[0-9a-f]{24}\])+")
 AUDIT_STATUS = {"passed": "通过", "provisional": "暂定通过", "blocked": "未通过"}
-LENGTH_UNITS = {"han_characters": "字", "words": "词"}
 
 
 def evidence_numbers(units):
@@ -1212,20 +1213,9 @@ def paragraph_label(pid):
 def audit_summary(audit):
     synthesis = ("AI 复查与写作在同一上下文完成，非独立复查" if audit["synthesis_status"] == "provisional"
                  else "AI 复查在独立上下文完成")
-    st.caption(f"程序结构校验{'通过' if audit['structural_status'] == 'passed' else '未通过'}；{synthesis}；"
-               "语义判断由 AI 申报、未经程序验证；来源未独立核查。")
-    unit = LENGTH_UNITS.get(audit["body_length"]["metric"], "")
-    rate = audit["important_inclusion_rate"]
-    used = audit["evidence_count"] - audit["omitted_count"]
-    cells = (("正文篇幅", f"{audit['body_length']['count']} {unit}"),
-             ("摘要篇幅", f"{audit['abstract_length']['count']} {unit}"),
-             ("段落 / 论断", f"{audit['paragraph_count']} / {audit['unit_count']}"),
-             ("提纲节点", audit["logic_node_count"]),
-             ("采用证据", f"{used} / {audit['evidence_count']}"),
-             ("未采用证据", audit["omitted_count"]),
-             ("重要证据纳入", f"{audit['important_included_count']} / {audit['important_count']}"),
-             ("重要证据纳入率", "—" if rate is None else f"{rate:.1%}"))
-    st.caption(" · ".join(f"{label} {value}" for label, value in cells))
+    structure = "通过" if audit["structural_status"] == "passed" else "未通过"
+    st.markdown(f"**验收结论：{AUDIT_STATUS[audit['status']]}** · 来源未独立核查",
+                help=f"程序结构校验{structure}；{synthesis}；语义判断由 AI 申报、未经程序验证。")
 
 
 def run_label(history, index):
@@ -1271,13 +1261,19 @@ def draft_view(folder, state, *, current=None):
     numbers = evidence_numbers(view["units"])
     if published:
         st.subheader("综合成果")
-        st.caption(f"验收：{AUDIT_STATUS.get(view['audit']['status'], view['audit']['status'])} · 来源未独立核查")
+        with st.container(horizontal=True, vertical_alignment="center", gap="xsmall"):
+            audit_summary(view["audit"])
+            with st.popover("下载"):
+                for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
+                                               ("JSON", "json", "application/json")):
+                    name = "synthesis." + extension
+                    st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
         show_service_changes(state.get("service_changes", []))
         text = (final / "synthesis.md").read_text(encoding="utf-8")
     else:
         st.subheader("复核综合稿")
         show_service_changes(state.get("service_changes", []))
-        st.caption("候选稿 · 来源未独立核查 · 正文中的〔证据 n〕可在下方「查看本段引用的证据」展开原文")
+        st.markdown("候选稿 · 来源未独立核查", help="正文中的证据编号可在「查看本段引用的证据」中查阅原文。")
         text = (work / "candidate.md").read_text(encoding="utf-8")
         if open_notes := [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]:
             st.warning(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
@@ -1286,7 +1282,7 @@ def draft_view(folder, state, *, current=None):
         repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
         if repeated := [text for text in view["limitations"] if text.startswith(repeat_prefix)]:
             st.warning("\n\n".join(repeated))
-    with st.expander("本次研究选证"):
+    with st.popover("本次研究选证", type="tertiary"):
         st.text(plan["selection"]["objective"])
         counts = audit["selection"]
         st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
@@ -1322,13 +1318,12 @@ def draft_view(folder, state, *, current=None):
                               text, flags=re.S)
             if match:
                 safe_text = match[1]
-        with st.container(border=True):
-            st.markdown(readable_text(safe_text, numbers, by_id))
+        st.markdown(readable_text(safe_text, numbers, by_id))
         if paragraph:
             record = next(row for row in rows if row["id"] == paragraph)
             ids = list(dict.fromkeys(eid for uid in record["unit_ids"] for eid in units[uid]["evidence_ids"]))
             if ids:
-                with st.expander(f"查看本段引用的证据（{len(ids)} 条）"):
+                with st.popover(f"查看本段引用的证据（{len(ids)} 条）", type="tertiary"):
                     eid = st.selectbox("引用与原文", ids, key="ref-" + run,
                                        format_func=lambda eid: f"证据 {numbers[eid]} · {by_id[eid]['summary']}")
                     labels = {row["source"]: row["label"] for row in state["sources"]}
@@ -1346,14 +1341,6 @@ def draft_view(folder, state, *, current=None):
             if st.button("确认交付", type="primary"):
                 transition(folder, state, "publish_queued")
         return
-    with st.container(border=True):
-        st.markdown("#### 验收与下载")
-        audit_summary(view["audit"])
-        with st.popover("下载"):
-            for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
-                                           ("JSON", "json", "application/json")):
-                name = "synthesis." + extension
-                st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
     with st.container(horizontal=True, horizontal_alignment="right"):
         with st.popover("发起新综合", disabled=state["phase"] not in {"evidence_review", "published",
                                                                    "analysis_published"}):
@@ -1405,57 +1392,23 @@ def service_caption(state, *, status, color, help=None):
     settings = state["ai_settings"]
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         st.badge(status, color=color)
-        st.caption(service_summary(state["provider"], settings["model_name"], settings["reasoning_effort"]),
-                   help=help)
+        st.markdown(service_summary(state["provider"], settings["model_name"], settings["reasoning_effort"]),
+                    help=help)
     if state["phase"] == "blocked":
         show_service_changes(state.get("service_changes", []))
 
 
-def selection_service(service):
-    if not service:
-        return "AI 服务未记录"
-    settings = service["ai_settings"]
-    return (f"{AI_LABELS[service['provider']]} / {settings['model_name']} / "
-            f"{effort_label(settings['reasoning_effort'])}")
-
-
-def selection_explanation(root, pid, state, plan, titles):
-    """Why evidence was left out, which forecasts the selection covers, and how it differs from other selections."""
-    run = state["catalog_run"]
+@st.dialog("未选入的信息及排除理由", width="large")
+def excluded_information(root, plan, titles):
     candidates = library_projects.reviewed_candidates(root, plan)
     decisions = plan["decisions"]
-    excluded = [eid for eid in candidates if decisions[eid]["role"] == "exclude"]
-    with st.popover(f"未选入的信息（{len(excluded)} 条）", key="selection-excluded-" + run):
-        st.dataframe([{"信息": candidates[eid]["summary"], "排除理由": decisions[eid]["reason"],
-                       "来源": titles.get(candidates[eid]["source"], candidates[eid]["source"])}
-                      for eid in excluded], hide_index=True, width="stretch")
-    with st.popover("核心预测覆盖表", key="selection-coverage-" + run):
-        st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
-        st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
-                       "取值": "；".join(row["values"]), "状态": selection.coverage_status(row),
-                       "条数": len(row["evidence_ids"])}
-                      for row in selection.forecast_coverage(candidates, decisions)],
-                     hide_index=True, width="stretch")
-    with st.popover("与其他选证比较", key="selection-compare-panel-" + run):
-        choices = library_projects.selection_choices(root, pid)
-        if not choices:
-            st.caption("资料库中还没有可比较的其他选证。重新选证或换 AI 服务选证后，可在这里查看证据差异。")
-            return
-        choice = st.selectbox("比较对象", choices, key="selection-compare-" + run, format_func=lambda item: (
-            f"{item['name']} · 第 {item['number']} 次选证{'（当前）' if item['current'] else ''} · "
-            + selection_service(item["service"])))
-        base_label = f"{choice['name']} 第 {choice['number']} 次选证（{selection_service(choice['service'])}）"
-        current_label = f"本项目当前选证（{selection_service(state.get('selection_services', {}).get(run))}）"
-        diff, atoms, books = library_projects.compare_selections(root, (choice["project_id"], choice["run"]), (pid, run))
-        st.caption(f"比较对象选入 {diff['base_included']} 条，本项目选入 {diff['current_included']} 条，"
-                   f"共有 {diff['shared']} 条。本项目新增 {diff['added']} 条、减少 {diff['removed']} 条、"
-                   f"相关性改变 {diff['role']} 条。")
-        st.dataframe([{"变化": selection.CHANGE_LABELS[row["change"]], "信息": atoms[row["id"]]["summary"],
-                       "比较对象处置": selection.decision_text(row["base"]),
-                       "本项目处置": selection.decision_text(row["current"])} for row in diff["rows"]],
-                     hide_index=True, width="stretch")
-        st.download_button("下载差异报告", selection.render_diff(base_label, current_label, diff, atoms, books),
-                           "selection-diff.html", mime="text/html", key="selection-diff-" + run)
+    rows = [{"信息": atom["summary"], "排除理由": decisions[eid]["reason"],
+             "来源": titles.get(atom["source"], atom["source"])}
+            for eid, atom in candidates.items() if decisions[eid]["role"] == "exclude"]
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch")
+    else:
+        st.write("没有未选入的信息。")
 
 
 def show_service_changes(changes):
@@ -1547,60 +1500,64 @@ def project_job_status(folder, state):
 
 
 def labeled_text(label, value):
-    with st.container(horizontal=True, gap="small"):
-        st.badge(label, color="blue")
-        st.text(value)
+    st.html(f'<p class="project-field"><strong>{html.escape(label)}</strong>{html.escape(value)}</p>')
 
 
 def analysis_result(candidate):
     confidence = {"high": "高", "moderate": "中", "low": "低", "unknown": "未知"}
     for judgment in candidate["judgments"]:
-        with st.container(border=True):
-            st.text(judgment["statement"])
+        with st.container(gap="xxsmall"):
+            st.html(f'<p class="project-field"><strong>{html.escape(judgment["statement"])}</strong></p>')
             labeled_text("置信度", confidence[judgment["confidence"]] + " · " + judgment["confidence_basis"])
             labeled_text("理由", judgment["rationale"])
-    with st.expander("分析方法、假设、证据缺口及审查"):
-        st.markdown("#### 分析方法")
-        for method in candidate["methods"]:
-            with st.container(border=True):
-                labeled_text("方法", method["name"])
-                labeled_text("依据", method["rationale"])
-                artifact = method["artifact"]
-                if artifact["format"] == "table":
-                    st.dataframe(dict(zip(artifact["columns"], zip(*artifact["rows"], strict=True), strict=True)),
-                                 hide_index=True)
-                else:
-                    labeled_text("分析记录", artifact["text"])
-                for limitation in method["limitations"]:
-                    labeled_text("限制", limitation)
-        st.markdown("#### 假设")
-        if not candidate["hypotheses"] and not any(row["assumptions"] for row in candidate["judgments"]):
-            st.caption("无记录。")
-        for hypothesis in candidate["hypotheses"]:
-            labeled_text("假设", hypothesis["statement"])
-            labeled_text("评估", hypothesis["assessment"])
-        for index, judgment in enumerate(candidate["judgments"], 1):
-            for assumption in judgment["assumptions"]:
-                labeled_text(f"判断 {index} 的前提", assumption)
-        st.markdown("#### 证据缺口")
-        if not candidate["gaps"]:
-            st.caption("无记录。")
-        priorities = {"high": "高", "medium": "中", "low": "低"}
-        statuses = {"open": "待补充", "resolved": "已解决", "unavailable": "无法补充"}
-        for gap in candidate["gaps"]:
-            labeled_text("涉及问题", gap["question"])
-            labeled_text("缺少证据", gap["missing"])
-            labeled_text("补充方式", gap["supplement"])
-            st.caption(f"优先级 {priorities[gap['priority']]} · {statuses[gap['status']]}")
-        st.markdown("#### 审查结论")
-        review = candidate["review"]
-        st.caption("独立上下文复查" if review["method"] == "independent_context" else "同一上下文复查")
-        labeled_text("审查来源", review["origin"])
-        for key, label in (("findings", "审查发现"), ("corrections", "修正"), ("unresolved", "未解决")):
-            for item in review[key]:
-                labeled_text(label, item)
-        for limitation in candidate["limitations"]:
-            labeled_text("研究局限", limitation)
+    if st.button("分析方法、假设、证据缺口及审查", type="tertiary"):
+        analysis_details(candidate)
+
+
+@st.dialog("分析方法、假设、证据缺口及审查", width="large")
+def analysis_details(candidate):
+    st.markdown("#### 分析方法")
+    for method in candidate["methods"]:
+        with st.container(gap="xxsmall"):
+            labeled_text("方法", method["name"])
+            labeled_text("依据", method["rationale"])
+            artifact = method["artifact"]
+            if artifact["format"] == "table":
+                st.dataframe(dict(zip(artifact["columns"], zip(*artifact["rows"], strict=True), strict=True)),
+                             hide_index=True)
+            else:
+                labeled_text("分析记录", artifact["text"])
+            for limitation in method["limitations"]:
+                labeled_text("限制", limitation)
+    st.markdown("#### 假设")
+    if not candidate["hypotheses"] and not any(row["assumptions"] for row in candidate["judgments"]):
+        st.caption("无记录。")
+    for hypothesis in candidate["hypotheses"]:
+        labeled_text("假设", hypothesis["statement"])
+        labeled_text("评估", hypothesis["assessment"])
+    for index, judgment in enumerate(candidate["judgments"], 1):
+        for assumption in judgment["assumptions"]:
+            labeled_text(f"判断 {index} 的前提", assumption)
+    st.markdown("#### 证据缺口")
+    if not candidate["gaps"]:
+        st.caption("无记录。")
+    priorities = {"high": "高", "medium": "中", "low": "低"}
+    statuses = {"open": "待补充", "resolved": "已解决", "unavailable": "无法补充"}
+    for gap in candidate["gaps"]:
+        labeled_text("涉及问题", gap["question"])
+        labeled_text("缺少证据", gap["missing"])
+        labeled_text("补充方式", gap["supplement"])
+        st.caption(f"优先级 {priorities[gap['priority']]} · {statuses[gap['status']]}")
+    st.markdown("#### 审查结论")
+    review = candidate["review"]
+    st.caption("独立上下文复查" if review["method"] == "independent_context" else "同一上下文复查")
+    labeled_text("审查来源", review["origin"])
+    for key, label in (("findings", "审查发现"), ("corrections", "修正"), ("unresolved", "未解决")):
+        for item in review[key]:
+            labeled_text(label, item)
+    for limitation in candidate["limitations"]:
+        labeled_text("研究局限", limitation)
+
 
 def analysis_page(folder, state):
     phase = state["phase"]
@@ -1624,7 +1581,7 @@ def analysis_page(folder, state):
             st.error(str(exc))
             return
         left, right = st.columns([2, 3])
-        with left.container(border=True):
+        with left.container(gap="xsmall"):
             st.subheader("研究契约")
             if research["proposal"]:
                 for key, label in (("question","核心问题"),("scope","范围"),("purpose","目的"),("criteria","判断标准"),("constraints","限制")):
@@ -1634,7 +1591,7 @@ def analysis_page(folder, state):
         with right:
             st.subheader("研究对话")
             for direction in research["directions"]:
-                with st.expander(direction["question"]):
+                with st.popover(direction["question"], type="tertiary"):
                     for key in ("value","hypothesis","method","gap","limitation"):
                         st.text(direction[key])
                     for eid in direction["evidence_ids"]:
@@ -1650,7 +1607,7 @@ def analysis_page(folder, state):
             if question:
                 st.text(question["question"])
                 st.text("建议：" + question["recommendation"])
-            with st.form("analysis-dialogue-" + run + str(research["revision"])):
+            with st.form("analysis-dialogue-" + run + str(research["revision"]), border=False):
                 reply = st.text_area("研究意见或回答")
                 if st.form_submit_button("继续聚焦"):
                     if reply.strip():
@@ -1660,7 +1617,8 @@ def analysis_page(folder, state):
                         st.warning("请填写研究意见。")
             if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
                 transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
-            if state.get("catalog_run") and st.button("更换研究问题并重新选证", type="tertiary"):
+            if state.get("catalog_run") and st.button("更换研究问题并重新选证", type="tertiary",
+                                                     key="project-reselect"):
                 transition(folder, state, "evidence_review")
         return
     history = state.get("analysis_history", [])
@@ -1675,7 +1633,7 @@ def analysis_page(folder, state):
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
         else:
-            st.caption(f"验收 {AUDIT_STATUS[checked['status']]} · 来源未独立核查")
+            st.markdown(f"**验收结论：{AUDIT_STATUS[checked['status']]}** · 来源未独立核查")
             analysis_result(body["candidate"])
             with st.container(horizontal=True, gap="small"):
                 for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
@@ -1693,14 +1651,12 @@ def analysis_page(folder, state):
     if not choices:
         st.info("请先完成并交付检索成果。")
         return
-    index = st.selectbox("使用已冻结检索或综合材料", range(len(choices)), index=len(choices)-1,
-                         format_func=lambda index: run_label(choices, index) if choices[index]["synth_run"]
-                         else "当前冻结证据", key="analysis-input")
-    source = choices[index]
+    source = choices[-1]
     retrieval, synthesis = source["retrieve_run"], source["synth_run"]
-    with st.form("new-analysis"):
+    st.markdown("使用已交付综合对应的冻结证据。" if synthesis else "使用当前冻结证据。")
+    with st.form("new-analysis", border=False):
         objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
-        confirmed_scope = st.checkbox("确认使用上述冻结证据范围，理解来源尚未独立核查")
+        confirmed_scope = st.checkbox("确认使用冻结证据范围，理解来源尚未独立核查")
         if st.form_submit_button("发现分析方向", type="primary"):
             if not objective.strip() or not confirmed_scope:
                 st.warning("请填写主题并确认范围。")
@@ -1976,16 +1932,11 @@ def shared_projects_page(*, create=False):
             st.button("前往共享资料库", on_click=st.session_state.update,
                       kwargs={"route": "shared-library"})
         else:
-            term = st.text_input("搜索项目", placeholder="搜索项目名称或研究问题",
-                                 label_visibility="collapsed").strip().casefold()
-            matched = [row for row in projects if term in (row["name"] + " " + row["objective"]).casefold()]
-            if not matched:
-                st.info("没有匹配的研究项目。")
-            for row in matched:
+            for row in projects:
                 state = library_projects.read_state(db, row["id"])
                 phase = state["phase"]
                 done = phase in {"published", "analysis_published"}
-                with st.container(border=True, horizontal=True, wrap=False, vertical_alignment="center",
+                with st.container(horizontal=True, wrap=False, vertical_alignment="center",
                                   gap="xsmall", key="project-card-" + row["id"]):
                     st.html(f'<h3 class="project-list-name">{html.escape(row["name"])}</h3>'
                             f'<p class="project-list-question" title="{html.escape(row["objective"])}">'
@@ -2068,9 +2019,9 @@ def shared_project_page(pid):
         "进行中" if phase in RUNNING and phase.startswith("analysis_") else
         "已完成" if state.get("analysis_history") else "未开始",
     )
-    with st.container(border=True, key="project-steps"):
+    with st.container(key="project-steps"):
         for index, (column, step, status) in enumerate(zip(st.columns(3), steps, statuses), 1):
-            with column.container(horizontal=True, vertical_alignment="center", gap="small",
+            with column.container(horizontal=True, vertical_alignment="center", gap="xxsmall",
                                   key=f"project-step-{'active' if step == active else 'inactive'}-{index}"):
                 st.button(f"{index} {step}", type="tertiary", key=f"project-step-button-{index}",
                           on_click=st.session_state.update, kwargs={step_key: step})
@@ -2173,6 +2124,7 @@ def project_selection(root, folder, state, step_key):
             resume_run(folder, state)
             if st.button("放弃本次选证", key="selection-cancel"):
                 transition(folder, state, state["selection_request"]["return_phase"])
+    controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
     if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
         submit = st.session_state.pop("confirmed-project-scope", None)
         if submit and submit[:2] == (pid, state["revision"]):
@@ -2181,9 +2133,9 @@ def project_selection(root, folder, state, step_key):
                 project_key_dialog(folder)
             elif state["provider"] != "deepseek" or deepseek_preflight(key):
                 queue_shared(folder, key, library_projects.queue_selection, state, submit[2], "研究者确认范围")
-        summary, limits, action = st.columns([4, 1.25, 2], vertical_alignment="center")
+        summary = controls.empty()
         names = dict(sources)
-        with limits.popover("限定范围", width="stretch"):
+        with controls.popover("限定范围"):
             query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
             source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
             category = st.text_input("限定信息分类")
@@ -2194,37 +2146,35 @@ def project_selection(root, folder, state, step_key):
         batches = sum(1 for _ in selection_mod.selection_batches(
             selection_mod.selection_input_rows(atom for _, atom in matching)))
         label = "限定范围" if scope else "全部有效信息"
-        summary.caption(f"{label} · {len(matching)} 条 · 预计调用 AI {2 * batches} 次",
-                        help="复用、漏项补查和重试会影响实际调用次数。")
+        summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI {2 * batches} 次",
+                         help="复用、漏项补查和重试会影响实际调用次数。")
         updating = bool(state.get("catalog_run"))
-        if action.button("更新相关信息" if updating else "开始查找相关信息",
-                         type="secondary" if updating else "primary", width="stretch"):
+        if controls.button("更新相关信息" if updating else "开始查找相关信息",
+                           type="secondary" if updating else "primary"):
             confirm_project_scope(folder, state, scope, names, len(matching), batches)
-    if st.button("补充研究资料", key="project-add-material", type="tertiary"):
+    if controls.button("补充研究资料", key="project-add-material"):
         st.session_state.update(route="shared-intake", library_return_project=pid)
         st.rerun()
     if run := state.get("catalog_run"):
-        frozen = library_projects.read_selection(root, pid, run)
-        _, audit, atoms, _ = frozen
+        plan, audit, atoms, _ = library_projects.read_selection(root, pid, run)
         execution = state.get("selection_execution") or {}
         if execution.get("run") == run:
             show_service_changes(execution.get("service_changes", []))
-        term = st.text_input("搜索信息", key="project-atom-search-" + pid, placeholder="搜索信息、原文或来源",
-                             label_visibility="collapsed").strip().casefold()
         titles = dict(sources)
         rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
                  "原文": validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
-                for a in atoms.values()
-                if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
+                for a in atoms.values()]
         st.dataframe(rows, hide_index=True, width="stretch")
-        with st.container(horizontal=True, gap="small"):
-            st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
-                               "selection.zip", mime="application/zip", type="tertiary")
-            selection_explanation(root, pid, state, frozen[0]["selection"], titles)
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+            with st.popover("更多", type="tertiary"):
+                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                                   "selection.zip", mime="application/zip", type="tertiary")
+                if st.button("未选入的信息及排除理由", type="tertiary"):
+                    excluded_information(root, plan["selection"], titles)
             st.button("情报分析", on_click=st.session_state.update, kwargs={step_key: "情报分析"})
             st.button("下一步：信息综合", type="primary", on_click=st.session_state.update,
                       kwargs={step_key: "信息综合"})
+
 
 LIBRARY_RELATIONS = increments.LABELS | {"new": "新增", "supplement": "补充", "duplicate": "重复"}
 

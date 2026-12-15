@@ -11,7 +11,7 @@ from unittest.mock import patch
 from research_app import library_projects, storage
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
-from research_core import analyze, common
+from research_core import analyze, common, document
 from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
@@ -217,6 +217,7 @@ class SharedCatalogUI(unittest.TestCase):
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
             ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertEqual(ui.button(key="nav-new").label, "新建研究项目")
+            self.assertFalse(any(field.label == "搜索项目" for field in ui.text_input))
             self.assertIn("「新建研究项目」", ui.info[0].value)
             ui.button(key="nav-new").click().run()
             self.assertIn("新建研究项目", [heading.value for heading in ui.header])
@@ -257,7 +258,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertFalse(any("ChatGPT 登录" in button.label for button in ui.button))
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
-            self.assertTrue(any("gpt-6-luna" in row.value and "订阅额度" in row.proto.help for row in ui.caption))
+            self.assertTrue(any("gpt-6-luna" in row.value and "订阅额度" in row.proto.help for row in ui.markdown))
 
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -379,13 +380,17 @@ class SharedCatalogUI(unittest.TestCase):
             root = Path(scratch) / "unified"
             with patch.object(host, "model", return_value={"fields": {}}):
                 batch, _ = library_ingest.initialize_batch(root, [
-                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode()),
+                    ("second.txt", "机构B公布旅游数据。".encode())],
                     provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
             retrieval(batch, "fixture")
             state = projects_mod.read_project(batch)
             state.update(phase="evidence_review", catalog_run="fixture-catalog")
             projects_mod.save(batch/"state.json", state)
-            library_ingest.publish_batch(root, batch, lambda *_: {})
+            library_ingest.publish_batch(root, batch, lambda prompt, payload: {
+                eid: dict(relation="pending", related_ids=[], increment="", reason="合成资料待判断")
+                for eid in payload["targets"]
+            })
             ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
@@ -405,7 +410,10 @@ class SharedCatalogUI(unittest.TestCase):
             def model(prompt, payload):
                 ids = [row["id"] for row in payload["atoms"]]
                 return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
-                        {"decisions": {eid: dict(role="direct", reason="测试") for eid in ids}})
+                        {"decisions": {row["id"]: (dict(role="direct", reason="直接回答研究问题")
+                                                  if "石油" in row["summary"] else
+                                                  dict(role="exclude", reason="旅游数据与研究问题无关"))
+                                       for row in payload["atoms"]}})
             self.assertFalse(any(w.label == "确认研究范围" for w in ui.checkbox))
             start = "开始查找相关信息"
             with patch.object(library_projects, "queue_selection", wraps=library_projects.queue_selection) as queue, \
@@ -428,26 +436,14 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(len(storage.selected_atoms(db, pid, state["catalog_run"])), 1)
                 plan, _, _, _ = library_projects.read_selection(root, pid, state["catalog_run"])
                 self.assertEqual(plan["scope"], {})
-            # The frozen selection explains exclusions and forecast coverage; nothing to compare with yet.
-            self.assertIn("未选入的信息（0 条）", [panel.proto.popover.label for panel in ui.get("popover")])
-            coverage = next(panel for panel in ui.get("popover") if panel.proto.popover.label == "核心预测覆盖表")
-            self.assertEqual(coverage.dataframe[0].value.values.tolist(),
-                             [["机构A", "石油GDP增速", "2026", "6.5%", "冻结（直接相关）", 1]])
-            compare = next(panel for panel in ui.get("popover") if panel.proto.popover.label == "与其他选证比较")
-            self.assertIn("资料库中还没有可比较的其他选证", compare.caption[0].value)
-            other = library_projects.create(root, "石油（对照）", "石油GDP", provider="chatgpt")
-            library_projects.select(root, other, {}, "确认", lambda prompt, payload: (
-                {"decisions": dict.fromkeys(row["id"] for row in payload["atoms"])} if "first" in payload else
-                {"decisions": {row["id"]: dict(role="indirect", reason="对照服务视为背景") for row in payload["atoms"]}}))
-            ui.run()
-            compare = next(panel for panel in ui.get("popover") if panel.proto.popover.label == "与其他选证比较")
-            self.assertEqual(compare.selectbox[0].options,
-                             ["石油（对照） · 第 1 次选证（当前） · OpenAI · ChatGPT 订阅 / gpt-6-luna / 低（low）"])
-            self.assertIn("比较对象选入 1 条，本项目选入 1 条，共有 1 条。本项目新增 0 条、减少 0 条、相关性改变 1 条。",
-                          [row.value for row in compare.caption])
-            self.assertEqual(compare.dataframe[0].value.values.tolist(),
-                             [["相关性改变", "机构A预计2026年石油GDP增长6.5%。", "间接相关：对照服务视为背景", "直接相关：测试"]])
-            self.assertTrue(any(button.label == "下载差异报告" for button in compare.get("download_button")))
+            self.assertFalse(any(field.label == "搜索信息" for field in ui.text_input))
+            popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
+            self.assertFalse({"与其他选证比较", "核心预测覆盖表"} & popovers.keys())
+            more = popovers["更多"]
+            self.assertEqual([b.proto.label for b in more.get("download_button")], ["下载结果"])
+            next(b for b in more.button if b.label == "未选入的信息及排除理由").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.dataframe[-1].value.iloc[0]["排除理由"], "旅游数据与研究问题无关")
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["下一步：信息综合"])
             self.assertFalse((folder/"sources").exists())
             self.assertFalse((folder/"library").exists())
@@ -455,7 +451,7 @@ class SharedCatalogUI(unittest.TestCase):
             _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
             next(b for b in ui.button if b.label == "情报分析").click().run()
             self.assertFalse(ui.exception)
-            self.assertTrue(any(b.label == "发现分析方向" for b in ui.button))
+            self.assert_default_analysis_input(ui, state, state["catalog_run"], None)
             ui.button(key="project-step-button-1").click().run()
             next(b for b in ui.button if b.label == "下一步：信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
@@ -489,9 +485,12 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
             delivered = next(w for w in ui.selectbox if w.label == "已交付综合")
             self.assertEqual(delivered.options, ["第 1 次交付（最新） · 归纳石油GDP预测"])
-            self.assertIn("验收：暂定通过 · 来源未独立核查", [row.value for row in ui.caption])
-            self.assertTrue(any(all(label in row.value for label in ("正文篇幅", "采用证据", "重要证据纳入率"))
-                                for row in ui.caption))
+            conclusion = next(row for row in ui.markdown if "验收结论" in row.value)
+            self.assertIn("暂定通过** · 来源未独立核查", conclusion.value)
+            self.assertIn("语义判断由 AI 申报、未经程序验证", conclusion.proto.help)
+            for label in ("正文篇幅", "摘要篇幅", "段落 / 论断", "提纲节点", "采用证据",
+                          "未采用证据", "重要证据纳入", "重要证据纳入率"):
+                self.assertFalse(any(label in row.value for row in ui.caption))
             self.assertFalse(ui.json)
             self.assertFalse(any(row.label == "技术详情" for row in ui.expander))
             self.assertEqual(
@@ -510,8 +509,10 @@ class SharedCatalogUI(unittest.TestCase):
                 library_projects.save_state(db, pid, done | dict(phase="analysis_review", analysis_run=analysis_run))
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn(CONTRACT["question"], [t.value for t in ui.text])
-            self.assertIn("缺少实际产量", [t.value for t in ui.text])
+            self.assertIn("<strong>核心问题</strong>" + CONTRACT["question"] + "</p>",
+                          " ".join(row.proto.body for row in ui.get("html")))
+            self.assertIn("<strong>信息缺口</strong>缺少实际产量</p>",
+                          " ".join(row.proto.body for row in ui.get("html")))
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"],
                              ["确认研究契约并执行分析"])
             analyze.confirm(folder, analysis_run, 1)
@@ -527,12 +528,28 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             self.assertFalse(ui.json)
-            self.assertIn("低 · 仅测试资料", [t.value for t in ui.text])
-            review = next(panel for panel in ui.expander if panel.label == "分析方法、假设、证据缺口及审查")
-            self.assertTrue({"候选解释", "资料口径可比较", "实际数据", "存在未检验的机制"}
-                            <= {t.value for t in review.text})
+            self.assertIn("<strong>置信度</strong>低 · 仅测试资料", " ".join(row.proto.body for row in ui.get("html")))
+            next(b for b in ui.button if b.label == "分析方法、假设、证据缺口及审查").click().run()
+            readable = " ".join(row.proto.body for row in ui.get("html"))
+            for text in ("候选解释", "资料口径可比较", "实际数据", "存在未检验的机制"):
+                self.assertIn(text, readable)
             self.assertEqual({b.proto.label for b in ui.get("download_button")},
                              {"下载 HTML", "下载 Markdown", "下载 JSON"})
+            ui.run()
+            self.assert_default_analysis_input(ui, done | dict(phase="analysis_published"),
+                                               done["retrieve_run"], done["synth_run"])
+
+    def assert_default_analysis_input(self, ui, state, retrieval, synthesis):
+        self.assertFalse(any(w.label == "使用已冻结检索或综合材料" for w in ui.selectbox))
+        with patch.object(library_projects, "queue_job", return_value=state) as queue:
+            next(b for b in ui.button if b.label == "发现分析方向").click().run()
+            queue.assert_not_called()
+            next(w for w in ui.checkbox if w.label.startswith("确认使用冻结证据范围")).check()
+            next(b for b in ui.button if b.label == "发现分析方向").click().run()
+            queue.assert_called_once()
+            request = queue.call_args.kwargs["analysis_request"]
+            self.assertEqual((request["retrieve_run"], request["synthesis_run"]), (retrieval, synthesis))
+            self.assertTrue(request["task"]["scope_confirmation"].endswith(retrieval))
 
     def assertDraftIsReadable(self, ui, folder, run, evidence):
         _, work = common.run_paths(folder, run, "synthesize")
@@ -540,12 +557,14 @@ class SharedCatalogUI(unittest.TestCase):
         eid = next(iter(evidence))
         note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
-        projects_mod.save(work / "candidate.json", original | {"limitations": [note, *original["limitations"]]})
+        repeat = document.REPEAT_PREFIX[True] + "两个同主题段落均写入同一预测值。"
+        projects_mod.save(work / "candidate.json", original | {"limitations": [note, repeat, *original["limitations"]]})
         try:
             ui.run()
             self.assertFalse(ui.exception)
             warning = ui.warning[0].value
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
+            self.assertIn(repeat, [row.value for row in ui.warning])
             # Internal terms are translated, but the quoted source text stays verbatim.
             self.assertIn("第1段 附注（“A5 型 note 原句 P002”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ",
                           warning)
@@ -553,7 +572,8 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertNotRegex(shown + warning, r"E[0-9a-f]{24}")
             self.assertIn("〔证据 1", shown)
             self.assertTrue(ui.radio(key="para-" + run).options[0].startswith("第 1 段"))
-            cited = next(row for row in ui.expander if row.label.startswith("查看本段引用的证据"))
+            cited = next(row for row in ui.get("popover")
+                         if row.proto.popover.label.startswith("查看本段引用的证据"))
             self.assertTrue(cited.selectbox[0].options[0].startswith("证据 1 · "))
         finally:
             projects_mod.save(work / "candidate.json", original)
