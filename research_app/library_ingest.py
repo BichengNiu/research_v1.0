@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 import shutil
+import sqlite3
 
 from research_app import library_changes, library_increments, storage
 from research_app import projects as projects_mod
@@ -150,6 +151,32 @@ def publish_batch(root, folder, generate):
             state.update(phase="library_committed", revision=state["revision"] + 1)
             projects_mod.save(folder / "state.json", state)
         return inserted
+
+
+def discard_batch(root, folder):
+    """Remove an unpublished, idle intake without writing to the shared library."""
+    intake = Path(root).resolve() / ".intake"
+    folder = Path(folder).absolute()
+    if folder.parent != intake or not projects_mod.UUID.fullmatch(folder.name) or folder.resolve() != folder:
+        raise ValueError("无效的入库批次。")
+    with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder), \
+            projects_mod.project_lock(folder, "credential", timeout=5):
+        if folder.resolve() != folder:
+            raise ValueError("无效的入库批次。")
+        state = projects_mod.read_project(folder)
+        if not state or state["phase"] not in {"bibliography_review", "blocked", "evidence_review"}:
+            raise ValueError("只可放弃未入库且未运行的批次。")
+        # Publication commits SQLite before saving the batch phase.
+        database = (intake.parent / "research.db").as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(database, uri=True)) as db:
+                committed = any(db.execute("SELECT 1 FROM source_versions WHERE hash=? AND path=?",
+                                           (row["hash"], row["source"])).fetchone() for row in state["sources"])
+        except sqlite3.Error as exc:
+            raise ValueError("无法核实本批是否已经入库，请稍后重试。") from exc
+        if committed:
+            raise ValueError("只可放弃未入库且未运行的批次。")
+        shutil.rmtree(folder)
 
 
 def finish_batch(root, folder):

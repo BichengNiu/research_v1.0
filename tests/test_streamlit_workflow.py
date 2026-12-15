@@ -215,7 +215,9 @@ class StreamlitWorkflow(unittest.TestCase):
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            self.assertTrue(any(panel.label == "AI 服务及模型设置" for panel in ui.expander))
+            settings = next(panel for panel in ui.expander if panel.label.startswith("AI："))
+            self.assertTrue(settings.proto.expanded)
+            self.assertFalse(any(button.label == "开始处理" for button in settings.button))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
             model = ui.selectbox(key="new-ai-deepseek-model")
@@ -224,7 +226,7 @@ class StreamlitWorkflow(unittest.TestCase):
             model.set_value("deepseek-v4-pro")
             effort.set_value("high")
             next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
-            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            next(button for button in ui.button if button.label == "开始处理").click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(any(widget.label == "AI 模型" for widget in ui.selectbox))
             state_path, = intake_paths()
@@ -1561,49 +1563,35 @@ class StreamlitWorkflow(unittest.TestCase):
             def button(label):
                 return next(widget for widget in ui.button if widget.label == label)
 
-            def pending_notice():
-                return next((panel for panel in ui.expander if panel.label == "待确认的资料信息"), None)
-
             self.assertFalse(ui.exception)
             self.assertIn("#### 信息提取", [heading.value for heading in ui.markdown])
             files = ui.radio(key=f"bibliography-source-{folder.name}")
-            self.assertTrue(files.proto.horizontal)
-            self.assertEqual(files.options, ["report.txt · 资料信息待确认", "notes.txt · 资料信息待确认"])
-            self.assertIsNone(pending_notice())
-            self.assertFalse(any(caption.value.endswith("份资料信息待确认。") for caption in ui.caption))
-            self.assertTrue(any("点击「确认资料信息」后，文件显示「已确认」" in caption.value
-                                for caption in ui.caption))
-            self.assertNotIn("高级设置", [expander.label for expander in ui.expander])
-            self.assertTrue({"地域 / 对象", "期间", "研究维度", "纳入范围", "排除范围"}
+            self.assertFalse(files.proto.horizontal)
+            self.assertEqual(files.options, ["report.txt :orange-badge[待确认]", "notes.txt :orange-badge[待确认]"])
+            self.assertTrue(button("开始提取").proto.disabled)
+            self.assertTrue(button("全部确认").proto.disabled)
+            actions = ui.get_by_key("intake-review-actions")
+            self.assertEqual([widget.label for widget in actions.button], ["全部确认", "开始提取"])
+            self.assertEqual([widget.value for widget in actions.caption], ["还有 2 份待确认"])
+            self.assertIn("还有 2 份待确认", [caption.value for caption in ui.caption])
+            self.assertNotIn("待确认的资料信息", [expander.label for expander in ui.expander])
+            self.assertNotIn("原文", [tab.label for tab in ui.tabs])
+            self.assertTrue({"地域 / 对象", "期间", "研究维度", "纳入范围", "排除范围", "研究主题"}
                             .isdisjoint(field.label for field in ui.text_input))
             self.assertNotIn("我已核对所填地域和期间与研究主题一致", [field.label for field in ui.checkbox])
             self.assertNotIn("综合目标与用途", [field.label for field in ui.text_area])
-
-            self.assertNotIn("研究主题", [field.label for field in ui.text_input])
-            self.assertFalse(button("开始提取").proto.disabled)
-            button("开始提取").click().run()
-            notice = pending_notice()
-            self.assertTrue(notice.proto.expanded)
-            self.assertEqual([element.proto.body for element in notice.get("html")],
-                             ["<strong>report.txt</strong>", "<strong>notes.txt</strong>"])
-            self.assertIn("标题 · Annual report", notice.text[0].value)
-            self.assertIn("作者 / 机构 · 暂无记录", notice.text[0].value)
-            self.assertIn("标题 · 暂无记录", notice.text[1].value)
             self.assertEqual(projects_mod.read_project(folder), state)
             submit.assert_not_called()
 
-            metadata_tab = ui
-            next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
+            button("确认并下一份").click().run()
             self.assertTrue(projects_mod.read_project(folder)["books"]["sources/001.txt"]["confirmed"])
-            self.assertEqual(ui.radio(key=f"bibliography-source-{folder.name}").options,
-                             ["report.txt · 已确认", "notes.txt · 资料信息待确认"])
-            self.assertEqual([element.proto.body for element in pending_notice().get("html")],
-                             ["<strong>notes.txt</strong>"])
-            ui.radio(key=f"bibliography-source-{folder.name}").set_value("sources/002.txt").run()
-            metadata_tab = ui
-            next(widget for widget in metadata_tab.button if widget.label == "确认资料信息").click().run()
+            files = ui.radio(key=f"bibliography-source-{folder.name}")
+            self.assertEqual(files.options, ["report.txt :green-badge[已确认]", "notes.txt :orange-badge[待确认]"])
+            self.assertEqual(files.value, "sources/002.txt")
+            self.assertIn("还有 1 份待确认", [caption.value for caption in ui.caption])
+            button("确认并下一份").click().run()
             self.assertTrue(projects_mod.read_project(folder)["books"]["sources/002.txt"]["confirmed"])
-            self.assertIsNone(pending_notice())
+            self.assertFalse(button("开始提取").proto.disabled)
             button("开始提取").click().run()
             self.assertFalse(ui.exception)
             queued = projects_mod.read_project(folder)
@@ -1636,8 +1624,9 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(streamlit, "download_button", wraps=streamlit.download_button) as download:
                 ui.run()
                 args, options = download.call_args
-                self.assertEqual(args[0], "下载结果")
-                self.assertEqual(options["type"], "primary")
+                self.assertEqual(args[0], "下载提取结果")
+                self.assertEqual(options["type"], "tertiary")
+                self.assertEqual(options["icon"], ":material/download:")
                 self.assertEqual(options["mime"], "application/zip")
                 with ZipFile(BytesIO(args[1]())) as archive:
                     published = folder / "output" / queued["retrieve_run"]
@@ -1679,6 +1668,29 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.file_uploader)
             self.assertEqual((old/"state.json").read_bytes(), before)
 
+    def test_bulk_confirmation_only_accepts_automatically_confirmed_material(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            folder = intake_fixture("资料核对", [("first.txt", b"First report"), ("second.txt", b"Second report")], False)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            first, second = state["books"]
+            state["books"][first].update(confirmed=True, auto_confirmed=True)
+            projects_mod.save(folder / "state.json", state)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertIn("自动确认", ui.radio(key=f"bibliography-source-{folder.name}").options[0])
+            next(b for b in ui.button if b.label == "全部确认").click().run()
+            self.assertFalse(ui.exception)
+            saved = projects_mod.read_project(folder)["books"]
+            self.assertTrue(saved[first]["confirmed"])
+            self.assertFalse(saved[first]["auto_confirmed"])
+            self.assertEqual(saved[second], state["books"][second])
+            self.assertTrue(next(b for b in ui.button if b.label == "开始提取").disabled)
+
     def test_source_type_tabs_save_citation_fields_without_online_candidates(self):
         from streamlit.testing.v1 import AppTest
 
@@ -1697,7 +1709,8 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn("出版信息线索预览；正式全文解析在信息提取阶段执行。", [caption.value for caption in ui.caption])
+            self.assertIn("原文", [panel.label for panel in ui.expander])
+            self.assertNotIn("原文位置", [select.label for select in ui.selectbox])
             self.assertFalse(any("DOI" in caption.value for caption in ui.caption))
             self.assertNotIn("联网候选", [select.label for select in ui.selectbox])
             self.assertFalse(ui.warning)
@@ -1710,11 +1723,14 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("卷", [field.label for field in ui.text_input])
             next(widget for widget in ui.selectbox if widget.label == "资料类型").set_value("journal_article").run()
             journal = ui
+            more = next(panel for panel in journal.expander if panel.label == "更多字段")
+            self.assertNotIn("文章标题", [field.label for field in more.text_input])
+            self.assertTrue({"刊名", "卷", "DOI"}.issubset(field.label for field in more.text_input))
             for label, value in (("文章标题", "Example report"), ("刊名", "Example Journal"), ("卷", "12")):
                 next(field for field in journal.text_input if field.label == label).set_value(value)
             more = next(panel for panel in journal.expander if panel.label == "更多字段")
             next(field for field in more.text_input if field.label == "DOI").set_value("10.1234/example")
-            next(button for button in journal.button if button.label == "确认资料信息").click().run()
+            next(button for button in journal.button if button.label == "确认并下一份").click().run()
             self.assertFalse(ui.exception)
             saved = projects_mod.read(state_path)["books"][source]
             self.assertTrue(saved["confirmed"])
@@ -1836,7 +1852,7 @@ class StreamlitWorkflow(unittest.TestCase):
             source = state["sources"][0]["source"]
             state["books"][source]["confirmed"] = True
             projects_mod.save(folder / "state.json", state)
-            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=10)
             ui.session_state["route"] = "intake/"+folder.name
             ui.run()
             self.assertFalse(ui.exception)
@@ -2132,12 +2148,12 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(any(w.value for w in ui.checkbox))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.file_uploader[0].upload("example.txt", b"Test report", "text/plain")
-            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            next(button for button in ui.button if button.label == "开始处理").click().run()
             self.assertEqual(ui.error[0].value, "请填写 DeepSeek API Key。")
             self.assertFalse(intake_paths())
 
             next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
-            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            next(button for button in ui.button if button.label == "开始处理").click().run()
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
             self.assertEqual("intake/"+state_path.parent.name, ui.session_state["route"])
@@ -2181,14 +2197,14 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
-            ui.radio(key="project-upload-mode").set_value("文件夹").run()
+            ui.segmented_control(key="project-upload-mode").set_value("选择文件夹").run()
             uploader = ui.file_uploader[0]
-            self.assertEqual(uploader.label, "上传资料")
+            self.assertEqual(uploader.label, "选择文件夹")
             self.assertTrue(uploader.accept_directory)
             uploader.upload("reports/first.txt", b"First report", "text/plain")
             uploader.upload("reports/archive/second.txt", b"Second report", "text/plain")
             next(field for field in ui.text_input if field.label == "DeepSeek API Key").set_value("test-key")
-            next(button for button in ui.button if button.label == "开始处理资料").click().run()
+            next(button for button in ui.button if button.label == "开始处理").click().run()
             self.assertFalse(ui.exception)
             state_path, = intake_paths()
             state = projects_mod.read(state_path)

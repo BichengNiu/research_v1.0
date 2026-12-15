@@ -142,10 +142,9 @@ def fts_phrase(term):
     return '"' + term.replace('"', '""') + '"'
 
 
-def query_library(db, *, query="", source=None, category="全部", period=None,
-                  subject=None, subtype=None, event_time=None, published=None,
-                  institution=None, tag=None, relation=None, limit=None, offset=0):
-    """Indexed long phrases and exact short substrings; structured SQL filters."""
+def _library_filter(*, query="", source=None, category="全部", period=None,
+                   subject=None, subtype=None, event_time=None, published=None,
+                   institution=None, tag=None, relation=None):
     conditions, args = [], []
 
     def add(sql, *values):
@@ -188,9 +187,25 @@ def query_library(db, *, query="", source=None, category="全部", period=None,
     if relation is not None:
         add("coalesce((SELECT json_extract(payload,'$.relation') FROM increments "
             "WHERE target_hash=v.hash),'pending')=?", relation)
-    sql = "SELECT v.hash,v.payload " + CURRENT
+    sql = CURRENT
     if conditions:
         sql += " WHERE " + " AND ".join(conditions)
+    return sql, args
+
+
+def count_library(db, **filters):
+    sql, args = _library_filter(**filters)
+    return db.execute("SELECT count(*) " + sql, args).fetchone()[0]
+
+
+def query_library(db, *, query="", source=None, category="全部", period=None,
+                  subject=None, subtype=None, event_time=None, published=None,
+                  institution=None, tag=None, relation=None, limit=None, offset=0):
+    """Indexed long phrases and exact short substrings; structured SQL filters."""
+    sql, args = _library_filter(query=query, source=source, category=category, period=period,
+                                subject=subject, subtype=subtype, event_time=event_time, published=published,
+                                institution=institution, tag=tag, relation=relation)
+    sql = "SELECT v.hash,v.payload " + sql
     sql += " ORDER BY a.claim_id"
     if limit is not None:
         if type(limit) is not int or limit < 1 or type(offset) is not int or offset < 0:
