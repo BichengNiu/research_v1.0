@@ -261,6 +261,15 @@ CHATGPT_QUOTA_HELP = ("每次 AI 调用都会消耗这台电脑上 Codex 所登�
                       "资料越多调用越多。额度用完时可等待恢复后续跑，或切换 AI 服务。")
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def chatgpt_login_error():
+    try:
+        chatgpt.check_login()
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def chatgpt_connection(location, error=None):
     st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
     st.info(CHATGPT_QUOTA_HELP)
@@ -283,6 +292,7 @@ def chatgpt_connection(location, error=None):
         except ValueError as exc:
             st.warning(str(exc))
         else:
+            chatgpt_login_error.clear()
             if location.startswith("shared-"):
                 st.rerun()
             st.success("Codex 已使用 ChatGPT 登录。")
@@ -2062,12 +2072,7 @@ def shared_project_page(pid):
 def project_connection(folder, state):
     provider = state["provider"]
     if provider == "chatgpt":
-        try:
-            chatgpt.check_login()
-        except ValueError as exc:
-            error = str(exc)
-        else:
-            error = None
+        error = chatgpt_login_error()
         service_caption(state, status="待登录" if error else "已连接", color="orange" if error else "green",
                         help=CHATGPT_QUOTA_HELP)
         if error:

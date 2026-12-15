@@ -16,6 +16,7 @@ from research_app import host
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import projects as projects_mod
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 # The UI protects project keys with DPAPI on Windows and RESEARCH_LOCAL_KEY elsewhere; store them the same way.
@@ -28,6 +29,9 @@ def run_inline(worker, folder, work):
 
 
 class SharedCatalogUI(unittest.TestCase):
+    def setUp(self):
+        st.cache_data.clear()
+
     def test_search_reads_shared_atoms_without_touching_unrelated_files(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
@@ -254,11 +258,25 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(ui.button(key="chatgpt-login-shared-" + pid))
             self.assertTrue(any("订阅额度" in row.value for row in ui.info))
             with patch.object(chatgpt, "check_login", return_value=("fixture", {})):
-                ui.run()
+                ui.button(key="chatgpt-check-shared-" + pid).click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(any("ChatGPT 登录" in button.label for button in ui.button))
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             self.assertTrue(any("gpt-6-luna" in row.value and "订阅额度" in row.proto.help for row in ui.markdown))
+
+    def test_project_page_probes_chatgpt_login_once_within_ttl(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            root = Path(scratch) / "unified"
+            pid = library_projects.create(root, "增长研究", "哪些因素推动增长？", provider="chatgpt")
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-project/" + pid
+            with patch.object(chatgpt, "check_login", return_value=("fixture", {})) as login:
+                ui.run()
+                ui.run()
+                ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(login.call_count, 1)
 
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
