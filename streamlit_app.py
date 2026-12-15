@@ -37,6 +37,8 @@ from research_app import intake as intake_mod, references as references_mod
 route = st.session_state.get("route", "home")
 if route in {"home", "new"} or route.startswith("shared-project/"):
     st.session_state.pop("library_return_project", None)
+if not route.startswith("shared-project/") and (previous_step := st.session_state.pop("active-project-step-key", None)):
+    st.session_state.pop(previous_step, None)
 in_project = route.startswith(("intake/", "shared-project/"))
 st.set_page_config(page_title="金轩写作", layout="wide",
                    initial_sidebar_state="collapsed" if in_project else
@@ -82,12 +84,29 @@ SIDEBAR_STYLE = """
     font-weight: 600;
 }
 :is(.st-key-jinxuan-nav, .st-key-jinxuan-nav-library) button[kind="secondary"]:hover { background: #dfeaf6; }
-.st-key-jinxuan-nav-library .st-key-nav-shared-library button[kind="secondary"] {
+:is(.st-key-jinxuan-nav .st-key-nav-home, .st-key-jinxuan-nav-library .st-key-nav-shared-library) button[kind="secondary"] {
     background: #dbe9f7;
     border-color: #b9d1e8;
 }
 [data-testid="stMainBlockContainer"]:has(.st-key-shared-catalog) {
     padding-top: 3rem;
+}
+[data-testid="stMainBlockContainer"]:has(.st-key-project-interface) { padding: 2.75rem clamp(1rem, 5vw, 5rem) 4rem; }
+.st-key-project-interface h2 { font-size: 1.65rem; padding-block: .15rem; }
+.st-key-project-interface h3 { font-size: 1.25rem; padding-block: .15rem; }
+.st-key-project-interface [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-list-question {
+    margin: 0; color: #46596d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.project-list-name { margin: 0 0 .25rem; line-height: 1.3; overflow-wrap: anywhere; }
+[class*="st-key-project-card-"] [data-testid="stHtml"] { min-width: 0; }
+[class*="st-key-shared-open-"] button { color: #1a5284; border-color: #b9d1e8; white-space: nowrap; }
+:is([class*="st-key-list-menu-"], [class*="st-key-project-menu-"]) [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
+    display: none;
+}
+.st-key-project-steps button { white-space: nowrap; }
+:is(.st-key-project-step-active-1, .st-key-project-step-active-2, .st-key-project-step-active-3) button {
+    color: #1a5284; background: #e6f0f9; font-weight: 700;
 }
 .st-key-shared-catalog h1 {
     font-size: 2rem;
@@ -226,10 +245,15 @@ def credential(provider, folder):
             return None
 
 
-def chatgpt_connection(location):
+CHATGPT_QUOTA_HELP = ("每次 AI 调用都会消耗这台电脑上 Codex 所登录 ChatGPT 账号的订阅额度，与该账号的其他 Codex 用量共用。"
+                      "资料越多调用越多。额度用完时可等待恢复后续跑，或切换 AI 服务。")
+
+
+def chatgpt_connection(location, error=None):
     st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
-    st.info("每次 AI 调用都会消耗这台电脑上 Codex 所登录 ChatGPT 账号的订阅额度，与该账号的其他 Codex 用量共用。"
-            "资料越多调用越多。额度用完时可等待恢复后续跑，或切换 AI 服务。")
+    st.info(CHATGPT_QUOTA_HELP)
+    if error:
+        st.warning(error)
     with st.container(horizontal=True, gap="small"):
         login = st.button("打开 ChatGPT 登录", key=f"chatgpt-login-{location}")
         check = st.button("检查 ChatGPT 登录", key=f"chatgpt-check-{location}")
@@ -247,6 +271,8 @@ def chatgpt_connection(location):
         except ValueError as exc:
             st.warning(str(exc))
         else:
+            if location.startswith("shared-"):
+                st.rerun()
             st.success("Codex 已使用 ChatGPT 登录。")
 
 
@@ -258,10 +284,10 @@ def sidebar():
                 '<hr class="jinxuan-brand-divider">')
         library = route in {"shared-library", "shared-intake"} or route.startswith("intake/")
         with st.container(key="jinxuan-nav-library" if library else "jinxuan-nav"):
-            for label, page, key, active in (
-                    ("研究项目", "home", "nav-home", not library),
-                    ("共享资料库", "shared-library", "nav-shared-library", library)):
-                st.button(label, key=key, width="stretch", type="primary" if active and not library else "secondary",
+            for label, page, key in (
+                    ("研究项目", "home", "nav-home"),
+                    ("共享资料库", "shared-library", "nav-shared-library")):
+                st.button(label, key=key, width="stretch",
                           on_click=st.session_state.update, kwargs={"route": page})
 
 
@@ -1101,11 +1127,10 @@ VERIFICATION_LABELS = {"unverified": "未核实", "partially_verified": "部分�
 
 def synthesis_setup_form(folder, state):
     previous = state.get("task") or {}
-    languages = {"zh-CN": "中文", "en": "English"}
+    languages = {"zh-CN": "中文", "en": "英文"}
     catalog = state.get("catalog_run")
     with st.container(border=True):
         st.markdown("#### 综合设置")
-        st.caption("使用已冻结研究证据进行综合写作。")
         if catalog:
             _, _, atoms, _ = library_projects.read_selection(shared_root(), folder.name, catalog)
             calls, sections = context_mod.synthesis_call_estimate(atoms)
@@ -1177,10 +1202,9 @@ def paragraph_label(pid):
     return f"第 {int(pid[1:])} 段"
 
 
-def audit_summary(audit, run):
+def audit_summary(audit):
     synthesis = ("AI 复查与写作在同一上下文完成，非独立复查" if audit["synthesis_status"] == "provisional"
                  else "AI 复查在独立上下文完成")
-    st.markdown(f"**验收结论：{AUDIT_STATUS.get(audit['status'], audit['status'])}**")
     st.caption(f"程序结构校验{'通过' if audit['structural_status'] == 'passed' else '未通过'}；{synthesis}；"
                "语义判断由 AI 申报、未经程序验证；来源未独立核查。")
     unit = LENGTH_UNITS.get(audit["body_length"]["metric"], "")
@@ -1194,12 +1218,7 @@ def audit_summary(audit, run):
              ("未采用证据", audit["omitted_count"]),
              ("重要证据纳入", f"{audit['important_included_count']} / {audit['important_count']}"),
              ("重要证据纳入率", "—" if rate is None else f"{rate:.1%}"))
-    for row in (cells[:4], cells[4:]):
-        for column, (label, value) in zip(st.columns(4), row):
-            column.metric(label, value)
-    with st.expander("技术详情"):
-        st.caption(f"运行编号 {run}")
-        st.json(audit)
+    st.caption(" · ".join(f"{label} {value}" for label, value in cells))
 
 
 def run_label(history, index):
@@ -1208,7 +1227,34 @@ def run_label(history, index):
     return f"第 {index + 1} 次交付{latest} · {row['task']['objective'][:40]}"
 
 
-def draft_view(folder, state, published=False):
+@st.dialog("退回修订")
+def return_draft(folder, state, paragraph):
+    run = state["synth_run"]
+    st.caption(paragraph_label(paragraph))
+    with st.form("return-draft-" + run, border=False):
+        note = st.text_area("修订意见")
+        if st.form_submit_button("退回综合稿", type="primary"):
+            if not note.strip():
+                st.warning("请填写修订意见。")
+            else:
+                st.session_state["draft-return"] = (folder.name, state["revision"], paragraph, note.strip())
+                st.rerun()
+
+
+def new_synthesis(folder, state, current):
+    with st.expander("调整综合设置"):
+        synthesis_setup_form(folder, current)
+    run = state["synth_run"]
+    objective = st.text_area("沿用已冻结证据发起综合", value=state["task"]["objective"],
+                             key="reuse-objective-" + run)
+    if st.button("沿用设置开始综合",
+                 disabled=state["phase"] not in {"published", "analysis_published"} or not objective.strip()):
+        transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, retrieve_run=state["retrieve_run"],
+                   task=state["task"] | {"objective": objective.strip()}, feedback=[])
+
+
+def draft_view(folder, state, *, current=None):
+    published = current is not None
     run = state["synth_run"]
     final, work = common.run_paths(folder, run, "synthesize")
     retrieval = state["retrieve_run"]
@@ -1244,12 +1290,24 @@ def draft_view(folder, state, published=False):
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
     with left:
-        outline = [line.lstrip("# ") for line in text.splitlines() if line.startswith("#")]
-        with st.expander("逻辑提纲", expanded=True):
-            for title in outline:
-                st.text(re.sub(r"<[^>]*>", "", title))
-        paragraph = st.selectbox("审阅段落", [row["id"] for row in rows], format_func=paragraph_label,
-                                 key="para-" + run)
+        st.markdown("#### 逻辑提纲")
+        if published:
+            for line in text.splitlines():
+                if line.startswith("#"):
+                    st.text(re.sub(r"<[^>]*>", "", line.lstrip("# ")))
+            paragraph = st.selectbox("引用段落", [row["id"] for row in rows], format_func=paragraph_label,
+                                     key="para-" + run)
+        else:
+            labels = {}
+            title = ""
+            for line in text.splitlines():
+                if line.startswith("#"):
+                    title = re.sub(r"<[^>]*>", "", line.lstrip("# "))
+                elif marker := re.fullmatch(r"<!-- (P[0-9]{3,}) -->", line):
+                    pid = marker[1]
+                    labels[pid] = f"{paragraph_label(pid)} · {title}" if title else paragraph_label(pid)
+            paragraph = st.radio("逻辑提纲", [row["id"] for row in rows], format_func=labels.__getitem__,
+                                 label_visibility="collapsed", key="para-" + run)
     with right:
         safe_text = re.sub(r"<[^>]*>", "", text)
         if paragraph and not published:
@@ -1257,7 +1315,7 @@ def draft_view(folder, state, published=False):
                               text, flags=re.S)
             if match:
                 safe_text = match[1]
-        with st.container(height=420, border=True):
+        with st.container(border=True):
             st.markdown(readable_text(safe_text, numbers, by_id))
         if paragraph:
             record = next(row for row in rows if row["id"] == paragraph)
@@ -1270,30 +1328,29 @@ def draft_view(folder, state, published=False):
                     show_quote(by_id[eid], {}, labels.get(by_id[eid]["source"], by_id[eid].get("report_label")))
 
     if not published:
-        with st.form("return-draft-" + run):
-            note = st.text_area("修订意见")
-            if st.form_submit_button("退回综合稿"):
-                if not note.strip():
-                    st.warning("请填写修订意见。")
-                else:
-                    transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
-                               feedback=state["feedback"] + [{"paragraph": paragraph, "note": note.strip(),
-                                                               "source_run": run}])
-        if st.button("确认交付", type="primary"):
-            transition(folder, state, "publish_queued")
+        revision = st.session_state.pop("draft-return", None)
+        if revision and revision[:2] == (folder.name, state["revision"]):
+            _, _, paragraph_id, note = revision
+            transition(folder, state, "synthesis_queued", synth_run=uuid4().hex,
+                       feedback=state["feedback"] + [{"paragraph": paragraph_id, "note": note, "source_run": run}])
+        with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+            if st.button("退回修订…"):
+                return_draft(folder, state, paragraph)
+            if st.button("确认交付", type="primary"):
+                transition(folder, state, "publish_queued")
         return
     with st.container(border=True):
         st.markdown("#### 验收与下载")
-        audit_summary(view["audit"], run)
-        st.download_button("下载综合 HTML", (final / "synthesis.html").read_bytes,
-                           "synthesis.html", mime="text/html")
-        st.download_button("下载综合 Markdown", (final / "synthesis.md").read_bytes, "synthesis.md")
-        st.download_button("下载综合 JSON", (final / "synthesis.json").read_bytes, "synthesis.json")
-    objective = st.text_area("沿用已冻结证据发起综合", value=state["task"]["objective"],
-                             key="reuse-objective-" + run)
-    if st.button("发起新综合", disabled=state["phase"] not in {"published","analysis_published"} or not objective.strip()):
-        transition(folder, state, "synthesis_queued", synth_run=uuid4().hex, retrieve_run=retrieval,
-                   task=state["task"] | {"objective": objective.strip()}, feedback=[])
+        audit_summary(view["audit"])
+        with st.popover("下载"):
+            for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
+                                           ("JSON", "json", "application/json")):
+                name = "synthesis." + extension
+                st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        with st.popover("发起新综合", disabled=state["phase"] not in {"evidence_review", "published",
+                                                                   "analysis_published"}):
+            new_synthesis(folder, state, current)
 
 
 @st.dialog("连接 DeepSeek")
@@ -1333,10 +1390,16 @@ def deepseek_preflight(key):
     return True
 
 
-def service_caption(state):
+def service_summary(provider, model, effort):
+    return f"{AI_LABELS[provider]} · {model} · 推理强度 {effort_label(effort)}"
+
+
+def service_caption(state, *, status, color, help=None):
     settings = state["ai_settings"]
-    st.caption(f"当前 AI 服务 · {AI_LABELS[state['provider']]} · "
-               f"{settings['model_name']} · 推理强度 {effort_label(settings['reasoning_effort'])}")
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.badge(status, color=color)
+        st.caption(service_summary(state["provider"], settings["model_name"], settings["reasoning_effort"]),
+                   help=help)
     if state["phase"] == "blocked":
         show_service_changes(state.get("service_changes", []))
 
@@ -1355,18 +1418,18 @@ def selection_explanation(root, pid, state, plan, titles):
     candidates = library_projects.reviewed_candidates(root, plan)
     decisions = plan["decisions"]
     excluded = [eid for eid in candidates if decisions[eid]["role"] == "exclude"]
-    with st.expander(f"未选入的信息及排除理由（{len(excluded)} 条）", key="selection-excluded-" + run):
+    with st.popover(f"未选入的信息（{len(excluded)} 条）", key="selection-excluded-" + run):
         st.dataframe([{"信息": candidates[eid]["summary"], "排除理由": decisions[eid]["reason"],
                        "来源": titles.get(candidates[eid]["source"], candidates[eid]["source"])}
                       for eid in excluded], hide_index=True, width="stretch")
-    with st.expander("核心预测覆盖表", key="selection-coverage-" + run):
+    with st.popover("核心预测覆盖表", key="selection-coverage-" + run):
         st.caption("候选信息中带数值的预测/估计数据，按机构 × 指标 × 期间汇总；同组任一条选入即为冻结。")
         st.dataframe([{"机构": row["institution"], "指标": row["indicator"], "期间": row["period"],
                        "取值": "；".join(row["values"]), "状态": selection.coverage_status(row),
                        "条数": len(row["evidence_ids"])}
                       for row in selection.forecast_coverage(candidates, decisions)],
                      hide_index=True, width="stretch")
-    with st.expander("与其他选证比较", key="selection-compare-panel-" + run):
+    with st.popover("与其他选证比较", key="selection-compare-panel-" + run):
         choices = library_projects.selection_choices(root, pid)
         if not choices:
             st.caption("资料库中还没有可比较的其他选证。重新选证或换 AI 服务选证后，可在这里查看证据差异。")
@@ -1456,7 +1519,7 @@ def project_job_status(folder, state):
     provider = project_provider(state)
     key = credential(provider, folder)
     if phase in AI_RUNNING and provider == "deepseek" and not key:
-        if st.button("输入 DeepSeek API Key 以继续任务"):
+        if not state.get("shared_library") and st.button("输入 DeepSeek API Key 以继续任务"):
             project_key_dialog(folder)
     elif phase in RUNNING:
         live_status(folder, key, shared=bool(state.get("shared_library")))
@@ -1469,13 +1532,68 @@ def project_job_status(folder, state):
             st.caption(f"本次运行累计 {state['model_calls']} 次 AI 调用 · "
                        f"本次已复用 {state.get('reused_steps', 0)} 个已保存步骤")
         # Only a rejected credential is fixed by a new key; network and quota failures are not.
-        if provider == "deepseek" and state.get("error_type") == "ModelAuthError":
+        if not state.get("shared_library") and provider == "deepseek" and state.get("error_type") == "ModelAuthError":
             if st.button("更新 DeepSeek API Key"):
                 project_key_dialog(folder)
-        elif provider == "chatgpt" and "登录" in (state.get("error") or ""):
+        elif not state.get("shared_library") and provider == "chatgpt" and "登录" in (state.get("error") or ""):
             chatgpt_connection("retry-" + folder.name)
 
 
+def labeled_text(label, value):
+    with st.container(horizontal=True, gap="small"):
+        st.badge(label, color="blue")
+        st.text(value)
+
+
+def analysis_result(candidate):
+    confidence = {"high": "高", "moderate": "中", "low": "低", "unknown": "未知"}
+    for judgment in candidate["judgments"]:
+        with st.container(border=True):
+            st.text(judgment["statement"])
+            labeled_text("置信度", confidence[judgment["confidence"]] + " · " + judgment["confidence_basis"])
+            labeled_text("理由", judgment["rationale"])
+    with st.expander("分析方法、假设、证据缺口及审查"):
+        st.markdown("#### 分析方法")
+        for method in candidate["methods"]:
+            with st.container(border=True):
+                labeled_text("方法", method["name"])
+                labeled_text("依据", method["rationale"])
+                artifact = method["artifact"]
+                if artifact["format"] == "table":
+                    st.dataframe(dict(zip(artifact["columns"], zip(*artifact["rows"], strict=True), strict=True)),
+                                 hide_index=True)
+                else:
+                    labeled_text("分析记录", artifact["text"])
+                for limitation in method["limitations"]:
+                    labeled_text("限制", limitation)
+        st.markdown("#### 假设")
+        if not candidate["hypotheses"] and not any(row["assumptions"] for row in candidate["judgments"]):
+            st.caption("无记录。")
+        for hypothesis in candidate["hypotheses"]:
+            labeled_text("假设", hypothesis["statement"])
+            labeled_text("评估", hypothesis["assessment"])
+        for index, judgment in enumerate(candidate["judgments"], 1):
+            for assumption in judgment["assumptions"]:
+                labeled_text(f"判断 {index} 的前提", assumption)
+        st.markdown("#### 证据缺口")
+        if not candidate["gaps"]:
+            st.caption("无记录。")
+        priorities = {"high": "高", "medium": "中", "low": "低"}
+        statuses = {"open": "待补充", "resolved": "已解决", "unavailable": "无法补充"}
+        for gap in candidate["gaps"]:
+            labeled_text("涉及问题", gap["question"])
+            labeled_text("缺少证据", gap["missing"])
+            labeled_text("补充方式", gap["supplement"])
+            st.caption(f"优先级 {priorities[gap['priority']]} · {statuses[gap['status']]}")
+        st.markdown("#### 审查结论")
+        review = candidate["review"]
+        st.caption("独立上下文复查" if review["method"] == "independent_context" else "同一上下文复查")
+        labeled_text("审查来源", review["origin"])
+        for key, label in (("findings", "审查发现"), ("corrections", "修正"), ("unresolved", "未解决")):
+            for item in review[key]:
+                labeled_text(label, item)
+        for limitation in candidate["limitations"]:
+            labeled_text("研究局限", limitation)
 
 def analysis_page(folder, state):
     phase = state["phase"]
@@ -1492,7 +1610,6 @@ def analysis_page(folder, state):
             return
         if phase in jobs_mod.JOBS:
             return
-    st.caption("分析使用已冻结证据。新增资料请先入统一资料库。")
     if phase == "analysis_review":
         try:
             request, research, evidence = analyze.context(folder, run)
@@ -1500,15 +1617,13 @@ def analysis_page(folder, state):
             st.error(str(exc))
             return
         left, right = st.columns([2, 3])
-        with left:
+        with left.container(border=True):
             st.subheader("研究契约")
             if research["proposal"]:
                 for key, label in (("question","核心问题"),("scope","范围"),("purpose","目的"),("criteria","判断标准"),("constraints","限制")):
-                    st.text(label + "：" + research["proposal"][key])
-            if research["gaps"]:
-                st.text("信息缺口")
-                for gap in research["gaps"]:
-                    st.text(gap)
+                    labeled_text(label, research["proposal"][key])
+            for gap in research["gaps"]:
+                labeled_text("信息缺口", gap)
         with right:
             st.subheader("研究对话")
             for direction in research["directions"]:
@@ -1538,30 +1653,28 @@ def analysis_page(folder, state):
                         st.warning("请填写研究意见。")
             if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
                 transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
-            if state.get("catalog_run") and st.button("更换研究问题并重新选证"):
+            if state.get("catalog_run") and st.button("更换研究问题并重新选证", type="tertiary"):
                 transition(folder, state, "evidence_review")
         return
     history = state.get("analysis_history", [])
     if history:
-        selected = st.selectbox("已交付情报分析", history, index=len(history)-1,
-                                format_func=lambda row: row["objective"]+" · "+row["run"])
+        selected = st.selectbox("已交付情报分析", range(len(history)), index=len(history)-1,
+                                format_func=lambda index: f"第 {index + 1} 次分析 · {history[index]['objective']}")
+        run = history[selected]["run"]
         try:
-            checked = analyze.verify(folder, selected["run"])
-            final, _ = analyze.paths(folder, selected["run"])
+            checked = analyze.verify(folder, run)
+            final, _ = analyze.paths(folder, run)
             body = common.unseal(projects_mod.read(final/"analysis.json"))
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
         else:
-            st.caption(f"验收 {checked['status']} · 来源未独立核查")
-            for judgment in body["candidate"]["judgments"]:
-                with st.expander(judgment["statement"], expanded=True):
-                    st.text("置信度："+judgment["confidence"]+"；"+judgment["confidence_basis"])
-                    st.text(judgment["rationale"])
-                    st.json(judgment)
-            with st.expander("分析方法、假设、证据缺口及审查"):
-                st.json(body["candidate"])
-            for name, mime in (("analysis.html","text/html"),("analysis.md","text/markdown"),("analysis.json","application/json")):
-                st.download_button("下载 "+name, (final/name).read_bytes(), name, mime=mime)
+            st.caption(f"验收 {AUDIT_STATUS[checked['status']]} · 来源未独立核查")
+            analysis_result(body["candidate"])
+            with st.container(horizontal=True, gap="small"):
+                for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
+                                               ("JSON", "json", "application/json")):
+                    name = "analysis." + extension
+                    st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
     if phase not in {"published","analysis_published","evidence_review"}:
         st.info("请先完成检索或综合。")
         return
@@ -1573,10 +1686,10 @@ def analysis_page(folder, state):
     if not choices:
         st.info("请先完成并交付检索成果。")
         return
-    source = st.selectbox("使用已冻结检索或综合材料", choices, index=len(choices)-1,
-                          format_func=lambda row: row["synth_run"] or
-                          ("当前冻结证据" if row["retrieve_run"] == state.get("catalog_run") else "检索：" + row["retrieve_run"]),
-                          key="analysis-input")
+    index = st.selectbox("使用已冻结检索或综合材料", range(len(choices)), index=len(choices)-1,
+                         format_func=lambda index: run_label(choices, index) if choices[index]["synth_run"]
+                         else "当前冻结证据", key="analysis-input")
+    source = choices[index]
     retrieval, synthesis = source["retrieve_run"], source["synth_run"]
     with st.form("new-analysis"):
         objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
@@ -1813,19 +1926,22 @@ def intake_batch_page(folder):
 def shared_projects_page(*, create=False):
     root = shared_root()
     if create:
-        st.title("新建研究项目")
-        st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
-        st.caption("填写研究问题后，下一步从共享资料库查找相关信息，无需重复上传资料。")
+        project_back()
+        st.header("新建研究项目", anchor=False)
         name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
         objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
-        st.caption("默认使用全部有效信息；可在下一步限定资料范围。")
-        with st.expander("AI 服务及模型设置"):
-            st.caption("这里的设置用于本项目的研究选证、信息综合和情报分析；资料入库使用「添加资料」时的设置。")
-            provider = st.selectbox("AI 服务", list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"],
+        providers = list(AI_LABELS) if chatgpt.local_mode() else ["deepseek"]
+        selected = st.session_state.get("shared-project-provider", providers[0])
+        needs_key = selected == "deepseek" and not shared_deepseek_key()
+        ai = projects_mod.AI_PROVIDERS[selected]
+        current_model = st.session_state.get("shared-project-model-" + selected, ai.MODEL)
+        current_effort = st.session_state.get("shared-project-effort-" + selected, ai.DEFAULT_REASONING_EFFORT)
+        with st.expander(service_summary(selected, current_model, current_effort), expanded=needs_key,
+                         key="project-ai-settings"):
+            provider = st.selectbox("AI 服务", providers,
                                     format_func=AI_LABELS.get, key="shared-project-provider")
-            if provider == "deepseek":
-                st.caption("将复用已保存的 DeepSeek API Key。" if shared_deepseek_key() else
-                           "尚未保存 DeepSeek API Key，创建项目后在项目页填写一次即可，之后入库和其他项目共用。"
+            if needs_key:
+                st.caption("尚未保存 DeepSeek 密钥，创建后可在项目页设置。"
                            if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
             service = projects_mod.AI_PROVIDERS[provider]
             model = st.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(service.MODEL),
@@ -1842,11 +1958,10 @@ def shared_projects_page(*, create=False):
             else:
                 sync_and_rerun("shared-project/" + pid)
         return
-    heading, action = st.columns([4, 1], vertical_alignment="center")
-    heading.title("研究项目")
-    action.button("新建研究项目", key="nav-new", type="primary", width="stretch",
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.header("研究项目", anchor=False, width="content")
+        st.button("新建研究项目", key="nav-new", type="primary",
                   on_click=st.session_state.update, kwargs={"route": "new"})
-    st.caption("围绕研究问题，利用共享资料开展信息综合与情报分析。")
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
@@ -1854,22 +1969,34 @@ def shared_projects_page(*, create=False):
             st.button("前往共享资料库", on_click=st.session_state.update,
                       kwargs={"route": "shared-library"})
         else:
-            term = st.text_input("搜索项目", placeholder="项目名称或研究问题").strip().casefold()
+            term = st.text_input("搜索项目", placeholder="搜索项目名称或研究问题",
+                                 label_visibility="collapsed").strip().casefold()
             matched = [row for row in projects if term in (row["name"] + " " + row["objective"]).casefold()]
             if not matched:
                 st.info("没有匹配的研究项目。")
             for row in matched:
                 state = library_projects.read_state(db, row["id"])
-                with st.container(border=True):
-                    st.subheader(row["name"])
-                    st.text(row["objective"])
-                    st.caption(PHASES.get(state["phase"], "待查找相关信息"))
-                    st.button("查看成果" if state["phase"] in {"published", "analysis_published"} else "继续研究",
-                              key="shared-open-" + row["id"], type="primary",
+                phase = state["phase"]
+                done = phase in {"published", "analysis_published"}
+                with st.container(border=True, horizontal=True, wrap=False, vertical_alignment="center",
+                                  gap="xsmall", key="project-card-" + row["id"]):
+                    st.html(f'<h3 class="project-list-name">{html.escape(row["name"])}</h3>'
+                            f'<p class="project-list-question" title="{html.escape(row["objective"])}">'
+                            f'{html.escape(row["objective"])}</p>', width="stretch")
+                    st.badge(PHASES[phase], color="green" if done else "gray" if phase == "new" else "blue")
+                    st.button("查看成果" if done else "继续研究", key="shared-open-" + row["id"],
                               on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
-                    with st.expander("项目管理"):
-                        if st.button("删除研究项目", key="shared-delete-" + row["id"]):
-                            delete_shared_project(row["id"], state)
+                    project_menu(row["id"], state, key="list-menu-" + row["id"])
+
+
+def project_back():
+    st.button("← 研究项目", type="tertiary", on_click=st.session_state.update, kwargs={"route": "home"})
+
+
+def project_menu(pid, state, *, key):
+    with st.popover("⋯", help="项目管理", key=key):
+        if st.button("删除研究项目", key="shared-delete-" + pid):
+            delete_shared_project(pid, state)
 
 
 @st.dialog("删除研究项目")
@@ -1898,132 +2025,199 @@ def shared_project_page(pid):
     except (ValueError, OSError, Timeout) as exc:
         st.error(str(exc))
         return
-    st.button("返回研究项目", on_click=st.session_state.update, kwargs={"route": "home"})
-    st.title(state["name"])
-    st.caption("研究问题")
-    st.text(state["objective"])
-    service_caption(state)
-    if state["provider"] == "deepseek" and not credential("deepseek", folder):
-        st.caption("查找相关信息或生成成果前，请配置 AI 连接。")
-        if st.button("配置 AI 连接"):
-            project_key_dialog(folder)
-    if state["provider"] == "chatgpt":
-        chatgpt_connection("shared-" + pid)
     phase = state["phase"]
-    tabs = ("相关信息", "信息综合", "情报分析")
-    synthesis_phases = {"synthesis_queued", "publish_queued"}
-    # A resumed job leaves its old retry marker behind; only a blocked project is defined by it.
-    retry = (state.get("retry") or "") if phase == "blocked" else ""
-    default = tabs[2] if phase.startswith("analysis_") or retry.startswith("analysis_") else (
-        tabs[1] if phase in {"draft_review", "published", *synthesis_phases} or retry in synthesis_phases
-        else tabs[0])
-    tabs_key = "shared-tabs-" + pid + "-" + phase
-    views = st.tabs(tabs, default=default, on_change="rerun", key=tabs_key)
-    if views[0].open:
-        with views[0]:
-            st.subheader("查找与研究问题相关的信息")
-            st.caption("默认由 AI 逐项审查全部有效信息；研究项目只保存冻结证据，不重复提取原件。")
-            with closing(storage.open_library(root / "research.db")) as db:
-                total = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
-                sources = db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
-                                     "nullif(json_extract(s.metadata,'$.label'),''),s.path) FROM source_versions s "
-                                     "JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
-            st.caption(f"当前资料库有 {total} 条有效信息。")
-            if not total:
-                st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
-                        if not state.get("catalog_run") else "当前资料库没有有效信息，已冻结的研究证据仍可使用。")
-            if st.button("补充研究资料", key="project-add-material"):
-                st.session_state.update(route="shared-intake", library_return_project=pid)
-                st.rerun()
-            selection_job = library_projects.SELECTION_JOB
-            if phase == selection_job or (phase == "blocked" and state.get("retry") == selection_job):
-                project_job_status(folder, state)
-                if phase == "blocked":
-                    resume_run(folder, state)
-                    if st.button("放弃本次选证", key="selection-cancel"):
-                        transition(folder, state, state["selection_request"]["return_phase"])
-            if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
-                with st.expander("高级范围设置"):
-                    query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
-                    names = dict(sources)
-                    source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
-                    category = st.text_input("限定信息分类")
-                    period = st.text_input("限定数据期间")
-                confirmed = st.checkbox("确认研究范围")
-                scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
-                with closing(storage.open_library(root / "research.db")) as db:
-                    matching = search.query_library(db, **scope)
-                batches = sum(1 for _ in selection_mod.selection_batches(selection_mod.selection_input_rows(atom for _, atom in matching)))
-                st.caption(f"当前范围含 {len(matching)} 条信息，预计分 {batches} 批、调用 {2 * batches} 次 AI。"
-                           "复用、漏项补查和重试会改变实际次数。")
-                label = "更新相关信息" if state.get("catalog_run") else "开始查找相关信息"
-                if st.button(label, type="primary"):
-                    if not confirmed:
-                        st.warning("请先确认研究范围。")
-                    else:
-                        key = credential(state["provider"], folder)
-                        if state["provider"] == "deepseek" and not key:
-                            project_key_dialog(folder)
-                        elif state["provider"] != "deepseek" or deepseek_preflight(key):
-                            queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
-            if run := state.get("catalog_run"):
-                frozen = library_projects.read_selection(root, pid, run)
-                _, audit, atoms, _ = frozen
-                st.caption(f"已冻结 {len(atoms)} 条相关信息；资料库更新不会改变该结果。")
-                execution = state.get("selection_execution") or {}
-                if execution.get("run") == run:
-                    show_service_changes(execution.get("service_changes", []))
-                term = st.text_input("搜索信息", key="project-atom-search-" + pid).strip().casefold()
-                titles = dict(sources)
-                rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
-                         "原文": validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
-                        for a in atoms.values()
-                        if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
-                st.dataframe(rows, hide_index=True, width="stretch")
-                selection_explanation(root, pid, state, frozen[0]["selection"], titles)
-                download, synthesis, analysis = st.columns(3)
-                download.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
-                                         "selection.zip", mime="application/zip", type="primary")
-                synthesis.button("信息综合", type="primary", on_click=st.session_state.update,
-                                 kwargs={tabs_key: "信息综合"})
-                analysis.button("情报分析", type="primary", on_click=st.session_state.update,
-                                kwargs={tabs_key: "情报分析"})
-    if views[1].open:
-        with views[1]:
-            if not state.get("catalog_run"):
-                st.info("请先查找并确认相关信息。")
-                st.button("前往相关信息", key="synthesis-select-first", on_click=st.session_state.update,
-                          kwargs={tabs_key: "相关信息"})
-            elif phase == "draft_review":
-                draft_view(folder, state)
-            elif phase in synthesis_phases:
-                project_job_status(folder, state)
-            elif phase == "blocked" and state.get("retry") in synthesis_phases:
-                project_job_status(folder, state)
-                resume_run(folder, state)
-                if st.button("返回冻结证据"):
-                    transition(folder, state, "evidence_review", error=None)
-            history = state["history"]
-            if history and phase != "draft_review":
-                index = st.selectbox("已交付综合", range(len(history)), index=len(history) - 1,
-                                     format_func=partial(run_label, history))
-                draft_view(folder, dict(state, **history[index]), published=True)
-            # Results come first; a new synthesis is a follow-up action once something was delivered.
-            if state.get("catalog_run") and phase in {"evidence_review", "published", "analysis_published"}:
-                if history:
-                    with st.expander("新综合设置"):
-                        synthesis_setup_form(folder, state)
-                else:
-                    synthesis_setup_form(folder, state)
-    if views[2].open:
-        with views[2]:
-            if not state.get("catalog_run"):
-                st.info("请先查找并确认相关信息，无需先完成信息综合。")
-                st.button("前往相关信息", key="analysis-select-first", on_click=st.session_state.update,
-                          kwargs={tabs_key: "相关信息"})
-            else:
-                analysis_page(folder, state)
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        project_back()
+        st.header(state["name"], anchor=False, width="content")
+        project_menu(pid, state, key="project-menu-" + pid)
+    st.text(state["objective"])
+    project_connection(folder, state)
 
+    steps = ("相关信息", "信息综合", "情报分析")
+    synthesis_phases = {"synthesis_queued", "publish_queued"}
+    # Only a blocked project is defined by its retry marker.
+    retry = (state.get("retry") or "") if phase == "blocked" else ""
+    default = steps[2] if phase.startswith("analysis_") or retry.startswith("analysis_") else (
+        steps[1] if phase in {"draft_review", "published", *synthesis_phases} or retry in synthesis_phases
+        else steps[0])
+    step_key = f"project-step-{pid}-{phase}"
+    if st.session_state.get("active-project-step-key") != step_key:
+        previous = st.session_state.get("active-project-step-key")
+        if previous:
+            st.session_state.pop(previous, None)
+        st.session_state["active-project-step-key"] = step_key
+    active = st.session_state.get(step_key, default)
+    run = state.get("catalog_run")
+    with closing(storage.open_library(root / "research.db")) as db:
+        frozen_count = db.execute("SELECT count(*) FROM selections WHERE project_id=? AND run_id=?",
+                                  (pid, run)).fetchone()[0]
+    selection_job = library_projects.SELECTION_JOB
+    statuses = (
+        "已暂停" if retry == selection_job else "进行中" if phase == selection_job else
+        f"已冻结 {frozen_count} 条" if run else "未开始",
+        "已暂停" if retry in synthesis_phases else "待复核" if phase == "draft_review" else
+        "进行中" if phase in synthesis_phases else "已完成" if state["history"] else "未开始",
+        "已暂停" if retry.startswith("analysis_") else "待确认" if phase == "analysis_review" else
+        "进行中" if phase in RUNNING and phase.startswith("analysis_") else
+        "已完成" if state.get("analysis_history") else "未开始",
+    )
+    with st.container(border=True, key="project-steps"):
+        for index, (column, step, status) in enumerate(zip(st.columns(3), steps, statuses), 1):
+            with column.container(horizontal=True, vertical_alignment="center", gap="small",
+                                  key=f"project-step-{'active' if step == active else 'inactive'}-{index}"):
+                st.button(f"{index} {step}", type="tertiary", key=f"project-step-button-{index}",
+                          on_click=st.session_state.update, kwargs={step_key: step})
+                color = {"未开始": "gray", "已暂停": "orange", "已完成": "green"}.get(status, "blue")
+                st.badge(status, color="green" if status.startswith("已冻结") else color)
+    if active == steps[0]:
+        project_selection(root, folder, state, step_key)
+    elif active == steps[1]:
+        if not state.get("catalog_run"):
+            st.info("请先查找并确认相关信息。")
+            st.button("前往相关信息", key="synthesis-select-first", on_click=st.session_state.update,
+                      kwargs={step_key: "相关信息"})
+        elif phase == "draft_review":
+            draft_view(folder, state)
+        elif phase in synthesis_phases:
+            project_job_status(folder, state)
+        elif retry in synthesis_phases:
+            project_job_status(folder, state)
+            resume_run(folder, state)
+            if st.button("返回冻结证据"):
+                transition(folder, state, "evidence_review", error=None)
+        history = state["history"]
+        if history and phase != "draft_review":
+            index = st.selectbox("已交付综合", range(len(history)), index=len(history) - 1,
+                                 format_func=partial(run_label, history))
+            draft_view(folder, dict(state, **history[index]), current=state)
+        elif state.get("catalog_run") and phase in {"evidence_review", "published", "analysis_published"}:
+            synthesis_setup_form(folder, state)
+    else:
+        if not state.get("catalog_run"):
+            st.info("请先查找并确认相关信息，无需先完成信息综合。")
+            st.button("前往相关信息", key="analysis-select-first", on_click=st.session_state.update,
+                      kwargs={step_key: "相关信息"})
+        else:
+            analysis_page(folder, state)
+
+
+def project_connection(folder, state):
+    provider = state["provider"]
+    if provider == "chatgpt":
+        try:
+            chatgpt.check_login()
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            error = None
+        service_caption(state, status="待登录" if error else "已连接", color="orange" if error else "green",
+                        help=CHATGPT_QUOTA_HELP)
+        if error:
+            chatgpt_connection("shared-" + folder.name, error)
+        return
+
+    active_provider = project_provider(state)
+    key = credential("deepseek", folder)
+    auth_error = state["phase"] == "blocked" and active_provider == "deepseek" and state.get(
+        "error_type") == "ModelAuthError"
+    needs_key = not key or auth_error
+    status = "连接异常" if auth_error else "待配置" if not key else "已配置"
+    service_caption(state, status=status, color="orange" if needs_key else "green")
+    if needs_key:
+        label = ("更新 DeepSeek API Key" if auth_error else "输入 DeepSeek API Key 以继续任务"
+                 if state["phase"] in AI_RUNNING and active_provider == "deepseek" else "配置 AI 连接")
+        if st.button(label):
+            project_key_dialog(folder)
+
+
+@st.dialog("确认研究范围")
+def confirm_project_scope(folder, state, scope, names, count, batches):
+    st.text(state["objective"])
+    st.caption(f"本次范围含 {count} 条有效信息，预计分 {batches} 批、调用 {2 * batches} 次 AI。")
+    if scope:
+        for key, label in (("query", "关键词"), ("source", "资料来源"), ("category", "信息分类"), ("period", "数据期间")):
+            if key in scope:
+                labeled_text(label, names[scope[key]] if key == "source" else scope[key])
+    else:
+        st.caption("使用资料库的全部有效信息。")
+    with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+        if st.button("取消", key="project-scope-cancel"):
+            st.rerun()
+        if st.button("确认并提交", key="project-scope-confirm", type="primary"):
+            st.session_state["confirmed-project-scope"] = (folder.name, state["revision"], scope)
+            st.rerun()
+
+
+def project_selection(root, folder, state, step_key):
+    phase = state["phase"]
+    pid = folder.name
+    with closing(storage.open_library(root / "research.db")) as db:
+        total = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
+        sources = db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
+                             "nullif(json_extract(s.metadata,'$.label'),''),s.path) FROM source_versions s "
+                             "JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
+    if not total:
+        st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
+                if not state.get("catalog_run") else "当前资料库没有有效信息，已冻结的研究证据仍可使用。")
+    selection_job = library_projects.SELECTION_JOB
+    if phase == selection_job or (phase == "blocked" and state.get("retry") == selection_job):
+        project_job_status(folder, state)
+        if phase == "blocked":
+            resume_run(folder, state)
+            if st.button("放弃本次选证", key="selection-cancel"):
+                transition(folder, state, state["selection_request"]["return_phase"])
+    if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
+        submit = st.session_state.pop("confirmed-project-scope", None)
+        if submit and submit[:2] == (pid, state["revision"]):
+            key = credential(state["provider"], folder)
+            if state["provider"] == "deepseek" and not key:
+                project_key_dialog(folder)
+            elif state["provider"] != "deepseek" or deepseek_preflight(key):
+                queue_shared(folder, key, library_projects.queue_selection, state, submit[2], "研究者确认范围")
+        summary, limits, action = st.columns([4, 1.25, 2], vertical_alignment="center")
+        names = dict(sources)
+        with limits.popover("限定范围", width="stretch"):
+            query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
+            source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
+            category = st.text_input("限定信息分类")
+            period = st.text_input("限定数据期间")
+        scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
+        with closing(storage.open_library(root / "research.db")) as db:
+            matching = search.query_library(db, **scope)
+        batches = sum(1 for _ in selection_mod.selection_batches(
+            selection_mod.selection_input_rows(atom for _, atom in matching)))
+        label = "限定范围" if scope else "全部有效信息"
+        summary.caption(f"{label} · {len(matching)} 条 · 预计调用 AI {2 * batches} 次",
+                        help="复用、漏项补查和重试会影响实际调用次数。")
+        updating = bool(state.get("catalog_run"))
+        if action.button("更新相关信息" if updating else "开始查找相关信息",
+                         type="secondary" if updating else "primary", width="stretch"):
+            confirm_project_scope(folder, state, scope, names, len(matching), batches)
+    if st.button("补充研究资料", key="project-add-material", type="tertiary"):
+        st.session_state.update(route="shared-intake", library_return_project=pid)
+        st.rerun()
+    if run := state.get("catalog_run"):
+        frozen = library_projects.read_selection(root, pid, run)
+        _, audit, atoms, _ = frozen
+        execution = state.get("selection_execution") or {}
+        if execution.get("run") == run:
+            show_service_changes(execution.get("service_changes", []))
+        term = st.text_input("搜索信息", key="project-atom-search-" + pid, placeholder="搜索信息、原文或来源",
+                             label_visibility="collapsed").strip().casefold()
+        titles = dict(sources)
+        rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
+                 "原文": validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
+                for a in atoms.values()
+                if term in (a["summary"] + " " + a["quote"] + " " + a["source"]).casefold()]
+        st.dataframe(rows, hide_index=True, width="stretch")
+        with st.container(horizontal=True, gap="small"):
+            st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                               "selection.zip", mime="application/zip", type="tertiary")
+            selection_explanation(root, pid, state, frozen[0]["selection"], titles)
+        with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+            st.button("情报分析", on_click=st.session_state.update, kwargs={step_key: "情报分析"})
+            st.button("下一步：信息综合", type="primary", on_click=st.session_state.update,
+                      kwargs={step_key: "信息综合"})
 
 LIBRARY_RELATIONS = increments.LABELS | {"new": "新增", "supplement": "补充", "duplicate": "重复"}
 
@@ -2261,10 +2455,13 @@ if route == "shared-intake":
 elif route.startswith("intake/") and projects_mod.UUID.fullmatch(route[7:]):
     intake_batch_page(shared_root() / ".intake" / route[7:])
 elif route.startswith("shared-project/") and projects_mod.UUID.fullmatch(route[15:]):
-    shared_project_page(route[15:])
+    with st.container(key="project-interface", gap="small"):
+        shared_project_page(route[15:])
 elif route == "shared-library":
     shared_catalog_page()
 elif route == "new":
-    shared_projects_page(create=True)
+    with st.container(key="project-interface", gap="small"):
+        shared_projects_page(create=True)
 else:
-    shared_projects_page()
+    with st.container(key="project-interface", gap="small"):
+        shared_projects_page()
