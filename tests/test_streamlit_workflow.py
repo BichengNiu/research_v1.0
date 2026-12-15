@@ -1644,7 +1644,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("task", setup)
             self.assertEqual(submit.call_count, retrieval_submissions)
 
-    def test_workbench_and_module_tabs_render(self):
+    def test_workbench_and_project_steps_render(self):
         from streamlit.testing.v1 import AppTest
         from research_app import library_projects
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -1656,13 +1656,20 @@ class StreamlitWorkflow(unittest.TestCase):
             pid = library_projects.create(Path(scratch)/"unified", "新研究", "研究问题")
             ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
-            self.assertEqual([heading.value for heading in ui.title], ["研究项目"])
+            self.assertIn("研究项目", [heading.value for heading in ui.header])
             self.assertEqual([b.label for b in ui.sidebar.button], ["研究项目", "共享资料库"])
-            self.assertEqual(ui.button(key="nav-home").proto.type, "primary")
+            self.assertEqual([button.label for button in ui.button if button.proto.type == "primary"],
+                             ["新建研究项目"])
             self.assertFalse(any(p.label=="历史项目（独立归档）" for p in ui.expander))
             ui.button(key="shared-open-"+pid).click().run()
             self.assertFalse(ui.exception)
-            self.assertEqual([tab.label for tab in ui.tabs], ["相关信息","信息综合","情报分析"])
+            self.assertFalse(ui.tabs)
+            self.assertEqual([ui.button(key=f"project-step-button-{i}").label for i in range(1, 4)],
+                             ["1 相关信息", "2 信息综合", "3 情报分析"])
+            ui.button(key="project-step-button-2").click().run()
+            self.assertIn("请先查找并确认相关信息。", [message.value for message in ui.info])
+            ui.button(key="project-step-button-3").click().run()
+            self.assertIn("请先查找并确认相关信息，无需先完成信息综合。", [message.value for message in ui.info])
             ui.button(key="nav-home").click().run()
             ui.button(key="nav-new").click().run()
             self.assertFalse(ui.file_uploader)
