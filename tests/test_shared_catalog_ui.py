@@ -457,6 +457,15 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(any(field.label == "搜索信息" for field in ui.text_input))
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             self.assertFalse({"与其他选证比较", "核心预测覆盖表"} & popovers.keys())
+            table = ui.dataframe[0]
+            self.assertEqual(list(table.value.columns), ["信息", "分类", "来源"])
+            self.assertFalse(any(row.value == "原文" for row in ui.caption))
+            ui.session_state[table.key] = {"selection": {"rows": [0]}}
+            ui.run()
+            self.assertEqual(list(ui.dataframe[0].value.columns), ["信息", "分类", "来源"])
+            self.assertTrue(any(row.value == "原文" for row in ui.caption))
+            self.assertTrue(ui.text)
+            popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             more = popovers["更多"]
             self.assertEqual([b.proto.label for b in more.get("download_button")], ["下载结果"])
             next(b for b in more.button if b.label == "未选入的信息及排除理由").click().run()
@@ -501,8 +510,9 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(done["phase"], "published", done.get("error"))
                 self.assertEqual(done["synth_run"], draft["synth_run"])
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
-            delivered = next(w for w in ui.selectbox if w.label == "已交付综合")
-            self.assertEqual(delivered.options, ["第 1 次交付（最新） · 归纳石油GDP预测"])
+            self.assertFalse(any(w.label == "已交付综合" for w in ui.selectbox))
+            self.assertTrue(any(w.label == "查看引用" for w in ui.selectbox))
+            self.assertFalse(any(w.label == "引用段落" for w in ui.selectbox))
             conclusion = next(row for row in ui.markdown if "验收结论" in row.value)
             self.assertIn("暂定通过** · 来源未独立核查", conclusion.value)
             self.assertIn("语义判断由 AI 申报、未经程序验证", conclusion.proto.help)
@@ -546,8 +556,9 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             self.assertFalse(ui.json)
+            self.assertIn("开始新的分析", [row.value for row in ui.subheader])
             self.assertIn("<strong>置信度</strong>低 · 仅测试资料", " ".join(row.proto.body for row in ui.get("html")))
-            next(b for b in ui.button if b.label == "分析方法、假设、证据缺口及审查").click().run()
+            next(b for b in ui.button if b.label == "查看分析方法、假设、证据缺口及审查").click().run()
             readable = " ".join(row.proto.body for row in ui.get("html"))
             for text in ("候选解释", "资料口径可比较", "实际数据", "存在未检验的机制"):
                 self.assertIn(text, readable)

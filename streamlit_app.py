@@ -1308,8 +1308,6 @@ def draft_view(folder, state, *, current=None):
             for line in text.splitlines():
                 if line.startswith("#"):
                     st.text(re.sub(r"<[^>]*>", "", line.lstrip("# ")))
-            paragraph = st.selectbox("引用段落", [row["id"] for row in rows], format_func=paragraph_label,
-                                     key="para-" + run)
         else:
             labels = {}
             title = ""
@@ -1322,6 +1320,11 @@ def draft_view(folder, state, *, current=None):
             paragraph = st.radio("逻辑提纲", [row["id"] for row in rows], format_func=labels.__getitem__,
                                  label_visibility="collapsed", key="para-" + run)
     with right:
+        if published:
+            with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
+                paragraph = st.selectbox("查看引用", [row["id"] for row in rows], format_func=paragraph_label,
+                                         key="para-" + run, width=260)
+                paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
         safe_text = re.sub(r"<[^>]*>", "", text)
         if paragraph and not published:
             match = re.search(r"<!--\s*" + re.escape(paragraph) + r"\s*-->\s*(.*?)(?=\n\s*(?:<!-- P|#)|\Z)",
@@ -1329,15 +1332,8 @@ def draft_view(folder, state, *, current=None):
             if match:
                 safe_text = match[1]
         st.markdown(readable_text(safe_text, numbers, by_id))
-        if paragraph:
-            record = next(row for row in rows if row["id"] == paragraph)
-            ids = list(dict.fromkeys(eid for uid in record["unit_ids"] for eid in units[uid]["evidence_ids"]))
-            if ids:
-                with st.popover(f"查看本段引用的证据（{len(ids)} 条）", type="tertiary"):
-                    eid = st.selectbox("引用与原文", ids, key="ref-" + run,
-                                       format_func=lambda eid: f"证据 {numbers[eid]} · {by_id[eid]['summary']}")
-                    labels = {row["source"]: row["label"] for row in state["sources"]}
-                    show_quote(by_id[eid], {}, labels.get(by_id[eid]["source"], by_id[eid].get("report_label")))
+        if not published:
+            paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
 
     if not published:
         revision = st.session_state.pop("draft-return", None)
@@ -1355,6 +1351,19 @@ def draft_view(folder, state, *, current=None):
         with st.popover("发起新综合", disabled=state["phase"] not in {"evidence_review", "published",
                                                                    "analysis_published"}):
             new_synthesis(folder, state, current)
+
+
+def paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run):
+    if not paragraph:
+        return
+    record = next(row for row in rows if row["id"] == paragraph)
+    ids = list(dict.fromkeys(eid for uid in record["unit_ids"] for eid in units[uid]["evidence_ids"]))
+    if ids:
+        with st.popover(f"查看本段引用的证据（{len(ids)} 条）", type="tertiary"):
+            eid = st.selectbox("引用与原文", ids, key="ref-" + run,
+                               format_func=lambda eid: f"证据 {numbers[eid]} · {by_id[eid]['summary']}")
+            labels = {row["source"]: row["label"] for row in state["sources"]}
+            show_quote(by_id[eid], {}, labels.get(by_id[eid]["source"], by_id[eid].get("report_label")))
 
 
 @st.dialog("连接 DeepSeek")
@@ -1520,7 +1529,7 @@ def analysis_result(candidate):
             st.html(f'<p class="project-field"><strong>{html.escape(judgment["statement"])}</strong></p>')
             labeled_text("置信度", confidence[judgment["confidence"]] + " · " + judgment["confidence_basis"])
             labeled_text("理由", judgment["rationale"])
-    if st.button("分析方法、假设、证据缺口及审查", type="tertiary"):
+    if st.button("查看分析方法、假设、证据缺口及审查", icon=":material/fact_check:"):
         analysis_details(candidate)
 
 
@@ -1663,6 +1672,9 @@ def analysis_page(folder, state):
         return
     source = choices[-1]
     retrieval, synthesis = source["retrieve_run"], source["synth_run"]
+    if history:
+        st.divider()
+    st.subheader("开始新的分析")
     st.markdown("使用已交付综合对应的冻结证据。" if synthesis else "使用当前冻结证据。")
     with st.form("new-analysis", border=False):
         objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
@@ -2031,7 +2043,7 @@ def shared_project_page(pid):
     )
     with st.container(key="project-steps"):
         for index, (column, step, status) in enumerate(zip(st.columns(3), steps, statuses), 1):
-            with column.container(horizontal=True, vertical_alignment="center", gap="xxsmall",
+            with column.container(horizontal=True, vertical_alignment="center", gap="medium",
                                   key=f"project-step-{'active' if step == active else 'inactive'}-{index}"):
                 st.button(f"{index} {step}", type="tertiary", key=f"project-step-button-{index}",
                           on_click=st.session_state.update, kwargs={step_key: step})
@@ -2055,8 +2067,10 @@ def shared_project_page(pid):
                 transition(folder, state, "evidence_review", error=None)
         history = state["history"]
         if history and phase != "draft_review":
-            index = st.selectbox("已交付综合", range(len(history)), index=len(history) - 1,
-                                 format_func=partial(run_label, history))
+            index = len(history) - 1
+            if len(history) > 1:
+                index = st.selectbox("已交付综合", range(len(history)), index=index,
+                                     format_func=partial(run_label, history))
             draft_view(folder, dict(state, **history[index]), current=state)
         elif state.get("catalog_run") and phase in {"evidence_review", "published", "analysis_published"}:
             synthesis_setup_form(folder, state)
@@ -2167,9 +2181,14 @@ def project_selection(root, folder, state, step_key):
             show_service_changes(execution.get("service_changes", []))
         titles = dict(sources)
         rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
-                 "原文": validate.display_quote(a), "来源": titles.get(a["source"], a["source"])}
+                 "来源": titles.get(a["source"], a["source"])}
                 for a in atoms.values()]
-        st.dataframe(rows, hide_index=True, width="stretch")
+        atom_list = list(atoms.values())
+        picked = st.dataframe(rows, hide_index=True, width="stretch", key="selection-result-" + run,
+                              on_select="rerun", selection_mode="single-row")["selection"]["rows"]
+        if picked:
+            st.caption("原文")
+            st.text(validate.display_quote(atom_list[picked[0]]))
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
             with st.popover("更多", type="tertiary"):
                 st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
