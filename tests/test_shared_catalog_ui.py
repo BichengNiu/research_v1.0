@@ -845,4 +845,6 @@ class SharedCatalogUI(unittest.TestCase):
                     restored = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20)
                     restored.run()
                     self.assertFalse(restored.exception)
-                    self.assertTrue(any(x.value == "持久项目" for x in restored.subheader))
+                    self.assertTrue(any('class="project-list-name">持久项目</h3>' in card.proto.body
+                                        for card in restored.get("html")))
+                    self.assertEqual(restored.button(key="shared-open-" + pid).label, "继续研究")
