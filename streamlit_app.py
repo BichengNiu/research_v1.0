@@ -130,11 +130,13 @@ SIDEBAR_STYLE = """
     border-radius: .6rem;
     padding: .65rem .85rem;
 }
-:is(.st-key-intake-review-actions, .st-key-intake-submit) {
+[data-testid="stLayoutWrapper"]:has(> :is(.st-key-intake-review-actions, .st-key-intake-submit)) {
     position: sticky;
     bottom: 0;
     z-index: 20;
     background: #fff;
+}
+:is(.st-key-intake-review-actions, .st-key-intake-submit) {
     border-top: 1px solid #dce4ec;
     padding: .65rem 0;
 }
