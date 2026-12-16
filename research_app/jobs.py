@@ -169,7 +169,7 @@ def model_step(phase, instructions, payload):
             return f"{step} · {section}"
         return f"综合 · {step}"
     if phase == "selection_queued":
-        return "选证 · 复核" if "first" in payload else "选证 · 初审"
+        return "相关信息 · 复核" if "first" in payload else "相关信息 · 初审"
     if phase == "retrieve_queued":
         return "提取 · 批次审查" if instructions == contracts_mod.REVIEW_PROMPT else "提取 · 批次提取"
     return {"bibliography_queued": "识别书目"}.get(phase, "研究分析")

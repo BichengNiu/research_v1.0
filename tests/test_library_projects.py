@@ -119,9 +119,9 @@ class SharedProjects(unittest.TestCase):
         self.assertIn("未选入的信息及排除理由（2 条）", report)
         self.assertEqual(report.count("排除理由：</span>机构B的判断不在本研究范围"), 2)
         self.assertIn("机构B预计2026年石油GDP增长7.2%。", report)
-        self.assertIn("候选中的预测/估计数据共 2 组（机构 × 指标 × 期间），冻结 1 组，整组排除 1 组。", report)
+        self.assertIn("候选中的预测/估计数据共 2 组（机构 × 指标 × 期间），已选 1 组，整组排除 1 组。", report)
         self.assertIn('<tr class="frozen"><td>机构A</td><td>石油GDP增速</td><td>2026</td><td>6.5%</td>'
-                      '<td>冻结（直接相关）</td><td>1</td></tr>', report)
+                      '<td>已选（直接相关）</td><td>1</td></tr>', report)
         self.assertIn('<tr class="excluded"><td>机构B</td><td>石油GDP增速</td><td>2026</td><td>7.2%</td>'
                       '<td>排除</td><td>1</td></tr>', report)
         # The exclusions come from the reviewed candidates; only selected evidence is exported.
@@ -177,7 +177,7 @@ class SharedProjects(unittest.TestCase):
             ("IMF", "实际GDP增速", "2027", ["5%"], "frozen", ["E1", "E2"]),
             ("IMF", "未注明指标", "2028", ["4.1%"], "excluded", ["E6"]),
             ("IMF（经 ISPI 转引）", "实际GDP增速", "未注明期间", ["下降 3.9%"], "excluded", ["E3"])])
-        self.assertEqual(selection.coverage_status(rows[0]), "冻结（间接相关）")
+        self.assertEqual(selection.coverage_status(rows[0]), "已选（间接相关）")
 
     def test_selection_diff_marks_new_candidates_and_changed_versions(self):
         base = dict(decisions={"E1": dict(role="direct", reason="旧"), "E2": dict(role="exclude", reason="旧排除")},

@@ -136,7 +136,7 @@ def forecast_coverage(candidates, decisions):
 
 
 def coverage_status(row):
-    return '冻结（' + '、'.join(ROLE_LABELS[role] for role in row['roles']) + '）' if row['roles'] else '排除'
+    return '已选（' + '、'.join(ROLE_LABELS[role] for role in row['roles']) + '）' if row['roles'] else '排除'
 
 
 def render_coverage(rows):
@@ -146,7 +146,7 @@ def render_coverage(rows):
     body = ''.join('<tr class="' + row['status'] + '"><td>' + '</td><td>'.join(escape(cell) for cell in (
         row['institution'], row['indicator'], row['period'], '；'.join(row['values']), coverage_status(row)))
         + f'</td><td>{len(row["evidence_ids"])}</td></tr>' for row in rows)
-    return (f'<p class="summary">候选中的预测/估计数据共 {len(rows)} 组（机构 × 指标 × 期间），冻结 {frozen} 组，'
+    return (f'<p class="summary">候选中的预测/估计数据共 {len(rows)} 组（机构 × 指标 × 期间），已选 {frozen} 组，'
             f'整组排除 {len(rows) - frozen} 组。</p><div class="table-wrap"><table class="coverage"><thead><tr>'
             '<th>机构</th><th>指标</th><th>期间</th><th>取值</th><th>状态</th><th>条数</th></tr></thead><tbody>'
             + body + '</tbody></table></div>')
@@ -176,7 +176,7 @@ def render(plan, chosen, candidates):
     summary = (f'逐项审查 {len(decisions)} 条，选入 {len(chosen)} 条（'
                + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count)
                + f'），未选入 {len(excluded)} 条。来源未独立核查。')
-    return page('研究选证', '<p class="question">' + escape(plan['objective']) + '</p><p class="summary">' + summary
+    return page('相关信息选取', '<p class="question">' + escape(plan['objective']) + '</p><p class="summary">' + summary
                 + '</p><h2>核心预测覆盖</h2>' + render_coverage(forecast_coverage(candidates, decisions))
                 + f'<h2>选入的信息（{len(chosen)} 条）</h2><ol>' + ''.join(rows) + '</ol>'
                 + f'<h2>未选入的信息及排除理由（{len(excluded)} 条）</h2>'
@@ -230,8 +230,8 @@ def render_diff(base_label, current_label, diff, candidates, books):
     summary = (f'{escape(base_label)} 选入 {diff["base_included"]} 条，{escape(current_label)} 选入 '
                f'{diff["current_included"]} 条，共有 {diff["shared"]} 条。相对前者，后者新增 {diff["added"]} 条、'
                f'减少 {diff["removed"]} 条、相关性改变 {diff["role"]} 条。')
-    return page('选证差异', '<p class="summary">' + summary + '</p>'
-                + (''.join(sections) or '<p class="summary">两次选证的证据与相关性完全一致。</p>'))
+    return page('相关信息选取差异', '<p class="summary">' + summary + '</p>'
+                + (''.join(sections) or '<p class="summary">两次选取的证据与相关性完全一致。</p>'))
 
 
 def selection_audit(plan, upstream, chosen, files):

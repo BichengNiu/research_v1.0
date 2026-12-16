@@ -425,7 +425,7 @@ class BusinessProfile(unittest.TestCase):
         self.assertTrue(all(row["resolved"] for row in checked["visuals"]))
         # Exercise the existing focused UI test (including its setup) in isolation.
         # This measures the full test wall time, not a browser rendering benchmark.
-        case = StreamlitWorkflow("test_workbench_and_module_tabs_render")
+        case = StreamlitWorkflow("test_workbench_and_project_steps_render")
         result = unittest.TestResult()
         timed("ui_module_navigation_test", lambda: case.run(result), model_calls=0)
         self.assertTrue(result.wasSuccessful(), (result.errors, result.failures))
