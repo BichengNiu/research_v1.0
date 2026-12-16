@@ -92,7 +92,7 @@ SIDEBAR_STYLE = """
 }
 [data-testid="stMainBlockContainer"]:has(.st-key-project-interface) { padding: 2.75rem clamp(1rem, 5vw, 5rem) 4rem; }
 .st-key-project-interface h2 { font-size: 1.65rem; padding-block: .15rem .6rem; }
-.st-key-project-interface [data-testid="stHeading"] h3 { padding-bottom: .5rem; }
+.st-key-project-interface [data-testid="stElementContainer"]:has([data-testid="stHeading"] h3) { margin-bottom: 1.1rem; }
 /* One secondary button style for the whole main area: white fill, blue outline. */
 [data-testid="stMainBlockContainer"] button[kind="secondary"] {
     background: #fff; color: #1a5284; border: 1px solid #b9d1e8;
