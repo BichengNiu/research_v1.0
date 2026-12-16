@@ -1710,11 +1710,13 @@ def analysis_page(folder, state):
     if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
         project_job_status(folder, state)
         if phase == "blocked":
-            supplement = state.get("retry") in {"analysis_search_queued", "analysis_web_queued"}
-            resume_run(folder, state, label="继续情报分析", back=(
-                ("返回补充前的研究状态", partial(transition, folder, state, state["analysis_return_phase"], error=None))
-                if supplement else
-                ("返回已选信息", partial(transition, folder, state, "evidence_review", error=None))))
+            retry = state.get("retry")
+            # Leaving is offered only while no research contract is confirmed (explore) or for a supplement.
+            back = (("返回补充前的研究状态", partial(transition, folder, state, state["analysis_return_phase"], error=None))
+                    if retry in {"analysis_search_queued", "analysis_web_queued"} else
+                    ("返回已选信息", partial(transition, folder, state, "evidence_review", error=None))
+                    if retry == "analysis_explore_queued" else None)
+            resume_run(folder, state, label="继续情报分析", back=back)
             return
         if phase in jobs_mod.JOBS:
             return

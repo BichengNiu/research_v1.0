@@ -806,8 +806,9 @@ class SharedCatalogUI(unittest.TestCase):
             next(row for row in ui.button if row.label == "返回相关信息").click().run()
             self.assertFalse(ui.exception)
             self.assertNotIn("继续查找相关信息", [row.label for row in ui.button])
-        for retry, back in (("analysis_execute_queued", "返回已选信息"),
-                            ("analysis_search_queued", "返回补充前的研究状态")):
+        for retry, back in (("analysis_explore_queued", "返回已选信息"),
+                            ("analysis_search_queued", "返回补充前的研究状态"),
+                            ("analysis_focus_queued", None), ("analysis_execute_queued", None)):
             with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
                     patch.object(chatgpt, "check_login", return_value=("fixture", {})):
                 st.cache_data.clear()
@@ -815,8 +816,7 @@ class SharedCatalogUI(unittest.TestCase):
                     phase="blocked", retry=retry, catalog_run="fixture", analysis_return_phase="evidence_review"))
                 self.assertFalse(ui.exception)
                 labels = [row.label for row in ui.button]
-                self.assertEqual(labels[labels.index("继续情报分析") + 1], back)
-                self.assertEqual(len([label for label in labels if label.startswith("返回")]), 1)
+                self.assertEqual([label for label in labels if label.startswith("返回")], [back] if back else [])
 
     def test_running_shared_job_shows_progress_instead_of_stale_block(self):
         progress = jobs_mod.JobProgress()
