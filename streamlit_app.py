@@ -146,6 +146,17 @@ SIDEBAR_STYLE = """
     z-index: 20;
     background: #fff;
 }
+/* A short fade above the pinned bar, so content passing under it is not cut off by a hard edge. */
+[data-testid="stLayoutWrapper"]:has(> :is(.st-key-intake-review-actions, .st-key-intake-submit))::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 12px;
+    background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
+    pointer-events: none;
+}
 :is(.st-key-intake-review-actions, .st-key-intake-submit) {
     border-top: 1px solid #dce4ec;
     padding: .65rem 0;
@@ -180,7 +191,7 @@ SOURCE_FORMS = {
 PHASES = {
     "bibliography_queued": "AI 正在提取资料信息",
     "bibliography_review": "信息核对",
-    "retrieve_queued": "正在提取并校验证据",
+    "retrieve_queued": "正在提取并校验相关信息",
     "new": "待查找相关信息",
     "evidence_review": "相关信息已就绪",
     "synthesis_queued": "正在生成并校验综合稿",
@@ -194,7 +205,7 @@ PHASES = {
     "analysis_published": "情报分析已交付",
     "analysis_search_queued": "正在搜索公开资料",
     "analysis_web_queued": "正在获取并验收网页",
-    "selection_queued": "AI 正在逐项审查共享证据",
+    "selection_queued": "AI 正在逐项审查共享资料中的相关信息",
     "blocked": "已暂停",
 }
 RUNNING = jobs_mod.JOBS.keys() | {library_projects.SELECTION_JOB}
@@ -391,7 +402,7 @@ RETRIEVAL_STEPS = {
     "first_missing": "首轮补查遗漏的原文块", "second_pass": "原文复查及修正",
     "extract_timeout_split": "首轮提取超时，分段补跑", "review_timeout_split": "原文复查超时，分段补跑",
     "second_missing": "第二轮补查遗漏的原文块", "validate_batch": "校验引文、数值及出处",
-    "submit": "验收本份资料证据", "reused": "已复用通过校验的证据", "done": "本次证据校验完成",
+    "submit": "验收本份资料的相关信息", "reused": "已复用通过校验的相关信息", "done": "本次相关信息校验完成",
 }
 
 
@@ -472,7 +483,7 @@ def retrieval_progress(state):
         st.caption("正在检查资料是否可读取，并查找可复用的检索结果。")
     elif stage == "finish":
         if state["phase"] == "blocked":
-            st.caption("证据验收未完成。")
+            st.caption("相关信息验收未完成。")
     if counts.get("total", 0) > 1:
         st.progress(counts["done"] / counts["total"],
                     text=f"已验收 {counts['done']} / {counts['total']} 份资料")
@@ -515,7 +526,7 @@ def live_status(folder, key, shared=False):
     # Resubmitting is idempotent and resumes a queued job after an app restart.
     submit_job(folder, key, state)
     finishing = state["phase"] == "retrieve_queued" and (state.get("progress") or {}).get("stage") == "finish"
-    st.info("正在验收证据并生成报告" if finishing else PHASES[state["phase"]])
+    st.info("正在验收相关信息并生成报告" if finishing else PHASES[state["phase"]])
     if progress := background_worker().progress(folder):
         minutes, seconds = divmod(int(monotonic() - progress.started), 60)
         total = state.get("model_calls", 0) + progress.calls
@@ -1410,7 +1421,7 @@ def draft_view(folder, state, *, current=None):
                 return_draft(folder, state, paragraph)
             if st.button("确认交付", type="primary"):
                 transition(folder, state, "publish_queued")
-    with st.popover("本次相关信息", type="tertiary"):
+    with st.popover("本次相关信息"):
         st.text(plan["selection"]["objective"])
         counts = audit["selection"]
         st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
@@ -1425,7 +1436,7 @@ def paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run):
     record = next(row for row in rows if row["id"] == paragraph)
     ids = list(dict.fromkeys(eid for uid in record["unit_ids"] for eid in units[uid]["evidence_ids"]))
     if ids:
-        with st.popover(f"查看本段引用的证据（{len(ids)} 条）", type="tertiary"):
+        with st.popover(f"查看本段引用的相关信息（{len(ids)} 条）", type="tertiary"):
             eid = st.selectbox("引用与原文", ids, key="ref-" + run,
                                format_func=lambda eid: f"证据 {numbers[eid]} · {by_id[eid]['summary']}")
             labels = {row["source"]: row["label"] for row in state["sources"]}
@@ -1716,8 +1727,8 @@ def analysis_page(folder, state):
                             reselect_question(folder, state)
         return
     history = state.get("analysis_history", [])
-    source_notice()
     if history:
+        source_notice()
         selected = st.selectbox("已交付情报分析", range(len(history)), index=len(history)-1,
                                 format_func=lambda index: f"第 {index + 1} 次分析 · {history[index]['objective']}")
         run = history[selected]["run"]
@@ -1752,7 +1763,6 @@ def analysis_page(folder, state):
         st.divider()
     st.subheader("开始新的分析")
     st.caption("情报分析：先由 AI 在已选信息中发现可研究的分析方向，经你确认研究契约后再执行分析。")
-    st.markdown("使用已交付综合对应的已选信息。" if synthesis else "使用当前已选信息。")
     with st.form("new-analysis", border=False):
         objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
@@ -1962,7 +1972,7 @@ def intake_batch_page(folder):
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                           gap="small", key="intake-publish-actions"):
-            with st.popover("下载", type="tertiary", icon=":material/download:"):
+            with st.popover("下载"):
                 st.download_button("下载提取结果",
                                    lambda: result_archive(folder / "output" / state["catalog_run"], audit),
                                    "retrieval.zip", mime="application/zip", type="tertiary")
@@ -2248,7 +2258,7 @@ def project_selection(root, folder, state, step_key):
                 st.session_state.pop(update_key, None)
                 submit_selection(folder, state, scope)
     if not run:
-        with controls.popover("更多", type="tertiary"):
+        with controls.popover("更多"):
             add_material(pid)
     else:
         plan, audit, atoms, _ = library_projects.read_selection(root, pid, run)
@@ -2266,7 +2276,10 @@ def project_selection(root, folder, state, step_key):
             st.caption("原文")
             st.text(validate.display_quote(atom_list[picked[0]]))
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
-            with st.popover("更多", type="tertiary"):
+            with st.popover("下载"):
+                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                                   "selection.zip", mime="application/zip", type="tertiary")
+            with st.popover("更多"):
                 if st.button("未选入的信息及排除理由", type="tertiary"):
                     excluded_information(root, plan["selection"], titles)
                 if selectable:
@@ -2274,8 +2287,6 @@ def project_selection(root, folder, state, step_key):
                               kwargs={update_key: True})
                 add_material(pid)
                 st.button("情报分析", type="tertiary", on_click=st.session_state.update, kwargs={step_key: "情报分析"})
-                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
-                                   "selection.zip", mime="application/zip", type="tertiary")
             st.button("下一步：信息综合", type="primary", on_click=st.session_state.update,
                       kwargs={step_key: "信息综合"})
 

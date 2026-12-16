@@ -83,7 +83,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
         if path.exists():
             previous = common.load_record(path)
             if previous["request"] != request:
-                raise ValueError("研究选证断点与冻结请求不一致")
+                raise ValueError("查找相关信息的断点与已选定的请求不一致")
             if previous.get("split") is True:
                 return split()
             result, receipt = previous["decisions"], previous["receipt"]
@@ -145,7 +145,7 @@ def review_selection(folder, request, generate, atoms, prior, policy):
                 except (ValueError, KeyError, TypeError) as exc:
                     error = str(exc)
                 stalled = 0 if len(accepted) > before else stalled + 1
-            raise ValueError("选证校验失败：" + error)
+            raise ValueError("查找相关信息的校验失败：" + error)
 
         try:
             if initial is None:
