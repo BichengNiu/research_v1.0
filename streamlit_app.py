@@ -1586,7 +1586,7 @@ def resume_run(folder, state, *, label=None, back=None):
     if need_key:
         disabled, hint = True, "请先配置 DeepSeek API Key。"
     elif provider == "deepseek" and (balance is False or (balance_block and balance is not True)):
-        disabled, hint = True, "重新查询后，DeepSeek 余额仍不足。" if balance is False else ""
+        disabled, hint = True, "DeepSeek 余额不足。" if balance is False else ""
     elif quota_block and not quota_recovered:
         disabled = True
         if quota_marker in st.session_state:
