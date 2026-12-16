@@ -364,6 +364,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("新增 / 补充 / 重复数量将在入库时计算。", [row.value for row in ui.caption])
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["确认入库"])
             actions = ui.get_by_key("intake-publish-actions")
+            self.assertEqual([p.proto.popover.label for p in actions.get("popover")], ["下载"])
             self.assertEqual(actions.get("download_button")[0].proto.label, "下载提取结果")
             self.assertEqual([b.label for b in actions.button], ["确认入库"])
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
@@ -470,6 +471,10 @@ class SharedCatalogUI(unittest.TestCase):
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             more = popovers["更多"]
             self.assertEqual([b.proto.label for b in more.get("download_button")], ["下载结果"])
+            self.assertEqual([b.label for b in more.button],
+                             ["未选入的信息及排除理由", "更新相关信息…", "补充研究资料", "情报分析"])
+            # Only the next-step button stays beside the menu; the scope controls wait behind "更新相关信息…".
+            self.assertFalse({"补充研究资料", "情报分析", "更新相关信息"} & {b.label for b in ui.button if b not in more.button})
             next(b for b in more.button if b.label == "未选入的信息及排除理由").click().run()
             self.assertFalse(ui.exception)
             self.assertEqual(ui.dataframe[-1].value.iloc[0]["排除理由"], "旅游数据与研究问题无关")
@@ -478,10 +483,13 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse((folder/"library").exists())
             from test_synthesize import candidate
             _, _, evidence, _ = library_projects.read_selection(root, pid, state["catalog_run"])
-            next(b for b in ui.button if b.label == "情报分析").click().run()
+            next(b for b in next(p for p in ui.get("popover") if p.proto.popover.label == "更多").button
+                 if b.label == "情报分析").click().run()
             self.assertFalse(ui.exception)
             self.assert_default_analysis_input(ui, state, state["catalog_run"], None)
             ui.button(key="project-step-button-1").click().run()
+            next(b for b in next(p for p in ui.get("popover") if p.proto.popover.label == "更多").button
+                 if b.label == "更新相关信息…").click().run()
             # A limited scope opens the confirmation dialog; cancelling submits nothing.
             next(w for w in ui.text_input if w.label == "限定关键词").set_value("石油")
             with patch.object(library_projects, "queue_selection", return_value=dict(phase="evidence_review")) as scoped:
@@ -493,8 +501,7 @@ class SharedCatalogUI(unittest.TestCase):
                 next(b for b in ui.button if b.label == "更新相关信息").click().run()
                 ui.button(key="project-scope-confirm").click().run()
                 self.assertEqual(scoped.call_args.args[3], {"query": "石油"})
-            next(w for w in ui.text_input if w.label == "限定关键词").set_value("")
-            ui.run()
+            self.assertFalse(any(w.label == "限定关键词" for w in ui.text_input))
             next(b for b in ui.button if b.label == "下一步：信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
@@ -511,7 +518,7 @@ class SharedCatalogUI(unittest.TestCase):
             next(w for w in ui.button if w.label == "退回修订…").click().run()
             next(w for w in ui.text_area if w.label == "修订意见").set_value("补充本段说明")
             with patch.object(jobs_mod.BackgroundWorker, "submit") as submit:
-                next(w for w in ui.button if w.label == "退回综合稿").click().run()
+                next(w for w in ui.button if w.label == "退回修订").click().run()
                 submit.assert_not_called()
             self.assertFalse(ui.exception)
             self.assertIn("旧版未分节草稿不支持段落修订，请重新综合", [row.value for row in ui.warning])
@@ -529,7 +536,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(any(w.label == "查看引用" for w in ui.selectbox))
             self.assertFalse(any(w.label == "引用段落" for w in ui.selectbox))
             conclusion = next(row for row in ui.markdown if "验收结论" in row.value)
-            self.assertIn("暂定通过** · 来源未独立核查", conclusion.value)
+            self.assertEqual(conclusion.value, "**验收结论：暂定通过**")
+            notices = [row.value for row in ui.caption if "来源未独立核查" in row.value]
+            self.assertEqual(notices, ["来源未独立核查"])
             self.assertIn("语义判断由 AI 申报、未经程序验证", conclusion.proto.help)
             for label in ("正文篇幅", "摘要篇幅", "段落 / 论断", "提纲节点", "采用证据",
                           "未采用证据", "重要证据纳入", "重要证据纳入率"):
@@ -540,7 +549,17 @@ class SharedCatalogUI(unittest.TestCase):
                 {b.proto.label for b in next(p for p in ui.get("popover") if p.proto.popover.label == "下载")
                  .get("download_button")},
                 {"下载 HTML", "下载 Markdown", "下载 JSON"})
-            self.assertTrue(any(p.proto.popover.label == "发起新综合" for p in ui.get("popover")))
+            labels = [p.proto.popover.label for p in ui.get("popover")]
+            self.assertEqual(labels.index("发起新综合") < labels.index("下载") < labels.index("本次研究选证"), True)
+            # The published outline is clickable navigation by section, like the draft's.
+            outline = ui.radio(key="section-" + done["synth_run"])
+            self.assertEqual(outline.label, "逻辑提纲")
+            self.assertGreater(len(outline.options), 1)
+            body = lambda: " ".join(row.value for row in ui.markdown)
+            before = body()
+            outline.set_value(len(outline.options) - 1).run()
+            self.assertFalse(ui.exception)
+            self.assertNotEqual(body(), before)
 
             from test_analyze import CONTRACT, TASK_A, valid_candidate
             analysis_run = "fixture-analysis"
@@ -558,6 +577,19 @@ class SharedCatalogUI(unittest.TestCase):
                           " ".join(row.proto.body for row in ui.get("html")))
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"],
                              ["确认研究契约并执行分析"])
+            # Changing the research question is a menu action behind a confirmation dialog.
+            menu = next(p for p in ui.get("popover") if any(b.label == "更换研究问题并重新选证" for b in p.button))
+            self.assertEqual(menu.proto.popover.label, "⋯")
+            self.assertNotIn("更换研究问题并重新选证", [b.label for b in ui.button if b not in menu.button])
+            menu.button[0].click().run()
+            with closing(storage.open_library(root / "research.db")) as db:
+                self.assertEqual(library_projects.read_state(db, pid)["phase"], "analysis_review")
+            ui.button(key="project-reselect-confirm").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(root / "research.db")) as db:
+                self.assertEqual(library_projects.read_state(db, pid)["phase"], "evidence_review")
+            with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
+                library_projects.save_state(db, pid, done | dict(phase="analysis_review", analysis_run=analysis_run))
             analyze.confirm(folder, analysis_run, 1)
             _, analysis_work = analyze.paths(folder, analysis_run)
             analysis_candidate = valid_candidate(evidence)
@@ -579,6 +611,9 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertIn(text, readable)
             self.assertEqual({b.proto.label for b in ui.get("download_button")},
                              {"下载 HTML", "下载 Markdown", "下载 JSON"})
+            self.assertEqual([p.proto.popover.label for p in ui.get("popover")], ["⋯", "下载"])
+            self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["来源未独立核查"])
+            self.assertFalse(ui.checkbox)
             ui.run()
             self.assert_default_analysis_input(ui, done | dict(phase="analysis_published"),
                                                done["retrieve_run"], done["synth_run"])
@@ -586,9 +621,11 @@ class SharedCatalogUI(unittest.TestCase):
     def assert_default_analysis_input(self, ui, state, retrieval, synthesis):
         self.assertFalse(any(w.label == "使用已冻结检索或综合材料" for w in ui.selectbox))
         with patch.object(library_projects, "queue_job", return_value=state) as queue:
+            self.assertIn("将使用上述冻结证据范围发起分析。", [row.value for row in ui.caption])
+            next(w for w in ui.text_area if w.label == "研究主题或具体研究问题").set_value("")
             next(b for b in ui.button if b.label == "发现分析方向").click().run()
             queue.assert_not_called()
-            next(w for w in ui.checkbox if w.label.startswith("确认使用冻结证据范围")).check()
+            next(w for w in ui.text_area if w.label == "研究主题或具体研究问题").set_value(state["objective"])
             next(b for b in ui.button if b.label == "发现分析方向").click().run()
             queue.assert_called_once()
             request = queue.call_args.kwargs["analysis_request"]
@@ -606,9 +643,14 @@ class SharedCatalogUI(unittest.TestCase):
         try:
             ui.run()
             self.assertFalse(ui.exception)
+            self.assertEqual(len(ui.warning), 1)
             warning = ui.warning[0].value
+            self.assertTrue(warning.startswith("**待复核事项**"))
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
-            self.assertIn(repeat, [row.value for row in ui.warning])
+            self.assertIn(repeat, warning)
+            self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["候选稿 · 来源未独立核查"])
+            labels = [p.proto.popover.label for p in ui.get("popover")]
+            self.assertEqual(labels[-1], "本次研究选证")
             # Internal terms are translated, but the quoted source text stays verbatim.
             self.assertIn("第1段 附注（“A5 型 note 原句 P002”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ",
                           warning)
