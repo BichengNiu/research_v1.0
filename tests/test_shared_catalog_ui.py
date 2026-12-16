@@ -165,6 +165,13 @@ class SharedCatalogUI(unittest.TestCase):
             settings = next(panel for panel in ui.expander if panel.label.startswith("AI："))
             self.assertFalse(settings.proto.expanded)
             self.assertFalse(any(button.label == "开始处理" for button in settings.button))
+            # The submit bar sits below the AI panel and shows errors right above its button.
+            submit_bar = ui.get_by_key("intake-submit")
+            self.assertEqual([b.label for b in submit_bar.button], ["开始处理"])
+            self.assertFalse(submit_bar.error)
+            next(b for b in ui.button if b.label == "开始处理").click().run()
+            self.assertTrue(ui.get_by_key("intake-submit").error)
+            upload.assert_not_called()
             ui.file_uploader[0].upload("report.txt", b"local report", "text/plain").run()
             ui.session_state["intake-source"] = "公开网页"
             ui.run()
@@ -173,7 +180,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(ui.text_input(key="intake-url").value, lead["url"])
             self.assertFalse(ui.checkbox(key="intake-url-approved").value)
             next(b for b in ui.button if b.label == "开始处理").click().run()
-            self.assertIn("请先确认获取该公开网页。", [notice.value for notice in ui.error])
+            self.assertIn("请先确认获取该公开网页。", [notice.value for notice in ui.get_by_key("intake-submit").error])
             web.assert_not_called()
             ui.checkbox(key="intake-url-approved").check()
             next(b for b in ui.button if b.label == "开始处理").click().run()
@@ -437,15 +444,10 @@ class SharedCatalogUI(unittest.TestCase):
             with patch.object(library_projects, "queue_selection", wraps=library_projects.queue_selection) as queue, \
                     patch.object(jobs_mod, "job_generator", return_value=model), \
                     patch.object(host, "balance_available", return_value=True):
+                # No limited scope: submit directly, without the scope dialog.
                 next(b for b in ui.button if b.label == start).click().run()
                 self.assertFalse(ui.exception)
-                queue.assert_not_called()
-                ui.button(key="project-scope-cancel").click().run()
-                queue.assert_not_called()
-                with closing(storage.open_library(root/"research.db")) as db:
-                    self.assertEqual(library_projects.read_state(db, pid)["phase"], "new")
-                next(b for b in ui.button if b.label == start).click().run()
-                ui.button(key="project-scope-confirm").click().run()
+                self.assertFalse(any(b.key == "project-scope-confirm" for b in ui.button))
                 queue.assert_called_once()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
@@ -480,6 +482,19 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assert_default_analysis_input(ui, state, state["catalog_run"], None)
             ui.button(key="project-step-button-1").click().run()
+            # A limited scope opens the confirmation dialog; cancelling submits nothing.
+            next(w for w in ui.text_input if w.label == "限定关键词").set_value("石油")
+            with patch.object(library_projects, "queue_selection", return_value=dict(phase="evidence_review")) as scoped:
+                next(b for b in ui.button if b.label == "更新相关信息").click().run()
+                self.assertFalse(ui.exception)
+                scoped.assert_not_called()
+                ui.button(key="project-scope-cancel").click().run()
+                scoped.assert_not_called()
+                next(b for b in ui.button if b.label == "更新相关信息").click().run()
+                ui.button(key="project-scope-confirm").click().run()
+                self.assertEqual(scoped.call_args.args[3], {"query": "石油"})
+            next(w for w in ui.text_input if w.label == "限定关键词").set_value("")
+            ui.run()
             next(b for b in ui.button if b.label == "下一步：信息综合").click().run()
             next(w for w in ui.text_area if w.label == "综合目标与用途").set_value("归纳石油GDP预测")
             compiled, markdown = candidate(evidence)
@@ -632,7 +647,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui, _ = self.shared_project(scratch, **blocked)
             self.assertFalse(ui.exception)
             notice = " ".join(row.value for row in ui.warning)
-            self.assertIn("任务已暂停：无法连接 DeepSeek（已尝试 3 次），请检查网络后继续。", notice)
+            self.assertIn("已暂停：无法连接 DeepSeek（已尝试 3 次），请检查网络后继续。", notice)
+            self.assertNotIn("任务已暂停", notice)
             self.assertIn("恢复服务后可点击「继续此运行」", notice)
             self.assertNotIn("ConnectionError", notice)
             self.assertEqual([row.label for row in ui.expander if row.label == "技术细节"], ["技术细节"])
@@ -640,6 +656,10 @@ class SharedCatalogUI(unittest.TestCase):
             labels = [row.label for row in ui.button]
             self.assertIn("继续此运行", labels)
             self.assertNotIn("更新 DeepSeek API Key", labels)
+            self.assertEqual({row.label: row.proto.type for row in ui.button if row.label in {
+                "继续此运行", "返回冻结证据", "配置 DeepSeek API Key"}},
+                {"继续此运行": "primary", "返回冻结证据": "tertiary", "配置 DeepSeek API Key": "secondary"})
+            self.assertLess(labels.index("继续此运行"), labels.index("配置 DeepSeek API Key"))
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
             ui, _ = self.shared_project(scratch, **blocked | dict(
@@ -656,6 +676,9 @@ class SharedCatalogUI(unittest.TestCase):
                 patch.object(chatgpt, "quota_available", side_effect=[False, None, True]):
             ui, _ = self.shared_project(scratch, **blocked)
             for available in (False, False, True):
+                labels = [button.label for button in ui.button]
+                self.assertLess(labels.index("继续此运行"), labels.index("重新查询 ChatGPT 额度"))
+                self.assertEqual(next(b for b in ui.button if b.label == "继续此运行").proto.type, "primary")
                 self.assertTrue(next(button for button in ui.button if button.label == "继续此运行").proto.disabled)
                 next(button for button in ui.button if button.label == "重新查询 ChatGPT 额度").click().run()
                 self.assertFalse(ui.exception)
