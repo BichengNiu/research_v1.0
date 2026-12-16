@@ -1277,8 +1277,12 @@ def audit_summary(audit):
     synthesis = ("AI 复查与写作在同一上下文完成，非独立复查" if audit["synthesis_status"] == "provisional"
                  else "AI 复查在独立上下文完成")
     structure = "通过" if audit["structural_status"] == "passed" else "未通过"
-    st.markdown(f"**验收结论：{AUDIT_STATUS[audit['status']]}** · 来源未独立核查",
+    st.markdown(f"**验收结论：{AUDIT_STATUS[audit['status']]}**",
                 help=f"程序结构校验{structure}；{synthesis}；语义判断由 AI 申报、未经程序验证。")
+
+
+def source_notice(prefix=""):
+    st.caption(prefix + "来源未独立核查")
 
 
 def run_label(history, index):
@@ -1293,7 +1297,7 @@ def return_draft(folder, state, paragraph):
     st.caption(paragraph_label(paragraph))
     with st.form("return-draft-" + run, border=False):
         note = st.text_area("修订意见")
-        if st.form_submit_button("退回综合稿", type="primary"):
+        if st.form_submit_button("退回修订", type="primary"):
             if not note.strip():
                 st.warning("请填写修订意见。")
             else:
@@ -1323,7 +1327,12 @@ def draft_view(folder, state, *, current=None):
     language = state["task"]["language"]
     numbers = evidence_numbers(view["units"])
     if published:
-        st.subheader("综合成果")
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+            st.subheader("综合成果", width="content")
+            with st.popover("发起新综合", disabled=state["phase"] not in {"evidence_review", "published",
+                                                                       "analysis_published"}):
+                new_synthesis(folder, state, current)
+        source_notice()
         with st.container(horizontal=True, vertical_alignment="center", gap="xsmall"):
             audit_summary(view["audit"])
             with st.popover("下载"):
@@ -1336,31 +1345,35 @@ def draft_view(folder, state, *, current=None):
     else:
         st.subheader("复核综合稿")
         show_service_changes(state.get("service_changes", []))
-        st.markdown("候选稿 · 来源未独立核查", help="正文中的证据编号可在「查看本段引用的证据」中查阅原文。")
+        source_notice("候选稿 · ")
         text = (work / "candidate.md").read_text(encoding="utf-8")
-        if open_notes := [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]:
-            st.warning(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
-                       + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
-                                                          numbers, by_id, language) for x in open_notes))
         repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
-        if repeated := [text for text in view["limitations"] if text.startswith(repeat_prefix)]:
-            st.warning("\n\n".join(repeated))
-    with st.popover("本次相关信息", type="tertiary"):
-        st.text(plan["selection"]["objective"])
-        counts = audit["selection"]
-        st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
-        report = folder / "output" / retrieval / "report.html"
-        st.download_button("下载相关信息报告", report.read_bytes, "selection.html", mime="text/html",
-                           key="selection-report-" + run)
+        open_notes = [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]
+        repeated = [x for x in view["limitations"] if x.startswith(repeat_prefix)]
+        pending = []
+        if open_notes:
+            pending.append(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
+                           + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
+                                                              numbers, by_id, language) for x in open_notes))
+        pending.extend(repeated)
+        if pending:
+            st.warning("**待复核事项**\n\n" + "\n\n".join(pending))
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
     with left:
-        st.markdown("#### 逻辑提纲")
+        st.markdown("**逻辑提纲**")
         if published:
+            # The published Markdown carries no paragraph markers; its headings are the navigation.
+            sections = []
             for line in text.splitlines():
                 if line.startswith("#"):
-                    st.text(re.sub(r"<[^>]*>", "", line.lstrip("# ")))
+                    sections.append([re.sub(r"<[^>]*>", "", line.lstrip("# ")), []])
+                elif sections:
+                    sections[-1][1].append(line)
+            section = st.radio("逻辑提纲", range(len(sections)), format_func=lambda index: sections[index][0],
+                               label_visibility="collapsed", key="section-" + run)
+            safe_text = re.sub(r"<[^>]*>", "", "\n".join(sections[section][1]))
         else:
             labels = {}
             title = ""
@@ -1372,18 +1385,16 @@ def draft_view(folder, state, *, current=None):
                     labels[pid] = f"{paragraph_label(pid)} · {title}" if title else paragraph_label(pid)
             paragraph = st.radio("逻辑提纲", [row["id"] for row in rows], format_func=labels.__getitem__,
                                  label_visibility="collapsed", key="para-" + run)
+            safe_text = re.sub(r"<[^>]*>", "", text)
+            if paragraph and (match := re.search(
+                    r"<!--\s*" + re.escape(paragraph) + r"\s*-->\s*(.*?)(?=\n\s*(?:<!-- P|#)|\Z)", text, flags=re.S)):
+                safe_text = match[1]
     with right:
         if published:
             with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
                 paragraph = st.selectbox("查看引用", [row["id"] for row in rows], format_func=paragraph_label,
                                          key="para-" + run, width=260)
                 paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
-        safe_text = re.sub(r"<[^>]*>", "", text)
-        if paragraph and not published:
-            match = re.search(r"<!--\s*" + re.escape(paragraph) + r"\s*-->\s*(.*?)(?=\n\s*(?:<!-- P|#)|\Z)",
-                              text, flags=re.S)
-            if match:
-                safe_text = match[1]
         st.markdown(readable_text(safe_text, numbers, by_id))
         if not published:
             paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
@@ -1399,11 +1410,13 @@ def draft_view(folder, state, *, current=None):
                 return_draft(folder, state, paragraph)
             if st.button("确认交付", type="primary"):
                 transition(folder, state, "publish_queued")
-        return
-    with st.container(horizontal=True, horizontal_alignment="right"):
-        with st.popover("发起新综合", disabled=state["phase"] not in {"evidence_review", "published",
-                                                                   "analysis_published"}):
-            new_synthesis(folder, state, current)
+    with st.popover("本次相关信息", type="tertiary"):
+        st.text(plan["selection"]["objective"])
+        counts = audit["selection"]
+        st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
+        report = folder / "output" / retrieval / "report.html"
+        st.download_button("下载相关信息报告", report.read_bytes, "selection.html", mime="text/html",
+                           key="selection-report-" + run)
 
 
 def paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run):
@@ -1630,6 +1643,13 @@ def analysis_details(candidate):
         labeled_text("研究局限", limitation)
 
 
+@st.dialog("更换研究问题并重新选取相关信息")
+def reselect_question(folder, state):
+    st.caption("将放弃当前研究契约，回到相关信息重新选取。")
+    if st.button("确认更换", type="primary", key="project-reselect-confirm"):
+        transition(folder, state, "evidence_review")
+
+
 def analysis_page(folder, state):
     phase = state["phase"]
     run = state.get("analysis_run")
@@ -1687,13 +1707,16 @@ def analysis_page(folder, state):
                                    analysis_revision=research["revision"], analysis_reply=reply.strip())
                     else:
                         st.warning("请填写研究意见。")
-            if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
-                transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
-            if state.get("catalog_run") and st.button("更换研究问题并重新选取相关信息", type="tertiary",
-                                                     key="project-reselect"):
-                transition(folder, state, "evidence_review")
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                if research["proposal"] and not question and st.button("确认研究契约并执行分析", type="primary"):
+                    transition(folder, state, "analysis_execute_queued", analysis_revision=research["revision"])
+                if state.get("catalog_run"):
+                    with st.popover("⋯", help="更多操作"):
+                        if st.button("更换研究问题并重新选取相关信息", type="tertiary", key="project-reselect"):
+                            reselect_question(folder, state)
         return
     history = state.get("analysis_history", [])
+    source_notice()
     if history:
         selected = st.selectbox("已交付情报分析", range(len(history)), index=len(history)-1,
                                 format_func=lambda index: f"第 {index + 1} 次分析 · {history[index]['objective']}")
@@ -1705,9 +1728,9 @@ def analysis_page(folder, state):
         except (OSError, ValueError, KeyError) as exc:
             st.error(str(exc))
         else:
-            st.markdown(f"**验收结论：{AUDIT_STATUS[checked['status']]}** · 来源未独立核查")
+            st.markdown(f"**验收结论：{AUDIT_STATUS[checked['status']]}**")
             analysis_result(body["candidate"])
-            with st.container(horizontal=True, gap="small"):
+            with st.popover("下载"):
                 for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
                                                ("JSON", "json", "application/json")):
                     name = "analysis." + extension
@@ -1732,10 +1755,12 @@ def analysis_page(folder, state):
     st.markdown("使用已交付综合对应的已选信息。" if synthesis else "使用当前已选信息。")
     with st.form("new-analysis", border=False):
         objective = st.text_area("研究主题或具体研究问题", value=state["objective"])
-        confirmed_scope = st.checkbox("确认使用已选信息范围，理解来源尚未独立核查")
-        if st.form_submit_button("发现分析方向", type="primary"):
-            if not objective.strip() or not confirmed_scope:
-                st.warning("请填写主题并确认范围。")
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            submitted = st.form_submit_button("发现分析方向", type="primary")
+            st.caption("将使用上述已选信息范围发起分析。")
+        if submitted:
+            if not objective.strip():
+                st.warning("请填写研究主题。")
             else:
                 task = dict(objective=objective.strip(), language="zh-CN",
                             scope_confirmation="研究者明确确认使用冻结检索范围 "+retrieval)
@@ -1937,9 +1962,10 @@ def intake_batch_page(folder):
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                           gap="small", key="intake-publish-actions"):
-            st.download_button("下载提取结果",
-                               lambda: result_archive(folder / "output" / state["catalog_run"], audit),
-                               "retrieval.zip", mime="application/zip", type="tertiary", icon=":material/download:")
+            with st.popover("下载", type="tertiary", icon=":material/download:"):
+                st.download_button("下载提取结果",
+                                   lambda: result_archive(folder / "output" / state["catalog_run"], audit),
+                                   "retrieval.zip", mime="application/zip", type="tertiary")
             publish = st.button("确认入库", type="primary")
         if publish:
             key = credential(state["provider"], folder)
@@ -2167,6 +2193,12 @@ def submit_selection(folder, state, scope):
         queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
 
 
+def add_material(pid):
+    if st.button("补充研究资料", key="project-add-material", type="tertiary"):
+        st.session_state.update(route="shared-intake", library_return_project=pid)
+        st.rerun()
+
+
 def project_selection(root, folder, state, step_key):
     phase = state["phase"]
     pid = folder.name
@@ -2186,9 +2218,13 @@ def project_selection(root, folder, state, step_key):
             if st.button("放弃本次选取", key="selection-cancel"):
                 transition(folder, state, state["selection_request"]["return_phase"])
     controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
-    if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
+    run = state.get("catalog_run")
+    selectable = bool(total) and phase in {"new", "evidence_review", "published", "analysis_published"}
+    update_key = "project-update-" + pid
+    if selectable and (not run or st.session_state.get(update_key)):
         submit = st.session_state.pop("confirmed-project-scope", None)
         if submit and submit[:2] == (pid, state["revision"]):
+            st.session_state.pop(update_key, None)
             submit_selection(folder, state, submit[2])
         summary = controls.empty()
         names = dict(sources)
@@ -2205,17 +2241,16 @@ def project_selection(root, folder, state, step_key):
         label = "限定范围" if scope else "全部有效信息"
         summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI {2 * batches} 次",
                          help="复用、漏项补查和重试会影响实际调用次数。")
-        updating = bool(state.get("catalog_run"))
-        if controls.button("更新相关信息" if updating else "开始查找相关信息",
-                           type="secondary" if updating else "primary"):
+        if controls.button("更新相关信息" if run else "开始查找相关信息", type="secondary" if run else "primary"):
             if scope:
                 confirm_project_scope(folder, state, scope, names, len(matching), batches)
             else:
+                st.session_state.pop(update_key, None)
                 submit_selection(folder, state, scope)
-    if controls.button("补充研究资料", key="project-add-material"):
-        st.session_state.update(route="shared-intake", library_return_project=pid)
-        st.rerun()
-    if run := state.get("catalog_run"):
+    if not run:
+        with controls.popover("更多", type="tertiary"):
+            add_material(pid)
+    else:
         plan, audit, atoms, _ = library_projects.read_selection(root, pid, run)
         execution = state.get("selection_execution") or {}
         if execution.get("run") == run:
@@ -2232,11 +2267,15 @@ def project_selection(root, folder, state, step_key):
             st.text(validate.display_quote(atom_list[picked[0]]))
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
             with st.popover("更多", type="tertiary"):
-                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
-                                   "selection.zip", mime="application/zip", type="tertiary")
                 if st.button("未选入的信息及排除理由", type="tertiary"):
                     excluded_information(root, plan["selection"], titles)
-            st.button("情报分析", on_click=st.session_state.update, kwargs={step_key: "情报分析"})
+                if selectable:
+                    st.button("更新相关信息…", type="tertiary", on_click=st.session_state.update,
+                              kwargs={update_key: True})
+                add_material(pid)
+                st.button("情报分析", type="tertiary", on_click=st.session_state.update, kwargs={step_key: "情报分析"})
+                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
+                                   "selection.zip", mime="application/zip", type="tertiary")
             st.button("下一步：信息综合", type="primary", on_click=st.session_state.update,
                       kwargs={step_key: "信息综合"})
 
