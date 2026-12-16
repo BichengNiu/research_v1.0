@@ -98,6 +98,10 @@ SIDEBAR_STYLE = """
     background: #fff; color: #1a5284; border: 1px solid #b9d1e8;
 }
 [data-testid="stMainBlockContainer"] button[kind="secondary"]:hover { background: #f1f5fa; border-color: #1a5284; }
+/* A disabled primary action stays recognisably the primary one: same blue, only faded. */
+[data-testid="stMainBlockContainer"] button[kind="primary"]:disabled {
+    background: #1a5284; border-color: #1a5284; color: #fff; opacity: .4;
+}
 .st-key-project-interface h3 { font-size: 1.25rem; padding-block: .15rem; }
 .st-key-project-interface [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-field { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -297,6 +301,11 @@ def chatgpt_connection(location):
         st.warning(error)
     else:
         st.info(CHATGPT_QUOTA_HELP)
+    chatgpt_login_actions(location)
+
+
+def chatgpt_login_actions(location):
+    """Open and check the ChatGPT login; the caller decides which single box states why."""
     with st.container(horizontal=True, gap="small"):
         login = st.button("打开 ChatGPT 登录", key=f"chatgpt-login-{location}")
         check = st.button("检查 ChatGPT 登录", key=f"chatgpt-check-{location}")
@@ -629,13 +638,16 @@ def intake_web_url():
     return url, approved
 
 
-def selected_ai_settings(scope, providers):
-    """The service, model and effort currently chosen in the controls of `scope`, defaults before first render."""
-    provider = st.session_state.get(f"{scope}-provider", providers[0])
+def selected_ai_settings(scope, providers, current=None):
+    """The service, model and effort currently chosen in the controls of `scope`; before the first render the
+    run's own `current` (provider, settings) if given, else the defaults."""
+    kept = current if current and current[0] in providers else None
+    provider = st.session_state.get(f"{scope}-provider", kept[0] if kept else providers[0])
     service = projects_mod.AI_PROVIDERS[provider]
-    return provider, dict(model_name=st.session_state.get(f"{scope}-{provider}-model", service.MODEL),
+    own = kept[1] if kept and kept[0] == provider else {}
+    return provider, dict(model_name=st.session_state.get(f"{scope}-{provider}-model", own.get("model_name", service.MODEL)),
                           reasoning_effort=st.session_state.get(f"{scope}-{provider}-effort",
-                                                                service.DEFAULT_REASONING_EFFORT))
+                                                                own.get("reasoning_effort", service.DEFAULT_REASONING_EFFORT)))
 
 
 def ai_settings_fields(scope, providers, *, current=None):
@@ -663,14 +675,19 @@ def available_providers():
 
 
 @contextmanager
-def ai_settings_panel(scope, *, key, has_deepseek_key):
-    """One-line summary with 「更改」; opens by itself only when the connection needs attention."""
+def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attention=None, connection=True):
+    """One-line summary with 「更改」; opens by itself only when the connection needs attention.
+
+    A paused run passes its own `current` settings and `connection=False`: its pause notice and login entry
+    already say what is wrong, so the panel neither opens by itself nor repeats the ChatGPT connection block."""
     providers = available_providers()
-    provider, settings = selected_ai_settings(scope, providers)
+    provider, settings = selected_ai_settings(scope, providers, current)
     summary = service_summary(provider, settings["model_name"], settings["reasoning_effort"])
-    with st.expander(f"{summary}　更改", expanded=ai_attention(provider, has_deepseek_key), key=key):
-        provider, settings = ai_settings_fields(scope, providers)
-        if provider == "chatgpt":
+    if attention is None:
+        attention = ai_attention(provider, has_deepseek_key)
+    with st.expander(f"{summary}　更改", expanded=attention, key=key):
+        provider, settings = ai_settings_fields(scope, providers, current=current)
+        if provider == "chatgpt" and connection:
             chatgpt_connection(scope)
         yield provider, settings
 
@@ -1122,16 +1139,22 @@ def extraction_form(folder, state):
         total = sum(document.get("batches", 0) for document in documents)
         saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
         blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
+        if not (resumable and not pending_books):
+            blocked_details(state)
     inline_parse_warnings(folder, state)
     if initialization_failed:
         blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
         resume_run(folder, state, label="重试资料解析")
         return
-    if show_pause:
-        retrieval_progress(state)
     if resumable and not pending_books:
         resume_run(folder, state, label="开始提取")
+        retrieval_progress(state)
         return
+    if blocked:
+        blocked_login(folder, state, state["provider"], notice=show_pause)
+        update_key_action(folder, state, state["provider"], "intake-update-key")
+    if show_pause:
+        retrieval_progress(state)
     # The primary action stays pinned to the bottom of the viewport (see the sticky rule in the page CSS).
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                       gap="small", key="intake-review-actions"):
@@ -1450,9 +1473,13 @@ def project_key_dialog(folder):
 
 
 def blocked_notice(state, summary, action):
-    """State what was kept and what to click; keep the raw cause folded for diagnosis."""
+    """State what was kept and what to click, once; the actions follow directly beneath it."""
     reason = state.get("error") or ""
     st.warning(f"{summary}{reason.rstrip('。')}。{action}" if reason else f"{summary}{action}")
+
+
+def blocked_details(state):
+    """The raw cause, folded for diagnosis, after the actions."""
     if state.get("error_detail"):
         with st.expander("技术细节"):
             st.code(state["error_detail"], language=None, wrap_lines=True)
@@ -1508,54 +1535,91 @@ def resume_label(retry):
             "继续查找相关信息" if retry == library_projects.SELECTION_JOB else "继续信息综合")
 
 
-def resume_run(folder, state, *, label=None):
+def blocked_login(folder, state, provider, *, notice=True):
+    """The ChatGPT login entry of a paused run, directly under its pause notice.
+
+    The notice already says the login is needed; the warning is repeated only when it does not
+    (no notice shown, or the researcher picked ChatGPT in place of the run's service)."""
+    if provider == "chatgpt" and (error := chatgpt_login_error()):
+        if not notice or provider != state["provider"]:
+            st.warning(error)
+        chatgpt_login_actions("retry-" + folder.name)
+
+
+def update_key_action(folder, state, provider, key):
+    """Only a rejected credential is fixed by a new key; network and quota failures are not."""
+    if provider == state["provider"] == "deepseek" and state.get("error_type") == "ModelAuthError"             and st.button("更新 DeepSeek API Key", key=key):
+        project_key_dialog(folder)
+
+
+def resume_run(folder, state, *, label=None, back=None):
+    """The paused page's actions: login or key entry, the primary resume button, a re-check that only
+    balance or quota pauses get, one text link back (`back` = (label, action)) and the AI switch panel."""
     label = label or resume_label(state["retry"])
     retry = state["retry"]
     scope = f"resume-{folder.name}-{state['revision']}"
+    login_slot, key_slot = st.container(), st.container()
+    action_row = st.container(horizontal=True, vertical_alignment="center", gap="small")
+    back_slot, panel_slot = st.container(), st.container()
     provider = state["provider"]
     settings = state["ai_settings"]
     if retry in AI_RUNNING:
-        with st.expander("切换 AI 服务或模型"):
-            provider, settings = ai_settings_fields(scope, available_providers(), current=(provider, settings))
+        with panel_slot, ai_settings_panel(scope, key="resume-ai-settings", current=(provider, settings),
+                                           attention=False, connection=False) as (provider, settings):
+            pass
+    with login_slot:
+        blocked_login(folder, state, provider)
+    with key_slot:
+        update_key_action(folder, state, provider, scope + "-update-key")
     key = credential(provider, folder)
     balance_block = provider == state["provider"] == "deepseek" and (
         state.get("error_type") == "ModelBalanceError" or "余额不足" in (state.get("error") or ""))
     marker = scope + "-balance"
-    check_balance = provider == "deepseek" and bool(key) and retry in AI_RUNNING
     balance = st.session_state.get(marker)
     quota_block = provider == state["provider"] == "chatgpt" and (
         state.get("error_type") == "ModelQuotaError" or "订阅额度已用完" in (state.get("error") or ""))
     quota_marker = scope + "-quota"
     quota_recovered = st.session_state.get(quota_marker) is True
     need_key = retry in AI_RUNNING and provider == "deepseek" and not key
-    reason = ""
+    # The pause notice above already gives the cause; only what the notice cannot know is added here.
+    disabled, hint = False, ""
     if need_key:
-        reason = "请先配置 DeepSeek API Key。"
+        disabled, hint = True, "请先配置 DeepSeek API Key。"
     elif provider == "deepseek" and (balance is False or (balance_block and balance is not True)):
-        reason = "DeepSeek 余额不足。充值后重新查询余额，或切换 AI 服务。"
+        disabled, hint = True, "重新查询后，DeepSeek 余额仍不足。" if balance is False else ""
     elif quota_block and not quota_recovered:
-        reason = ("暂时无法确认 ChatGPT 额度已恢复。请重新查询额度，或切换 AI 服务。"
-                  if quota_marker in st.session_state and st.session_state[quota_marker] is None
-                  else "ChatGPT 与 Codex 共用订阅额度。请等待额度恢复后重新查询，或切换 AI 服务。")
-    if reason:
-        st.caption(reason)
-    if st.button(label, key=scope, type="primary", disabled=bool(reason)):
-        if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
-            st.session_state[marker] = False
+        disabled = True
+        if quota_marker in st.session_state:
+            hint = ("暂时无法确认 ChatGPT 额度已恢复。" if st.session_state[quota_marker] is None
+                    else "重新查询后，ChatGPT 额度仍未恢复。")
+    with action_row:
+        if st.button(label, key=scope, type="primary", disabled=disabled):
+            if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
+                st.session_state[marker] = False
+                st.rerun()
+            changes = projects_mod.resume_settings(state, provider, settings)
+            transition(folder, state, retry, resume_key=key, **changes)
+        # Re-checks follow the primary button; each stores its result and reruns.
+        if provider == "deepseek" and key and (balance_block or balance is False) and st.button(
+                "重新查询 DeepSeek 余额", key=scope + "-check"):
+            with st.spinner("正在查询 DeepSeek 余额……"):
+                st.session_state[marker] = host.balance_available(key)
             st.rerun()
-        changes = projects_mod.resume_settings(state, provider, settings)
-        transition(folder, state, retry, resume_key=key, **changes)
-    # Secondary recovery actions follow the primary resume button; each stores its result and reruns.
-    if check_balance and st.button("重新查询 DeepSeek 余额", key=scope + "-check"):
-        with st.spinner("正在查询 DeepSeek 余额……"):
-            st.session_state[marker] = host.balance_available(key)
-        st.rerun()
-    if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
-        with st.spinner("正在查询 Codex 共用额度……"):
-            st.session_state[quota_marker] = chatgpt.quota_available()
-        st.rerun()
-    if need_key and st.button("配置 DeepSeek API Key", key=scope + "-key"):
-        project_key_dialog(folder)
+        if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
+            with st.spinner("正在查询 Codex 共用额度……"):
+                st.session_state[quota_marker] = chatgpt.quota_available()
+            st.rerun()
+        if need_key and st.button("配置 DeepSeek API Key", key=scope + "-key"):
+            project_key_dialog(folder)
+    with back_slot:
+        if hint:
+            st.caption(hint)
+        if back and st.button(back[0], key=scope + "-back", type="tertiary"):
+            back[1]()
+        if "model_calls" in state:
+            st.caption(f"本次运行累计 {state['model_calls']} 次 AI 调用 · "
+                       f"本次已复用 {state.get('reused_steps', 0)} 个已保存步骤")
+    blocked_details(state)
 
 
 def project_job_status(folder, state):
@@ -1571,16 +1635,6 @@ def project_job_status(folder, state):
         retry = state.get("retry") or ""
         if retry in {"synthesis_queued", "publish_queued", library_projects.SELECTION_JOB} or retry.startswith("analysis_"):
             blocked_notice(state, "已暂停：", f"已完成的步骤已保存。恢复服务后可点击「{resume_label(retry)}」。")
-        if "model_calls" in state:
-            st.caption(f"本次运行累计 {state['model_calls']} 次 AI 调用 · "
-                       f"本次已复用 {state.get('reused_steps', 0)} 个已保存步骤")
-        # Only a rejected credential is fixed by a new key; network and quota failures are not.
-        if not state.get("shared_library") and provider == "deepseek" and state.get("error_type") == "ModelAuthError":
-            if st.button("更新 DeepSeek API Key"):
-                project_key_dialog(folder)
-        # Shared projects show this in their connection row; an intake batch has none.
-        elif not state.get("shared_library") and provider == "chatgpt" and chatgpt_login_error():
-            chatgpt_connection("retry-" + folder.name)
 
 
 def labeled_text(label, value):
@@ -1656,12 +1710,11 @@ def analysis_page(folder, state):
     if phase.startswith("analysis_") or (phase == "blocked" and state.get("retry", "").startswith("analysis_")):
         project_job_status(folder, state)
         if phase == "blocked":
-            resume_run(folder, state, label="继续情报分析")
-            if state.get("catalog_run") and state.get("retry") == "analysis_explore_queued":
-                if st.button("返回资料库重新选取相关信息", key="analysis-reselect"):
-                    transition(folder, state, "evidence_review", error=None)
-            if state.get("retry") in {"analysis_search_queued","analysis_web_queued"} and st.button("返回补充前的研究状态"):
-                transition(folder,state,state["analysis_return_phase"],error=None)
+            supplement = state.get("retry") in {"analysis_search_queued", "analysis_web_queued"}
+            resume_run(folder, state, label="继续情报分析", back=(
+                ("返回补充前的研究状态", partial(transition, folder, state, state["analysis_return_phase"], error=None))
+                if supplement else
+                ("返回已选信息", partial(transition, folder, state, "evidence_review", error=None))))
             return
         if phase in jobs_mod.JOBS:
             return
@@ -2129,9 +2182,7 @@ def shared_project_page(pid):
             project_job_status(folder, state)
         elif retry in synthesis_phases:
             project_job_status(folder, state)
-            resume_run(folder, state)
-            if st.button("返回已选信息", type="tertiary"):
-                transition(folder, state, "evidence_review", error=None)
+            resume_run(folder, state, back=("返回已选信息", partial(transition, folder, state, "evidence_review", error=None)))
         history = state["history"]
         if history and phase != "draft_review":
             index = len(history) - 1
@@ -2154,19 +2205,20 @@ def project_connection(folder, state):
     provider = state["provider"]
     if state["phase"] == "blocked":
         show_service_changes(state.get("service_changes", []))
+    blocked = state["phase"] == "blocked"
+    # A paused run states its cause once, in its own notice, and keeps the login and key actions beside its resume button.
     if provider == "chatgpt":
-        if chatgpt_login_error():
+        if not blocked and chatgpt_login_error():
             service_caption(state, status="待登录")
             chatgpt_connection("shared-" + folder.name)
         return
 
     active_provider = project_provider(state)
     key = credential("deepseek", folder)
-    auth_error = state["phase"] == "blocked" and active_provider == "deepseek" and state.get(
-        "error_type") == "ModelAuthError"
-    if auth_error or not key:
-        service_caption(state, status="连接异常" if auth_error else "待配置")
-        if st.button("更新 DeepSeek API Key" if auth_error else "输入 DeepSeek API Key"):
+    auth_error = blocked and active_provider == "deepseek" and state.get("error_type") == "ModelAuthError"
+    if not auth_error and not key:
+        service_caption(state, status="待配置")
+        if st.button("输入 DeepSeek API Key"):
             project_key_dialog(folder)
 
 
@@ -2214,9 +2266,8 @@ def project_selection(root, folder, state, step_key):
     if phase == selection_job or (phase == "blocked" and state.get("retry") == selection_job):
         project_job_status(folder, state)
         if phase == "blocked":
-            resume_run(folder, state)
-            if st.button("放弃本次选取", key="selection-cancel"):
-                transition(folder, state, state["selection_request"]["return_phase"])
+            resume_run(folder, state, back=("返回相关信息", partial(
+                transition, folder, state, state["selection_request"]["return_phase"])))
     controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
     run = state.get("catalog_run")
     selectable = bool(total) and phase in {"new", "evidence_review", "published", "analysis_published"}
