@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from openpyxl import Workbook
+import streamlit as st
 
 
 from research_app import calls as calls_mod
@@ -1856,6 +1857,25 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             forms = [button for button in ui.button if button.label == "保存图片核对结果"]
             self.assertEqual(len(forms), 2)
+
+    def test_blocked_chatgpt_intake_batch_keeps_login_entry_when_login_expired(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(chatgpt, "check_login", side_effect=ValueError("请在浏览器完成登录。")):
+            st.cache_data.clear()
+            folder = intake_fixture("登录失效", [("report.txt", b"Test report")], False, provider="chatgpt")
+            state = projects_mod.read_project(folder)
+            state.update(phase="blocked", retry="bibliography_queued", error="ChatGPT 登录已失效，请重新登录")
+            projects_mod.save(folder / "state.json", state)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=10)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.button(key="chatgpt-login-retry-" + folder.name))
+            self.assertTrue(ui.button(key="chatgpt-check-retry-" + folder.name))
+            self.assertTrue(any("请在浏览器完成登录" in row.value for row in ui.warning))
 
     def test_deepseek_start_extraction_skips_untranscribed_images(self):
         from streamlit.testing.v1 import AppTest

@@ -1565,6 +1565,9 @@ def project_job_status(folder, state):
         if not state.get("shared_library") and provider == "deepseek" and state.get("error_type") == "ModelAuthError":
             if st.button("更新 DeepSeek API Key"):
                 project_key_dialog(folder)
+        # Shared projects show this in their connection row; an intake batch has none.
+        elif not state.get("shared_library") and provider == "chatgpt" and chatgpt_login_error():
+            chatgpt_connection("retry-" + folder.name)
 
 
 def labeled_text(label, value):
