@@ -130,6 +130,10 @@ SIDEBAR_STYLE = """
     border-radius: .6rem;
     padding: .65rem .85rem;
 }
+/* Pages with a pinned action bar start higher, so the first 720px screen keeps the last form control clear of it. */
+[data-testid="stMainBlockContainer"]:has(:is(.st-key-intake-review-actions, .st-key-intake-submit)) {
+    padding-top: 2.5rem;
+}
 [data-testid="stLayoutWrapper"]:has(> :is(.st-key-intake-review-actions, .st-key-intake-submit)) {
     position: sticky;
     bottom: 0;
