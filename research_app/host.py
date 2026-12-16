@@ -313,7 +313,7 @@ def _post(request, api_key, timeout):
         if response.status_code == 401:
             raise ModelAuthError("DeepSeek API Key 无效，请更新后重试")
         if response.status_code == 402:
-            raise ModelBalanceError("DeepSeek 账户余额不足。余额恢复后可续跑，也可切换 AI 服务。")
+            raise ModelBalanceError("DeepSeek 账户余额不足。余额恢复后可继续，也可切换 AI 服务。")
         if response.status_code != 200:
             raise ModelTransportError(f"DeepSeek 请求失败（HTTP {response.status_code}）")
         try:

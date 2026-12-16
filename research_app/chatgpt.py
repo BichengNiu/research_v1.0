@@ -217,10 +217,10 @@ def _codex_generate(instructions, payload, *, image=None, images=(), model_name=
         reason = detail.casefold().replace("’", "'")
         if any(marker in reason for marker in ("usage limit reached", "you've hit your usage limit",
                                                 "usage_limit_reached")):
-            raise ModelQuotaError("ChatGPT 订阅额度已用完。等待额度恢复后续跑，或切换 AI 服务。") from cause
+            raise ModelQuotaError("ChatGPT 订阅额度已用完。等待额度恢复后继续，或切换 AI 服务。") from cause
         if any(marker in reason for marker in ("connection reset", "stream disconnected",
                                                "connection refused", "network unreachable")):
-            raise ModelNetworkError("ChatGPT 网络连接中断，请检查网络后续跑。") from cause
+            raise ModelNetworkError("ChatGPT 网络连接中断，请检查网络后继续。") from cause
         raise ModelTransportError(f"ChatGPT 调用失败（{model_name} / {reasoning_effort}）。"
                          "请检查账号是否支持该模型、订阅额度和网络后重试。") from cause
 

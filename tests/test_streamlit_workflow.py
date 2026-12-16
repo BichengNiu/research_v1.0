@@ -223,10 +223,10 @@ class StreamlitWorkflow(unittest.TestCase):
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            settings = next(panel for panel in ui.expander if panel.label.startswith("AI："))
+            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
+            settings = next(panel for panel in ui.expander if panel.key == "intake-ai-settings")
             self.assertTrue(settings.proto.expanded)
             self.assertFalse(any(button.label == "开始处理" for button in settings.button))
-            ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
             model = ui.selectbox(key="new-ai-deepseek-model")
             effort = ui.selectbox(key="new-ai-deepseek-effort")
@@ -2338,7 +2338,7 @@ class ModelTransportRobustness(unittest.TestCase):
                 state = {}
                 jobs_mod.block_job(state, "synthesis_queued", raised.exception, None)
                 self.assertIn("订阅额度已用完", state["error"])
-                self.assertIn("等待额度恢复后续跑，或切换 AI 服务", state["error"])
+                self.assertIn("等待额度恢复后继续，或切换 AI 服务", state["error"])
                 self.assertEqual(state["error_type"], "ModelQuotaError")
                 self.assertIn(reason, state["error_detail"])
 
