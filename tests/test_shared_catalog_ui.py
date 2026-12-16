@@ -153,6 +153,7 @@ class SharedCatalogUI(unittest.TestCase):
         lead = {"title": "公开资料", "url": "https://example.org/report", "reason": "示例搜索结果"}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})), \
                 patch.object(library_ingest, "initialize_web_batch", return_value=(None, [])) as web, \
                 patch.object(library_ingest, "initialize_batch") as upload:
             credentials = Path(scratch) / "unified" / ".credentials"
@@ -162,7 +163,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui.session_state["route"] = "shared-intake"
             ui.session_state["public_leads"] = [lead]
             ui.run()
-            settings = next(panel for panel in ui.expander if panel.label.startswith("AI："))
+            settings = next(panel for panel in ui.expander if panel.key == "intake-ai-settings")
             self.assertFalse(settings.proto.expanded)
             self.assertFalse(any(button.label == "开始处理" for button in settings.button))
             # The submit bar sits below the AI panel and shows errors right above its button.
@@ -233,15 +234,15 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-new").click().run()
             self.assertIn("新建研究项目", [heading.value for heading in ui.header])
             self.assertEqual(ui.selectbox(key="shared-project-provider").value, "chatgpt")
-            self.assertEqual(ui.selectbox(key="shared-project-model-chatgpt").value, "gpt-6-luna")
-            self.assertEqual(ui.selectbox(key="shared-project-effort-chatgpt").value, "low")
-            self.assertEqual(ui.selectbox(key="shared-project-effort-chatgpt").options,
-                             ["低（low）", "中（medium）", "高（high）", "很高（xhigh）", "最高（max）"])
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6-luna")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").value, "low")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").options,
+                             ["低", "中", "高", "很高", "最高"])
             ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
-            project = ui.selectbox(key="shared-project-effort-deepseek")
+            project = ui.selectbox(key="shared-project-deepseek-effort")
             self.assertEqual(project.value, "none")
-            self.assertEqual(ui.selectbox(key="shared-project-model-deepseek").value, "deepseek-flash")
-            self.assertEqual(project.options, ["关闭（none）", "低（low）", "高（high）", "最高（max）"])
+            self.assertEqual(ui.selectbox(key="shared-project-deepseek-model").value, "deepseek-flash")
+            self.assertEqual(project.options, ["关闭", "低", "高", "最高"])
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertEqual(ui.selectbox(key="new-ai-provider").value, "chatgpt")
@@ -263,13 +264,16 @@ class SharedCatalogUI(unittest.TestCase):
                 ui.run()
             self.assertFalse(ui.exception)
             self.assertTrue(ui.button(key="chatgpt-login-shared-" + pid))
-            self.assertTrue(any("订阅额度" in row.value for row in ui.info))
+            # Only the box needed now: the login warning, not the quota note.
+            self.assertTrue(any("请在浏览器完成登录" in row.value for row in ui.warning))
+            self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             with patch.object(chatgpt, "check_login", return_value=("fixture", {})):
                 ui.button(key="chatgpt-check-shared-" + pid).click().run()
             self.assertFalse(ui.exception)
             self.assertFalse(any("ChatGPT 登录" in button.label for button in ui.button))
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
-            self.assertTrue(any("gpt-6-luna" in row.value and "订阅额度" in row.proto.help for row in ui.markdown))
+            # A connected project hides its connection row entirely.
+            self.assertFalse(any("gpt-6-luna" in row.value for row in ui.markdown))
 
     def test_project_page_probes_chatgpt_login_once_within_ttl(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -459,7 +463,7 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(plan["scope"], {})
             self.assertFalse(any(field.label == "搜索信息" for field in ui.text_input))
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
-            self.assertFalse({"与其他选证比较", "核心预测覆盖表"} & popovers.keys())
+            self.assertFalse({"与其他选取比较", "核心预测覆盖表"} & popovers.keys())
             table = ui.dataframe[0]
             self.assertEqual(list(table.value.columns), ["信息", "分类", "来源"])
             self.assertFalse(any(row.value == "原文" for row in ui.caption))
@@ -550,7 +554,7 @@ class SharedCatalogUI(unittest.TestCase):
                  .get("download_button")},
                 {"下载 HTML", "下载 Markdown", "下载 JSON"})
             labels = [p.proto.popover.label for p in ui.get("popover")]
-            self.assertEqual(labels.index("发起新综合") < labels.index("下载") < labels.index("本次研究选证"), True)
+            self.assertEqual(labels.index("发起新综合") < labels.index("下载") < labels.index("本次相关信息"), True)
             # The published outline is clickable navigation by section, like the draft's.
             outline = ui.radio(key="section-" + done["synth_run"])
             self.assertEqual(outline.label, "逻辑提纲")
@@ -578,9 +582,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"],
                              ["确认研究契约并执行分析"])
             # Changing the research question is a menu action behind a confirmation dialog.
-            menu = next(p for p in ui.get("popover") if any(b.label == "更换研究问题并重新选证" for b in p.button))
+            menu = next(p for p in ui.get("popover") if any(b.label == "更换研究问题并重新选取相关信息" for b in p.button))
             self.assertEqual(menu.proto.popover.label, "⋯")
-            self.assertNotIn("更换研究问题并重新选证", [b.label for b in ui.button if b not in menu.button])
+            self.assertNotIn("更换研究问题并重新选取相关信息", [b.label for b in ui.button if b not in menu.button])
             menu.button[0].click().run()
             with closing(storage.open_library(root / "research.db")) as db:
                 self.assertEqual(library_projects.read_state(db, pid)["phase"], "analysis_review")
@@ -619,9 +623,9 @@ class SharedCatalogUI(unittest.TestCase):
                                                done["retrieve_run"], done["synth_run"])
 
     def assert_default_analysis_input(self, ui, state, retrieval, synthesis):
-        self.assertFalse(any(w.label == "使用已冻结检索或综合材料" for w in ui.selectbox))
+        self.assertFalse(any(w.label == "使用已选信息或综合材料" for w in ui.selectbox))
         with patch.object(library_projects, "queue_job", return_value=state) as queue:
-            self.assertIn("将使用上述冻结证据范围发起分析。", [row.value for row in ui.caption])
+            self.assertIn("将使用上述已选信息范围发起分析。", [row.value for row in ui.caption])
             next(w for w in ui.text_area if w.label == "研究主题或具体研究问题").set_value("")
             next(b for b in ui.button if b.label == "发现分析方向").click().run()
             queue.assert_not_called()
@@ -650,7 +654,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn(repeat, warning)
             self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["候选稿 · 来源未独立核查"])
             labels = [p.proto.popover.label for p in ui.get("popover")]
-            self.assertEqual(labels[-1], "本次研究选证")
+            self.assertEqual(labels[-1], "本次相关信息")
             # Internal terms are translated, but the quoted source text stays verbatim.
             self.assertIn("第1段 附注（“A5 型 note 原句 P002”）：论断 2 与 同主题段落 中的判断矛盾；原文核对意见5 修订引入（证据 ",
                           warning)
@@ -691,17 +695,17 @@ class SharedCatalogUI(unittest.TestCase):
             notice = " ".join(row.value for row in ui.warning)
             self.assertIn("已暂停：无法连接 DeepSeek（已尝试 3 次），请检查网络后继续。", notice)
             self.assertNotIn("任务已暂停", notice)
-            self.assertIn("恢复服务后可点击「继续此运行」", notice)
+            self.assertIn("恢复服务后可点击「继续信息综合」", notice)
             self.assertNotIn("ConnectionError", notice)
             self.assertEqual([row.label for row in ui.expander if row.label == "技术细节"], ["技术细节"])
             self.assertIn(detail, [row.value for row in ui.code])
             labels = [row.label for row in ui.button]
-            self.assertIn("继续此运行", labels)
+            self.assertIn("继续信息综合", labels)
             self.assertNotIn("更新 DeepSeek API Key", labels)
             self.assertEqual({row.label: row.proto.type for row in ui.button if row.label in {
-                "继续此运行", "返回冻结证据", "配置 DeepSeek API Key"}},
-                {"继续此运行": "primary", "返回冻结证据": "tertiary", "配置 DeepSeek API Key": "secondary"})
-            self.assertLess(labels.index("继续此运行"), labels.index("配置 DeepSeek API Key"))
+                "继续信息综合", "返回已选信息", "配置 DeepSeek API Key"}},
+                {"继续信息综合": "primary", "返回已选信息": "tertiary", "配置 DeepSeek API Key": "secondary"})
+            self.assertLess(labels.index("继续信息综合"), labels.index("配置 DeepSeek API Key"))
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
             ui, _ = self.shared_project(scratch, **blocked | dict(
@@ -719,13 +723,13 @@ class SharedCatalogUI(unittest.TestCase):
             ui, _ = self.shared_project(scratch, **blocked)
             for available in (False, False, True):
                 labels = [button.label for button in ui.button]
-                self.assertLess(labels.index("继续此运行"), labels.index("重新查询 ChatGPT 额度"))
-                self.assertEqual(next(b for b in ui.button if b.label == "继续此运行").proto.type, "primary")
-                self.assertTrue(next(button for button in ui.button if button.label == "继续此运行").proto.disabled)
+                self.assertLess(labels.index("继续信息综合"), labels.index("重新查询 ChatGPT 额度"))
+                self.assertEqual(next(b for b in ui.button if b.label == "继续信息综合").proto.type, "primary")
+                self.assertTrue(next(button for button in ui.button if button.label == "继续信息综合").proto.disabled)
                 next(button for button in ui.button if button.label == "重新查询 ChatGPT 额度").click().run()
                 self.assertFalse(ui.exception)
                 self.assertEqual(
-                    next(button for button in ui.button if button.label == "继续此运行").proto.disabled, not available)
+                    next(button for button in ui.button if button.label == "继续信息综合").proto.disabled, not available)
 
     def test_running_shared_job_shows_progress_instead_of_stale_block(self):
         progress = jobs_mod.JobProgress()
@@ -740,7 +744,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui, folder = self.shared_project(scratch, phase="synthesis_queued", catalog_run="fixture",
                                              retry="synthesis_queued", model_calls=10)
             self.assertFalse(ui.exception)
-            self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
+            self.assertIn("输入 DeepSeek API Key", [row.label for row in ui.button])
             submit.assert_not_called()
             # A key saved once for the library lets the queued job start without a project key.
             projects_mod.save_project_key(root / ".credentials", "fixture-key", UI_SECRET)
@@ -752,7 +756,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("当前步骤 · 分节复核 · 财政", [row.value for row in ui.caption])
             self.assertIn("已复用 2 个已保存步骤", [row.value for row in ui.caption])
             self.assertFalse(ui.warning)
-            self.assertNotIn("继续此运行", [row.label for row in ui.button])
+            self.assertNotIn("继续信息综合", [row.label for row in ui.button])
             submitted_folder, work = submit.call_args.args
             self.assertEqual(submitted_folder, folder)
             self.assertEqual((work.func, work.keywords), (library_projects.execute_job, {"api_key": "fixture-key"}))
@@ -765,7 +769,7 @@ class SharedCatalogUI(unittest.TestCase):
             # A synthesis resumed earlier leaves retry behind; the queued selection must still be visible.
             ui, _ = self.shared_project(scratch, phase=library_projects.SELECTION_JOB, retry="synthesis_queued",
                                         selection_request=dict(scope={}, confirmation="确认", return_phase="new"))
-            self.assertIn("输入 DeepSeek API Key 以继续任务", [row.label for row in ui.button])
+            self.assertIn("输入 DeepSeek API Key", [row.label for row in ui.button])
             projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
             ui.run()
             self.assertFalse(ui.exception)
@@ -778,11 +782,18 @@ class SharedCatalogUI(unittest.TestCase):
                 patch.object(host, "model", return_value={"fields": {}}) as generate:
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
             ui.button(key="nav-shared-library").click().run()
-            ui.button(key="nav-shared-intake").click().run()
-            self.assertTrue(next(panel for panel in ui.expander if panel.label.startswith("AI：")).proto.expanded)
-            ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
-            self.assertTrue(any("订阅额度" in row.value and "与该账号的其他 Codex 用量共用" in row.value
-                                and "切换 AI 服务" in row.value for row in ui.info))
+            with patch.object(chatgpt, "check_login", side_effect=ValueError("请在浏览器完成登录。")):
+                ui.button(key="nav-shared-intake").click().run()
+                # Not logged in: the panel opens with the login warning only, no quota note.
+                self.assertTrue(next(panel for panel in ui.expander if panel.key == "intake-ai-settings").proto.expanded)
+                self.assertTrue(any("请在浏览器完成登录" in row.value for row in ui.warning))
+                self.assertFalse(any("订阅额度" in row.value for row in ui.info))
+            st.cache_data.clear()
+            with patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+                ui.run()
+                self.assertFalse(next(panel for panel in ui.expander if panel.key == "intake-ai-settings").proto.expanded)
+                self.assertTrue(any("订阅额度" in row.value and "与该账号的其他 Codex 用量共用" in row.value
+                                    and "切换 AI 服务" in row.value for row in ui.info))
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             ui.file_uploader[0].upload("first.txt", b"Report", "text/plain")
@@ -928,8 +939,8 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(any(w.label == "资料库访问密钥" for w in ui.text_input))
                 ui.button(key="nav-new").click().run()
                 self.assertEqual(ui.selectbox(key="shared-project-provider").options, ["DeepSeek API"])
-                self.assertEqual(ui.selectbox(key="shared-project-model-deepseek").value, "deepseek-flash")
-                self.assertEqual(ui.selectbox(key="shared-project-effort-deepseek").value, "none")
+                self.assertEqual(ui.selectbox(key="shared-project-deepseek-model").value, "deepseek-flash")
+                self.assertEqual(ui.selectbox(key="shared-project-deepseek-effort").value, "none")
                 next(w for w in ui.text_input if w.label == "项目名称").set_value("持久项目")
                 next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
                 next(b for b in ui.button if b.label == "创建研究项目").click().run()
@@ -947,7 +958,7 @@ class SharedCatalogUI(unittest.TestCase):
                 folder = library_projects.folder_for(root/"first"/"unified", pid)
                 self.assertTrue(any("暂无有效信息" in x.value for x in ui.info))
                 self.assertFalse(any(b.label == "开始查找相关信息" for b in ui.button))
-                next(b for b in ui.button if b.label == "配置 AI 连接").click().run()
+                next(b for b in ui.button if b.label == "输入 DeepSeek API Key").click().run()
                 next(w for w in ui.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
                 next(b for b in ui.button if b.label == "保存密钥").click().run()
                 self.assertFalse(ui.exception)
