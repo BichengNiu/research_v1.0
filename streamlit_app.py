@@ -130,6 +130,20 @@ SIDEBAR_STYLE = """
     border-radius: .6rem;
     padding: .65rem .85rem;
 }
+/* Pages with a pinned action bar start higher, so the first 720px screen keeps the last form control clear of it. */
+[data-testid="stMainBlockContainer"]:has(:is(.st-key-intake-review-actions, .st-key-intake-submit)) {
+    padding-top: 2.5rem;
+}
+[data-testid="stLayoutWrapper"]:has(> :is(.st-key-intake-review-actions, .st-key-intake-submit)) {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    background: #fff;
+}
+:is(.st-key-intake-review-actions, .st-key-intake-submit) {
+    border-top: 1px solid #dce4ec;
+    padding: .65rem 0;
+}
 .st-key-intake-publish-actions button[kind="tertiary"] {
     color: #1a5284;
     text-decoration: underline;
@@ -175,7 +189,7 @@ PHASES = {
     "analysis_search_queued": "正在搜索公开资料",
     "analysis_web_queued": "正在获取并验收网页",
     "selection_queued": "AI 正在逐项审查共享证据",
-    "blocked": "运行受阻",
+    "blocked": "已暂停",
 }
 RUNNING = jobs_mod.JOBS.keys() | {library_projects.SELECTION_JOB}
 AI_RUNNING = jobs_mod.AI_JOBS | {library_projects.SELECTION_JOB}
@@ -646,11 +660,12 @@ def new_intake():
         files = uploaded if uploads_tab.open else []
         url = web_url if web_tab.open else ""
         saved_key = shared_deepseek_key()
-        ai, submit = st.columns([7, 1], vertical_alignment="top")
-        with ai:
-            provider, project_key, settings = intake_ai_settings(saved_key)
-        with submit, st.container(horizontal=True, horizontal_alignment="right"):
-            initialize = st.button("开始处理", type="primary")
+        provider, project_key, settings = intake_ai_settings(saved_key)
+        # Pinned below the form, whatever the AI panel state; errors appear directly above the button.
+        with st.container(key="intake-submit", gap="small"):
+            problems = st.container(gap="small")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                initialize = st.button("开始处理", type="primary")
         if initialize:
             errors = projects_mod.project_input_errors("资料入库", files or ([url] if url else []))
             if web_tab.open:
@@ -664,7 +679,7 @@ def new_intake():
                 errors.append("请输入有效的 DeepSeek API Key。")
             if errors:
                 for error in errors:
-                    st.error(error)
+                    problems.error(error)
                 return
             key = project_key or None
             try:
@@ -675,14 +690,14 @@ def new_intake():
                     folder, duplicates = initializer(shared_root(), url or uploads,
                         provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
                     if duplicates:
-                        st.warning("已跳过重复资料：" + "、".join(duplicates))
+                        problems.warning("已跳过重复资料：" + "、".join(duplicates))
                     if folder is None:
                         return
             except Exception as exc:
                 message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
                 if key:
                     message = message.replace(key, "[密钥已隐藏]")
-                st.error(message or "初始化失败，请重试。")
+                problems.error(message or "初始化失败，请重试。")
                 return
             if key and key != saved_key:
                 # The batch's metadata calls just accepted this key; reuse it for research projects.
@@ -1022,7 +1037,7 @@ def bibliography_page(folder, state):
                         if value:
                             values[field] = (previous if value == previous.get("value") else
                                              dict(value=value, status="人工修订", source="研究者录入"))
-            if st.button("确认并下一份", width="stretch"):
+            if st.button("确认并下一份", type="secondary"):
                 shown_fields = {*primary_fields, *extra_fields}
                 updated = {field: row for field, row in book["fields"].items() if field not in shown_fields}
                 confirmed = dict(book, fields=updated | values, source_type=source_type,
@@ -1062,57 +1077,57 @@ def extraction_form(folder, state):
     initialization_failed = blocked and state.get("retry") in {"bibliography_queued"}
     show_pause = blocked and not (initialization_failed or pending_images or state.get("parse_issues"))
     resumable = show_pause and state.get("retry") == "retrieve_queued" and state.get("retrieve_run")
-    with st.container(border=True, key="information-extraction"):
-        st.markdown("#### 信息提取")
-        if show_pause:
-            documents = (state.get("progress") or {}).get("documents", {}).values()
-            done = sum(document.get("completed_batches", 0) for document in documents)
-            total = sum(document.get("batches", 0) for document in documents)
-            saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
-            blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
-        inline_parse_warnings(folder, state)
-        if initialization_failed:
-            blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
-            resume_run(folder, state, label="重试资料解析", button_type="primary")
-            return
-        if show_pause:
-            retrieval_progress(state)
-        if resumable and not pending_books:
-            resume_run(folder, state, label="开始提取", button_type="primary")
-            return
-        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
-                          gap="small", key="intake-review-actions"):
-            auto = {source: dict(book, auto_confirmed=False)
-                    for source, book in state["books"].items()
-                    if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
-            if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
-                transition(folder, state, state["phase"], books=state["books"] | auto)
-            with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right",
-                              width="content", gap="small"):
-                if pending_books:
-                    st.caption(f"还有 {len(pending_books)} 份待确认", width="content")
-                start = st.button("开始提取", type="primary", disabled=bool(pending_books))
-        if start:
-            if pending_images and state["provider"] != "deepseek":
-                st.warning("请先核对并保存全部图片。")
-            else:
-                changes = {}
-                if pending_images:
-                    adapters = dict(state["adapters"])
-                    for source, images in pending_images.items():
-                        existing = adapters.get(source, {}).get("images", [])
-                        pending_locations = {image["location"] for image in images}
-                        entries = [entry for entry in existing if entry["location"] not in pending_locations]
-                        entries.extend(dict(location=image["location"], media_hash=image["media_hash"],
-                                            method="visual_transcription", status="no_research_text",
-                                            review_note="用户开始提取，选择跳过未转录图片（DeepSeek 未识别）")
-                                       for image in images)
-                        digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
-                        adapters[source] = dict(source_hash=digest, images=entries)
-                    changes["adapters"] = adapters
-                transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                           frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                           parse_issues=[], error=None, **changes)
+    st.markdown("#### 信息提取")
+    if show_pause:
+        documents = (state.get("progress") or {}).get("documents", {}).values()
+        done = sum(document.get("completed_batches", 0) for document in documents)
+        total = sum(document.get("batches", 0) for document in documents)
+        saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
+        blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
+    inline_parse_warnings(folder, state)
+    if initialization_failed:
+        blocked_notice(state, "资料初始化遇到问题：", "点击「重试资料解析」重新识别。")
+        resume_run(folder, state, label="重试资料解析")
+        return
+    if show_pause:
+        retrieval_progress(state)
+    if resumable and not pending_books:
+        resume_run(folder, state, label="开始提取")
+        return
+    # The primary action stays pinned to the bottom of the viewport (see the sticky rule in the page CSS).
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
+                      gap="small", key="intake-review-actions"):
+        auto = {source: dict(book, auto_confirmed=False)
+                for source, book in state["books"].items()
+                if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
+        if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
+            transition(folder, state, state["phase"], books=state["books"] | auto)
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right",
+                          width="content", gap="small"):
+            if pending_books:
+                st.caption(f"还有 {len(pending_books)} 份待确认", width="content")
+            start = st.button("开始提取", type="primary", disabled=bool(pending_books))
+    if start:
+        if pending_images and state["provider"] != "deepseek":
+            st.warning("请先核对并保存全部图片。")
+        else:
+            changes = {}
+            if pending_images:
+                adapters = dict(state["adapters"])
+                for source, images in pending_images.items():
+                    existing = adapters.get(source, {}).get("images", [])
+                    pending_locations = {image["location"] for image in images}
+                    entries = [entry for entry in existing if entry["location"] not in pending_locations]
+                    entries.extend(dict(location=image["location"], media_hash=image["media_hash"],
+                                        method="visual_transcription", status="no_research_text",
+                                        review_note="用户开始提取，选择跳过未转录图片（DeepSeek 未识别）")
+                                   for image in images)
+                    digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
+                    adapters[source] = dict(source_hash=digest, images=entries)
+                changes["adapters"] = adapters
+            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
+                       frozen_books=state["books"], feedback=[], correct=[], progress=None,
+                       parse_issues=[], error=None, **changes)
 
 
 def source_titles(state):
@@ -1438,7 +1453,7 @@ def show_service_changes(changes):
             f"{effort_label(item['ai_settings']['reasoning_effort'])}" for item in (before, after)))
 
 
-def resume_run(folder, state, *, label="继续此运行", button_type="secondary"):
+def resume_run(folder, state, *, label="继续此运行"):
     retry = state["retry"]
     scope = f"resume-{folder.name}-{state['revision']}"
     provider = state["provider"]
@@ -1460,23 +1475,16 @@ def resume_run(folder, state, *, label="继续此运行", button_type="secondary
     balance_block = provider == state["provider"] == "deepseek" and (
         state.get("error_type") == "ModelBalanceError" or "余额不足" in (state.get("error") or ""))
     marker = scope + "-balance"
-    if provider == "deepseek" and key and retry in AI_RUNNING:
-        if st.button("重新查询 DeepSeek 余额", key=scope + "-check"):
-            with st.spinner("正在查询 DeepSeek 余额……"):
-                st.session_state[marker] = host.balance_available(key)
+    check_balance = provider == "deepseek" and bool(key) and retry in AI_RUNNING
     balance = st.session_state.get(marker)
     quota_block = provider == state["provider"] == "chatgpt" and (
         state.get("error_type") == "ModelQuotaError" or "订阅额度已用完" in (state.get("error") or ""))
     quota_marker = scope + "-quota"
-    if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
-        with st.spinner("正在查询 Codex 共用额度……"):
-            st.session_state[quota_marker] = chatgpt.quota_available()
     quota_recovered = st.session_state.get(quota_marker) is True
+    need_key = retry in AI_RUNNING and provider == "deepseek" and not key
     reason = ""
-    if retry in AI_RUNNING and provider == "deepseek" and not key:
+    if need_key:
         reason = "请先配置 DeepSeek API Key。"
-        if st.button("配置 DeepSeek API Key", key=scope + "-key"):
-            project_key_dialog(folder)
     elif provider == "deepseek" and (balance is False or (balance_block and balance is not True)):
         reason = "DeepSeek 余额不足。充值后重新查询余额，或切换 AI 服务。"
     elif quota_block and not quota_recovered:
@@ -1485,12 +1493,23 @@ def resume_run(folder, state, *, label="继续此运行", button_type="secondary
                   else "ChatGPT 与 Codex 共用订阅额度。请等待额度恢复后重新查询，或切换 AI 服务。")
     if reason:
         st.caption(reason)
-    if st.button(label, key=scope, type=button_type, disabled=bool(reason)):
+    if st.button(label, key=scope, type="primary", disabled=bool(reason)):
         if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
             st.session_state[marker] = False
             st.rerun()
         changes = projects_mod.resume_settings(state, provider, settings)
         transition(folder, state, retry, resume_key=key, **changes)
+    # Secondary recovery actions follow the primary resume button; each stores its result and reruns.
+    if check_balance and st.button("重新查询 DeepSeek 余额", key=scope + "-check"):
+        with st.spinner("正在查询 DeepSeek 余额……"):
+            st.session_state[marker] = host.balance_available(key)
+        st.rerun()
+    if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
+        with st.spinner("正在查询 Codex 共用额度……"):
+            st.session_state[quota_marker] = chatgpt.quota_available()
+        st.rerun()
+    if need_key and st.button("配置 DeepSeek API Key", key=scope + "-key"):
+        project_key_dialog(folder)
 
 
 def project_job_status(folder, state):
@@ -1506,7 +1525,7 @@ def project_job_status(folder, state):
         retry = state.get("retry") or ""
         if retry in {"synthesis_queued", "publish_queued", library_projects.SELECTION_JOB} or retry.startswith("analysis_"):
             label = "继续情报分析" if retry.startswith("analysis_") else "继续此运行"
-            blocked_notice(state, "任务已暂停：", f"已完成的步骤已保存。恢复服务后可点击「{label}」。")
+            blocked_notice(state, "已暂停：", f"已完成的步骤已保存。恢复服务后可点击「{label}」。")
         if "model_calls" in state:
             st.caption(f"本次运行累计 {state['model_calls']} 次 AI 调用 · "
                        f"本次已复用 {state.get('reused_steps', 0)} 个已保存步骤")
@@ -1964,7 +1983,8 @@ def shared_projects_page(*, create=False):
                             f'<p class="project-list-question" title="{html.escape(row["objective"])}">'
                             f'{html.escape(row["objective"])}</p>', width="stretch")
                     st.badge(PHASES[phase], color="green" if done else "gray" if phase == "new" else "blue")
-                    st.button("查看成果" if done else "继续研究", key="shared-open-" + row["id"],
+                    st.button("查看成果" if done else "继续此运行" if phase == "blocked" else "继续研究",
+                              key="shared-open-" + row["id"],
                               on_click=st.session_state.update, kwargs={"route": "shared-project/" + row["id"]})
                     project_menu(row["id"], state, key="list-menu-" + row["id"])
 
@@ -2063,7 +2083,7 @@ def shared_project_page(pid):
         elif retry in synthesis_phases:
             project_job_status(folder, state)
             resume_run(folder, state)
-            if st.button("返回冻结证据"):
+            if st.button("返回冻结证据", type="tertiary"):
                 transition(folder, state, "evidence_review", error=None)
         history = state["history"]
         if history and phase != "draft_review":
@@ -2107,22 +2127,27 @@ def project_connection(folder, state):
             project_key_dialog(folder)
 
 
-@st.dialog("确认研究范围")
+@st.dialog("确认研究范围")  # Only opened when the researcher limited the scope.
 def confirm_project_scope(folder, state, scope, names, count, batches):
     st.text(state["objective"])
     st.caption(f"本次范围含 {count} 条有效信息，预计分 {batches} 批、调用 {2 * batches} 次 AI。")
-    if scope:
-        for key, label in (("query", "关键词"), ("source", "资料来源"), ("category", "信息分类"), ("period", "数据期间")):
-            if key in scope:
-                labeled_text(label, names[scope[key]] if key == "source" else scope[key])
-    else:
-        st.caption("使用资料库的全部有效信息。")
+    for key, label in (("query", "关键词"), ("source", "资料来源"), ("category", "信息分类"), ("period", "数据期间")):
+        if key in scope:
+            labeled_text(label, names[scope[key]] if key == "source" else scope[key])
     with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
         if st.button("取消", key="project-scope-cancel"):
             st.rerun()
         if st.button("确认并提交", key="project-scope-confirm", type="primary"):
             st.session_state["confirmed-project-scope"] = (folder.name, state["revision"], scope)
             st.rerun()
+
+
+def submit_selection(folder, state, scope):
+    key = credential(state["provider"], folder)
+    if state["provider"] == "deepseek" and not key:
+        project_key_dialog(folder)
+    elif state["provider"] != "deepseek" or deepseek_preflight(key):
+        queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
 
 
 def project_selection(root, folder, state, step_key):
@@ -2147,11 +2172,7 @@ def project_selection(root, folder, state, step_key):
     if total and phase in {"new", "evidence_review", "published", "analysis_published"}:
         submit = st.session_state.pop("confirmed-project-scope", None)
         if submit and submit[:2] == (pid, state["revision"]):
-            key = credential(state["provider"], folder)
-            if state["provider"] == "deepseek" and not key:
-                project_key_dialog(folder)
-            elif state["provider"] != "deepseek" or deepseek_preflight(key):
-                queue_shared(folder, key, library_projects.queue_selection, state, submit[2], "研究者确认范围")
+            submit_selection(folder, state, submit[2])
         summary = controls.empty()
         names = dict(sources)
         with controls.popover("限定范围"):
@@ -2170,7 +2191,10 @@ def project_selection(root, folder, state, step_key):
         updating = bool(state.get("catalog_run"))
         if controls.button("更新相关信息" if updating else "开始查找相关信息",
                            type="secondary" if updating else "primary"):
-            confirm_project_scope(folder, state, scope, names, len(matching), batches)
+            if scope:
+                confirm_project_scope(folder, state, scope, names, len(matching), batches)
+            else:
+                submit_selection(folder, state, scope)
     if controls.button("补充研究资料", key="project-add-material"):
         st.session_state.update(route="shared-intake", library_return_project=pid)
         st.rerun()

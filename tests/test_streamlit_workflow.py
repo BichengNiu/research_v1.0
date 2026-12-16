@@ -126,6 +126,14 @@ class StreamlitWorkflow(unittest.TestCase):
                     generate.assert_called_once()
                     login.assert_called_once()
 
+    def test_pinned_action_bars_stick_via_their_layout_wrapper_and_pages_start_higher(self):
+        # AppTest cannot render CSS; the rules were verified at 1280x720 with Playwright (see PR #99).
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        bars = ":is(.st-key-intake-review-actions, .st-key-intake-submit)"
+        self.assertIn('[data-testid="stLayoutWrapper"]:has(> ' + bars + ') {', source)
+        self.assertIn('[data-testid="stMainBlockContainer"]:has(' + bars + ') {', source)
+        self.assertIn('padding-top: 2.5rem;', source)
+
     def test_windows_uses_bundled_codex_without_searching_path(self):
         with TemporaryDirectory() as scratch:
             executable = Path(scratch) / "codex.exe"
@@ -1572,6 +1580,9 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertTrue(button("全部确认").proto.disabled)
             actions = ui.get_by_key("intake-review-actions")
             self.assertEqual([widget.label for widget in actions.button], ["全部确认", "开始提取"])
+            self.assertEqual(button("开始提取").proto.type, "primary")
+            self.assertEqual(button("确认并下一份").proto.type, "secondary")
+            self.assertNotIn("确认并下一份", [widget.label for widget in actions.button])
             self.assertEqual([widget.value for widget in actions.caption], ["还有 2 份待确认"])
             self.assertIn("还有 2 份待确认", [caption.value for caption in ui.caption])
             self.assertNotIn("待确认的资料信息", [expander.label for expander in ui.expander])
