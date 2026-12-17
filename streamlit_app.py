@@ -1944,11 +1944,14 @@ def shared_intake_page():
 
 
 def report_downloads(page, name, *, markdown=None, key):
+    def read_page():
+        return page() if callable(page) else page
+
     if markdown is None:
-        markdown = report.report_markdown(page)
+        markdown = lambda: report.report_markdown(read_page())
     st.download_button("下载 Markdown", markdown, name + ".md", mime="text/markdown",
                        type="tertiary", key=key + "-md", on_click="ignore")
-    st.download_button("下载 PDF", partial(report.report_pdf, page), name + ".pdf", mime="application/pdf",
+    st.download_button("下载 PDF", lambda: report.report_pdf(read_page()), name + ".pdf", mime="application/pdf",
                        type="tertiary", key=key + "-pdf", on_click="ignore")
 
 
@@ -1984,10 +1987,17 @@ def import_counts(counts):
     st.write(" · ".join(f"{label} {counts[key]:,}" for key, label in labels))
 
 
-@st.dialog("导入研究数据", width="large")
+def clear_transfer_preview():
+    st.session_state.pop("transfer-preview", None)
+
+
+@st.dialog("导入研究数据", width="large", on_dismiss=clear_transfer_preview)
 def import_research_data():
     if shared_online():
         return
+    if st.button("取消导入", key="transfer-cancel"):
+        clear_transfer_preview()
+        st.rerun()
     root = shared_root()
     uploaded = st.file_uploader("选择金轩研究数据包", type=["zip"], key="transfer-upload")
     if uploaded is None:
@@ -2107,7 +2117,7 @@ def intake_batch_page(folder):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                           gap="small", key="intake-publish-actions"):
             with st.popover("下载"):
-                page = report.evidence_report(list(atoms.values()), titles, audit["status"])
+                page = partial(report.evidence_report, list(atoms.values()), titles, audit["status"])
                 report_downloads(page, "retrieval", key="retrieval-" + folder.name)
                 st.caption("确认入库后可下载可导入的数据包。")
             publish = st.button("确认入库", type="primary")
@@ -2453,7 +2463,7 @@ def completed_intake_result(db, batch):
             profiles = [json.loads(metadata)["acceptance"]["profile"]["status"] for (metadata,) in
                         db.execute("SELECT metadata FROM source_versions WHERE path LIKE ?", (prefix,))]
             status = "provisional" if "provisional" in profiles else "passed"
-            report_downloads(report.evidence_report(atoms, titles, status), "retrieval",
+            report_downloads(partial(report.evidence_report, atoms, titles, status), "retrieval",
                              key="completed-retrieval-" + batch)
             transfer_download("library", "completed-data-" + batch)
         st.button("×", key="close-intake-result", type="tertiary", help="关闭入库结果",

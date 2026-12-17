@@ -9,7 +9,7 @@ import unittest
 
 from research_app import library_admin, library_artifacts, library_changes, library_ingest, library_projects as projects, library_transfer, storage
 from research_app import jobs as jobs_mod
-from research_core import common
+from research_core import common, report
 from research_app import host
 from research_core import analyze
 from research_core import selection
@@ -540,6 +540,26 @@ class EndToEndLibrary(unittest.TestCase):
                 self.assertEqual(projects.restore_project(root, project), state)
                 self.assertEqual(analyze.verify(work, "A")["status"], "provisional")
                 self.assertEqual(dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,))), files)
+
+                # Render all four actual report kinds, not merely a synthetic HTML table.
+                import pymupdf
+                accepted_page = report.evidence_report(storage.current_atoms(db), {}, "provisional")
+                selection_page = (work / "output" / run / "report.html").read_bytes()
+                reports = ((accepted_page, "信息提取报告"), (selection_page, "相关信息选取"),
+                           ((work / "output/S/synthesis.html").read_bytes(), "旅游需求展望"),
+                           ((work / "output/A/analysis.html").read_bytes(), "分析逻辑"))
+                for page, marker in reports:
+                    with self.subTest(report=marker), pymupdf.open(stream=report.report_pdf(page), filetype="pdf") as pdf:
+                        text = "".join("".join(p.get_text().split()) for p in pdf)
+                        self.assertIn(marker, text)
+                        self.assertTrue(all(p.get_text().strip() for p in pdf))
+                        for p in pdf:
+                            self.assertTrue(all(p.rect.contains(pymupdf.Rect(word[:4])) for word in p.get_text("words")))
+                for page, marker in reports[:2]:
+                    md = report.report_markdown(page).decode("utf-8")
+                    self.assertIn(marker, md)
+                self.assertIn("旅游需求展望", (work / "output/S/synthesis.md").read_text(encoding="utf-8"))
+                self.assertIn("分析逻辑", (work / "output/A/analysis.md").read_text(encoding="utf-8"))
 
                 # Cross-workspace transfer uses the actual accepted publications.
                 destination = root / "portable-local"

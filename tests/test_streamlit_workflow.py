@@ -1643,7 +1643,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertEqual(set(downloads), {"下载 Markdown", "下载 PDF"})
                 md = downloads["下载 Markdown"]
                 self.assertEqual(md.kwargs["mime"], "text/markdown")
-                self.assertIn("Annual report", md.args[1].decode("utf-8"))
+                self.assertIn("Annual report", md.args[1]().decode("utf-8"))
                 pdf = downloads["下载 PDF"]
                 self.assertEqual(pdf.kwargs["mime"], "application/pdf")
                 self.assertTrue(pdf.args[1]().startswith(b"%PDF"))

@@ -59,7 +59,7 @@ configuration.
 The online application uses a separate temporary SQLite workspace for each
 Streamlit session. It never publishes data to GitHub. The session and its queued
 jobs hold the temporary directory alive; explicit cleanup is permitted only when
-jobs are idle. Session loss or a server restart may lose undownloaded results.
+research and download tasks are idle. Session loss or a server restart may lose undownloaded results.
 An optional RESEARCH_DEEPSEEK_API_KEY can be configured by the host; personal
 credentials are encrypted with a separate random secret per session.
 
@@ -68,7 +68,7 @@ credentials are encrypted with a separate random secret per session.
 Use the library's export control to download a ZIP of accepted sources and
 information, or the complete stable workspace including published selections,
 syntheses, analyses and frozen evidence. Reports are downloadable as Markdown
-or PDF. Confirm intake first to export its data; drafts and running or blocked
+or PDF; report conversion runs only on download. Confirm intake first to export its data; drafts and running or blocked
 projects are excluded from complete workspace export until resolved. The ZIP
 contains no uploaded originals, credentials, database pages or checkpoints.
 Only version 1 of the portable format with schema 2 is supported (200 MiB and
