@@ -37,6 +37,18 @@ class ReviewUnits(unittest.TestCase):
                 task={"language": "zh"}, evidence={}, books={}, instructions="", payload={"scope": {}},
                 generate=lambda prompt, data: {}, root=Path("review")), sections)
 
+    def test_review_group_splits_serialize_each_section_once(self):
+        sections = fake_sections(16)
+        for index, section in enumerate(sections):
+            section["draft"]["blocks"] = [{"text": str(index) * 100}]
+        with patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 1), \
+                patch.object(review_mod.common, "canonical", wraps=review_mod.common.canonical) as encode:
+            self.assertEqual(review_mod.review_unit_groups(sections), [[i] for i in range(16)])
+        self.assertEqual(encode.call_count, 16)
+        with patch.object(review_mod.common, "canonical", side_effect=AssertionError("no split needed")):
+            self.assertEqual(review_mod.review_unit_groups(sections[:1]), [[0]])
+            self.assertEqual(review_mod.review_unit_groups([]), [])
+
     def test_units_run_concurrently_and_merge_in_unit_order(self):
         barrier = Barrier(3, timeout=5)  # all three units must be inside run at once
 

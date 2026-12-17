@@ -65,11 +65,10 @@ def review_unit_groups(sections):
         groups.append(list(range(start, start + size)))
         start += size
 
-    def cost(group):
-        return sum(len(common.canonical(sections[i]["draft"]["blocks"])) // 2 for i in group)
+    costs = [len(common.canonical(section["draft"]["blocks"])) // 2 for section in sections] if count > 1 else []
 
     def split(group):
-        if len(group) == 1 or cost(group) <= synthesis_contracts_mod.SYNTHESIS_OUTPUT_TOKENS:
+        if len(group) == 1 or sum(costs[i] for i in group) <= synthesis_contracts_mod.SYNTHESIS_OUTPUT_TOKENS:
             return [group]
         middle = len(group) // 2
         return split(group[:middle]) + split(group[middle:])
