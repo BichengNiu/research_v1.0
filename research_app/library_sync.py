@@ -278,13 +278,12 @@ class GitLibrary:
                             continue
                         if row["table"] != "project_files":
                             continue
-                        path = "artifacts/" + digest_from_source(asset["hash"])
                         expected = digest_from_source(asset["hash"])
+                        relative = "artifacts/" + expected
+                        path = DATA + "/" + relative
                         if path in objects:
-                            if objects[path] != expected:
-                                raise SyncError("asset path conflicts within transaction batch")
                             continue
-                        result = self._asset(root, asset_root, path, asset["hash"])
+                        result = self._asset(root, asset_root, relative, asset["hash"])
                         if result is not None:
                             objects[result[0]] = result[1]
                 if previous != head or pending[-1]["seq"] != seq:
