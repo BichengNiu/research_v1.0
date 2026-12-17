@@ -62,7 +62,8 @@ def matches_information(row, query, *, source_label="", book=None, origin=None):
     if not term:
         return True
     parts = search_parts(row, source_label=source_label, book=book, origin=origin)
-    return any(_matches(alias, normalize(part)) for alias in alternatives(term) for part in parts)
+    aliases = alternatives(term)
+    return any(_matches(alias, part) for part in map(normalize, parts) for alias in aliases)
 
 
 def related_candidates(atom, rows, *, cache=None):
@@ -70,7 +71,7 @@ def related_candidates(atom, rows, *, cache=None):
     def terms(row):
         values = [row.get("indicator"), row.get("geography"), row.get("original_institution"),
                   row.get("attribution"), *row.get("subjects", [])]
-        normalized = {normalize(v) for v in values if isinstance(v, str) and normalize(v) not in {"", "unknown"}}
+        normalized = {normalize(v) for v in values if isinstance(v, str)} - {"", "unknown"}
         for group in ALIASES:
             if normalized.intersection(group):
                 normalized.update(group)

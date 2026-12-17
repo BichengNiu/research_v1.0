@@ -1,6 +1,9 @@
 import copy
 import unittest
 
+from unittest.mock import patch
+
+from research_app import search
 from research_app.search import matches_information
 
 
@@ -37,6 +40,13 @@ class InformationSearch(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.find(query), ["E001"])
         self.assertEqual(self.find("阿布扎比国家石油公司"), ["E002"])
+
+    def test_alias_miss_normalizes_each_field_once(self):
+        row = dict(self.rows[1], subjects=[], summary="No match", quote="No match")
+        parts = search.search_parts(row)
+        with patch.object(search, "normalize", wraps=search.normalize) as normalized:
+            self.assertFalse(matches_information(row, "UAE"))
+        self.assertEqual(normalized.call_count, len(parts) + 1)
 
     def test_acronym_does_not_match_other_word(self):
         row = dict(self.rows[0], subjects=[], geography=None, original_institution="XIMFX")
