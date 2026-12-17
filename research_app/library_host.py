@@ -9,14 +9,14 @@ from research_app import library_changes, library_sync, storage
 
 
 def github_remote(data_root, repository, token):
-    """Clone a dedicated private data repo without persisting credentials."""
+    """Clone the research repository without persisting credentials."""
     root = Path(data_root).resolve()
     root.mkdir(parents=True,exist_ok=True)
     checkout = root/".library-git"
     remote = library_sync.github_library(checkout,repository,token)
     url = "https://github.com/"+repository+".git"
     with FileLock(root/".library-clone.lock",timeout=30):
-        remote.private_check(url,url)
+        remote.remote_check(url,url)
         if not checkout.exists():
             try:
                 result = subprocess.run(["git","clone","--no-checkout","--",url,str(checkout)],

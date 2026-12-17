@@ -2176,7 +2176,7 @@ class StreamlitWorkflow(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_REPO": "", "RESEARCH_DATA_TOKEN": ""}), patch.object(streamlit,"secrets",{}):
+                "RESEARCH_DATA_TOKEN": ""}), patch.object(streamlit,"secrets",{}):
             ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
             self.assertIn("在线统一资料库配置不完整", ui.error[0].value)

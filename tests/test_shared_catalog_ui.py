@@ -930,17 +930,16 @@ class SharedCatalogUI(unittest.TestCase):
 
     def test_incomplete_online_config_does_not_connect(self):
         from research_app import library_host
-        for repository, token in (("", "fixture-token"), ("example/private", "")):
-            with self.subTest(repository=repository), TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                    "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
-                    "RESEARCH_DATA_REPO": repository, "RESEARCH_DATA_TOKEN": token}), patch.object(
-                        library_host, "github_remote", side_effect=AssertionError("incomplete config")) as connect:
-                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
-                self.assertFalse(ui.exception)
-                self.assertFalse(any(b.key == "nav-new" for b in ui.button))
-                self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
-                connect.assert_not_called()
-                self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
+                "RESEARCH_DATA_TOKEN": ""}), patch.object(
+                    library_host, "github_remote", side_effect=AssertionError("incomplete config")) as connect:
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(any(b.key == "nav-new" for b in ui.button))
+            self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
+            connect.assert_not_called()
+            self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
 
     def test_actions_online_intake_cleans_original_only_after_promotion(self):
         from research_app import library_host, library_ingest, library_sync
@@ -948,7 +947,7 @@ class SharedCatalogUI(unittest.TestCase):
         from test_synthesize import retrieval
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_REPO": "example/private", "RESEARCH_DATA_TOKEN": "fixture-token",
+                "RESEARCH_DATA_TOKEN": "fixture-token",
                 "RESEARCH_DEEPSEEK_API_KEY": ""}):
             root = Path(scratch)
             remote = root/"remote.git"
@@ -1013,7 +1012,7 @@ class SharedCatalogUI(unittest.TestCase):
         from test_library_sync import git
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_REPO": "example/private", "RESEARCH_DATA_TOKEN": "fixture-token",
+                "RESEARCH_DATA_TOKEN": "fixture-token",
                 "RESEARCH_DEEPSEEK_API_KEY": ""}):
             root = Path(scratch)
             remote = root/"remote.git"
@@ -1025,8 +1024,9 @@ class SharedCatalogUI(unittest.TestCase):
                 "commit", "--allow-empty", "-m", "Initialize")
             git(checkout, "push", "origin", "HEAD:main")
             store = library_sync.GitLibrary(checkout)
-            with patch.object(library_host, "github_remote", return_value=store):
+            with patch.object(library_host, "github_remote", return_value=store) as connect:
                 ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20).run()
+                connect.assert_called_with(str(Path(scratch+"/first").resolve()), library_sync.REPOSITORY, "fixture-token")
                 library_sync.promote(store, store.incoming())
                 next(b for b in ui.button if b.label == "检查发布结果").click().run()
                 self.assertFalse(ui.exception)

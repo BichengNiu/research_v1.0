@@ -1,6 +1,6 @@
 """Publish a SQLite base once, then transaction deltas and immutable LFS assets.
 
-Operate on a dedicated, already cloned data repository. Detached temporary
+Operate on the existing research repository, with published data under data/. Detached temporary
 worktrees isolate incomplete publications; only a fast-forward push is durable.
 """
 from contextlib import closing, contextmanager
@@ -20,8 +20,12 @@ from filelock import FileLock
 from research_app import library_changes as changes, storage
 
 
-BASE = "base/research.db"
-MANIFEST = "manifest.json"
+REPOSITORY = "BichengNiu/research_v1.0"
+DATA = "data"
+BASE = "data/base/research.db"
+MANIFEST = "data/manifest.json"
+ATTRIBUTES = "data/.gitattributes"
+LFS_ATTRIBUTES = "base/*.db filter=lfs diff=lfs merge=lfs -text\nartifacts/** filter=lfs diff=lfs merge=lfs -text\n"
 INCOMING = "refs/heads/library-incoming"
 LFS_HEADER = "version https://git-lfs.github.com/spec/v1"
 
@@ -88,7 +92,7 @@ def validate_manifest(value):
 
 
 def batch_path(seq):
-    return f"changes/{seq:012d}.jsonl"
+    return f"data/changes/{seq:012d}.jsonl"
 
 
 def asset_rows(db):
@@ -113,10 +117,10 @@ def pointer_hash(text):
 
 class GitLibrary:
     """Stage candidates; only the Actions publisher advances main."""
-    def __init__(self, checkout, *, env=None, private_check=None):
+    def __init__(self, checkout, *, env=None, remote_check=None):
         self.checkout = Path(checkout).resolve()
         self.env = dict(os.environ, **(env or {}), GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
-        self.private_check = private_check
+        self.remote_check = remote_check
         self.lock = FileLock(self.checkout.parent / ("." + self.checkout.name + ".sync.lock"), timeout=30)
 
     def _git(self, root, *args, smudge=False):
@@ -134,10 +138,10 @@ class GitLibrary:
     def _check_remote(self):
         origin = self._git(self.checkout, "remote", "get-url", "origin")
         push = self._git(self.checkout, "remote", "get-url", "--push", "origin")
-        if self.private_check is not None:
-            self.private_check(origin, push)
+        if self.remote_check is not None:
+            self.remote_check(origin, push)
         elif not (origin == push and (origin.startswith("file://") or Path(origin).is_absolute())):
-            raise SyncError("network data repositories require private GitHub verification")
+            raise SyncError("network repositories require GitHub verification")
 
     def _fetch_head(self, ref="refs/heads/main"):
         if ref not in {"refs/heads/main", INCOMING}:
@@ -167,10 +171,11 @@ class GitLibrary:
     def _asset(self, root, asset_root, relative, source_hash):
         relative = asset_path(relative)
         expected = digest_from_source(source_hash)
-        dest = safe_file(root, relative)
+        remote_path = DATA + "/" + relative
+        dest = safe_file(root, remote_path)
         if dest.exists():
             # Old objects remain LFS pointers in the detached worktree.
-            if pointer_hash(self._git(root, "show", "HEAD:" + relative)) != expected:
+            if pointer_hash(self._git(root, "show", "HEAD:" + remote_path)) != expected:
                 raise SyncError("immutable source path conflict")
             return None
         original = safe_file(asset_root, relative)
@@ -180,7 +185,7 @@ class GitLibrary:
         shutil.copyfile(original, dest)
         if file_hash(dest) != expected:
             raise SyncError("source changed while preparing publication")
-        return relative, expected
+        return remote_path, expected
 
     def _push(self, root, paths, objects, message):
         self._git(root, "add", "--", *sorted(set(paths)))
@@ -217,9 +222,10 @@ class GitLibrary:
         """Submit the first consistent base. Never replace an existing base."""
         self._require_no_incoming()
         with self._tree() as (root, _):
-            if any((root / path).exists() for path in (MANIFEST, "base", "sources", "changes", "artifacts")):
+            if (root / DATA).exists():
                 raise SyncError("data repository is already initialized")
-            self._git(root, "lfs", "track", "base/*.db", "artifacts/**")
+            (root / DATA).mkdir()
+            (root / ATTRIBUTES).write_text(LFS_ATTRIBUTES, encoding="utf-8")
             base = storage.backup_library(db, root / BASE)
             snapshot = storage.open_library(base)
             try:
@@ -236,7 +242,7 @@ class GitLibrary:
                     objects.append(result)
             write_json(root / MANIFEST, {"schema": changes.SCHEMA_VERSION, "base_hash": base_hash,
                        "base_seq": seq, "base_head": head, "seq": seq, "head": head})
-            return self._push(root, [MANIFEST, ".gitattributes"] + [p for p, _ in objects],
+            return self._push(root, [MANIFEST, ATTRIBUTES] + [p for p, _ in objects],
                               objects, "Initialize research library base")
 
     def publish(self, db, asset_root):
@@ -300,7 +306,7 @@ class GitLibrary:
             if expected_commit is not None and head != expected_commit:
                 raise SyncError("candidate changed during verification")
             manifest = read_manifest(root)
-            self._git(root, "lfs", "pull", "origin", "--include=base/*.db,artifacts/**", "--exclude=", smudge=True)
+            self._git(root, "lfs", "pull", "origin", "--include=data/base/*.db,data/artifacts/**", "--exclude=", smudge=True)
             if file_hash(root / BASE) != manifest["base_hash"]:
                 raise SyncError("base checksum mismatch")
             with TemporaryDirectory(prefix=".library-restore-", dir=destination.parent) as tmp:
@@ -323,7 +329,7 @@ class GitLibrary:
                         raise SyncError("restored database failed integrity checks")
                     for relative, digest in asset_rows(db):
                         relative = asset_path(relative)
-                        original = safe_file(root, relative)
+                        original = safe_file(root, DATA + "/" + relative)
                         if file_hash(original) != digest_from_source(digest):
                             raise SyncError("restored result checksum mismatch")
                         dest = staged / relative
@@ -351,19 +357,21 @@ def verify_candidate(store, main, candidate):
     else:
         if proposed["seq"] != proposed["base_seq"]:
             raise SyncError("first publication must be a consistent base")
-        required = {MANIFEST: "A", BASE: "A"}
+        required = {MANIFEST: "A", BASE: "A", ATTRIBUTES: "A"}
+        if store._git(store.checkout, "show", candidate + ":" + ATTRIBUTES) != LFS_ATTRIBUTES.strip():
+            raise SyncError("invalid library LFS attributes")
+        if pointer_hash(store._git(store.checkout, "show", candidate + ":" + BASE)) != proposed["base_hash"]:
+            raise SyncError("base pointer checksum mismatch")
     added = set()
     for row in store._git(store.checkout, "diff", "--name-status", "--no-renames", main, candidate).splitlines():
         status, path = row.split("\t", 1)
         if path in required:
             if status != required.pop(path):
                 raise SyncError("invalid publication change")
-        elif not previous and path == ".gitattributes" and status in {"A", "M"}:
-            continue
-        elif status == "A" and re.fullmatch(r"artifacts/[0-9a-f]{64}", path):
-            if pointer_hash(store._git(store.checkout, "show", candidate + ":" + path)) != path.split("/")[1]:
+        elif status == "A" and re.fullmatch(r"data/artifacts/[0-9a-f]{64}", path):
+            if pointer_hash(store._git(store.checkout, "show", candidate + ":" + path)) != path.rsplit("/", 1)[1]:
                 raise SyncError("artifact pointer does not match its content address")
-            added.add(path)
+            added.add(path.removeprefix(DATA + "/"))
         else:
             raise SyncError("candidate modifies a non-incremental or unauthorized path")
     if required:
@@ -407,11 +415,11 @@ def promote(store, candidate):
 
 
 def github_library(checkout, repository, token):
-    """Verify a private GitHub repository on every operation; never persist its token."""
-    if not isinstance(repository, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise ValueError("expected owner/private-repository")
+    """Verify the fixed GitHub repository on every operation; never persist its token."""
+    if repository != REPOSITORY:
+        raise ValueError("unexpected research repository")
     if not token:
-        raise ValueError("private data repository token required")
+        raise ValueError("research repository token required")
     expected = ("https://github.com/" + repository).lower()
 
     def verify(origin, push):
@@ -423,12 +431,12 @@ def github_library(checkout, repository, token):
             with urlopen(request, timeout=15) as response:
                 info = json.load(response)
         except Exception:
-            raise SyncError("cannot verify private data repository") from None
-        if info.get("private") is not True or info.get("full_name", "").lower() != repository.lower():
-            raise SyncError("data repository must be private")
+            raise SyncError("cannot verify research repository") from None
+        if info.get("full_name", "").lower() != repository.lower():
+            raise SyncError("unexpected research repository identity")
 
     auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
-    return GitLibrary(checkout, private_check=verify, env={
+    return GitLibrary(checkout, remote_check=verify, env={
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
         "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,

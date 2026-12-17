@@ -1,4 +1,4 @@
-"""Private deployment bootstrap and explicit recovery, using a real local Git/LFS remote."""
+"""Deployment bootstrap and explicit recovery, using a real local Git/LFS remote."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -79,13 +79,13 @@ class Deployment(unittest.TestCase):
             restored.open()
         self.assertTrue((target/"research.db").is_file())
 
-    def test_private_repo_check_precedes_clone(self):
-        remote = library_sync.github_library(self.root/"unused","owner/private","fixture")
-        with patch.object(remote,"private_check",side_effect=library_sync.SyncError("not private")), \
+    def test_remote_check_precedes_clone(self):
+        remote = library_sync.github_library(self.root/"unused",library_sync.REPOSITORY,"fixture")
+        with patch.object(remote,"remote_check",side_effect=library_sync.SyncError("wrong repository")), \
              patch.object(library_sync,"github_library",return_value=remote), \
              patch.object(library_host.subprocess,"run") as call:
             with self.assertRaises(library_sync.SyncError):
-                library_host.github_remote(self.root/"host","owner/private","fixture")
+                library_host.github_remote(self.root/"host",library_sync.REPOSITORY,"fixture")
             call.assert_not_called()
 
 
