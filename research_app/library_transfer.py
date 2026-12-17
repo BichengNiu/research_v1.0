@@ -403,6 +403,15 @@ def plan_import(root, package):
         head = library_changes.head(db)
         matching = local_matches(db, incoming)
         last_seq = int(db.execute("SELECT coalesce(max(seq),'0') FROM verification_events").fetchone()[0])
+        # A destination-only judgement may concern the same evidence even when
+        # its immutable event ID differs from every event in the package.
+        local_only_refs = set()
+        if incoming["verification_events"]:
+            incoming_ids = {row["id"] for row in incoming["verification_events"]}
+            for event_id, payload in db.execute("SELECT id,payload FROM verification_events"):
+                if event_id not in incoming_ids:
+                    _, refs = event_references(object_json(payload))
+                    local_only_refs.update(refs.items())
         db.commit()
     local = row_index(matching)
     incoming_index = row_index(incoming)
@@ -504,6 +513,9 @@ def plan_import(root, package):
                 conflict("verification_events", row["id"])
             continue
         _, refs = event_references(event)
+        if local_only_refs.intersection(refs.items()):
+            conflicts.append(f"核验历史冲突：{row['id']} 涉及本地独有的核验判断，不会改变本地判断。")
+            continue
         if (any(by_evidence[eid, version] not in available for eid, version in refs.items())
                 or any(event.get(field) is not None and event[field] not in event_ids
                        for field in ("previous", "supersedes"))):

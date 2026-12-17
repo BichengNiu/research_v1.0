@@ -285,6 +285,28 @@ class TransferContracts(unittest.TestCase):
         self.assertFalse(retry.conflicts)
         self.assertFalse(retry.rows["verification_events"])
 
+    def test_divergent_verification_does_not_replace_local_judgement(self):
+        local = self.root.parent / "local"
+        initial = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, initial)
+        decisions, _ = transfer.assess_import(local, plan)
+        transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            version, = db.execute("SELECT version_hash FROM atoms").fetchone()
+            library_admin.record_verification(db, version, "unverified", [], [], "线上较早判断")
+        with closing(storage.open_library(local / "research.db")) as db:
+            library_admin.record_verification(db, version, "unverified", [], [], "本地最新判断")
+            before = library_admin.verification_context(db, [version])
+            head = library_changes.head(db)
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, package)
+        self.assertTrue(any("核验历史冲突" in message for message in plan.conflicts))
+        with self.assertRaises(ValueError):
+            transfer.import_package(local, plan, {})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_admin.verification_context(db, [version]), before)
+            self.assertEqual(library_changes.head(db), head)
+
     def test_existing_object_checked_again_before_import_commit(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         library_projects.select(self.root, pid, {}, "确认范围", select_model)
