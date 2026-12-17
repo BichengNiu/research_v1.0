@@ -32,8 +32,10 @@ class GitLfsLibrary(unittest.TestCase):
         git(self.remote, "init", "--bare", "--initial-branch=main")
         self.checkout = self.root / "checkout"
         git(self.root, "clone", self.remote.as_uri(), str(self.checkout))
+        (self.checkout / "README.md").write_text("Application code\n", encoding="utf-8")
+        git(self.checkout, "add", "README.md")
         git(self.checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "commit", "--allow-empty", "-m", "Initialize")
+            "commit", "-m", "Initialize")
         git(self.checkout, "push", "origin", "HEAD:main")
         self.store = sync.GitLibrary(self.checkout)
         self.assets = self.root / "live"
@@ -50,20 +52,22 @@ class GitLfsLibrary(unittest.TestCase):
     def test_lfs_base_once_delta_only_and_cold_restore(self):
         publish_now(self.store, "initialize", self.db, self.assets)
         initial = git(self.remote, "rev-parse", "main")
-        self.assertTrue(git(self.remote, "show", "main:base/research.db").startswith(sync.LFS_HEADER))
+        self.assertTrue(git(self.remote, "show", "main:data/base/research.db").startswith(sync.LFS_HEADER))
+        self.assertEqual(git(self.remote, "show", "main:README.md"), "Application code")
+        self.assertEqual(git(self.remote, "show", "main:data/.gitattributes"), sync.LFS_ATTRIBUTES.strip())
         self.source("one.txt", b"energy and trade")
         first = publish_now(self.store, "publish", self.db, self.assets)
         self.assertNotEqual(first, initial)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", initial, first).splitlines()),
-                         {"manifest.json", "changes/000000000001.jsonl"})
+                         {"data/manifest.json", "data/changes/000000000001.jsonl"})
         self.assertNotIn("sources/", git(self.remote, "ls-tree", "-r", "--name-only", "main"))
         self.assertEqual(publish_now(self.store, "publish", self.db, self.assets), first)
         self.source("two.txt", b"artificial intelligence")
         second = publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", first, second).splitlines()),
-                         {"manifest.json", "changes/000000000002.jsonl"})
-        self.assertEqual(git(self.remote, "show", "main:base/research.db"),
-                         git(self.remote, "show", initial + ":base/research.db"))
+                         {"data/manifest.json", "data/changes/000000000002.jsonl"})
+        self.assertEqual(git(self.remote, "show", "main:data/base/research.db"),
+                         git(self.remote, "show", initial + ":data/base/research.db"))
         cold = self.root / "cold-checkout"
         git(self.root, "clone", "--no-checkout", self.remote.as_uri(), str(cold))
         restored_path = sync.GitLibrary(cold).restore(self.root / "restored")
@@ -87,7 +91,7 @@ class GitLfsLibrary(unittest.TestCase):
                                {"acceptance": {"capture": {"raw_hash": raw_hash}}})
         head = publish_now(self.store, "publish", self.db, self.assets)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", base, head).splitlines()),
-                         {"manifest.json", "changes/000000000001.jsonl"})
+                         {"data/manifest.json", "data/changes/000000000001.jsonl"})
         restored = self.store.restore(self.root / "restored")
         self.assertFalse((restored.parent / "sources").exists())
         self.assertFalse((restored.parent / "artifacts").exists())
@@ -105,7 +109,7 @@ class GitLfsLibrary(unittest.TestCase):
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
         first = publish_now(self.store, "publish", self.db, self.assets)
         paths = git(self.remote,"ls-tree","-r","--name-only","main").splitlines()
-        objects = [p for p in paths if p.startswith("artifacts/")]
+        objects = [p for p in paths if p.startswith("data/artifacts/")]
         self.assertEqual(len(objects),1)
         self.assertTrue(git(self.remote,"show","main:"+objects[0]).startswith(sync.LFS_HEADER))
         with storage.transaction(self.db):
@@ -116,8 +120,8 @@ class GitLfsLibrary(unittest.TestCase):
             library_artifacts.capture_run(self.db,self.assets,"P",folder,"R")
         second = publish_now(self.store, "publish", self.db, self.assets)
         diff = git(self.remote,"diff","--name-only",first,second).splitlines()
-        self.assertEqual(len([p for p in diff if p.startswith("artifacts/")]),1)
-        self.assertNotIn("base/research.db",diff)
+        self.assertEqual(len([p for p in diff if p.startswith("data/artifacts/")]),1)
+        self.assertNotIn("data/base/research.db",diff)
         restored_path = self.store.restore(self.root/"restored")
         restored = storage.open_library(restored_path)
         try:
@@ -192,7 +196,7 @@ class GitLfsLibrary(unittest.TestCase):
         self.assertIsNone(client.incoming())
         self.assertEqual(client.publish(self.db, self.assets), second)
         self.assertEqual(set(git(self.remote, "diff", "--name-only", pending, second).splitlines()),
-                         {"manifest.json", "changes/000000000001.jsonl"})
+                         {"data/manifest.json", "data/changes/000000000001.jsonl"})
         restored = client.restore(self.root / "actions-restored")
         with closing(storage.open_library(restored)) as db:
             self.assertEqual(storage.current_atoms(db), storage.current_atoms(self.db))
@@ -228,8 +232,8 @@ class GitLfsLibrary(unittest.TestCase):
             client.publish(self.db, self.assets)
         with client._tree(sync.INCOMING) as (root, _):
             raw = b"unreferenced material"
-            relative = "artifacts/" + hashlib.sha256(raw).hexdigest()
-            (root / "artifacts").mkdir(exist_ok=True)
+            relative = "data/artifacts/" + hashlib.sha256(raw).hexdigest()
+            (root / "data/artifacts").mkdir(exist_ok=True)
             (root / relative).write_bytes(raw)
             git(root, "add", relative)
             git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Unreferenced")
@@ -237,6 +241,19 @@ class GitLfsLibrary(unittest.TestCase):
         with self.assertRaisesRegex(sync.SyncError, "unreferenced artifact"):
             sync.promote(client, client.incoming())
         self.assertEqual(git(self.remote, "rev-parse", "main"), initial)
+
+    def test_fixed_public_repository_verification(self):
+        import io
+        url = "https://github.com/" + sync.REPOSITORY + ".git"
+        client = sync.github_library(self.checkout, sync.REPOSITORY, "fixture-token")
+        with patch.object(sync, "urlopen", return_value=io.StringIO('{"private": false, "full_name": "BichengNiu/research_v1.0"}')):
+            client.remote_check(url, url)
+        with self.assertRaises(sync.SyncError):
+            client.remote_check(url, "https://github.com/example/other.git")
+        with self.assertRaises(ValueError):
+            sync.github_library(self.checkout, "example/other", "fixture-token")
+        with self.assertRaises(ValueError):
+            sync.github_library(self.checkout, sync.REPOSITORY, "")
 
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")

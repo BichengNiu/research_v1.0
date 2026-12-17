@@ -52,24 +52,23 @@ only revise summaries of accepted evidence.
 Local storage is under RESEARCH_DATA_DIR (default .research-data), in the
 unified subdirectory. On Windows, start with Start-Jinxuan.bat. Local mode requires no hosted configuration.
 
-The hosted application uses a separate **private** GitHub LFS data repository,
-not the code repository. Initialize main and copy `docs/data-repo-workflow.yml`
-from this code repository into that data repository as
-`.github/workflows/publish-library.yml`. It invokes the reusable Actions workflow
-with the data repository's automatically issued GITHUB_TOKEN. Configure these
-values in Streamlit secrets or the server environment:
+The hosted application uses the existing BichengNiu/research_v1.0 repository.
+Published data is under `data/` on main; Git LFS stores the base and result objects.
+The repository is public: accepted evidence, research results and transaction
+history are publicly readable. Only submit material intended for public release.
 
-- RESEARCH_DATA_REPO: owner/private-data-repository, initialized with main.
-- RESEARCH_DATA_TOKEN: repository-scoped submission credential with content write access. It submits candidates, not the published main ref.
+Configure in Streamlit secrets or the server environment:
+
+- RESEARCH_DATA_TOKEN: repository-scoped submission credential with Contents
+  read/write access to research_v1.0. No repository address is needed.
 - RESEARCH_DEEPSEEK_API_KEY: optional server-side AI credential.
 
-Use Streamlit's private app permissions (or equivalent host access control);
-the application has no separate login or access password. Do not expose this
-single shared library as a public writable service. The server verifies
-repository privacy and both Git URLs. The existing per-project credential
-cipher uses the server token to protect local DeepSeek credentials; after
-token rotation, re-enter them if needed. Credentials are never part of the data journal. Missing repository
-configuration fails closed.
+Use Streamlit's private app permissions (or equivalent host access control)
+to restrict who can write to the shared library. The application has no separate
+login or access password. The server verifies the fixed repository identity and
+both Git URLs. The existing per-project credential cipher uses the server token
+to protect local DeepSeek credentials; after token rotation, re-enter them if
+needed. Credentials are never part of the data journal. Missing token fails closed.
 
 ## Incremental publication and recovery
 
@@ -80,13 +79,13 @@ library-incoming ref. GitHub Actions validates its append-only diff and restores
 the candidate to verify integrity before fast-forwarding main; it then deletes
 the exact published staging ref. No changes means no commit; the base is not
 rewritten. While publication is pending, retain local staging and check the
-Actions result. A failed workflow can be rerun from the data repository's
+Actions result. A failed workflow can be rerun from the repository's
 Actions page; a competing writer is rejected, not force-pushed.
 
 Unlike HTFA's read-only dashboard, the Streamlit app accepts new user data.
 Its external submission still requires authentication; GITHUB_TOKEN only
 exists inside Actions. No additional access password or publication token is
-needed. Never submit private research data to a public repository.
+needed. Do not submit confidential research data to this public repository.
 
 Cold recovery verifies the base, replays the contiguous transaction history,
 checks SQLite integrity and foreign keys, verifies every referenced
@@ -94,5 +93,4 @@ result object, and restores into a new directory. A fresh base for
 compaction would be a separate explicit maintenance operation, not a daily save.
 
 Integration tests use deterministic model fixtures and an isolated local
-Git/LFS remote. Provisioning the actual private repository and deployment
-secrets, plus an authorized live-data acceptance run, are deployment tasks.
+Git/LFS remote. The actual deployment token and an authorized live-data acceptance run are deployment tasks.

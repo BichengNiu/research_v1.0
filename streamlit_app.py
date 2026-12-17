@@ -1859,10 +1859,10 @@ def open_library_host(data_root, repository="", token=""):
 def shared_host():
     if chatgpt.local_mode():
         return open_library_host(str(projects_mod.data_root()))
-    repository, token = (config_value(k) for k in ("RESEARCH_DATA_REPO", "RESEARCH_DATA_TOKEN"))
-    if not repository or not token:
-        raise ValueError("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
-    return open_library_host(str(projects_mod.data_root()), repository, token)
+    token = config_value("RESEARCH_DATA_TOKEN")
+    if not token:
+        raise ValueError("在线统一资料库配置不完整：需要授权令牌 RESEARCH_DATA_TOKEN。")
+    return open_library_host(str(projects_mod.data_root()), library_sync.REPOSITORY, token)
 
 
 def shared_root():
@@ -1926,10 +1926,10 @@ def library_change(action, *args):
 
 
 def online_library_ready():
-    if not config_value("RESEARCH_DATA_REPO") or not config_value("RESEARCH_DATA_TOKEN"):
-        st.error("在线统一资料库配置不完整：需要私有数据仓库和授权令牌。")
+    if not config_value("RESEARCH_DATA_TOKEN"):
+        st.error("在线统一资料库配置不完整：需要授权令牌 RESEARCH_DATA_TOKEN。")
         return False
-    error = "在线资料库无法打开，请检查私有仓库、Git LFS 和授权配置。"
+    error = "在线资料库无法打开，请检查 GitHub、Git LFS 和授权配置。"
     try:
         deployment = shared_host()
         error = "无法确认资料库同步状态，请重试。"
