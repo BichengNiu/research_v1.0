@@ -83,6 +83,28 @@ class SharedAdministration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "copied"):
             admin.record_verification(self.db, first, "verified", [second], [], "副本不是独立证据")
 
+    def test_verification_context_batches_reads_and_deduplicates_events(self):
+        first, a = self.first
+        second, b = self.second
+        event = admin.record_origin(self.db, [first, second], "同一原始发布", "研究者确认同源")
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            atoms, by_id = admin.evidence_map(self.db, [second, first])
+            records = admin.records_for(self.db, [second, first])
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(list(atoms), [second, first])
+        self.assertEqual(by_id, {b["id"]: b, a["id"]: a})
+        self.assertEqual(records, [event])
+        self.assertEqual(sum(sql.startswith("SELECT") for sql in statements), 2)
+        self.assertEqual(admin.evidence_map(self.db, []), ({}, {}))
+        self.assertEqual(admin.records_for(self.db, []), [])
+        with self.assertRaisesRegex(ValueError, "unknown evidence version"):
+            admin.evidence_map(self.db, [first, "missing"])
+        with self.assertRaisesRegex(ValueError, "duplicate evidence versions"):
+            admin.evidence_map(self.db, [first, first])
+
     def test_origin_invalidates_verification_and_survives_snapshot(self):
         first, a = self.first
         second, b = self.second
