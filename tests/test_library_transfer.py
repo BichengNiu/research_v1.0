@@ -253,7 +253,7 @@ class TransferContracts(unittest.TestCase):
         accepted(local, "other.txt", extra=[("other-source.txt", "机构A预计2026年石油GDP增长7.2%。".encode())])
         accepted(self.root, "new.txt", "机构B预计2026年石油GDP增长7.2%。".encode())
         with closing(storage.open_library(self.root / "research.db")) as db:
-            path = next(atom["source"] for _, atom in storage.current_atoms(db) if "机构B" in atom["quote"])
+            path = next(atom["source"] for atom in storage.current_atoms(db) if "机构B" in atom["quote"])
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         run, verified = library_projects.select(self.root, pid, {"source": path}, "确认范围", select_model)
         package = transfer.read_package(transfer.export_package(self.root))
