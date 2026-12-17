@@ -1,7 +1,6 @@
 """Lightweight committed library revision and transactional write guard."""
 import hashlib
 import json
-import re
 from uuid import uuid4
 
 # Fixed business record contract, also used by the portable data format.
@@ -64,25 +63,3 @@ def finish(db):
         token = hashlib.sha256(uuid4().bytes).hexdigest()
         db.execute("UPDATE library_revision SET seq=seq+1,hash=? WHERE id=1", (token,))
     db.execute("UPDATE library_revision SET active=0,dirty=0 WHERE id=1")
-
-
-def migrate_v2(db):
-    """One atomic conversion: keep every business row and the previous committed head."""
-    if not db.in_transaction:
-        raise ValueError("library migration requires an explicit transaction")
-    if (db.execute("SELECT mode FROM sync_control WHERE id=1").fetchone() != ("idle",)
-            or db.execute("SELECT 1 FROM sync_pending LIMIT 1").fetchone()):
-        raise ValueError("unfinished legacy library transaction")
-    previous = db.execute("SELECT seq,hash FROM sync_batches ORDER BY seq DESC LIMIT 1").fetchone()
-    seq, token = previous or (0, GENESIS)
-    if type(seq) is not int or seq < 0 or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
-        raise ValueError("invalid legacy library revision")
-    for table in TABLES:
-        for event in EVENTS:
-            db.execute(f"DROP TRIGGER log_{table}_{event.lower()}")
-    for table in ("sync_pending", "sync_batches", "sync_control"):
-        db.execute(f"DROP TABLE {table}")
-    install(db)
-    db.execute("UPDATE library_revision SET seq=?,hash=? WHERE id=1", (seq, token))
-    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-        raise ValueError("library migration contains broken references")

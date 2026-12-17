@@ -105,8 +105,8 @@ def open_library(path):
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA busy_timeout = 10000")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version in (0, 2):
-            # Initialize or convert the retired synchronization journal once.
+        if version == 0:
+            # Initialize an empty database once.
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
@@ -120,10 +120,6 @@ def open_library(path):
                         db.execute(statement)
                 library_changes.install(db)
                 search.install_library_index(db)
-                version = library_changes.SCHEMA_VERSION
-                db.execute(f"PRAGMA user_version = {version}")
-            elif version == 2:
-                library_changes.migrate_v2(db)
                 version = library_changes.SCHEMA_VERSION
                 db.execute(f"PRAGMA user_version = {version}")
             db.commit()
