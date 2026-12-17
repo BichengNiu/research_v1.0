@@ -49,7 +49,7 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 
 ## Streamlit 云端部署
 
-云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置，安装 Git 和 Git LFS，按 [统一资料库部署说明](unified-library.md) 仅配置 `RESEARCH_DATA_TOKEN`，使用现有 `BichengNiu/research_v1.0` 仓库的 `data/` 目录（数据公开）。应用不设额外登录或访问密码，请使用 Streamlit 私有应用权限限制访问；缺少仓库令牌时不会建立临时匿名数据库。在线暂存的 DeepSeek 密钥仍使用现有加密机制保护，仓库令牌轮换后如有需要重新输入。首次初始化发布 SQLite 基库，此后只追加事务日志及新增成果 LFS 对象。Streamlit 提交临时候选，GitHub Actions 验证并发布 main 后清理临时分支。发布工作流已内置，无须另建仓库或手动配置；候选未发布时保留本地暂存。实际部署凭据由仓库所有者配置，不提交代码仓库。数据库、增量日志和发布清单只接受第 2 版架构，不兼容旧版；旧库不自动迁移或覆盖，请使用新建空库。
+云端以 `streamlit_app.py` 为入口，仅提供 DeepSeek API。保持 RESEARCH_LOCAL_DEV 未设置；每个浏览器会话使用独立临时 SQLite 工作区及独立凭据保护，不连接 GitHub 数据仓库，不需要 Git LFS 或仓库授权。可选配置 RESEARCH_DEEPSEEK_API_KEY 作为服务端共用 AI 密钥。会话失效或服务重启可能丢失数据；请及时下载成果。结束工作后可确认清理工作区，运行中的任务不得清理。
 
 非 Windows 本地开发若使用 `RESEARCH_LOCAL_DEV=1`，设置独立的随机 `RESEARCH_LOCAL_KEY` 保护本地项目密钥；Windows 正式本地版仍使用系统保护，不需要配置。
 
@@ -61,7 +61,7 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 .\runtime\python\python.exe -s -B -X utf8 -m unittest discover -s tests -p 'test_streamlit_workflow.py' -v
 ```
 
-测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。配置云端仓库令牌后，使用自有授权资料另行跑一次实际部署验收。
+测试以模拟模型验证两个复核关口及真实 Skill 发布，并检查 HTML 和 XLSX 的解析。使用自有授权资料另行跑一次实际部署验收。
 
 ## 情报分析
 
@@ -70,3 +70,9 @@ DeepSeek 与 ChatGPT 的复查均逐块检查原文中的遗漏和误读。已�
 项目上传及追加资料按原始文件 SHA-256 拒绝字节完全相同的重复文件。确认图表转录时只保存经核对的适配记录，正式解析缓存由信息提取创建或更新；三个主模块只执行当前打开标签页的内容。
 
 历史项目目录独立归档，不执行旧流程或自动迁移。
+
+### 研究成果与数据包
+
+在临时资料库中确认入库后，下载 Markdown / PDF 或已确认资料 ZIP；研究项目的正式成果也支持 Markdown / PDF 和完整研究数据 ZIP。资料库「导出研究数据」提供两种范围：仅资料、完整工作区。完整工作区要求研究项目处于稳定状态，不包含草稿、中间检查点、原件或密钥。单包最大 200 MiB。
+
+在本地「共享资料库」点击「导入研究数据」，选择 ZIP，校验并预检，评估新增信息后确认导入。重复记录不会重新写入；冲突不覆盖。如完整项目的冻结来源身份冲突，请改用仅资料 ZIP。线上会话结束前请保存所需文件。

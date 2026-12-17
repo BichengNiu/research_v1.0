@@ -1637,22 +1637,16 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(host, "model", side_effect=model):
                 jobs_mod.work_once(folder, "test-key", queued["revision"])
             import streamlit
-            from io import BytesIO
-            from zipfile import ZipFile
             with patch.object(streamlit, "download_button", wraps=streamlit.download_button) as download:
                 ui.run()
-                args, options = download.call_args
-                self.assertEqual(args[0], "下载提取结果")
-                self.assertEqual(options["type"], "tertiary")
-                self.assertEqual(options["mime"], "application/zip")
-                with ZipFile(BytesIO(args[1]())) as archive:
-                    published = folder / "output" / queued["retrieve_run"]
-                    audit_files = json.loads((published / "audit.json").read_text(encoding="utf-8"))["files"]
-                    self.assertIn("plan.json", audit_files)
-                    self.assertEqual(set(archive.namelist()), {"audit.json", *audit_files})
-                    for filename in archive.namelist():
-                        self.assertEqual(archive.read(filename),
-                                         (folder / "output" / queued["retrieve_run"] / filename).read_bytes())
+                downloads = {call.args[0]: call for call in download.call_args_list}
+                self.assertEqual(set(downloads), {"下载 Markdown", "下载 PDF"})
+                md = downloads["下载 Markdown"]
+                self.assertEqual(md.kwargs["mime"], "text/markdown")
+                self.assertIn("Annual report", md.args[1].decode("utf-8"))
+                pdf = downloads["下载 PDF"]
+                self.assertEqual(pdf.kwargs["mime"], "application/pdf")
+                self.assertTrue(pdf.args[1]().startswith(b"%PDF"))
             setup = projects_mod.read_project(folder)
             self.assertEqual(setup["phase"], "evidence_review")
             self.assertFalse(ui.exception)
@@ -2175,11 +2169,12 @@ class StreamlitWorkflow(unittest.TestCase):
         import streamlit
         from streamlit.testing.v1 import AppTest
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_TOKEN": ""}), patch.object(streamlit,"secrets",{}):
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}), patch.object(streamlit,"secrets",{}):
             ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
             self.assertFalse(ui.exception)
-            self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
+            self.assertFalse(ui.error)
+            self.assertTrue(any(b.key == "nav-new" for b in ui.button))
+            self.addCleanup(ui.session_state["temporary-workspace"].close)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
 
     def test_new_project_requires_an_ai_key_before_initialization(self):

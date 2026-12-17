@@ -56,8 +56,17 @@ class RelatedRunner(unittest.TestCase):
         names = related(["research_core/document/validate.py",
                          "research_core/increments.py"])
         for name in ("test_synthesize", "test_collaboration_workflow", "test_information_increments",
-                     "test_library_increments", "test_library_ingest", "test_library_query", "test_library_sync"):
+                     "test_library_increments", "test_library_ingest", "test_library_query"):
             self.assertIn(name, names)
+
+    def test_transfer_changes_include_full_workflow(self):
+        names = related(["research_app/library_transfer.py"])
+        self.assertIn("test_library_transfer", names)
+        self.assertIn("test_library_projects.EndToEndLibrary.test_intake_increment_selection_synthesis_analysis_and_restore", names)
+        import unittest
+        suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+        self.assertFalse(unittest.defaultTestLoader.errors)
+        self.assertGreater(suite.countTestCases(), 1)
 
     def test_selection_includes_downstream(self):
         names = related(["research_core/selection.py"])
