@@ -131,7 +131,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
     final,_ = common.run_paths(folder,run,"retrieve")
     published = False
     try:
-        with storage.transaction(db):
+        with library_artifacts.transaction(db, root) as touched:
             if library_changes.head(db) != head:
                 raise ValueError("library changed during selection; retry with current data")
             inventory, profiles, books, jobs, captures = [], [], {}, [], []
@@ -177,7 +177,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                 storage.freeze_selection(db,project_id,run,used)
                 db.execute("INSERT INTO selection_runs VALUES (?,?,?,?)",(project_id,run,verified[3],review_key))
                 projects_mod.clear_run_checkpoints(folder,run)
-                library_artifacts.capture_run(db,root,project_id,folder,run)
+                library_artifacts.capture_run(db,root,project_id,folder,run,touched)
             state = read_state(db,project_id)
             unchanged = state.get("catalog_run") == run and state.get("retrieve_run") == run
             if unchanged and state["phase"] != SELECTION_JOB:
@@ -267,10 +267,14 @@ def _read_selection(db,root,project_id,folder,run,audit_hash):
     if not (folder/"output"/run).is_dir():
         library_artifacts.materialize(db,root,project_id,folder,run=run)
     verified = retrieve.read_publication(folder,run)
-    if verified[3] != audit_hash:
-        raise ValueError("selection publication does not match database")
     actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
                                       (project_id,run))}
+    return check_selection_references(verified, audit_hash, actual)
+
+
+def check_selection_references(verified, audit_hash, actual):
+    if verified[3] != audit_hash:
+        raise ValueError("selection publication does not match database")
     if actual != {verified[0]["candidate_versions"][eid] for eid in verified[2]}:
         raise ValueError("selection references do not match database")
     return verified
@@ -371,11 +375,11 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
             state["model_calls"] = state.get("model_calls", 0) + progress.calls
             state["reused_steps"] = progress.reused
         state["revision"] = revision+1
-        with storage.transaction(db):
+        with library_artifacts.transaction(db, root) as touched:
             if read_state(db,project_id)["revision"] != revision:
                 raise ValueError("project changed during research")
             if run:
-                library_artifacts.capture_run(db,root,project_id,folder,run)
+                library_artifacts.capture_run(db,root,project_id,folder,run,touched)
             save_state(db,project_id,state)
         return state
 
@@ -400,9 +404,10 @@ def delete(root, project_id, revision):
     folder = folder_for(root, project_id)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with projects_mod.project_lock(folder, timeout=5), projects_mod.project_lock(folder, "credential", timeout=5):
-        with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
+        with closing(storage.open_library(Path(root) / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
             if read_state(db, project_id)["revision"] != revision:
                 raise ValueError("project changed; refresh before deleting")
+            touched.update(row[0] for row in db.execute("SELECT hash FROM project_files WHERE project_id=?", (project_id,)))
             db.execute("DELETE FROM projects WHERE id=?", (project_id,))
         if folder.exists():
             shutil.rmtree(folder)

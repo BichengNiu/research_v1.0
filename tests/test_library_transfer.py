@@ -113,6 +113,59 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "原子信息"):
             transfer.read_package(repack(data, tamper))
 
+    def test_rehashed_atom_cannot_certify_factual_truth(self):
+        data = transfer.export_package(self.root, "library")
+        def tamper(files):
+            rows = common.decode(files["library.json"])
+            row = rows["atom_versions"][0]
+            previous = row["hash"]
+            atom = common.decode(row["payload"])
+            atom["status"] = "verified"
+            row["payload"] = storage.encode(atom)
+            row["hash"] = storage.atom_version(row["source_hash"], atom)
+            for current in rows["atoms"]:
+                if current["version_hash"] == previous:
+                    current["version_hash"] = row["hash"]
+            rows["increments"] = []
+            update_file(files, "library.json", rows)
+        with self.assertRaisesRegex(ValueError, "原子信息"):
+            transfer.read_package(repack(data, tamper))
+
+    def test_rehashed_selection_report_must_match_frozen_evidence(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        run, _ = library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        package = transfer.read_package(transfer.export_package(self.root))
+        by_path = {row["path"]: row for row in package.rows["project_files"]}
+        report = by_path["output/" + run + "/report.html"]
+        audit = by_path["output/" + run + "/audit.json"]
+
+        def replace(row, raw):
+            package.objects.pop(transfer.library_artifacts.object_path(row["hash"]))
+            row["hash"] = common.digest(raw)
+            package.objects[transfer.library_artifacts.object_path(row["hash"])] = raw
+
+        replace(report, b"<html><body>Unrelated content</body></html>")
+        payload = common.unseal(common.decode(package.objects[transfer.library_artifacts.object_path(audit["hash"])]))
+        payload["files"]["report.html"] = report["hash"]
+        replace(audit, common.canonical(common.seal(payload)))
+        package.rows["selection_runs"][0]["audit_hash"] = audit["hash"]
+        with self.assertRaisesRegex(ValueError, "检索报告内容"):
+            transfer.verify_publications(package)
+
+    def test_export_reuses_database_and_checks_size_before_reading_artifacts(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        with patch.object(storage, "open_library", wraps=storage.open_library) as opening:
+            data = transfer.export_package(self.root)
+        self.assertEqual([call.args[0] for call in opening.call_args_list], [self.root / "research.db"])
+        with ZipFile(BytesIO(data)) as archive:
+            limit = archive.getinfo("library.json").file_size + archive.getinfo("projects.json").file_size + 1
+        with patch.object(transfer, "MAX_BYTES", limit), patch.object(common, "read_bytes", wraps=common.read_bytes) as reading:
+            with self.assertRaisesRegex(ValueError, "大小限制"):
+                transfer.export_package(self.root)
+        self.assertFalse(any(Path(call.args[0]).parent.name == "artifacts" for call in reading.call_args_list))
+        self.assertEqual(transfer.read_package(data).rows["projects"][0]["id"], pid)
+
     def test_running_workspace_and_corrupt_artifact_are_rejected(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         run, _ = library_projects.select(self.root, pid, {}, "确认范围", select_model)
@@ -209,6 +262,23 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             transfer.import_package(local, conflict, {})
 
+    def test_duplicate_source_outside_project_scope_does_not_block_import(self):
+        local = self.root.parent / "local"
+        accepted(local, "other.txt", extra=[("other-source.txt", "机构A预计2026年石油GDP增长7.2%。".encode())])
+        accepted(self.root, "new.txt", "机构B预计2026年石油GDP增长7.2%。".encode())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            path = next(atom["source"] for atom in storage.current_atoms(db) if "机构B" in atom["quote"])
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        run, verified = library_projects.select(self.root, pid, {"source": path}, "确认范围", select_model)
+        package = transfer.read_package(transfer.export_package(self.root))
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["duplicate_sources"], 1)
+        self.assertEqual(plan.counts["new_projects"], 1)
+        decisions, _ = transfer.assess_import(local, plan, compare)
+        transfer.import_package(local, plan, decisions)
+        self.assertEqual(library_projects.read_selection(local, pid, run), verified)
+
     def test_same_source_identity_keeps_local_metadata(self):
         local = self.root.parent / "local"
         accepted(local, "local-name.txt")
@@ -284,6 +354,47 @@ class TransferContracts(unittest.TestCase):
         retry = transfer.plan_import(local, package)
         self.assertFalse(retry.conflicts)
         self.assertFalse(retry.rows["verification_events"])
+
+    def test_rehashed_verification_without_support_is_rejected(self):
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            version, = db.execute("SELECT version_hash FROM atoms").fetchone()
+            library_admin.record_verification(db, version, "unverified", [], [], "尚未核验")
+        data = transfer.export_package(self.root, "library")
+        def tamper(files):
+            rows = common.decode(files["library.json"])
+            row = rows["verification_events"][0]
+            event = common.decode(row["payload"])
+            event["status"] = "verified"
+            event.pop("id")
+            event["id"] = "V" + common.key(event)[:24]
+            row["id"] = event["id"]
+            row["payload"] = storage.encode(event)
+            rows["verification_targets"][0]["event_id"] = event["id"]
+            update_file(files, "library.json", rows)
+        with self.assertRaisesRegex(ValueError, "requires supporting evidence"):
+            transfer.read_package(repack(data, tamper))
+
+    def test_divergent_verification_does_not_replace_local_judgement(self):
+        local = self.root.parent / "local"
+        initial = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, initial)
+        decisions, _ = transfer.assess_import(local, plan)
+        transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            version, = db.execute("SELECT version_hash FROM atoms").fetchone()
+            library_admin.record_verification(db, version, "unverified", [], [], "线上较早判断")
+        with closing(storage.open_library(local / "research.db")) as db:
+            library_admin.record_verification(db, version, "unverified", [], [], "本地最新判断")
+            before = library_admin.verification_context(db, [version])
+            head = library_changes.head(db)
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, package)
+        self.assertTrue(any("核验历史冲突" in message for message in plan.conflicts))
+        with self.assertRaises(ValueError):
+            transfer.import_package(local, plan, {})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_admin.verification_context(db, [version]), before)
+            self.assertEqual(library_changes.head(db), head)
 
     def test_existing_object_checked_again_before_import_commit(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")

@@ -41,7 +41,7 @@ ROUTES = {
     ".github/workflows/retrieve-live-profile.yml": ATOM + ("test_initialization",),
     ".streamlit/config.toml": UI + ("test_shared_catalog_ui",),
     "research_app/__init__.py": WORKFLOW,
-    "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects"),
+    "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects", "test_library_transfer", "test_library_host", "test_shared_catalog_ui"),
     "research_app/library_changes.py": ("test_shared_library", "test_library_changes"),
     "research_app/library_host.py": ("test_library_host", "test_shared_catalog_ui"),
     "research_app/library_transfer.py": ("test_library_transfer", "test_library_projects.EndToEndLibrary.test_intake_increment_selection_synthesis_analysis_and_restore"),

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin as admin, library_changes, library_ingest, search, storage
+from research_app import library_admin as admin, library_ingest, search, storage
 from research_app import host
 from research_app import projects as projects_mod
 from test_synthesize import retrieval
@@ -83,7 +83,7 @@ class SharedAdministration(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "copied"):
             admin.record_verification(self.db, first, "verified", [second], [], "副本不是独立证据")
 
-    def test_origin_invalidates_verification_and_survives_replay(self):
+    def test_origin_invalidates_verification_and_survives_snapshot(self):
         first, a = self.first
         second, b = self.second
         event = admin.record_verification(self.db, first, "contradicted", [], [second], "两份预测存在差异")
@@ -94,9 +94,8 @@ class SharedAdministration(unittest.TestCase):
         self.assertEqual(len(context["origins"]), 2)
         with self.assertRaises(ValueError):
             admin.record_verification(self.db, first, "verified", [second], [], "同源不应独立证实")
-        with closing(storage.open_library(self.root / "restored.db")) as restored:
-            for batch in library_changes.batches_after(self.db, 0):
-                library_changes.apply(restored, batch)
+        snapshot = storage.backup_library(self.db, self.root / "restored.db")
+        with closing(storage.open_library(snapshot)) as restored:
             self.assertEqual(admin.verification_context(restored, [first, second]), context)
 
 

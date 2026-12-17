@@ -947,6 +947,14 @@ class SharedCatalogUI(unittest.TestCase):
             ui.file_uploader[0].upload("jinxuan-library.zip", data, "application/zip").run()
             ui.button(key="transfer-check").click().run()
             self.assertFalse(ui.exception)
+            self.assertIn("transfer-preview", ui.session_state)
+            ui.button(key="transfer-cancel").click().run()
+            self.assertFalse(ui.exception)
+            self.assertNotIn("transfer-preview", ui.session_state)
+            ui.button(key="transfer-import").click().run()
+            ui.file_uploader[0].upload("jinxuan-library.zip", data, "application/zip").run()
+            ui.button(key="transfer-check").click().run()
+            self.assertFalse(ui.exception)
             with patch.object(jobs_mod, "job_generator", side_effect=AssertionError("unexpected AI connection")):
                 ui.button(key="transfer-assess").click().run()
             self.assertFalse(ui.exception)
@@ -958,6 +966,7 @@ class SharedCatalogUI(unittest.TestCase):
             with closing(storage.open_library(Path(scratch) / "unified" / "research.db")) as db:
                 self.assertEqual(len(storage.current_atoms(db)), 1)
             self.assertTrue(any("导入成功" in w.value for w in ui.success))
+            self.assertNotIn("transfer-preview", ui.session_state)
 
     def test_cloud_sessions_are_isolated_and_create_projects_without_token(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {

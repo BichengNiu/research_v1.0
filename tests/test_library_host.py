@@ -52,3 +52,20 @@ class Deployment(unittest.TestCase):
         del work
         gc.collect()
         self.assertFalse(path.exists())
+
+    def test_active_download_blocks_cleanup_and_closed_workspace_cannot_be_reopened(self):
+        workspace = library_host.TemporaryWorkspace()
+        try:
+            with workspace.use() as root:
+                self.assertTrue(root.is_dir())
+                with self.assertRaisesRegex(ValueError, "下载任务"):
+                    workspace.close()
+                self.assertTrue((root / "research.db").is_file())
+            workspace.close()
+            self.assertFalse(root.exists())
+            with self.assertRaisesRegex(ValueError, "已清理"):
+                with workspace.use():
+                    self.fail("closed workspace was reopened")
+            self.assertFalse(root.exists())
+        finally:
+            workspace.close()

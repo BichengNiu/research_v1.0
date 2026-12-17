@@ -929,13 +929,32 @@ def value_bounds(value):
     return dict(value_min=min(low, high), value_max=max(low, high))
 
 
+def retained_field_issues(e):
+    """Field constraints that remain verifiable without a retained source file."""
+    problems = []
+    bad = problems.append
+    allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
+    if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
+    for k in ('summary','geography','indicator','report_label'):
+        if not nonempty(e.get(k)): bad('missing '+k)
+    for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
+        if k not in e: bad('missing field '+k)
+    for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
+        if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
+    if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
+    if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
+    if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
+    labels = e.get('subjects')
+    if not isinstance(labels,list) or not labels or not all(nonempty(t) for t in labels) or len(set(labels))!=len(labels): bad('missing subject labels')
+    problems.extend(check_classification(e))
+    return problems
+
+
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
     bad=problems.append
     eid=e.get('id')
-    allowed = EVIDENCE_FIELDS | {'subjects', 'attribution'} | IDENTITY_FIELDS
-    if set(e)-allowed: bad('unknown evidence fields: '+str(sorted(set(e)-allowed)))
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
     elif strict_source_fields and 'attribution' in e:
         heading = section_heading(doc['chunks'], e.get('chunk_id'))
@@ -996,23 +1015,11 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
             if {k:e.get(k) for k in ('value_min','value_max')}!=value_bounds(e['value']): bad('value_min/value_max must equal the bounds of value')
         except ValueError: pass
     elif 'value_min' in e or 'value_max' in e: bad('value bounds without numeric value')
-    for k in ('summary','geography','indicator','report_label'):
-        if not nonempty(e.get(k)): bad('missing '+k)
-    for k in ('original_institution','publication_date','reference_period','value','unit','basis','qualifier'):
-        if k not in e: bad('missing field '+k)
-    for k in ('original_institution','publication_date','reference_period','basis','qualifier','unit','value'):
-        if e.get(k) is not None and not nonempty(e[k]): bad('invalid field type/value '+k)
-    if e.get('value') is None and e.get('unit') is not None: bad('unit without numeric value')
-    if e.get('value') is not None and (not nonempty(e.get('value')) or not nonempty(e.get('unit')) or not nonempty(e.get('reference_period'))): bad('missing quantitative value/unit/period')
-    if e.get('status')!='unverified': bad('retrieval cannot certify factual truth')
-    labels = e.get('subjects')
-    if not isinstance(labels,list) or not labels or not all(nonempty(t) for t in labels) or len(set(labels))!=len(labels): bad('missing subject labels')
+    problems.extend(retained_field_issues(e))
     if 'web' in doc:
         expected={k:doc['web'].get(k) for k in ('url','title','publisher','publication_date','capture_kind')}
         if e.get('web_source')!=expected: bad('web provenance mismatch')
     elif 'web_source' in e: bad('unexpected web provenance')
-    ce=check_classification(e)
-    problems.extend(ce)
     return problems
 
 

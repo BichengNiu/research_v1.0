@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 import unittest
 
-from research_app import library_changes, search, storage
+from research_app import search, storage
 
 
 class LibraryQuery(unittest.TestCase):
@@ -53,7 +53,7 @@ class LibraryQuery(unittest.TestCase):
         self.assertEqual([a["claim_id"] for _, a in search.query_library(
             self.db, relation="pending")], ["D1"])
 
-    def test_index_revision_metadata_delete_and_replay(self):
+    def test_index_revision_metadata_delete_and_snapshot(self):
         with storage.transaction(self.db):
             self.add("D1", "Oil production increased")
             self.add("D2", "Technology investment")
@@ -67,9 +67,8 @@ class LibraryQuery(unittest.TestCase):
         self.assertFalse(search.query_library(self.db, query="Oil production"))
         self.assertFalse(search.query_library(self.db, query="Oil output"))
         self.assertEqual(len(search.query_library(self.db, query="Artificial intelligence")), 1)
-        with closing(storage.open_library(self.root / "restored.db")) as restored:
-            for batch in library_changes.batches_after(self.db, 0):
-                library_changes.apply(restored, batch)
+        snapshot = storage.backup_library(self.db, self.root / "restored.db")
+        with closing(storage.open_library(snapshot)) as restored:
             self.assertEqual(search.query_library(restored, query="Artificial intelligence"),
                              search.query_library(self.db, query="Artificial intelligence"))
             self.assertEqual(restored.execute("SELECT count(*) FROM atom_search").fetchone(), (1,))

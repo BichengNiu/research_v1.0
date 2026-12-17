@@ -41,10 +41,14 @@ assessments, verification events, project selections and result references.
 Original documents, complete parsed chunks and raw web captures are temporary
 intake inputs, not published data. Only content-addressed research result objects
 are kept outside SQLite. After durable acceptance, committed intake can be
-cleared. The only supported database, manifest and transaction schema is version 2.
-Older schemas are rejected, not migrated or used as a fallback. Start with a
-new empty library; existing data is not automatically deleted. Corrections
-only revise summaries of accepted evidence.
+cleared. SQLite schema 3 uses a single committed revision record rather than
+retaining full row-change journals. Opening schema 2 performs a one-time atomic
+conversion, preserving all business tables, frozen evidence, and the previous
+revision identifier while removing the retired synchronization journal. Schema
+1 and unrelated databases are rejected without deletion or fallback. Make a
+local backup before upgrading if the retired journal itself must be retained.
+The portable business record schema remains 2. Corrections only revise summaries
+of accepted evidence.
 
 ## Local and temporary online storage
 
@@ -55,7 +59,7 @@ configuration.
 The online application uses a separate temporary SQLite workspace for each
 Streamlit session. It never publishes data to GitHub. The session and its queued
 jobs hold the temporary directory alive; explicit cleanup is permitted only when
-jobs are idle. Session loss or a server restart may lose undownloaded results.
+research and download tasks are idle. Session loss or a server restart may lose undownloaded results.
 An optional RESEARCH_DEEPSEEK_API_KEY can be configured by the host; personal
 credentials are encrypted with a separate random secret per session.
 
@@ -64,7 +68,7 @@ credentials are encrypted with a separate random secret per session.
 Use the library's export control to download a ZIP of accepted sources and
 information, or the complete stable workspace including published selections,
 syntheses, analyses and frozen evidence. Reports are downloadable as Markdown
-or PDF. Confirm intake first to export its data; drafts and running or blocked
+or PDF; report conversion runs only on download. Confirm intake first to export its data; drafts and running or blocked
 projects are excluded from complete workspace export until resolved. The ZIP
 contains no uploaded originals, credentials, database pages or checkpoints.
 Only version 1 of the portable format with schema 2 is supported (200 MiB and
@@ -74,7 +78,8 @@ On the local library page, import the ZIP, preflight against the destination,
 assess newly active information, then explicitly confirm the transaction. Exact
 records are skipped, local source metadata and increment judgments are retained,
 and conflicting project histories or evidence identities are never overwritten.
-When identical originals have different source identities, use a library-only
-package; references that cannot be preserved are reported and skipped. Full
-workspaces with incompatible frozen references are rejected. A changed local
+Identical originals with different source identities are skipped. Full
+workspaces are rejected only if a frozen candidate refers to such a skipped
+identity. Use a library-only package in that case. Divergent verification
+histories concerning the same evidence are conflicts; local judgments are retained. A changed local
 library requires a fresh preflight. Imported projects use local AI credentials.

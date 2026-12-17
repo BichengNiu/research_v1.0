@@ -10,10 +10,11 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from research_app import library_artifacts, library_changes, library_increments, library_projects, projects, storage
-from research_core import analyze, common, document, increments, information, validate
+from research_core import analyze, common, document, increments, information, retrieve, selection, validate
 
 FORMAT = "jinxuan-transfer"
 VERSION = 1
+LIBRARY_SCHEMA = 2  # Business record schema, independent of SQLite's internal revision table.
 MAX_BYTES = 200 * 1024 * 1024
 MAX_FILES = 20000
 LIBRARY_TABLES = ("sources", "source_versions", "atom_versions", "atoms", "increments",
@@ -32,7 +33,6 @@ class Package:
     scope: str
     rows: dict
     objects: dict
-    checksum: str
 
 
 def require(condition, message):
@@ -151,7 +151,11 @@ def validate_records(rows):
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "来源标识或哈希不匹配。")
         metadata = object_json(row["metadata"])
         profile = metadata.get("acceptance", {}).get("profile", {})
-        require(profile.get("source") == path and profile.get("status") in {"passed", "provisional"},
+        acceptance = metadata["acceptance"]
+        require(profile.get("source") == path and profile.get("status") in {"passed", "provisional"}
+                and common.nonempty(acceptance.get("run"))
+                and all(isinstance(acceptance.get(key), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", acceptance[key])
+                        for key in ("audit_hash", "parse_checksum")),
                 "来源缺少正式验收记录。")
     for (version,), row in index["atom_versions"].items():
         atom = object_json(row["payload"])
@@ -161,9 +165,26 @@ def validate_records(rows):
                 and atom.get("claim_id") == row["claim_id"]
                 and re.fullmatch(r"C[0-9a-f]{24}", row["claim_id"])
                 and atom.get("id") == validate.evidence_id(atom)
-                and not validate.check_classification(atom)
+                and information.IDENTITY_FIELDS <= atom.keys()
+                and (atom["origin_id"] is None or re.fullmatch(r"O[0-9a-f]{24}", atom["origin_id"]))
+                and not validate.retained_field_issues(atom)
+                and all(common.nonempty(atom.get(key)) for key in ("chunk_id", "location", "quote"))
+                and type(atom.get("quote_start")) is int and atom["quote_start"] >= 0
                 and storage.atom_version(row["source_hash"], atom) == version,
                 "原子信息身份、分类或版本哈希不匹配。")
+        # Verify the retained quotation span and numeric bounds, not the unavailable original.
+        literal = atom.get("value_literal")
+        if atom["value"] is not None or literal is not None or atom.get("value_start") is not None:
+            require(common.nonempty(literal) and type(atom.get("value_start")) is int,
+                    "原子信息数值定位无效。")
+            start = atom["value_start"] - atom["quote_start"]
+            require(start >= 0 and atom["quote"][start:start+len(literal)] == literal,
+                    "原子信息数值与保留引文不匹配。")
+        if atom["value"] is not None:
+            require({k: atom.get(k) for k in ("value_min", "value_max")} == validate.value_bounds(atom["value"]),
+                    "原子信息数值边界不匹配。")
+        else:
+            require("value_min" not in atom and "value_max" not in atom, "原子信息数值边界无效。")
         atoms[version] = atom
         evidence_versions[atom["id"], information.evidence_version(atom)] = version
     for row in rows["increments"]:
@@ -176,6 +197,7 @@ def validate_records(rows):
             other = atoms.get(ref["version_hash"])
             require(other is not None and ref["evidence_id"] == other["id"], "增量关系引用缺失。")
     prior = set()
+    events_by_version = {}
     targets = {}
     for row in rows["verification_targets"]:
         targets.setdefault(row["event_id"], set()).add(row["version_hash"])
@@ -194,6 +216,26 @@ def validate_records(rows):
                 and targets.get(row["id"], set()) == {evidence_versions[eid, version]
                                                        for eid, version in own.items()},
                 "核验事件引用缺失。")
+        referenced = {eid: atoms[evidence_versions[eid, version]] for eid, version in refs.items()}
+        context = {}
+        for eid, version in refs.items():
+            context.update(events_by_version.get(evidence_versions[eid, version], {}))
+        records = [context[seq] for seq in sorted(context)]
+        if event["kind"] == "verification":
+            expected = information.verification_event(referenced, records, event["evidence_id"], event["status"],
+                        list(event["supporting_evidence"]), list(event["contradicting_evidence"]), event["reason"])
+            if event["status"] != "unverified":
+                target = referenced[event["evidence_id"]]
+                body = object_json(sources[target["source_hash"],]["metadata"]).get("body_hash")
+                relevant = event["contradicting_evidence"] if event["status"] == "contradicted" else event["supporting_evidence"]
+                require(not body or all(body != object_json(sources[referenced[eid]["source_hash"],]["metadata"]).get("body_hash")
+                                        for eid in relevant), "核验不能以复制的同源文本作为佐证。")
+        else:
+            expected = information.origin_event(referenced, records, list(event["evidence"]),
+                                                event["origin_reference"], event["reason"])
+        require(all(event.get(key) == value for key, value in expected.items()), "核验事件业务字段不一致。")
+        for version in targets[row["id"]]:
+            events_by_version.setdefault(version, {})[row["seq"]] = event
         prior.add(row["id"])
     for row in rows["atom_revisions"]:
         previous, current = atoms.get(row["old_hash"]), atoms.get(row["new_hash"])
@@ -217,39 +259,57 @@ def insert_rows(db, rows):
     for table in (*LIBRARY_TABLES, *PROJECT_TABLES):
         _, columns = library_changes.TABLES[table]
         sql = f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})"
-        for row in rows[table]:
-            values = [row[key] for key in columns]
-            if table == "sources":
-                values[1] = None  # circular source/current version FK
-            db.execute(sql, values)
+        # Source current_hash is set after inserting its version (circular FK).
+        db.executemany(sql, ([None if table == "sources" and key == "current_hash" else row[key]
+                              for key in columns] for row in rows[table]))
         if table == "source_versions":
             db.executemany("UPDATE sources SET current_hash=? WHERE id=? AND current_hash IS NOT ?",
                            [(row["current_hash"], row["id"], row["current_hash"]) for row in rows["sources"]])
 
 
-def verify_publications(package):
-    """Reuse existing publication validators in a disposable workspace."""
-    expected, kinds = project_runs(package.rows)
-    refs = {(row["project_id"], row["path"]): row["hash"] for row in package.rows["project_files"]}
+def verify_publications(package, *, check_database=True):
+    """Validate imported relational records and the original published bytes."""
+    rows = package.rows
+    expected, kinds = project_runs(rows)
+    refs = {(row["project_id"], row["path"]): row["hash"] for row in rows["project_files"]}
     require(refs.keys() == expected.keys(), "研究成果文件清单不完整或包含无关文件。")
     require(set(package.objects) == {library_artifacts.object_path(digest) for digest in refs.values()},
             "研究成果对象清单不匹配。")
+    if not check_database and not rows["projects"]:
+        return
     with TemporaryDirectory(prefix="jinxuan-transfer-check-") as tmp:
         root = Path(tmp)
-        with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
-            insert_rows(db, package.rows)
-            require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "数据引用不完整。")
-        for name, raw in package.objects.items():
-            common.atomic(root / name, raw)
-        for pid in {row["id"] for row in package.rows["projects"]}:
-            folder = library_projects.folder_for(root, pid)
-            state = library_projects.restore_project(root, pid)
+        # Export rows already came from an FK-enforced committed SQLite snapshot.
+        # Only an untrusted import needs a temporary relational constraint check.
+        if check_database:
+            with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
+                insert_rows(db, rows)
+                require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "数据引用不完整。")
+        if not rows["projects"]:
+            return
+        payloads = {row["hash"]: row["payload"] for row in rows["atom_versions"]}
+        audits = {(row["project_id"], row["run_id"]): row["audit_hash"] for row in rows["selection_runs"]}
+        selected = {}
+        for row in rows["selections"]:
+            selected.setdefault((row["project_id"], row["run_id"]), set()).add(row["version_hash"])
+        for (pid, path), digest in refs.items():
+            common.atomic(root / pid / path, package.objects[library_artifacts.object_path(digest)])
+        for row in rows["project_states"]:
+            pid, state = row["project_id"], object_json(row["payload"])
+            folder = root / pid
             for (owner, run), kind in kinds.items():
                 if owner != pid or kind != "selection":
                     continue
-                plan, _, _, _ = library_projects.read_selection(root, pid, run)
-                candidates = library_projects.reviewed_candidates(root, plan)
+                verified = library_projects.check_selection_references(
+                    retrieve.read_publication(folder, run), audits[pid, run], selected.get((pid, run), set()))
+                plan, _, chosen, _ = verified
+                candidates = {eid: object_json(payloads[version])
+                              for eid, version in plan["candidate_versions"].items()}
                 require(all(eid == atom["id"] for eid, atom in candidates.items()), "冻结候选证据不匹配。")
+                candidates = dict(sorted(candidates.items(), key=lambda pair: pair[1]["claim_id"]))
+                require(selection.render(plan["selection"], chosen, candidates) ==
+                        common.read_bytes(folder / "output" / run / "report.html"),
+                        "检索报告内容与冻结证据不一致。")
             for history in state["history"]:
                 result = document._reuse(folder, history["retrieve_run"], history["synth_run"],
                                          history["task"], historical=True)
@@ -272,23 +332,31 @@ def export_package(root, scope="workspace"):
         require({(row["project_id"], row["path"]) for row in rows["project_files"]} == expected.keys(),
                 "已验收研究成果文件缺失。")
         require(rows["sources"] or rows["projects"], "没有可导出的已提交研究数据。")
+        require(sum(len(value.encode("utf-8")) for records in rows.values() for row in records
+                    for value in row.values() if value is not None) <= MAX_BYTES,
+                "研究数据包超过大小限制。")
         validate_records(rows)
         files = {"library.json": common.canonical({k: rows[k] for k in LIBRARY_TABLES}),
                  "projects.json": common.canonical({k: rows[k] for k in PROJECT_TABLES})}
-        for digest in sorted({row["hash"] for row in rows["project_files"]}):
+        total = sum(map(len, files.values()))
+        digests = sorted({row["hash"] for row in rows["project_files"]})
+        require(len(digests) + 3 <= MAX_FILES and total <= MAX_BYTES, "研究数据包超过大小限制。")
+        for digest in digests:
             name = library_artifacts.object_path(digest)
-            raw = common.read_bytes(root / name)
+            path = common.safe_path(root / name)
+            require(path.stat().st_size <= MAX_BYTES - total, "研究数据包超过大小限制。")
+            raw = common.read_bytes(path)
+            total += len(raw)
+            require(total <= MAX_BYTES, "研究数据包超过大小限制。")
             require(common.digest(raw) == digest, "研究成果对象损坏。")
             files[name] = raw
         db.commit()
-    require(len(files) + 1 <= MAX_FILES and sum(map(len, files.values())) <= MAX_BYTES,
-            "研究数据包超过大小限制。")
     if rows["projects"]:
         verify_publications(Package(scope, rows, {name: raw for name, raw in files.items()
-                                                 if OBJECT.fullmatch(name)}, ""))
-    manifest = {"format": FORMAT, "version": VERSION, "library_schema": library_changes.SCHEMA_VERSION,
-                "scope": scope, "files": {name: {"sha256": common.digest(raw)[7:], "size": len(raw)}
-                                         for name, raw in files.items()}}
+                                                 if OBJECT.fullmatch(name)}), check_database=False)
+    manifest = {"format": FORMAT, "version": VERSION, "library_schema": LIBRARY_SCHEMA,
+                "scope": scope, "files": {name: {"sha256": name[10:] if OBJECT.fullmatch(name) else common.digest(raw)[7:],
+                                               "size": len(raw)} for name, raw in files.items()}}
     manifest_data = common.canonical(manifest)
     require(sum(map(len, files.values())) + len(manifest_data) <= MAX_BYTES, "研究数据包超过大小限制。")
     buffer = BytesIO()
@@ -319,7 +387,7 @@ def read_package(data):
             require(set(manifest) == {"format", "version", "library_schema", "scope", "files"}
                     and manifest["format"] == FORMAT and type(manifest["version"]) is int
                     and manifest["version"] == VERSION and type(manifest["library_schema"]) is int
-                    and manifest["library_schema"] == library_changes.SCHEMA_VERSION
+                    and manifest["library_schema"] == LIBRARY_SCHEMA
                     and manifest["scope"] in {"library", "workspace"}
                     and isinstance(manifest["files"], dict)
                     and set(manifest["files"]) == names - {"manifest.json"}, "不支持的研究数据格式或清单。")
@@ -342,7 +410,7 @@ def read_package(data):
     rows = library | project
     require(manifest["scope"] == "workspace" or not any(project.values()), "资料包不能包含研究项目。")
     require(rows["sources"] or rows["projects"], "研究数据包为空。")
-    package = Package(manifest["scope"], rows, files, common.digest(data))
+    package = Package(manifest["scope"], rows, files)
     try:
         validate_records(rows)
         verify_publications(package)
@@ -403,6 +471,15 @@ def plan_import(root, package):
         head = library_changes.head(db)
         matching = local_matches(db, incoming)
         last_seq = int(db.execute("SELECT coalesce(max(seq),'0') FROM verification_events").fetchone()[0])
+        # A destination-only judgement may concern the same evidence even when
+        # its immutable event ID differs from every event in the package.
+        local_only_refs = set()
+        if incoming["verification_events"]:
+            incoming_ids = {row["id"] for row in incoming["verification_events"]}
+            for event_id, payload in db.execute("SELECT id,payload FROM verification_events"):
+                if event_id not in incoming_ids:
+                    _, refs = event_references(object_json(payload))
+                    local_only_refs.update(refs.items())
         db.commit()
     local = row_index(matching)
     incoming_index = row_index(incoming)
@@ -424,8 +501,6 @@ def plan_import(root, package):
         existing = local["source_versions"].get((row["hash"],))
         if existing and (existing["source_id"], existing["path"]) != (row["source_id"], row["path"]):
             skipped_sources.add(row["source_id"])
-            if incoming["projects"]:
-                conflicts.append(f"重复原件 {row['path']} 的来源身份不同，完整项目的冻结引用无法保留；请使用仅资料包。")
     local_paths = {row["path"]: row["hash"] for row in matching["source_versions"]}
     for row in incoming["sources"]:
         if row["id"] not in skipped_sources:
@@ -441,6 +516,13 @@ def plan_import(root, package):
         # Identical source bytes and identity: keep destination bibliography/metadata.
 
     skipped_versions = {row["hash"] for row in incoming["atom_versions"] if row["source_hash"] in skipped_hashes}
+    if skipped_versions:
+        for row in incoming["project_files"]:
+            if not row["path"].endswith("/plan.json"):
+                continue
+            plan = common.record_payload(object_json(package.objects[library_artifacts.object_path(row["hash"])]))
+            if skipped_versions.intersection(plan["candidate_versions"].values()):
+                conflicts.append(f"项目 {row['project_id']} 的冻结候选证据存在不同来源身份；请使用仅资料包。")
     old_claims = {row["claim_id"] for row in matching["atom_versions"]}
     incoming_claims = {row["claim_id"] for row in incoming["atom_versions"] if row["hash"] not in skipped_versions}
     for claim in incoming_claims & old_claims:
@@ -504,6 +586,9 @@ def plan_import(root, package):
                 conflict("verification_events", row["id"])
             continue
         _, refs = event_references(event)
+        if local_only_refs.intersection(refs.items()):
+            conflicts.append(f"核验历史冲突：{row['id']} 涉及本地独有的核验判断，不会改变本地判断。")
+            continue
         if (any(by_evidence[eid, version] not in available for eid, version in refs.items())
                 or any(event.get(field) is not None and event[field] not in event_ids
                        for field in ("previous", "supersedes"))):
@@ -522,7 +607,7 @@ def plan_import(root, package):
 
     # An identical previously imported project is a no-op. Different project
     # histories are not merged or overwritten in this format.
-    expected, _ = project_runs(incoming)
+    expected = {(row["project_id"], row["path"]) for row in incoming["project_files"]}
     existing_projects = {row["id"] for row in matching["projects"]}
     for table in PROJECT_TABLES:
         keys, _ = library_changes.TABLES[table]
@@ -587,31 +672,16 @@ def import_package(root, plan, decisions):
     require(not plan.conflicts, "存在导入冲突，未写入任何研究数据。")
     require(decisions.keys() == plan.active.keys(), "请完成新增信息的增量评估。")
     root = Path(root)
-    created = []
-    with closing(storage.open_library(root / "research.db")) as db:
-        try:
-            with storage.transaction(db):
-                require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
-                for name, raw in plan.objects.items():
-                    target = common.safe_path(root / name)
-                    if target.exists():
-                        require(common.file_digest(target)[0] == common.digest(raw), "本地成果对象已变化。")
-                    else:
-                        common.atomic(target, raw)
-                        created.append(target)
-                insert_rows(db, plan.rows)
-                library_increments.save(db, decisions)
-                require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "导入后数据引用不完整。")
-        except BaseException:
-            if created:
-                # The failed write released its transaction; recheck references
-                # under the writer lock before removing newly created objects.
-                db.execute("BEGIN IMMEDIATE")
-                try:
-                    for target in created:
-                        if not db.execute("SELECT 1 FROM project_files WHERE hash=?", ("sha256:" + target.name,)).fetchone():
-                            target.unlink(missing_ok=True)
-                finally:
-                    db.rollback()
-            raise
+    with closing(storage.open_library(root / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
+        require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
+        for name, raw in plan.objects.items():
+            target = common.safe_path(root / name)
+            if target.exists():
+                require(common.file_digest(target)[0] == common.digest(raw), "本地成果对象已变化。")
+            else:
+                common.atomic(target, raw)
+                touched.add("sha256:" + target.name)
+        insert_rows(db, plan.rows)
+        library_increments.save(db, decisions)
+        require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "导入后数据引用不完整。")
     return dict(plan.counts, relations=dict(Counter(row["relation"] for row in decisions.values())))
