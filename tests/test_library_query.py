@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 import unittest
 
-from research_app import library_changes, search, storage
+from research_app import search, storage
 
 
 class LibraryQuery(unittest.TestCase):
