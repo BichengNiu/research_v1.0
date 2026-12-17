@@ -289,11 +289,14 @@ def export_package(root, scope="workspace"):
     manifest = {"format": FORMAT, "version": VERSION, "library_schema": library_changes.SCHEMA_VERSION,
                 "scope": scope, "files": {name: {"sha256": common.digest(raw)[7:], "size": len(raw)}
                                          for name, raw in files.items()}}
+    manifest_data = common.canonical(manifest)
+    require(sum(map(len, files.values())) + len(manifest_data) <= MAX_BYTES, "研究数据包超过大小限制。")
     buffer = BytesIO()
     with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
-        archive.writestr("manifest.json", common.canonical(manifest))
+        archive.writestr("manifest.json", manifest_data)
         for name, raw in sorted(files.items()):
             archive.writestr(name, raw)
+    require(buffer.tell() <= MAX_BYTES, "研究数据包超过大小限制。")
     return buffer.getvalue()
 
 
@@ -433,8 +436,9 @@ def plan_import(root, package):
             continue
         if row["path"] in local_paths and local_paths[row["path"]] != row["hash"]:
             conflict("source_versions", row["path"])
-        else:
+        elif (row["hash"],) not in local["source_versions"]:
             add("source_versions", row)
+        # Identical source bytes and identity: keep destination bibliography/metadata.
 
     skipped_versions = {row["hash"] for row in incoming["atom_versions"] if row["source_hash"] in skipped_hashes}
     old_claims = {row["claim_id"] for row in matching["atom_versions"]}
@@ -535,6 +539,7 @@ def plan_import(root, package):
         additions[table] = [row for row in incoming[table] if row[field] not in existing_projects]
 
     objects = {}
+    missing_objects = 0
     new_objects = {library_artifacts.object_path(row["hash"]) for row in additions["project_files"]}
     for name, raw in package.objects.items():
         path = common.safe_path(root / name)
@@ -542,9 +547,11 @@ def plan_import(root, package):
             if common.file_digest(path)[0] != common.digest(raw):
                 conflict("成果对象", name)
         elif name in new_objects:
-            objects[name] = raw
+            missing_objects += 1
         else:
             conflicts.append(f"本地已有项目缺少成果对象 {name}。")
+        if name in new_objects:
+            objects[name] = raw
 
     counts = dict(new_sources=len(additions["source_versions"]),
                   duplicate_sources=sum((row["hash"],) in local["source_versions"] for row in incoming["source_versions"]),
@@ -552,7 +559,7 @@ def plan_import(root, package):
                   duplicate_versions=sum((row["hash"],) in local["atom_versions"] or row["hash"] in skipped_versions
                                          for row in incoming["atom_versions"]),
                   new_projects=len(additions["projects"]), duplicate_projects=len(existing_projects),
-                  new_objects=len(objects), skipped_dependencies=skipped_dependencies)
+                  new_objects=missing_objects, skipped_dependencies=skipped_dependencies)
     return ImportPlan(head, additions, active, entries, objects, counts, tuple(dict.fromkeys(conflicts)))
 
 

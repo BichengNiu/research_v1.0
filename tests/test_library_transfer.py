@@ -24,11 +24,11 @@ def select_model(_, payload):
     return {"decisions": {eid: dict(role="direct", reason="测试选证") for eid in ids}}
 
 
-def accepted(root, title="source.txt", content=None):
+def accepted(root, title="source.txt", content=None, extra=()):
     if content is None:
         content = "机构A预计2026年石油GDP增长6.5%。".encode()
     with patch.object(host, "model", return_value={"fields": {}}):
-        folder, _ = library_ingest.initialize_batch(root, [(title, content)], provider="deepseek",
+        folder, _ = library_ingest.initialize_batch(root, [(title, content), *extra], provider="deepseek",
                                                     api_key="fixture-secret-key", credential_secret="fixture-secret")
     retrieval(folder, "fixture")
     state = projects.read_project(folder)
@@ -170,7 +170,7 @@ class TransferContracts(unittest.TestCase):
 
     def test_import_into_nonempty_library_assesses_only_new_atoms(self):
         local = self.root.parent / "local"
-        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长5.5%。".encode())
+        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长7.2%。".encode())
         package = transfer.read_package(transfer.export_package(self.root, "library"))
         plan = transfer.plan_import(local, package)
         self.assertFalse(plan.conflicts)
@@ -189,7 +189,7 @@ class TransferContracts(unittest.TestCase):
 
     def test_duplicate_original_different_source_identity(self):
         local = self.root.parent / "local"
-        accepted(local, "other.txt")
+        accepted(local, "other.txt", extra=[("other-source.txt", "机构A预计2026年石油GDP增长7.2%。".encode())])
         library = transfer.read_package(transfer.export_package(self.root, "library"))
         plan = transfer.plan_import(local, library)
         self.assertFalse(plan.conflicts)
@@ -208,6 +208,21 @@ class TransferContracts(unittest.TestCase):
         self.assertTrue(conflict.conflicts)
         with self.assertRaises(ValueError):
             transfer.import_package(local, conflict, {})
+
+    def test_same_source_identity_keeps_local_metadata(self):
+        local = self.root.parent / "local"
+        accepted(local, "local-name.txt")
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        with closing(storage.open_library(local / "research.db")) as db:
+            before = library_changes.head(db)
+            metadata = db.execute("SELECT metadata FROM source_versions").fetchone()[0]
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["new_versions"], 0)
+        transfer.import_package(local, plan, {})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_changes.head(db), before)
+            self.assertEqual(db.execute("SELECT metadata FROM source_versions").fetchone()[0], metadata)
 
     def test_project_conflict_and_stale_plan_do_not_overwrite(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
@@ -233,7 +248,7 @@ class TransferContracts(unittest.TestCase):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         library_projects.select(self.root, pid, {}, "确认范围", select_model)
         local = self.root.parent / "local"
-        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长5.5%。".encode())
+        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长7.2%。".encode())
         package = transfer.read_package(transfer.export_package(self.root))
         plan = transfer.plan_import(local, package)
         decisions, _ = transfer.assess_import(local, plan, compare)
