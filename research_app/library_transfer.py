@@ -1,7 +1,7 @@
 """Portable accepted research data. No database pages, credentials or remote sync."""
 from contextlib import closing
 from dataclasses import dataclass
-from collections import Counter
+from collections import Counter, defaultdict
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 import re
@@ -616,10 +616,14 @@ def plan_import(root, package):
     for table in PROJECT_TABLES:
         keys, _ = library_changes.TABLES[table]
         field = "id" if table == "projects" else "project_id"
+        sent_by_project, here_by_project = defaultdict(list), defaultdict(list)
+        for row in incoming[table]:
+            sent_by_project[row[field]].append(row)
+        for row in matching[table]:
+            if table != "project_files" or (row[field], row["path"]) in expected:
+                here_by_project[row[field]].append(row)
         for pid in existing_projects:
-            sent = [row for row in incoming[table] if row[field] == pid]
-            here = [row for row in matching[table] if row[field] == pid and
-                    (table != "project_files" or (pid, row["path"]) in expected)]
+            sent, here = sent_by_project[pid], here_by_project[pid]
             if table != "selection_runs":
                 sent = sorted(sent, key=lambda row: tuple(row[k] for k in keys))
                 here = sorted(here, key=lambda row: tuple(row[k] for k in keys))
