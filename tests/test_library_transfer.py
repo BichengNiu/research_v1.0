@@ -248,6 +248,23 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             transfer.import_package(local, conflict, {})
 
+    def test_duplicate_source_outside_project_scope_does_not_block_import(self):
+        local = self.root.parent / "local"
+        accepted(local, "other.txt", extra=[("other-source.txt", "机构A预计2026年石油GDP增长7.2%。".encode())])
+        accepted(self.root, "new.txt", "机构B预计2026年石油GDP增长7.2%。".encode())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            path = next(atom["source"] for _, atom in storage.current_atoms(db) if "机构B" in atom["quote"])
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        run, verified = library_projects.select(self.root, pid, {"source": path}, "确认范围", select_model)
+        package = transfer.read_package(transfer.export_package(self.root))
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["duplicate_sources"], 1)
+        self.assertEqual(plan.counts["new_projects"], 1)
+        decisions, _ = transfer.assess_import(local, plan, compare)
+        transfer.import_package(local, plan, decisions)
+        self.assertEqual(library_projects.read_selection(local, pid, run), verified)
+
     def test_same_source_identity_keeps_local_metadata(self):
         local = self.root.parent / "local"
         accepted(local, "local-name.txt")
@@ -323,6 +340,25 @@ class TransferContracts(unittest.TestCase):
         retry = transfer.plan_import(local, package)
         self.assertFalse(retry.conflicts)
         self.assertFalse(retry.rows["verification_events"])
+
+    def test_rehashed_verification_without_support_is_rejected(self):
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            version, = db.execute("SELECT version_hash FROM atoms").fetchone()
+            library_admin.record_verification(db, version, "unverified", [], [], "尚未核验")
+        data = transfer.export_package(self.root, "library")
+        def tamper(files):
+            rows = common.decode(files["library.json"])
+            row = rows["verification_events"][0]
+            event = common.decode(row["payload"])
+            event["status"] = "verified"
+            event.pop("id")
+            event["id"] = "V" + common.key(event)[:24]
+            row["id"] = event["id"]
+            row["payload"] = storage.encode(event)
+            rows["verification_targets"][0]["event_id"] = event["id"]
+            update_file(files, "library.json", rows)
+        with self.assertRaisesRegex(ValueError, "requires supporting evidence"):
+            transfer.read_package(repack(data, tamper))
 
     def test_divergent_verification_does_not_replace_local_judgement(self):
         local = self.root.parent / "local"

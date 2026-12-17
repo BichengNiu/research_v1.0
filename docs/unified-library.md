@@ -74,7 +74,8 @@ On the local library page, import the ZIP, preflight against the destination,
 assess newly active information, then explicitly confirm the transaction. Exact
 records are skipped, local source metadata and increment judgments are retained,
 and conflicting project histories or evidence identities are never overwritten.
-When identical originals have different source identities, use a library-only
-package; references that cannot be preserved are reported and skipped. Full
-workspaces with incompatible frozen references are rejected. A changed local
+Identical originals with different source identities are skipped. Full
+workspaces are rejected only if a frozen candidate refers to such a skipped
+identity. Use a library-only package in that case. Divergent verification
+histories concerning the same evidence are conflicts; local judgments are retained. A changed local
 library requires a fresh preflight. Imported projects use local AI credentials.

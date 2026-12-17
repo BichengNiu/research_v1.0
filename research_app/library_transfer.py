@@ -197,6 +197,7 @@ def validate_records(rows):
             other = atoms.get(ref["version_hash"])
             require(other is not None and ref["evidence_id"] == other["id"], "增量关系引用缺失。")
     prior = set()
+    events_by_version = {}
     targets = {}
     for row in rows["verification_targets"]:
         targets.setdefault(row["event_id"], set()).add(row["version_hash"])
@@ -215,6 +216,26 @@ def validate_records(rows):
                 and targets.get(row["id"], set()) == {evidence_versions[eid, version]
                                                        for eid, version in own.items()},
                 "核验事件引用缺失。")
+        referenced = {eid: atoms[evidence_versions[eid, version]] for eid, version in refs.items()}
+        context = {}
+        for eid, version in refs.items():
+            context.update(events_by_version.get(evidence_versions[eid, version], {}))
+        records = [context[seq] for seq in sorted(context)]
+        if event["kind"] == "verification":
+            expected = information.verification_event(referenced, records, event["evidence_id"], event["status"],
+                        list(event["supporting_evidence"]), list(event["contradicting_evidence"]), event["reason"])
+            if event["status"] != "unverified":
+                target = referenced[event["evidence_id"]]
+                body = object_json(sources[target["source_hash"],]["metadata"]).get("body_hash")
+                relevant = event["contradicting_evidence"] if event["status"] == "contradicted" else event["supporting_evidence"]
+                require(not body or all(body != object_json(sources[referenced[eid]["source_hash"],]["metadata"]).get("body_hash")
+                                        for eid in relevant), "核验不能以复制的同源文本作为佐证。")
+        else:
+            expected = information.origin_event(referenced, records, list(event["evidence"]),
+                                                event["origin_reference"], event["reason"])
+        require(all(event.get(key) == value for key, value in expected.items()), "核验事件业务字段不一致。")
+        for version in targets[row["id"]]:
+            events_by_version.setdefault(version, {})[row["seq"]] = event
         prior.add(row["id"])
     for row in rows["atom_revisions"]:
         previous, current = atoms.get(row["old_hash"]), atoms.get(row["new_hash"])
@@ -459,8 +480,6 @@ def plan_import(root, package):
         existing = local["source_versions"].get((row["hash"],))
         if existing and (existing["source_id"], existing["path"]) != (row["source_id"], row["path"]):
             skipped_sources.add(row["source_id"])
-            if incoming["projects"]:
-                conflicts.append(f"重复原件 {row['path']} 的来源身份不同，完整项目的冻结引用无法保留；请使用仅资料包。")
     local_paths = {row["path"]: row["hash"] for row in matching["source_versions"]}
     for row in incoming["sources"]:
         if row["id"] not in skipped_sources:
@@ -476,6 +495,13 @@ def plan_import(root, package):
         # Identical source bytes and identity: keep destination bibliography/metadata.
 
     skipped_versions = {row["hash"] for row in incoming["atom_versions"] if row["source_hash"] in skipped_hashes}
+    if skipped_versions:
+        for row in incoming["project_files"]:
+            if not row["path"].endswith("/plan.json"):
+                continue
+            plan = common.record_payload(object_json(package.objects[library_artifacts.object_path(row["hash"])]))
+            if skipped_versions.intersection(plan["candidate_versions"].values()):
+                conflicts.append(f"项目 {row['project_id']} 的冻结候选证据存在不同来源身份；请使用仅资料包。")
     old_claims = {row["claim_id"] for row in matching["atom_versions"]}
     incoming_claims = {row["claim_id"] for row in incoming["atom_versions"] if row["hash"] not in skipped_versions}
     for claim in incoming_claims & old_claims:
