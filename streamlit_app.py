@@ -2329,8 +2329,10 @@ def completed_intake_result(db, batch):
             titles = {atom["source"]: json.loads(metadata).get("bibliography", {}).get("title", {}).get("value")
                       or json.loads(metadata).get("label", atom["source"])
                       for atom, (_, metadata) in zip(atoms, rows)}
-            # Same-context review does not independently verify the sources.
-            report_downloads(report.evidence_report(atoms, titles, "provisional"), "retrieval",
+            profiles = [json.loads(metadata)["acceptance"]["profile"]["status"] for (metadata,) in
+                        db.execute("SELECT metadata FROM source_versions WHERE path LIKE ?", (prefix,))]
+            status = "provisional" if "provisional" in profiles else "passed"
+            report_downloads(report.evidence_report(atoms, titles, status), "retrieval",
                              key="completed-retrieval-" + batch)
         st.button("×", key="close-intake-result", type="tertiary", help="关闭入库结果",
                   on_click=st.session_state.pop, args=("completed_intake", None))
