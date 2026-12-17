@@ -366,7 +366,7 @@ def revision_of(ctx):
         return None
     receipt = common.load_record(projects.require_synthesis_mapping(ctx.previous_large))
     if receipt["draft_hash"] != common.key(payload["previous_candidate"]):
-        raise ValueError("原分节映射与冻结候选稿不一致")
+        raise ValueError("原分节映射与已选定的候选稿不一致")
     mapping = receipt["paragraphs"]
     feedback = payload["feedback"][-1]
     if feedback["paragraph"] not in mapping:
@@ -649,7 +649,7 @@ def synthesis_job(folder, state, generate):
         delta = frozen.get("increments", {})
         if (frozen["input"] != snapshot or frozen["task"] != task
                 or frozen.get("source_context", {}) != source_context):
-            raise ValueError("综合冻结输入、任务或来源上下文已变化，请新建运行。")
+            raise ValueError("综合所用的输入、任务或来源上下文已变化，请重新发起。")
     instructions = (
         "Synthesize all evidence under this task. Return the structured draft defined below. "
         "The host derives numbering, citation markers, mappings, bibliography and review receipt.\n" + synthesis_contracts_mod.SYNTHESIS
@@ -672,7 +672,7 @@ def synthesis_job(folder, state, generate):
         _, previous_work = common.run_paths(folder, source_run, "synthesize")
         previous_request = common.load_record(previous_work / "request.json")
         if previous_request["input"] != snapshot or previous_request["task"] != task:
-            raise ValueError("修订原稿与当前冻结任务不一致")
+            raise ValueError("修订原稿与当前已选定的任务不一致")
         if (previous_request.get("verification", {}) != verification or previous_request.get("increments", {}) != delta
                 or previous_request.get("source_context", {}) != source_context):
             raise ValueError("核验、增量或来源上下文已更新，请重新综合而非沿用原稿局部修订。")
