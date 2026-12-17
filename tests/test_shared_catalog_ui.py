@@ -332,7 +332,10 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
-            self.assertFalse(any(b.key == "nav-shared-library" for b in ui.button))
+            self.assertTrue(any(b.key == "nav-shared-library" for b in ui.button))
+            workspace = ui.session_state["temporary-workspace"]
+            self.addCleanup(workspace.close)
+            self.assertNotEqual(workspace.root, Path(scratch) / "unified")
 
 
     def test_intake_uses_existing_review_and_publishes_to_shared_library(self):
@@ -928,155 +931,38 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
 
-    def test_incomplete_online_config_does_not_connect(self):
-        from research_app import library_host
+    def test_cloud_sessions_are_isolated_and_create_projects_without_token(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_TOKEN": ""}), patch.object(
-                    library_host, "github_remote", side_effect=AssertionError("incomplete config")) as connect:
-            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
-            self.assertFalse(ui.exception)
-            self.assertFalse(any(b.key == "nav-new" for b in ui.button))
-            self.assertIn("在线统一资料库配置不完整", ui.error[0].value)
-            connect.assert_not_called()
-            self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
-
-    def test_online_connection_failure_displays_safe_diagnostic(self):
-        from research_app import library_host, library_sync
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_TOKEN": "fixture-token"}), patch.object(
-                    library_host, "github_remote", side_effect=library_sync.SyncError("GitHub API 401")):
-            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
-            self.assertFalse(ui.exception)
-            self.assertIn("GitHub API 401", ui.error[0].value)
-            self.assertNotIn("fixture-token", ui.error[0].value)
-
-    def test_actions_online_intake_cleans_original_only_after_promotion(self):
-        from research_app import library_host, library_ingest, library_sync
-        from test_library_sync import git
-        from test_synthesize import retrieval
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_TOKEN": "fixture-token",
                 "RESEARCH_DEEPSEEK_API_KEY": ""}):
-            root = Path(scratch)
-            remote = root/"remote.git"
-            remote.mkdir()
-            git(remote, "init", "--bare", "--initial-branch=main")
-            checkout = root/"checkout"
-            git(root, "clone", remote.as_uri(), str(checkout))
-            git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                "commit", "--allow-empty", "-m", "Initialize")
-            git(checkout, "push", "origin", "HEAD:main")
-            client = library_sync.GitLibrary(checkout)
-            with patch.object(library_host, "github_remote", return_value=client):
-                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20).run()
-                self.assertFalse(ui.exception)
-                base = client.incoming()
-                self.assertIsNotNone(base)
-                library_sync.promote(client, base)
-                next(b for b in ui.button if b.label == "检查发布结果").click().run()
-                self.assertFalse(ui.exception)
-                self.assertFalse(ui.error)
-                local = root/"first"/"unified"
-                with patch.object(host, "model", return_value={"fields": {}}):
-                    folder, _ = library_ingest.initialize_batch(local, [
-                        ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
-                        provider="deepseek", api_key="fixture-key", credential_secret="fixture-token")
-                retrieval(folder, "fixture")
-                state = projects_mod.read_project(folder)
-                state.update(phase="evidence_review", catalog_run="fixture-catalog")
-                projects_mod.save(folder/"state.json", state)
-                ui.button(key="nav-shared-library").click().run()
-                ui.button(key="nav-shared-intake").click().run()
-                with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
-                    eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
-                    for eid in x["targets"]}):
-                    next(b for b in ui.button if b.label == "确认入库").click().run()
-                self.assertFalse(ui.exception)
-                self.assertTrue(folder.exists())
-                self.assertFalse(any("资料已成功入库" in x.value for x in ui.markdown))
-                pending = client.incoming()
-                self.assertIsNotNone(pending)
-                self.assertEqual(git(remote, "rev-parse", "main"), base)
-                next(b for b in ui.button if b.label == "检查发布结果").click().run()
-                self.assertTrue(folder.exists())
-                self.assertEqual(client.incoming(), pending)
-                library_sync.promote(client, pending)
-                next(b for b in ui.button if b.label == "检查发布结果").click().run()
-                self.assertFalse(ui.exception)
-                self.assertFalse(ui.error)
-                self.assertEqual(ui.session_state["route"], "shared-library")
-                self.assertTrue(any("资料已成功入库" in x.value for x in ui.markdown))
-                self.assertFalse(folder.exists())
-                self.assertFalse((local/"sources").exists())
-                self.assertFalse(any(b.label == "下载原件" for b in ui.button))
-                self.assertIsNone(client.incoming())
-                with closing(storage.open_library(local/"research.db")) as db:
-                    self.assertEqual(len(storage.current_atoms(db)), 1)
-                self.assertEqual(client.manifest()["seq"], 1)
-                self.assertNotIn("sources/", git(remote, "ls-tree", "-r", "--name-only", "main"))
-
-    def test_configured_online_project_is_synced_and_recovered(self):
-        from research_app import library_host, library_sync
-        from test_library_sync import git
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch+"/first", "RESEARCH_LOCAL_DEV": "0",
-                "RESEARCH_DATA_TOKEN": "fixture-token",
-                "RESEARCH_DEEPSEEK_API_KEY": ""}):
-            root = Path(scratch)
-            remote = root/"remote.git"
-            remote.mkdir()
-            git(remote, "init", "--bare", "--initial-branch=main")
-            checkout = root/"checkout"
-            git(root, "clone", remote.as_uri(), str(checkout))
-            git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                "commit", "--allow-empty", "-m", "Initialize")
-            git(checkout, "push", "origin", "HEAD:main")
-            store = library_sync.GitLibrary(checkout)
-            with patch.object(library_host, "github_remote", return_value=store) as connect:
-                ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20).run()
-                connect.assert_called_with(str(Path(scratch+"/first").resolve()), library_sync.REPOSITORY, "fixture-token")
-                library_sync.promote(store, store.incoming())
-                next(b for b in ui.button if b.label == "检查发布结果").click().run()
-                self.assertFalse(ui.exception)
-                self.assertFalse(ui.error)
-                self.assertTrue(any(b.key == "nav-new" for b in ui.button))
-                self.assertFalse(any(w.label == "资料库访问密钥" for w in ui.text_input))
-                ui.button(key="nav-new").click().run()
-                self.assertEqual(ui.selectbox(key="shared-project-provider").options, ["DeepSeek API"])
-                self.assertEqual(ui.selectbox(key="shared-project-deepseek-model").value, "deepseek-flash")
-                self.assertEqual(ui.selectbox(key="shared-project-deepseek-effort").value, "none")
-                next(w for w in ui.text_input if w.label == "项目名称").set_value("持久项目")
-                next(w for w in ui.text_area if w.label == "研究问题").set_value("能源")
-                next(b for b in ui.button if b.label == "创建研究项目").click().run()
-                self.assertFalse(ui.exception)
-                self.assertTrue(any(b.label == "检查发布结果" for b in ui.button))
-                library_sync.promote(store, store.incoming())
-                next(b for b in ui.button if b.label == "检查发布结果").click().run()
-                self.assertFalse(ui.exception)
-                self.assertFalse(ui.error)
-                self.assertEqual(store.manifest()["seq"], 1)
-                self.assertEqual(len(git(remote, "ls-tree", "-r", "--name-only", "main").split("base/research.db"))-1, 1)
-                # Project credentials use the existing encrypted local file,
-                # without any separate hosted access password.
-                pid = ui.session_state["route"].split("/")[-1]
-                folder = library_projects.folder_for(root/"first"/"unified", pid)
-                self.assertTrue(any("暂无有效信息" in x.value for x in ui.info))
-                self.assertFalse(any(b.label == "开始查找相关信息" for b in ui.button))
-                next(b for b in ui.button if b.label == "输入 DeepSeek API Key").click().run()
-                next(w for w in ui.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
-                next(b for b in ui.button if b.label == "保存密钥").click().run()
-                self.assertFalse(ui.exception)
-                self.assertEqual(projects_mod.read_project_key(folder, "fixture-token"), "fixture-ai-key")
-                self.assertIsNone(projects_mod.read_project_key(folder, "rotated-token"))
-                self.assertNotIn(b"fixture-ai-key", (folder/".deepseek-key").read_bytes())
-                self.assertNotIn(".deepseek-key", git(remote, "ls-tree", "-r", "--name-only", "main"))
-                with patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch+"/cold"}):
-                    restored = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"), default_timeout=20)
-                    restored.run()
-                    self.assertFalse(restored.exception)
-                    self.assertTrue(any('class="project-list-name">持久项目</h3>' in card.proto.body
-                                        for card in restored.get("html")))
-                    self.assertEqual(restored.button(key="shared-open-" + pid).label, "继续研究")
+            first = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            second = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            a, b = first.session_state["temporary-workspace"], second.session_state["temporary-workspace"]
+            self.addCleanup(a.close)
+            self.addCleanup(b.close)
+            self.assertFalse(first.exception)
+            self.assertFalse(first.error)
+            self.assertNotEqual(a.root, b.root)
+            self.assertNotEqual(a.secret, b.secret)
+            first.button(key="nav-new").click().run()
+            self.assertEqual(first.selectbox(key="shared-project-provider").options, ["DeepSeek API"])
+            next(w for w in first.text_input if w.label == "项目名称").set_value("临时项目")
+            next(w for w in first.text_area if w.label == "研究问题").set_value("能源")
+            next(w for w in first.button if w.label == "创建研究项目").click().run()
+            self.assertFalse(first.exception)
+            self.assertFalse(first.error)
+            self.assertIs(first.session_state["temporary-workspace"], a)
+            pid = first.session_state["route"].split("/")[-1]
+            folder = library_projects.folder_for(a.root, pid)
+            next(w for w in first.button if w.label == "输入 DeepSeek API Key").click().run()
+            next(w for w in first.text_input if w.label == "项目 DeepSeek API Key").set_value("fixture-ai-key")
+            next(w for w in first.button if w.label == "保存密钥").click().run()
+            self.assertEqual(projects_mod.read_project_key(folder, a.secret), "fixture-ai-key")
+            self.assertIsNone(projects_mod.read_project_key(folder, b.secret))
+            with closing(storage.open_library(b.root / "research.db")) as db:
+                self.assertEqual(library_projects.list_projects(db), [])
+            self.assertFalse((Path(scratch) / "unified" / "research.db").exists())
+            second.session_state["route"] = "shared-project/" + pid
+            second.run()
+            self.assertFalse(second.exception)
+            self.assertTrue(second.error)

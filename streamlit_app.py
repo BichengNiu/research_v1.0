@@ -16,7 +16,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_sync, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, search, storage
 
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
@@ -247,8 +247,7 @@ def valid_key(key):
 
 def credential_secret():
     if not chatgpt.local_mode():
-        # The existing per-project cipher derives its key from the server token.
-        return config_value("RESEARCH_DATA_TOKEN")
+        return temporary_workspace().secret
     if sys.platform == "win32":
         return None
     secret = os.environ.get("RESEARCH_LOCAL_KEY", "").strip()
@@ -258,14 +257,14 @@ def credential_secret():
 
 
 def library_key_folder():
-    # The local version keeps one DeepSeek key for intake and every research project; never synced.
+    # Local credentials stay on the machine.
     folder = shared_root() / ".credentials"
     folder.mkdir(exist_ok=True)
     return folder
 
 
 def shared_deepseek_key():
-    """Hosted deployments share only the server key; a researcher's own key stays in their project."""
+    """Cloud deployments may provide a server key; user credentials stay in their workspace."""
     if shared_online():
         return config_value("RESEARCH_DEEPSEEK_API_KEY") or None
     try:
@@ -348,9 +347,25 @@ def sidebar():
         with st.container(key="jinxuan-nav-library" if library else "jinxuan-nav"):
             for label, page, key in (
                     ("研究项目", "home", "nav-home"),
-                    ("共享资料库", "shared-library", "nav-shared-library")):
+                    (library_label(), "shared-library", "nav-shared-library")):
                 st.button(label, key=key, width="stretch",
                           on_click=st.session_state.update, kwargs={"route": page})
+        if shared_online():
+            st.caption("临时研究工作区：会话失效或服务重启可能丢失数据，请及时下载结果。")
+            with st.popover("结束并清理工作区"):
+                st.warning("此操作将删除本会话的临时资料、项目和成果。")
+                confirmed = st.checkbox("确认已保存所需结果", key="confirm-workspace-clear")
+                if st.button("确认清理", disabled=not confirmed, key="clear-workspace"):
+                    workspace = temporary_workspace()
+                    worker = background_worker()
+                    with worker.lock:
+                        busy = any(workspace.root in folder.parents for folder in worker.running)
+                    if busy:
+                        st.warning("研究任务仍在运行，完成后方可清理。")
+                    else:
+                        workspace.close()
+                        st.session_state.clear()
+                        st.rerun()
 
 
 def submit_job(folder, key, state):
@@ -359,6 +374,8 @@ def submit_job(folder, key, state):
         work = partial(library_projects.execute_job, shared_root(), folder.name, state["revision"], api_key=key)
     else:
         work = partial(jobs_mod.work_once, folder, key, state["revision"])
+    if shared_online():
+        work = temporary_workspace().retain(work)
     background_worker().submit(folder, work)
 
 
@@ -370,7 +387,7 @@ def queue_shared(folder, key, queue, *args):
         return
     if state["phase"] in RUNNING:
         submit_job(folder, key, state)
-    sync_and_rerun()
+    save_and_rerun()
 
 
 def transition(folder, state, phase, *, resume_key=None, on_saved=None, **changes):
@@ -558,7 +575,7 @@ INTAKE_STEPS = ("添加资料", "核对资料", "提取信息", "确认入库")
 def intake_header(title, step, *, batch=None, running=False):
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                       gap="small", key="intake-navigation"):
-        st.button("← 共享资料库", on_click=st.session_state.update, kwargs={"route": "shared-library"},
+        st.button(f"← {library_label()}", on_click=st.session_state.update, kwargs={"route": "shared-library"},
                   help="返回后，已经启动的处理会继续在后台运行。" if running else None)
         if batch is not None and st.button("放弃本批", disabled=running,
                                           help="请等当前处理结束后再放弃。" if running else None):
@@ -1016,7 +1033,7 @@ def bibliography_page(folder, state):
 
         book = state["books"][source]
         if not isinstance(book.get("images"), list) or book.get("source_type") not in SOURCE_FORMS:
-            st.error("资料核对记录不完整，请返回共享资料库检查待处理资料；原有交付文件保留。")
+            st.error(f"资料核对记录不完整，请返回{library_label()}检查待处理资料；原有交付文件保留。")
             return
         key = f"{folder.name}-{source}-{state['revision']}"
         with original:
@@ -1049,7 +1066,7 @@ def bibliography_page(folder, state):
             if not any(row.get("value") for row in book["fields"].values()):
                 st.caption("未识别到出版信息，可补填已知字段，其他字段可留空。",
                            help="AI 未在原件中找到可确认的标题、作者等出版信息，因此没有自动填写，也不会编造。"
-                                "点击「确认并下一份」即可继续。入库后可在共享资料库「资料管理」中修订。")
+                                f"点击「确认并下一份」即可继续。入库后可在{library_label()}「资料管理」中修订。")
             if state["online"] and (book["fields"].get("title") or book["fields"].get("doi")):
                 if st.button("联网核对出版信息", key="lookup-" + key):
                     with st.spinner("正在联网核对出版信息……"):
@@ -1848,25 +1865,25 @@ def shared_online():
     return not chatgpt.local_mode()
 
 
+def library_label():
+    return "临时资料库" if shared_online() else "共享资料库"
+
+
 @st.cache_resource
-def open_library_host(data_root, repository="", token=""):
-    remote = library_host.github_remote(data_root, repository, token) if repository else None
-    deployment = library_host.LibraryHost(data_root, remote)
-    deployment.open()
-    return deployment
+def open_local_library(data_root):
+    return library_host.open_library(data_root)
 
 
-def shared_host():
-    if chatgpt.local_mode():
-        return open_library_host(str(projects_mod.data_root()))
-    token = config_value("RESEARCH_DATA_TOKEN")
-    if not token:
-        raise ValueError("在线统一资料库配置不完整：需要授权令牌 RESEARCH_DATA_TOKEN。")
-    return open_library_host(str(projects_mod.data_root()), library_sync.REPOSITORY, token)
+def temporary_workspace():
+    if "temporary-workspace" not in st.session_state:
+        st.session_state["temporary-workspace"] = library_host.TemporaryWorkspace()
+    return st.session_state["temporary-workspace"]
 
 
 def shared_root():
-    return shared_host().root
+    if shared_online():
+        return temporary_workspace().root
+    return open_local_library(str(projects_mod.data_root()))
 
 
 def clean_committed_intakes(root):
@@ -1876,44 +1893,21 @@ def clean_committed_intakes(root):
         st.session_state.update(route="shared-library", completed_intake=current, **{"library-view": "信息检索"})
 
 
-def publication_pending():
-    st.info("增量已提交或正在等待 GitHub Actions 发布，发布成功前保留本地暂存。")
-    if st.button("检查发布结果", type="primary"):
-        st.rerun()
-
-
-def ensure_synced():
-    error = "无法打开统一资料库，请检查配置后重试。"
+def finish_local_save():
     try:
-        deployment = shared_host()
-        error = "无法确认资料库同步状态，请重试。"
-        if deployment.has_local_changes():
-            error = "本地事务已保存，但远端同步未完成；请重试同步。"
-            deployment.sync()
-        if deployment.has_local_changes():
-            error = "本地仍有未同步事务，请重试同步。"
-            raise library_sync.SyncError("concurrent local writes remain")
-        error = "资料库已保存，但本地暂存清理未完成；请重试。"
-        clean_committed_intakes(deployment.root)
-    except library_sync.PublicationPending:
-        publication_pending()
-        return False
-    except (library_sync.SyncError, OSError, Timeout, ValueError) as exc:
-        detail = str(exc) if isinstance(exc, library_sync.SyncError) else type(exc).__name__
-        st.error(f"{error}\n\n原因：{detail}")
+        clean_committed_intakes(shared_root())
+    except (OSError, Timeout, ValueError) as exc:
+        st.error(f"资料库已保存，但本地暂存清理未完成；请重试。原因：{type(exc).__name__}")
         if st.button("重试", type="primary"):
             st.rerun()
         return False
     return True
 
 
-def sync_and_rerun(page=None):
+def save_and_rerun(page=None):
     if page:
         st.session_state["route"] = page
-    # Hosted publication runs at the top level of the next render, outside forms.
-    if shared_online():
-        st.rerun()
-    if ensure_synced():
+    if finish_local_save():
         st.rerun()
 
 
@@ -1923,42 +1917,12 @@ def library_change(action, *args):
     except (ValueError, OSError, Timeout) as exc:
         st.error(str(exc))
     else:
-        sync_and_rerun()
-
-
-def online_library_ready():
-    if not config_value("RESEARCH_DATA_TOKEN"):
-        st.error("在线统一资料库配置不完整：需要授权令牌 RESEARCH_DATA_TOKEN。")
-        return False
-    error = "在线资料库无法打开，请检查 GitHub、Git LFS 和授权配置。"
-    try:
-        deployment = shared_host()
-        error = "无法确认资料库同步状态，请重试。"
-        if deployment.has_local_changes():
-            if ensure_synced():
-                st.rerun()
-            return False
-        previous = st.session_state.get("route")
-        error = "资料库已保存，但本地暂存清理未完成；请重试。"
-        clean_committed_intakes(deployment.root)
-        if st.session_state.get("route") != previous:
-            st.rerun()
-    except library_sync.PublicationPending:
-        publication_pending()
-        return False
-    except (library_sync.SyncError, OSError, Timeout, ValueError) as exc:
-        detail = str(exc) if isinstance(exc, library_sync.SyncError) else type(exc).__name__
-        st.error(f"{error}\n\n原因：{detail}")
-        if st.button("重试", type="primary"):
-            st.rerun()
-        return False
-    return True
+        save_and_rerun()
 
 
 def shared_intake_page():
     root = shared_root()
-    if not shared_online():
-        clean_committed_intakes(root)
+    clean_committed_intakes(root)
     batches = [p.parent for p in sorted((root / ".intake").glob("*/state.json"))
                if projects_mod.UUID.fullmatch(p.parent.name)]
     if len(batches) == 1:
@@ -2014,9 +1978,9 @@ def intake_batch_page(folder):
     intake_header(INTAKE_STEPS[step - 1], step,
                   batch=None if phase == "library_committed" else folder, running=running)
     if running:
-        st.caption("返回共享资料库后，已经启动的处理会继续在后台运行。")
+        st.caption(f"返回{library_label()}后，已经启动的处理会继续在后台运行。")
     if phase == "library_committed":
-        if ensure_synced():
+        if finish_local_save():
             st.session_state["route"] = "shared-library"
             st.rerun()
         return
@@ -2040,12 +2004,12 @@ def intake_batch_page(folder):
                 project_key_dialog(folder)
                 return
             try:
-                with st.spinner("正在对照共享资料库并提交……"):
+                with st.spinner(f"正在对照{library_label()}并提交……"):
                     library_ingest.publish_batch(shared_root(), folder, jobs_mod.job_generator(state, key, compact=False))
             except (ValueError, OSError, Timeout) as exc:
                 st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
                 return
-            sync_and_rerun()
+            save_and_rerun()
         return
     project_job_status(folder, state)
     if phase == "bibliography_review":
@@ -2074,7 +2038,7 @@ def shared_projects_page(*, create=False):
             except ValueError as exc:
                 st.error(str(exc))
             else:
-                sync_and_rerun("shared-project/" + pid)
+                save_and_rerun("shared-project/" + pid)
         return
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
         st.header("研究项目", anchor=False, width="content")
@@ -2083,8 +2047,8 @@ def shared_projects_page(*, create=False):
     with closing(storage.open_library(root / "research.db")) as db:
         projects = library_projects.list_projects(db)
         if not projects:
-            st.info("还没有研究项目。点击「新建研究项目」开始研究，或前往共享资料库积累资料。")
-            st.button("前往共享资料库", on_click=st.session_state.update,
+            st.info(f"还没有研究项目。点击「新建研究项目」开始研究，或前往{library_label()}添加资料。")
+            st.button(f"前往{library_label()}", on_click=st.session_state.update,
                       kwargs={"route": "shared-library"})
         else:
             for row in projects:
@@ -2124,7 +2088,7 @@ def delete_shared_project(pid, state):
         except (ValueError, OSError, Timeout) as exc:
             st.error(str(exc))
         else:
-            sync_and_rerun("home")
+            save_and_rerun("home")
 
 
 def shared_project_page(pid):
@@ -2529,7 +2493,7 @@ def shared_catalog_page():
     root = shared_root()
     with st.container(key="shared-catalog", gap="small"):
         heading, action = st.columns([4, 1], vertical_alignment="center")
-        heading.title("共享资料库")
+        heading.title(library_label())
         pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
         intake_label = "继续处理资料" if pending else "添加资料"
         action.button(intake_label, key="nav-shared-intake", type="primary",
@@ -2561,8 +2525,12 @@ def shared_catalog_page():
                     library_sources_page(db, sources, intake_label)
 
 
-if shared_online() and not online_library_ready():
-    st.stop()
+if shared_online():
+    previous = st.session_state.get("route")
+    if not finish_local_save():
+        st.stop()
+    if st.session_state.get("route") != previous:
+        st.rerun()
 
 sidebar()
 if in_project and st.session_state.get("last_route") != route:
