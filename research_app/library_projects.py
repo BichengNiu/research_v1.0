@@ -334,7 +334,7 @@ def queue_selection(root,project_id,state,scope,confirmation):
     with closing(storage.open_library(Path(root)/"research.db")) as db:
         db.execute("BEGIN")
         head = list(library_changes.head(db))
-        versions = [version for version, _ in search.query_library(db, **scope)]
+        versions = search.query_library_versions(db, **scope)
     return queue_job(root,project_id,state["revision"],SELECTION_JOB,
                      selection_request=dict(scope=scope,confirmation=confirmation,return_phase=state["phase"],
                                             head=head, versions=versions))
