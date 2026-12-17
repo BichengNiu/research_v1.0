@@ -6,6 +6,7 @@ worktrees isolate incomplete publications; only a fast-forward push is durable.
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import base64
 import hashlib
@@ -36,6 +37,18 @@ class SyncError(RuntimeError):
 
 class PublicationPending(SyncError):
     """A candidate exists but Actions has not yet published it to main."""
+
+
+def git_failure(operation, stderr):
+    """Classify Git failures without returning raw output or credentials."""
+    detail = (stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr).lower()
+    if any(marker in detail for marker in ("authentication failed", "bad credentials", "write access to repository not granted", "permission denied", "403", "401", "could not read username", "invalid username or token")):
+        return SyncError(f"Git {operation} 授权失败：检查令牌有效期及仓库 Contents 读写权限。")
+    if "git-lfs" in detail or "git lfs" in detail or "lfs" in operation:
+        return SyncError(f"Git {operation} 失败：检查 Git LFS 安装、认证和存储额度。")
+    if any(marker in detail for marker in ("could not resolve", "failed to connect", "connection timed out", "ssl certificate")):
+        return SyncError(f"Git {operation} 网络连接失败。")
+    return SyncError(f"Git {operation} 操作失败。")
 
 
 def file_hash(path):
@@ -127,12 +140,17 @@ class GitLibrary:
         env = dict(self.env)
         if smudge:
             env.pop("GIT_LFS_SKIP_SMUDGE", None)
-        result = subprocess.run(["git", "-C", str(root), *args], env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                encoding="utf-8", errors="replace", timeout=300)
+        operation = " ".join(args[:2]) if args[0] == "lfs" else "commit" if args[0] == "-c" else args[0]
+        try:
+            result = subprocess.run(["git", "-C", str(root), *args], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    encoding="utf-8", errors="replace", timeout=300)
+        except FileNotFoundError:
+            raise SyncError("Git 未安装或不可执行。") from None
+        except subprocess.TimeoutExpired:
+            raise SyncError(f"Git {operation} 操作超时。") from None
         if result.returncode:
-            # Git errors can contain credentials, URLs or private paths.
-            raise SyncError("Git operation failed: " + args[0])
+            raise git_failure(operation, result.stderr)
         return result.stdout.strip()
 
     def _check_remote(self):
@@ -429,8 +447,12 @@ def github_library(checkout, repository, token):
         try:
             with urlopen(request, timeout=15) as response:
                 info = json.load(response)
-        except Exception:
-            raise SyncError("cannot verify research repository") from None
+        except HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                raise SyncError(f"GitHub API {exc.code}：请检查令牌有效期及仓库授权。") from None
+            raise SyncError(f"GitHub API 请求失败（HTTP {exc.code}）。") from None
+        except (URLError, OSError, ValueError):
+            raise SyncError("GitHub API 无法连接或返回无效响应。") from None
         if info.get("full_name", "").lower() != repository.lower():
             raise SyncError("unexpected research repository identity")
 

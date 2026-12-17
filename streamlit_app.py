@@ -1898,8 +1898,9 @@ def ensure_synced():
     except library_sync.PublicationPending:
         publication_pending()
         return False
-    except (library_sync.SyncError, OSError, Timeout, ValueError):
-        st.error(error)
+    except (library_sync.SyncError, OSError, Timeout, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, library_sync.SyncError) else type(exc).__name__
+        st.error(f"{error}\n\n原因：{detail}")
         if st.button("重试", type="primary"):
             st.rerun()
         return False
@@ -1945,8 +1946,9 @@ def online_library_ready():
     except library_sync.PublicationPending:
         publication_pending()
         return False
-    except (library_sync.SyncError, OSError, Timeout, ValueError):
-        st.error(error)
+    except (library_sync.SyncError, OSError, Timeout, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, library_sync.SyncError) else type(exc).__name__
+        st.error(f"{error}\n\n原因：{detail}")
         if st.button("重试", type="primary"):
             st.rerun()
         return False

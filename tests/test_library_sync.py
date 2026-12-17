@@ -255,6 +255,29 @@ class GitLfsLibrary(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.github_library(self.checkout, sync.REPOSITORY, "")
 
+    def test_git_failure_diagnostics_never_expose_stderr(self):
+        for operation, stderr, expected in (
+                ("push", "403 secret-token", "授权失败"),
+                ("lfs install", "missing secret-token", "Git LFS"),
+                ("fetch", "could not resolve secret-token", "网络连接失败"),
+                ("worktree", "secret-token", "操作失败")):
+            with self.subTest(operation=operation):
+                with patch.object(sync.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 1, "", stderr)):
+                    with self.assertRaisesRegex(sync.SyncError, expected) as caught:
+                        args = operation.split()
+                        self.store._git(self.checkout, *args)
+                    self.assertNotIn("secret-token", str(caught.exception))
+
+    def test_github_api_authentication_failure_has_safe_status(self):
+        from urllib.error import HTTPError
+        url = "https://github.com/" + sync.REPOSITORY + ".git"
+        client = sync.github_library(self.checkout, sync.REPOSITORY, "fixture-token")
+        with patch.object(sync, "urlopen", side_effect=HTTPError(url, 401, "secret-token", {}, None)):
+            with self.assertRaisesRegex(sync.SyncError, "GitHub API 401") as caught:
+                client.remote_check(url, url)
+            self.assertNotIn("secret-token", str(caught.exception))
+
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):
