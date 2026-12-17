@@ -43,7 +43,7 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
         for state_path in intake.glob("*/state.json"):
             if projects_mod.UUID.fullmatch(state_path.parent.name) and projects_mod.read(state_path)["phase"] != "library_committed":
                 raise ValueError("请先完成当前资料入库批次")
-        folder = projects_mod.initialize_workspace(intake, "资料入库", accepted, provider=provider,
+        folder = jobs_mod.initialize_workspace(intake, "资料入库", accepted, provider=provider,
                     api_key=api_key, credential_secret=credential_secret, ai_settings=ai_settings,
                     scoped_sources=True)
         return folder, duplicates

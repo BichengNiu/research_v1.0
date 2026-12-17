@@ -319,7 +319,7 @@ def queue_job(root,project_id,revision,phase,**updates):
             if not (folder / "output").is_dir():
                 library_artifacts.materialize(db, root, project_id, folder)
             projects_mod.check_synthesis_feedback(folder, feedback)
-        projects_mod.reset_execution(state, phase, updates)
+        jobs_mod.reset_execution(state, phase, updates)
         state.update(updates)
         for field in jobs_mod.ERROR_FIELDS:
             state.pop(field,None)

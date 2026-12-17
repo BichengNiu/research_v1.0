@@ -866,7 +866,7 @@ class SkipAudit(unittest.TestCase):
 
     def test_skips_are_reset_with_the_other_execution_counters(self):
         state = {"skipped_repairs": {"large_missing_set": 1}, "model_calls": 3, "phase": "x"}
-        projects_mod.reset_execution(state, "synthesis_queued", {})
+        jobs_mod.reset_execution(state, "synthesis_queued", {})
         self.assertNotIn("skipped_repairs", state)
 
 

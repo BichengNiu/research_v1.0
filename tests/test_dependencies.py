@@ -9,9 +9,6 @@ CORE = ROOT / "research_core"
 # Task entry points registered in the job table; only jobs.py and the UI may call them.
 JOB_ENTRY_POINTS = {"retrieve_job", "synthesis_job", "publish", "analysis_dialogue_job",
                     "analysis_execute_job", "analysis_search_job", "analysis_web_job"}
-# The only allowed edge back into the job layer: project initialization builds its model transport and the
-# execution reset reads the job table, while jobs.py works on projects.
-ALLOWED_BACK_EDGES = {("projects", "jobs")}
 UNITS = ("calls", "references", "intake", "projects", "jobs", "stages.extraction", "stages.synthesis",
          "stages.selection", "stages.analysis")
 
@@ -118,7 +115,7 @@ class Dependencies(unittest.TestCase):
             source = unit_of(module)
             for target in targets:
                 destination = unit_of(target)
-                if source and destination and source != destination and (source, destination) not in ALLOWED_BACK_EDGES:
+                if source and destination and source != destination:
                     edges.setdefault(source, set()).add(destination)
         state = {}
 
@@ -135,10 +132,8 @@ class Dependencies(unittest.TestCase):
         for unit in UNITS:
             visit(unit, [])
 
-    def test_allowed_back_edges_are_real(self):
-        """An exception that stopped being needed must be removed from the list."""
-        present = {(unit_of(module), unit_of(target)) for module, targets in self.graph.items() for target in targets}
-        self.assertLessEqual(ALLOWED_BACK_EDGES, present)
+    def test_projects_does_not_import_jobs(self):
+        self.assertNotIn("research_app.jobs", self.graph["research_app.projects"])
 
 
 if __name__ == "__main__":

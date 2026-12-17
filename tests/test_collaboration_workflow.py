@@ -1083,7 +1083,7 @@ class CollaborationWorkflow(unittest.TestCase):
             original = dict(state, synth_run=old_run, phase="draft_review", revision=1)
             projects_mod.save(folder / "state.json", original)
             with self.assertRaisesRegex(ValueError, "旧版未分节草稿不支持段落修订，请重新综合"):
-                projects_mod.mutate(folder, 1, "draft_review", phase="synthesis_queued",
+                jobs_mod.mutate(folder, 1, "draft_review", phase="synthesis_queued",
                            synth_run=state["synth_run"], feedback=feedback)
             self.assertEqual(projects_mod.read(folder / "state.json"), original)
 

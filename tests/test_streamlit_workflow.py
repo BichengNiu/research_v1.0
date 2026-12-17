@@ -353,9 +353,9 @@ class StreamlitWorkflow(unittest.TestCase):
                 task = {"objective": "summarize sales", "language": "en",
                         "scope_confirmation": "Confirmed test scope.", "methods": ["thematic"]}
                 with self.assertRaisesRegex(ValueError, "请先确认"):
-                    projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
+                    jobs_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
                 state["books"]["sources/001.txt"]["confirmed"] = True
-                projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
+                jobs_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued",
                            retrieve_run="retrieve", books=state["books"],
                            frozen_books=state["books"], feedback=[])
                 jobs_mod.work_once(folder, "test-key")
@@ -368,7 +368,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 self.assertTrue(all("context_for" not in row for row in evidence.values()))
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
-                    projects_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
+                    jobs_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
                 _,_,atoms,checksum = selection.catalog(folder,state["catalog_run"])
                 request = dict(run="selection",objective=task["objective"])
                 generate = jobs_mod.job_generator(state,"test-key",compact=False)
@@ -376,13 +376,13 @@ class StreamlitWorkflow(unittest.TestCase):
                 decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,{},policy)
                 selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
                                       catalog_hash=checksum,review_receipts=receipts,policy=policy)
-                projects_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
+                jobs_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
                            synth_run="synth", task=task, retrieve_run=request["run"])
                 jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "draft_review", state)
                 self.assertFalse((folder / "output/synth").is_dir())
-                projects_mod.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
+                jobs_mod.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
                 jobs_mod.work_once(folder, None)
                 state = projects_mod.read(state_path)
                 self.assertEqual(state["phase"], "published", state)
@@ -2048,7 +2048,7 @@ class StreamlitWorkflow(unittest.TestCase):
                       for (meta, _), text in zip(ingest.images(original), texts, strict=True)]
             adapter = {"source_hash": state["sources"][0]["hash"], "images": images}
             with self.assertRaisesRegex(ValueError, "图片 1 的转录有误，不能保存为已核对：表格 1 第 2 列表头"):
-                projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+                jobs_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
             self.assertEqual(projects_mod.read_project(folder)["adapters"], {})
 
     def chatgpt_draft_review(self, scratch, first):
@@ -2156,7 +2156,7 @@ class StreamlitWorkflow(unittest.TestCase):
             with patch.object(ingest, "parse_document", side_effect=AssertionError("Premature formal parse")), patch.object(
                 ingest, "images", side_effect=AssertionError("Repeated image scan")
             ):
-                projects_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
+                jobs_mod.mutate(folder, state["revision"], state["phase"], adapters={source: adapter})
             self.assertFalse((folder / "library" / "parsed").exists())
             adapter_path = folder / "adapters.json"
             projects_mod.save(adapter_path, {source: adapter})
@@ -2209,11 +2209,11 @@ class StreamlitWorkflow(unittest.TestCase):
         ), patch.object(host, "model", side_effect=[{"fields": {}}, ValueError("second source failed")]):
             args = dict(provider="deepseek", api_key="test-key", credential_secret="test-secret")
             with self.assertRaisesRegex(ValueError, "second source failed"):
-                projects_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
+                jobs_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One"), ("two.txt", b"Two")], **args)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
             with patch.object(projects_mod, "save_project_key", side_effect=OSError("disk failure")):
                 with self.assertRaises(OSError):
-                    projects_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
+                    jobs_mod.initialize_workspace(Path(scratch) / "intake", "Example", [("one.txt", b"One")], **args)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
     def test_hosted_encrypted_keys_are_bound_to_a_project(self):
@@ -2474,7 +2474,7 @@ class ModelTransportRobustness(unittest.TestCase):
                      phase="blocked", retry="synthesis_queued", synth_run="saved", model_calls=12)
         old = jobs_mod.job_generator(dict(state, phase=state["retry"]), "test-key")
         changes = projects_mod.resume_settings(state, "chatgpt", projects_mod.resolve_ai_settings("chatgpt"))
-        projects_mod.reset_execution(state, state["retry"], changes)
+        jobs_mod.reset_execution(state, state["retry"], changes)
         resumed = dict(state, **changes)
         resumed["phase"] = state["retry"]
         with patch.object(chatgpt, "local_mode", return_value=True), \

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from research_app import chatgpt
 from research_core import common
 from research_app import host
+from research_app import jobs as jobs_mod
 from research_core import ingest
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import retrieve
@@ -26,7 +27,7 @@ class Initialization(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(host, "model", return_value={"fields": {}}), \
                 patch.object(projects_mod, "save", wraps=projects_mod.save) as save, redirect_stderr(terminal):
-            folder = projects_mod.initialize_workspace(Path(scratch) / "private-owner", "private-project", [("private-file.txt", b"private text")],
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "private-owner", "private-project", [("private-file.txt", b"private text")],
                                     provider="deepseek", api_key="private-key", credential_secret="private-secret")
             state = projects_mod.read_project(folder)
         save.assert_called_once()
@@ -76,7 +77,7 @@ class Initialization(unittest.TestCase):
                     collaboration_mod, "run", side_effect=AssertionError("Unexpected peer review")
                 ):
                     start = perf_counter()
-                    folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)],
+                    folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)],
                                             provider=provider, api_key="test-key" if provider == "deepseek" else None,
                                             credential_secret="test-secret")
                     elapsed = perf_counter() - start
@@ -109,7 +110,7 @@ class Initialization(unittest.TestCase):
                 patch.object(host, "model", return_value={"fields": {}}) as model, \
                 patch.object(chatgpt, "transcribe_image") as vision, \
                 patch.object(chatgpt, "transcribe_image_pair") as pair:
-            folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Manual charts", [("report.docx", raw)], provider="deepseek",
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Manual charts", [("report.docx", raw)], provider="deepseek",
                                     api_key="deepseek-test", credential_secret="test")
             state = projects_mod.read_project(folder)
             self.assertEqual(state["phase"], "bibliography_review")
@@ -145,7 +146,7 @@ class Initialization(unittest.TestCase):
             with patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=call) as books, patch.object(
                 chatgpt, "transcribe_image", return_value="transcription"
             ) as images:
-                folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
+                folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Parallel", [("a.docx", raw), ("b.docx", modified.getvalue()),
                     ("c.txt", b"third report"), ("d.txt", b"fourth report")], provider="chatgpt",
                     api_key=None, credential_secret=None)
             self.assertEqual(books.call_count, 4)
@@ -156,7 +157,7 @@ class Initialization(unittest.TestCase):
             self.assertTrue(all(book["source_type"] == "report" for book in state["books"].values()))
             self.assertEqual(sum(len(rows) for rows in intake_mod.extraction_readiness(state)[1].values()), 4)
             with self.assertRaisesRegex(ValueError, "请先确认"):
-                projects_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
+                jobs_mod.mutate(folder, state["revision"], state["phase"], phase="retrieve_queued")
             self.assertFalse((folder / "library" / "parsed").exists())
 
     def test_repeated_word_image_read_and_hash_once_per_archive(self):
@@ -331,7 +332,7 @@ class Initialization(unittest.TestCase):
         ), patch.object(chatgpt, "transcribe_image_pair", side_effect=ValueError("image failure")
         ):
             with self.assertRaisesRegex(ValueError, "image failure"):
-                projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)], provider="chatgpt",
+                jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("分析框架.docx", raw)], provider="chatgpt",
                                api_key=None, credential_secret=None)
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
 
@@ -339,7 +340,7 @@ class Initialization(unittest.TestCase):
         malformed = {"title": {"value": "Report"}}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(host, "model", side_effect=[malformed, {"fields": {}, "source_type": "report"}]) as model:
-            folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
                                               provider="deepseek", api_key="test-key", credential_secret="test")
             state = projects_mod.read_project(folder)
         self.assertEqual(model.call_count, 2)
@@ -350,7 +351,7 @@ class Initialization(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(host, "model", return_value={"title": "Report"}) as model:
             with self.assertRaisesRegex(host.InvalidModelOutput, "书目字段格式错误"):
-                projects_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
+                jobs_mod.initialize_workspace(Path(scratch) / "intake", "Retry", [("a.txt", b"Report")],
                                          provider="deepseek", api_key="test-key", credential_secret="test")
             self.assertFalse(list((Path(scratch) / "intake").iterdir()))
         self.assertEqual(model.call_count, 2)
@@ -373,7 +374,7 @@ class Initialization(unittest.TestCase):
         ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), \
                 patch.object(chatgpt, "transcribe_image_pair", return_value=("第三张图", "第四张图")) as pair, \
                 patch.object(chatgpt, "transcribe_image", side_effect=picture):
-            folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
                                               provider="chatgpt", api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
         self.assertEqual(len(calls), 3)
@@ -404,7 +405,7 @@ class Initialization(unittest.TestCase):
                 patch.object(chatgpt, "transcribe_image_pair",
                              side_effect=host.InvalidModelOutput("incomplete")) as pair, \
                 patch.object(chatgpt, "transcribe_image", side_effect=picture):
-            folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
                                               provider="chatgpt", api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
         pair.assert_called_once()
@@ -420,7 +421,7 @@ class Initialization(unittest.TestCase):
         ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(
             chatgpt, "transcribe_image_pair", side_effect=host.InvalidModelOutput("incomplete")
         ) as pair, patch.object(chatgpt, "transcribe_image", side_effect=lambda image, **_: expected[common.digest(image)]) as single:
-            folder = projects_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)], provider="chatgpt",
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)], provider="chatgpt",
                                     api_key=None, credential_secret=None)
             images = projects_mod.read_project(folder)["books"]["sources/001.docx"]["images"]
         pair.assert_called_once()
@@ -441,7 +442,7 @@ class Initialization(unittest.TestCase):
             chatgpt, "generate"
         ) as generate, redirect_stderr(terminal):
             with self.assertRaisesRegex(ValueError, "请登录"):
-                projects_mod.initialize_workspace(Path(scratch) / "intake", "Login", [("test.txt", b"Report")], provider="chatgpt",
+                jobs_mod.initialize_workspace(Path(scratch) / "intake", "Login", [("test.txt", b"Report")], provider="chatgpt",
                                api_key=None, credential_secret=None)
             login.assert_called_once()
             generate.assert_not_called()
