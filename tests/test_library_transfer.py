@@ -98,8 +98,11 @@ class TransferContracts(unittest.TestCase):
         data = transfer.export_package(self.root, "library")
         with self.assertRaises(ValueError):
             transfer.read_package(repack(data, lambda files: files.update({"../escape": b"bad"})))
-        with self.assertRaisesRegex(ValueError, "哈希"):
+        with self.assertRaisesRegex(ValueError, "清单"):
             transfer.read_package(repack(data, lambda files: files.update({"library.json": b"{}"})))
+        with self.assertRaisesRegex(ValueError, "哈希"):
+            transfer.read_package(repack(data, lambda files: files.update(
+                {"library.json": b"X" + files["library.json"][1:]})))
         def tamper(files):
             rows = common.decode(files["library.json"])
             atom = rows["atom_versions"][0]
