@@ -24,7 +24,7 @@ import itertools, uuid
 # Deterministic folder and project IDs: source paths, and evidence IDs derived from them,
 # must be identical in a recorded run and its offline replay.
 _ids = itertools.count(1)
-for module in (projects_mod, intake, projects):
+for module in (jobs_mod, intake, projects):
     module.uuid4 = lambda: uuid.UUID(int=next(_ids))
 
 key = require_key()

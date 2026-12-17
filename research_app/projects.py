@@ -1,20 +1,16 @@
-"""Project state, locks, credentials, upload inventory, initialization and state transitions."""
-from functools import partial
+"""Project state, locks, credentials, upload inventory and validation."""
 from io import BytesIO
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import re
 import shutil
-import sys
-from time import monotonic
-from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from filelock import FileLock
 
 from research_core import common
-from research_app import chatgpt, credentials, host, intake
+from research_app import chatgpt, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -139,84 +135,6 @@ def stage_project(folder, name, uploads, online, *, provider, api_key, credentia
                 ai_settings=settings)
 
 
-@contextmanager
-def initialization_stage(project_id, label):
-    prefix = f"[项目初始化 {project_id}] {label}"
-
-    def emit(message):
-        sys.stderr.write(f"{prefix} | {message}\n")
-        sys.stderr.flush()
-
-    start = monotonic()
-    emit("开始")
-    try:
-        yield
-    except BaseException as exc:
-        emit(f"失败 {type(exc).__name__} ({monotonic() - start:.3f}s)")
-        raise
-    else:
-        emit(f"完成 ({monotonic() - start:.3f}s)")
-
-
-def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
-                         ai_settings=None, scoped_sources=False):
-    """Publish an intake workspace only after its bibliography job succeeds."""
-    from research_app import jobs  # jobs imports this module
-    # Keep upload order in the ID because source paths are numbered in that order.
-    project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
-                  if scoped_sources else uuid4().hex)
-    stage = partial(initialization_stage, project_id)
-    with stage(f"初始化项目 ({len(uploads)} 份资料)"):
-        with stage("检查必填项并准备工作区"):
-            errors = project_input_errors(name, uploads)
-            if errors:
-                raise ValueError("\n".join(errors))
-            if provider == "deepseek" and not api_key:
-                raise ValueError("请填写项目的 DeepSeek API Key。")
-            workspace = Path(workspace).resolve()
-            workspace.mkdir(parents=True, exist_ok=True)
-            destination = workspace / project_id
-            if destination.exists():
-                raise ValueError("相同资料的入库批次已存在，请先完成或清理该批次。")
-        with common.temporary_directory(prefix=".initializing-", dir=workspace) as temporary:
-            # The same owner and project basenames preserve the encryption context after rename.
-            folder = Path(temporary) / workspace.name / destination.name
-            state = stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
-                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
-                                  source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
-            with stage(f"准备 AI 连接 ({state['provider']})"):
-                generate = jobs.job_generator(state, api_key)
-            with stage("识别书目与图表"):
-                intake.bibliography(folder, state, generate, stage=stage)
-            with stage("保存核对状态"):
-                state["revision"] += 1
-                save(folder / "state.json", state)
-            with stage("发布项目"):
-                common.shared(folder.rename, destination)
-    return destination
-
-
-def mutate(folder, revision, expected, **changes):
-    with project_lock(folder):
-        path = folder / "state.json"
-        state = read_project(folder)
-        if state is None or state["revision"] != revision or state["phase"] != expected:
-            raise ValueError("运行已更新，请刷新后重试")
-        if "adapters" in changes:
-            for source, adapter in changes["adapters"].items():
-                if state["adapters"].get(source) != adapter:
-                    intake.validate_visual_confirmation(folder, state, source, adapter)
-        if changes.get("phase") == "synthesis_queued":
-            check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
-        reset_execution(state, changes.get("phase"), changes)
-        updated = dict(state, **changes) | {"revision": revision + 1}
-        if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
-            books, images = intake.extraction_readiness(updated)
-            if books or images:
-                raise ValueError("请先确认全部资料信息及图片。")
-        save(path, updated)
-
-
 def resume_settings(state, provider, settings):
     """Preserve the original checkpoint namespace and record the actual service change."""
     settings = resolve_ai_settings(provider, settings)
@@ -227,19 +145,6 @@ def resume_settings(state, provider, settings):
     changes = state.get("service_changes", [])
     return dict(after, checkpoint_service=state.get("checkpoint_service") or before,
                 service_changes=[*changes, dict(phase=state["retry"], previous=before, current=after)])
-
-
-def reset_execution(state, phase, updates):
-    from research_app import jobs  # jobs imports this module
-    if phase not in jobs.AI_JOBS and phase != "selection_queued":
-        return
-    if state["phase"] == "blocked" and phase == state.get("retry") and not (
-        {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
-    ):
-        return
-    for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
-                  "skipped_repairs", "reused_steps"):
-        state.pop(field, None)
 
 
 UUID = re.compile(r"[a-f0-9]{32}")

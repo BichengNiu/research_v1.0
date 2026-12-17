@@ -406,7 +406,7 @@ def transition(folder, state, phase, *, resume_key=None, on_saved=None, **change
         queue_shared(folder, key, partial(library_projects.queue_job, **changes), state["revision"], phase)
         return
     try:
-        projects_mod.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
+        jobs_mod.mutate(folder, state["revision"], state["phase"], phase=phase, **changes)
     except (ValueError, Timeout) as exc:
         st.warning(str(exc) if isinstance(exc, ValueError) else "后台仍在处理，请稍后重试。")
     else:

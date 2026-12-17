@@ -1,5 +1,6 @@
-"""Background jobs: the job table, call accounting, the model transport and the single project worker."""
+"""Project job orchestration, state transitions, model transport and background worker."""
 from collections import Counter
+from contextlib import contextmanager
 from time import monotonic, sleep
 from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 from threading import Lock
+from uuid import uuid4
 
 from filelock import Timeout
 
@@ -231,6 +233,95 @@ def block_job(state, phase, exc, api_key):
     # Researchers see an actionable message; the raw cause stays available for diagnosis.
     message = hidden(str(exc)) if isinstance(exc, ValueError) else UNEXPECTED_ERROR
     state.update(phase="blocked", retry=phase, error=message, error_detail=detail, error_type=type(exc).__name__)
+
+
+@contextmanager
+def initialization_stage(project_id, label):
+    prefix = f"[项目初始化 {project_id}] {label}"
+
+    def emit(message):
+        sys.stderr.write(f"{prefix} | {message}\n")
+        sys.stderr.flush()
+
+    start = monotonic()
+    emit("开始")
+    try:
+        yield
+    except BaseException as exc:
+        emit(f"失败 {type(exc).__name__} ({monotonic() - start:.3f}s)")
+        raise
+    else:
+        emit(f"完成 ({monotonic() - start:.3f}s)")
+
+
+def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
+                         ai_settings=None, scoped_sources=False):
+    """Publish an intake workspace only after its bibliography job succeeds."""
+    # Keep upload order in the ID because source paths are numbered in that order.
+    project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
+                  if scoped_sources else uuid4().hex)
+    stage = partial(initialization_stage, project_id)
+    with stage(f"初始化项目 ({len(uploads)} 份资料)"):
+        with stage("检查必填项并准备工作区"):
+            errors = projects.project_input_errors(name, uploads)
+            if errors:
+                raise ValueError("\n".join(errors))
+            if provider == "deepseek" and not api_key:
+                raise ValueError("请填写项目的 DeepSeek API Key。")
+            workspace = Path(workspace).resolve()
+            workspace.mkdir(parents=True, exist_ok=True)
+            destination = workspace / project_id
+            if destination.exists():
+                raise ValueError("相同资料的入库批次已存在，请先完成或清理该批次。")
+        with common.temporary_directory(prefix=".initializing-", dir=workspace) as temporary:
+            # The same owner and project basenames preserve the encryption context after rename.
+            folder = Path(temporary) / workspace.name / destination.name
+            state = projects.stage_project(folder, name, uploads, True, provider=provider, api_key=api_key,
+                                  credential_secret=credential_secret, ai_settings=ai_settings, stage=stage,
+                                  source_prefix=f"sources/{project_id}" if scoped_sources else "sources")
+            with stage(f"准备 AI 连接 ({state['provider']})"):
+                generate = job_generator(state, api_key)
+            with stage("识别书目与图表"):
+                intake.bibliography(folder, state, generate, stage=stage)
+            with stage("保存核对状态"):
+                state["revision"] += 1
+                projects.save(folder / "state.json", state)
+            with stage("发布项目"):
+                common.shared(folder.rename, destination)
+    return destination
+
+
+def mutate(folder, revision, expected, **changes):
+    with projects.project_lock(folder):
+        path = folder / "state.json"
+        state = projects.read_project(folder)
+        if state is None or state["revision"] != revision or state["phase"] != expected:
+            raise ValueError("运行已更新，请刷新后重试")
+        if "adapters" in changes:
+            for source, adapter in changes["adapters"].items():
+                if state["adapters"].get(source) != adapter:
+                    intake.validate_visual_confirmation(folder, state, source, adapter)
+        if changes.get("phase") == "synthesis_queued":
+            projects.check_synthesis_feedback(folder, changes.get("feedback", state.get("feedback")))
+        reset_execution(state, changes.get("phase"), changes)
+        updated = dict(state, **changes) | {"revision": revision + 1}
+        if updated["phase"] == "retrieve_queued" and state["phase"] in {"bibliography_review", "blocked"}:
+            books, images = intake.extraction_readiness(updated)
+            if books or images:
+                raise ValueError("请先确认全部资料信息及图片。")
+        projects.save(path, updated)
+
+
+def reset_execution(state, phase, updates):
+    if phase not in AI_JOBS and phase != "selection_queued":
+        return
+    if state["phase"] == "blocked" and phase == state.get("retry") and not (
+        {"retrieve_run", "synth_run", "selection_request"} & updates.keys()
+    ):
+        return
+    for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
+                  "skipped_repairs", "reused_steps"):
+        state.pop(field, None)
 
 
 def work_once(folder, api_key, expected_revision=None, progress=None):

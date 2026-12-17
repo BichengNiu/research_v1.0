@@ -12,6 +12,7 @@ from research_app import library_changes, library_ingest, storage
 from research_app import projects as projects_mod
 from research_core import common
 from research_app import host
+from research_app import jobs as jobs_mod
 from research_core import ingest
 from test_synthesize import retrieval
 
@@ -98,7 +99,7 @@ class SharedIntake(unittest.TestCase):
         self.accepted(folder)
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 0)
-        with patch.object(projects_mod, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
+        with patch.object(jobs_mod, "initialize_workspace", side_effect=AssertionError("duplicate reached AI")):
             self.assertEqual(self.initialize([("renamed.txt", first)]), (None, ["renamed.txt"]))
         later, duplicates = self.initialize([("duplicate.txt", first), ("second.txt", second)])
         self.assertEqual(duplicates, ["duplicate.txt"])
@@ -131,7 +132,7 @@ class SharedIntake(unittest.TestCase):
             self.assertNotEqual(changed.name, first.name)
         self.assertTrue(projects_mod.UUID.fullmatch(first.name))
         with self.assertRaisesRegex(ValueError, "入库批次已存在"):
-            projects_mod.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
+            jobs_mod.initialize_workspace(self.root / ".intake", "资料入库", uploads, provider="deepseek",
                 api_key="fixture-key", credential_secret="fixture-secret", scoped_sources=True)
 
     def test_web_intake_scoped_capture_and_duplicate(self):

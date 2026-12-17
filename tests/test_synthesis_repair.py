@@ -16,7 +16,7 @@ from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import repair as repair_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-from research_app import calls as calls_mod, projects as projects_mod
+from research_app import calls as calls_mod
 import test_synthesize as synthesis_fixture
 
 c = collaboration_mod
@@ -866,7 +866,7 @@ class SkipAudit(unittest.TestCase):
 
     def test_skips_are_reset_with_the_other_execution_counters(self):
         state = {"skipped_repairs": {"large_missing_set": 1}, "model_calls": 3, "phase": "x"}
-        projects_mod.reset_execution(state, "synthesis_queued", {})
+        jobs_mod.reset_execution(state, "synthesis_queued", {})
         self.assertNotIn("skipped_repairs", state)
 
 

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from research_app import library_ingest
 from research_app import host
+from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,7 +158,7 @@ class PublicationRetry(unittest.TestCase):
         self.enterContext(patch.object(host, "public_html", return_value=(WEB_HTML, WEB_URL, {})))
 
     def publish_project(self):
-        return projects_mod.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],
+        return jobs_mod.initialize_workspace(self.root / "owner", "project", [("a.txt", b"Energy report")],
                                              provider="deepseek", api_key="key", credential_secret="secret")
 
     def publish_web_batch(self):
