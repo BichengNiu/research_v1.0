@@ -124,7 +124,12 @@ def withdraw_atom(db, version, reason):
 def evidence_map(db, versions):
     if not isinstance(versions, (list, tuple)) or len(set(versions)) != len(versions):
         raise ValueError("duplicate evidence versions")
-    atoms = {version: read_atom(db, version) for version in versions}
+    payloads = dict(db.execute(
+        "SELECT hash,payload FROM atom_versions WHERE hash IN (SELECT value FROM json_each(?))",
+        (storage.encode(list(versions)),)))
+    if any(version not in payloads for version in versions):
+        raise ValueError("unknown evidence version")
+    atoms = {version: json.loads(payloads[version]) for version in versions}
     by_id = {atom["id"]: atom for atom in atoms.values()}
     if len(by_id) != len(atoms):
         raise ValueError("multiple versions of one evidence identity")
@@ -132,15 +137,10 @@ def evidence_map(db, versions):
 
 
 def records_for(db, versions):
-    rows = {}
-    # Stay within SQLite's minimum variable limit for large selections.
-    for start in range(0, len(versions), 500):
-        batch = versions[start:start+500]
-        for seq, payload in db.execute(
-                "SELECT e.seq,e.payload FROM verification_events e JOIN verification_targets t "
-                "ON e.id=t.event_id WHERE t.version_hash IN (" + ",".join("?" for _ in batch) + ")", batch):
-            rows[seq] = json.loads(payload)
-    return [rows[seq] for seq in sorted(rows)]
+    return [json.loads(payload) for (payload,) in db.execute(
+        "SELECT e.payload FROM verification_events e WHERE e.id IN "
+        "(SELECT event_id FROM verification_targets WHERE version_hash IN (SELECT value FROM json_each(?))) "
+        "ORDER BY e.seq", (storage.encode(list(versions)),))]
 
 
 def verification_context(db, versions):
