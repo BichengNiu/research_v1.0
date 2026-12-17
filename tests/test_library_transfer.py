@@ -240,6 +240,19 @@ class TransferContracts(unittest.TestCase):
         with closing(storage.open_library(local / "research.db")) as db:
             self.assertEqual(len(storage.current_atoms(db)), 2)
 
+    def test_import_decodes_metadata_once_per_active_source_version(self):
+        root = self.root.parent / "multi"
+        accepted(root, content="机构A预计2026年石油GDP增长6.5%。\n机构A认为石油增产是增长动力。".encode())
+        package = transfer.read_package(transfer.export_package(root, "library"))
+        metadata, = [row["metadata"] for row in package.rows["source_versions"]]
+        with patch.object(transfer, "object_json", wraps=transfer.object_json) as decode:
+            plan = transfer.plan_import(self.root.parent / "local", package)
+        self.assertFalse(plan.conflicts)
+        self.assertGreater(len(plan.active), 1)
+        self.assertEqual(sum(call.args == (metadata,) for call in decode.call_args_list), 1)
+        source, = plan.entries.values()
+        self.assertEqual(list(source["versions"].values()), [common.decode(metadata)])
+
     def test_duplicate_original_different_source_identity(self):
         local = self.root.parent / "local"
         accepted(local, "other.txt", extra=[("other-source.txt", "机构A预计2026年石油GDP增长7.2%。".encode())])
@@ -344,6 +357,10 @@ class TransferContracts(unittest.TestCase):
             self.assertIn(event["id"], {row[0] for row in events})
         local = self.root.parent / "local"
         package = transfer.read_package(transfer.export_package(self.root, "library"))
+        with patch.object(transfer, "object_json", wraps=transfer.object_json) as decode:
+            transfer.validate_records(package.rows)
+        for row in package.rows["source_versions"]:
+            self.assertEqual(sum(call.args == (row["metadata"],) for call in decode.call_args_list), 1)
         plan = transfer.plan_import(local, package)
         self.assertFalse(plan.conflicts)
         decisions, _ = transfer.assess_import(local, plan, compare)
