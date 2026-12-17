@@ -152,6 +152,20 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "检索报告内容"):
             transfer.verify_publications(package)
 
+    def test_export_reuses_database_and_checks_size_before_reading_artifacts(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        with patch.object(storage, "open_library", wraps=storage.open_library) as opening:
+            data = transfer.export_package(self.root)
+        self.assertEqual([call.args[0] for call in opening.call_args_list], [self.root / "research.db"])
+        with ZipFile(BytesIO(data)) as archive:
+            limit = archive.getinfo("library.json").file_size + archive.getinfo("projects.json").file_size + 1
+        with patch.object(transfer, "MAX_BYTES", limit), patch.object(common, "read_bytes", wraps=common.read_bytes) as reading:
+            with self.assertRaisesRegex(ValueError, "大小限制"):
+                transfer.export_package(self.root)
+        self.assertFalse(any(Path(call.args[0]).parent.name == "artifacts" for call in reading.call_args_list))
+        self.assertEqual(transfer.read_package(data).rows["projects"][0]["id"], pid)
+
     def test_running_workspace_and_corrupt_artifact_are_rejected(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         run, _ = library_projects.select(self.root, pid, {}, "确认范围", select_model)

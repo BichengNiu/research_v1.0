@@ -37,9 +37,11 @@ def transaction(db, root):
             try:
                 db.execute("BEGIN IMMEDIATE")
                 try:
-                    for digest in touched:
-                        if not db.execute("SELECT 1 FROM project_files WHERE hash=? LIMIT 1", (digest,)).fetchone():
-                            common.safe_path(Path(root) / object_path(digest)).unlink(missing_ok=True)
+                    referenced = {row[0] for row in db.execute(
+                        "SELECT DISTINCT hash FROM project_files WHERE hash IN (SELECT value FROM json_each(?))",
+                        (storage.encode(sorted(touched)),))}
+                    for digest in touched - referenced:
+                        common.safe_path(Path(root) / object_path(digest)).unlink(missing_ok=True)
                 finally:
                     db.rollback()
             except (OSError, sqlite3.Error, ValueError) as exc:

@@ -267,10 +267,14 @@ def _read_selection(db,root,project_id,folder,run,audit_hash):
     if not (folder/"output"/run).is_dir():
         library_artifacts.materialize(db,root,project_id,folder,run=run)
     verified = retrieve.read_publication(folder,run)
-    if verified[3] != audit_hash:
-        raise ValueError("selection publication does not match database")
     actual = {v for (v,) in db.execute("SELECT version_hash FROM selections WHERE project_id=? AND run_id=?",
                                       (project_id,run))}
+    return check_selection_references(verified, audit_hash, actual)
+
+
+def check_selection_references(verified, audit_hash, actual):
+    if verified[3] != audit_hash:
+        raise ValueError("selection publication does not match database")
     if actual != {verified[0]["candidate_versions"][eid] for eid in verified[2]}:
         raise ValueError("selection references do not match database")
     return verified
