@@ -692,6 +692,40 @@ class CollaborationWorkflow(unittest.TestCase):
                 lambda *_: self.fail("accepted outline must be reused")), path), outline)
         self.assertEqual(len(calls), 1)
 
+    def test_outline_capacity_matches_full_prefix_calculation(self):
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+                    for i in range(12)}
+        costs = [(100, 20), (120, 30), (140, 50), (100, 1), (200, 20), (40, 30),
+                 (80, 10), (300, 90), (10, 1), (50, 20), (20, 50), (10, 10)]
+        payload = dict(task=synthesis_fixture.TASK, scope="研究事项")
+        overhead = max(synthesis_contracts_mod.SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES,
+                       len(synthesis_contracts_mod.SYNTHESIS.encode("utf-8"))) + len(common.canonical(payload))
+        original_fits = context_mod.synthesis_fits
+        for output_limit, input_budget in ((100, 10000), (10000, 450)):
+            with self.subTest(output_limit=output_limit, input_budget=input_budget), \
+                    patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", output_limit), \
+                    patch.object(synthesis_contracts_mod, "SYNTHESIS_INPUT_BYTES", overhead + input_budget):
+                expected, part = [], []
+                for i in range(len(costs)):
+                    if part and not original_fits((costs[j] for j in (*part, i)), overhead=overhead):
+                        expected.append(part)
+                        part = []
+                    part.append(i)
+                expected.append(part)
+
+                def bounded_fits(rows, **kwargs):
+                    rows = list(rows)
+                    self.assertLessEqual(len(rows), 2)
+                    return original_fits(rows, **kwargs)
+
+                with TemporaryDirectory() as temp, \
+                        patch.object(context_mod, "synthesis_atom_cost", side_effect=costs), \
+                        patch.object(context_mod, "synthesis_fits", side_effect=bounded_fits):
+                    outline = plan_mod.synthesis_outline(outline_context(
+                        evidence, payload, lambda *_: dict(title="研究材料", topics=["主题"])),
+                        Path(temp) / "outline.json")
+                self.assertEqual([section["items"] for section in outline["sections"]], expected)
+
     def test_outline_assignments_cover_every_atom_in_bounded_batches(self):
         from threading import Lock
         from time import sleep
