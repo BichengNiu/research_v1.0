@@ -109,7 +109,19 @@ jobs:
               store._git(root, "-c", "user.name=LFS probe", "-c", "user.email=probe@users.noreply.github.com", "commit", "-m", "Temporary synthetic LFS probe")
               candidate = store._git(root, "rev-parse", "HEAD")
               try:
-                  store._git(root, "push", "origin", "HEAD:" + ref)
+                  result = subprocess.run(["git", "-C", str(root), "push", "origin", "HEAD:" + ref],
+                                          env=store.env, capture_output=True, text=True, timeout=180)
+                  if result.returncode:
+                      import base64
+                      import re
+                      token = os.environ["GH_TOKEN"]
+                      detail = result.stdout + "\n" + result.stderr
+                      for secret in (token, base64.b64encode(("x-access-token:" + token).encode()).decode()):
+                          detail = detail.replace(secret, "[REDACTED]")
+                      detail = re.sub(r"https?://[^\s]+", "[URL]", detail)
+                      detail = re.sub(r"(?im)^.*(?:authorization:|password=|token=).*$", "[REDACTED]", detail)
+                      print(detail[-4000:], flush=True)
+                      raise sync.git_failure("push", result.stderr, result.stdout)
                   print("Git push and LFS upload passed", flush=True)
                   with TemporaryDirectory() as tmp:
                       clone = Path(tmp) / "clone"
