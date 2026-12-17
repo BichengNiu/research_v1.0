@@ -25,10 +25,6 @@ def synthesis_outline(ctx, path):
     evidence, payload, generate = ctx.evidence, ctx.payload, ctx.generate
     ids = list(evidence)
     costs = [context_mod.synthesis_atom_cost(evidence[eid]) for eid in ids]
-    compact = [dict(index=i, **{k: row[k] for k in
-                ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
-                 "unit", "qualifier", "information_type") if k in row and row[k] is not None})
-               for i, row in enumerate(evidence.values())]
     def title(value):
         return (common.nonempty(value) and "\n" not in value and "\r" not in value
                 and not re.search(r"[<>#]|" + document.EID, value))
@@ -63,11 +59,16 @@ def synthesis_outline(ctx, path):
             {key: payload[key] for key in ("task", "scope")}))
         for section in outline["sections"]:
             parts, part = [], []
+            part_bytes = part_output = 0
             for i in section["items"]:
-                if part and not context_mod.synthesis_fits((costs[j] for j in (*part, i)), overhead=overhead):
+                row_bytes, row_output = costs[i]
+                if part and not context_mod.synthesis_fits(((part_bytes, part_output), costs[i]), overhead=overhead):
                     parts.append(part)
                     part = []
+                    part_bytes = part_output = 0
                 part.append(i)
+                part_bytes += row_bytes
+                part_output += row_output
             parts.append(part)
             if len(parts) == 1:
                 sections.append(section)
@@ -82,6 +83,10 @@ def synthesis_outline(ctx, path):
             raise ValueError("已保存综合分节超出容量")
         calls.note_reused(generate)
         return outline
+    compact = [dict(index=i, **{k: row[k] for k in
+                ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
+                 "unit", "qualifier", "information_type") if k in row and row[k] is not None})
+               for i, row in enumerate(evidence.values())]
     def checked(checkpoint, prompt, data, validate, call=generate):
         def generate_checked():
             _, result = calls.checked_call(call, prompt, data, validate, attempts=3, error_prefix="综合逻辑架构校验失败：")
