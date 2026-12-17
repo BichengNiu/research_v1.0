@@ -22,10 +22,12 @@ def github_remote(data_root, repository, token):
                 result = subprocess.run(["git","clone","--no-checkout","--",url,str(checkout)],
                                         env=remote.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                         timeout=300)
-            except (OSError,subprocess.TimeoutExpired):
-                raise library_sync.SyncError("Git clone failed") from None
+            except FileNotFoundError:
+                raise library_sync.SyncError("Git 未安装或不可执行。") from None
+            except subprocess.TimeoutExpired:
+                raise library_sync.SyncError("Git clone 操作超时。") from None
             if result.returncode:
-                raise library_sync.SyncError("Git clone failed; verify repository permissions")
+                raise library_sync.git_failure("clone", result.stderr)
         remote._check_remote()
     return remote
 

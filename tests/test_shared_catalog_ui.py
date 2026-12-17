@@ -941,6 +941,17 @@ class SharedCatalogUI(unittest.TestCase):
             connect.assert_not_called()
             self.assertFalse((Path(scratch)/"unified"/"research.db").exists())
 
+    def test_online_connection_failure_displays_safe_diagnostic(self):
+        from research_app import library_host, library_sync
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
+                "RESEARCH_DATA_TOKEN": "fixture-token"}), patch.object(
+                    library_host, "github_remote", side_effect=library_sync.SyncError("GitHub API 401")):
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py")).run()
+            self.assertFalse(ui.exception)
+            self.assertIn("GitHub API 401", ui.error[0].value)
+            self.assertNotIn("fixture-token", ui.error[0].value)
+
     def test_actions_online_intake_cleans_original_only_after_promotion(self):
         from research_app import library_host, library_ingest, library_sync
         from test_library_sync import git
