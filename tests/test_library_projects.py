@@ -1,5 +1,6 @@
 """Shared project scope and the existing Synthesize/Analyze publication gates."""
 from pathlib import Path
+import json
 from io import BytesIO
 from zipfile import ZipFile
 from contextlib import closing
@@ -7,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin, library_artifacts, library_changes, library_ingest, library_projects as projects, library_transfer, storage
+from research_app import library_admin, library_artifacts, library_changes, library_ingest, library_projects as projects, library_transfer, search, storage
 from research_app import jobs as jobs_mod
 from research_core import common, report
 from research_app import host
@@ -74,6 +75,27 @@ class SharedProjects(unittest.TestCase):
         analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
         _,_,analysis_evidence = analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
+
+    def test_selection_reads_increment_context_in_one_query(self):
+        candidates = search.query_library(self.db, query="预计")
+        self.assertEqual(len(candidates), 2)
+        missing, _ = candidates[0]
+        version, atom = candidates[1]
+        with storage.transaction(self.db):
+            self.db.execute("DELETE FROM increments WHERE target_hash=?", (missing,))
+        payload, = self.db.execute("SELECT payload FROM increments WHERE target_hash=?", (version,)).fetchone()
+        statements = []
+        open_library = storage.open_library
+
+        def traced(path):
+            db = open_library(path)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with patch.object(storage, "open_library", side_effect=traced):
+            _, verified = projects.select(self.root, self.project, {"query": "预计"}, "确认预测范围", self.model)
+        self.assertEqual(verified[0]["increments"], {"decisions": {atom["id"]: json.loads(payload)}})
+        self.assertEqual(sum("SELECT " in sql and "FROM increments" in sql for sql in statements), 1)
 
     def test_selection_reasons_follow_the_question_language_and_report_is_readable(self):
         calls = []

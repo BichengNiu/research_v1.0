@@ -155,11 +155,11 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                     captures.append(meta["acceptance"]["capture"])
             used = [versions[eid] for eid in chosen]
             verification = library_admin.verification_context(db,used)
-            delta = {}
-            for eid in chosen:
-                row = db.execute("SELECT payload FROM increments WHERE target_hash=?",(versions[eid],)).fetchone()
-                if row:
-                    delta[eid] = json.loads(row[0])
+            increment_rows = dict(db.execute(
+                "SELECT target_hash,payload FROM increments WHERE target_hash IN (SELECT value FROM json_each(?))",
+                (storage.encode(used),)))
+            delta = {eid: json.loads(increment_rows[versions[eid]]) for eid in chosen
+                     if versions[eid] in increment_rows}
             plan = dict(selection_version=selection.SHARED_SELECTION,atom_version=validate.ATOM_VERSION,
                         objective=info["objective"],method="shared_scope",scope=scope,
                         scope_confirmation=confirmation,candidate_versions=versions,decisions=decisions,
