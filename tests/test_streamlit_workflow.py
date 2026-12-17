@@ -1880,7 +1880,11 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertTrue(ui.button(key="chatgpt-login-retry-" + folder.name))
             self.assertTrue(ui.button(key="chatgpt-check-retry-" + folder.name))
-            self.assertTrue(any("请在浏览器完成登录" in row.value for row in ui.warning))
+            # The pause notice is the one yellow box; the login entry sits right under it, above the primary button.
+            self.assertEqual([row.value for row in ui.warning if "登录" in row.value],
+                             ["资料初始化遇到问题：ChatGPT 登录已失效，请重新登录。点击「重试资料解析」重新识别。"])
+            labels = [button.label for button in ui.button]
+            self.assertLess(labels.index("打开 ChatGPT 登录"), labels.index("重试资料解析"))
 
     def test_deepseek_start_extraction_skips_untranscribed_images(self):
         from streamlit.testing.v1 import AppTest

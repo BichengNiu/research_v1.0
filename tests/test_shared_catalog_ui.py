@@ -740,6 +740,93 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertEqual(
                     next(button for button in ui.button if button.label == "继续信息综合").proto.disabled, not available)
 
+    def test_blocked_page_states_each_cause_once_and_keeps_actions_by_the_primary_button(self):
+        base = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture", provider="chatgpt",
+                    ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
+        env = {"RESEARCH_DATA_DIR": "", "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}
+        login = "请点击「打开 ChatGPT 登录」完成登录。"
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(chatgpt, "check_login", side_effect=ValueError(login)):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **base | dict(error=login, error_type="ModelAuthError"))
+            self.assertFalse(ui.exception)
+            # One yellow box, the login entry directly under it, then the primary button.
+            self.assertEqual(len([row for row in ui.warning if "ChatGPT 登录" in row.value]), 1)
+            self.assertEqual(len(ui.warning), 1)
+            labels = [row.label for row in ui.button]
+            self.assertEqual(labels[labels.index("打开 ChatGPT 登录"):][:3],
+                             ["打开 ChatGPT 登录", "检查 ChatGPT 登录", "继续信息综合"])
+            self.assertFalse(any(row.label == "待登录" for row in ui.get("badge")))
+            self.assertNotIn("重新查询 ChatGPT 额度", labels)
+            switch = next(panel for panel in ui.expander if panel.key == "resume-ai-settings")
+            self.assertFalse(switch.proto.expanded)
+            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6-luna · 推理强度 低　更改", switch.label)
+            self.assertNotIn("切换 AI 服务或模型", [panel.label for panel in ui.expander])
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **base | dict(error="ChatGPT 订阅额度已用完", error_type="ModelQuotaError"))
+            # The cause is in the pause notice only; no grey repeat, and the disabled primary stays primary.
+            self.assertEqual(len(ui.warning), 1)
+            self.assertFalse(any("共用订阅额度" in row.value for row in ui.caption))
+            primary = next(row for row in ui.button if row.label == "继续信息综合")
+            self.assertEqual((primary.proto.type, primary.proto.disabled), ("primary", True))
+            labels = [row.label for row in ui.button]
+            self.assertEqual(labels[labels.index("继续信息综合") + 1], "重新查询 ChatGPT 额度")
+            self.assertNotIn("打开 ChatGPT 登录", labels)
+        deepseek = dict(base, provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
+
+        def deepseek_labels(**pause):
+            with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}):
+                ui, _ = self.shared_project(scratch, **deepseek | pause)
+                projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
+                ui.run()
+                self.assertFalse(ui.exception)
+                return ui, [row.label for row in ui.button]
+
+        # A network pause has nothing to re-check; no balance query, no key update, one text link back.
+        _, labels = deepseek_labels(error="无法连接 DeepSeek，请检查网络后继续", error_type="ModelTransportError")
+        self.assertNotIn("重新查询 DeepSeek 余额", labels)
+        self.assertNotIn("更新 DeepSeek API Key", labels)
+        self.assertEqual(labels[labels.index("继续信息综合") + 1], "返回已选信息")
+        ui, labels = deepseek_labels(error="DeepSeek 余额不足", error_type="ModelBalanceError")
+        self.assertEqual(labels[labels.index("继续信息综合") + 1:][:2], ["重新查询 DeepSeek 余额", "返回已选信息"])
+        self.assertEqual(len(ui.warning), 1)
+        self.assertFalse(any("充值后重新查询" in row.value for row in ui.caption))
+        _, labels = deepseek_labels(error="DeepSeek API Key 无效，请更新后重试", error_type="ModelAuthError")
+        # The key update sits directly above the primary button.
+        self.assertEqual(labels[labels.index("更新 DeepSeek API Key"):][:2], ["更新 DeepSeek API Key", "继续信息综合"])
+        self.assertNotIn("重新查询 DeepSeek 余额", labels)
+
+    def test_selection_and_analysis_blocked_pages_have_primary_button_and_one_back_link(self):
+        env = {"RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}
+        net = dict(provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"),
+                   error="ChatGPT 网络中断，请检查网络后继续", error_type="ModelTransportError")
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **net | dict(
+                phase="blocked", retry=library_projects.SELECTION_JOB, selection_request=dict(
+                    scope={}, confirmation="确认", return_phase="new")))
+            self.assertFalse(ui.exception)
+            labels = [row.label for row in ui.button]
+            self.assertEqual(labels[labels.index("继续查找相关信息") + 1], "返回相关信息")
+            self.assertNotIn("放弃本次选取", labels)
+            next(row for row in ui.button if row.label == "返回相关信息").click().run()
+            self.assertFalse(ui.exception)
+            self.assertNotIn("继续查找相关信息", [row.label for row in ui.button])
+        for retry, back in (("analysis_explore_queued", "返回已选信息"),
+                            ("analysis_search_queued", "返回补充前的研究状态"),
+                            ("analysis_focus_queued", None), ("analysis_execute_queued", None)):
+            with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                    patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+                st.cache_data.clear()
+                ui, _ = self.shared_project(scratch, **net | dict(
+                    phase="blocked", retry=retry, catalog_run="fixture", analysis_return_phase="evidence_review"))
+                self.assertFalse(ui.exception)
+                labels = [row.label for row in ui.button]
+                self.assertEqual([label for label in labels if label.startswith("返回")], [back] if back else [])
+
     def test_running_shared_job_shows_progress_instead_of_stale_block(self):
         progress = jobs_mod.JobProgress()
         progress.calls = 4
