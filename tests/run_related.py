@@ -44,7 +44,7 @@ ROUTES = {
     "research_app/storage.py": ("test_shared_library", "test_library_changes", "test_library_ingest", "test_library_query", "test_library_increments", "test_library_admin", "test_library_projects"),
     "research_app/library_changes.py": ("test_shared_library", "test_library_changes"),
     "research_app/library_host.py": ("test_library_host", "test_shared_catalog_ui"),
-    "research_app/library_transfer.py": ("test_library_transfer", "test_library_projects.SharedProjects.test_intake_increment_selection_synthesis_analysis_and_restore"),
+    "research_app/library_transfer.py": ("test_library_transfer", "test_library_projects.EndToEndLibrary.test_intake_increment_selection_synthesis_analysis_and_restore"),
     "research_app/library_ingest.py": ("test_library_ingest", "test_library_increments", "test_file_sharing"),
     "research_app/library_increments.py": ("test_library_ingest", "test_library_increments"),
     "research_app/library_projects.py": ("test_library_projects",),

@@ -263,6 +263,45 @@ class TransferContracts(unittest.TestCase):
             self.assertEqual(library_projects.list_projects(db), [])
         self.assertFalse(any((local / "artifacts").glob("*")))
 
+    def test_verification_events_survive_transfer_with_local_order(self):
+        accepted(self.root, "other.txt", "机构B预计2026年石油GDP增长7.2%。".encode())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            versions = [row[0] for row in db.execute("SELECT hash FROM atom_versions ORDER BY hash")]
+            event = library_admin.record_verification(db, versions[0], "contradicted", [], [versions[1]], "预测有差异")
+            library_admin.record_origin(db, versions, "共同来源", "研究者确认同源")
+            context = library_admin.verification_context(db, versions)
+            events = db.execute("SELECT id,payload FROM verification_events ORDER BY seq").fetchall()
+            self.assertIn(event["id"], {row[0] for row in events})
+        local = self.root.parent / "local"
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        decisions, _ = transfer.assess_import(local, plan, compare)
+        transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(db.execute("SELECT id,payload FROM verification_events ORDER BY seq").fetchall(), events)
+            self.assertEqual(library_admin.verification_context(db, versions), context)
+        retry = transfer.plan_import(local, package)
+        self.assertFalse(retry.conflicts)
+        self.assertFalse(retry.rows["verification_events"])
+
+    def test_existing_object_checked_again_before_import_commit(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        package = transfer.read_package(transfer.export_package(self.root))
+        local = self.root.parent / "local"
+        name, raw = next(iter(package.objects.items()))
+        common.atomic(local / name, raw)
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        decisions, _ = transfer.assess_import(local, plan)
+        (local / name).write_bytes(b"corrupted after preflight")
+        with self.assertRaisesRegex(ValueError, "成果对象已变化"):
+            transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_changes.head(db), (0, library_changes.GENESIS))
+            self.assertEqual(library_projects.list_projects(db), [])
+
     def test_import_does_not_revive_locally_withdrawn_evidence(self):
         local = self.root.parent / "local"
         package = transfer.read_package(transfer.export_package(self.root, "library"))
