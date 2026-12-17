@@ -16,7 +16,7 @@ from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import repair as repair_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-from research_app import calls as calls_mod, projects as projects_mod
+from research_app import calls as calls_mod
 import test_synthesize as synthesis_fixture
 
 c = collaboration_mod
