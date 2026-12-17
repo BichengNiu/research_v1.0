@@ -372,7 +372,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual([b.label for b in ui.button if b.proto.type == "primary"], ["确认入库"])
             actions = ui.get_by_key("intake-publish-actions")
             self.assertEqual([p.proto.popover.label for p in actions.get("popover")], ["下载"])
-            self.assertEqual(actions.get("download_button")[0].proto.label, "下载提取结果")
+            self.assertEqual([b.proto.label for b in actions.get("download_button")], ["下载 Markdown", "下载 PDF"])
             self.assertEqual([b.label for b in actions.button], ["确认入库"])
             # The review table names the bibliography title, never the internal sources/<batch>/ path.
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
@@ -478,7 +478,8 @@ class SharedCatalogUI(unittest.TestCase):
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             more = popovers["更多"]
             # Download sits beside "下一步" like the other pages; "更多" keeps only management actions.
-            self.assertEqual([b.proto.label for b in popovers["下载"].get("download_button")], ["下载结果"])
+            self.assertEqual([b.proto.label for b in popovers["下载"].get("download_button")],
+                             ["下载 Markdown", "下载 PDF"])
             self.assertFalse(more.get("download_button"))
             self.assertEqual([panel.proto.popover.label for panel in ui.get("popover")
                               if panel.proto.popover.label in {"下载", "更多"}], ["下载", "更多"])
@@ -563,7 +564,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(
                 {b.proto.label for b in next(p for p in ui.get("popover") if p.proto.popover.label == "下载")
                  .get("download_button")},
-                {"下载 HTML", "下载 Markdown", "下载 JSON"})
+                {"下载 Markdown", "下载 PDF"})
             labels = [p.proto.popover.label for p in ui.get("popover")]
             self.assertEqual(labels.index("发起新综合") < labels.index("下载") < labels.index("本次相关信息"), True)
             # The published outline is clickable navigation by section, like the draft's.
@@ -625,7 +626,7 @@ class SharedCatalogUI(unittest.TestCase):
             for text in ("候选解释", "资料口径可比较", "实际数据", "存在未检验的机制"):
                 self.assertIn(text, readable)
             self.assertEqual({b.proto.label for b in ui.get("download_button")},
-                             {"下载 HTML", "下载 Markdown", "下载 JSON"})
+                             {"下载 Markdown", "下载 PDF"})
             self.assertEqual([p.proto.popover.label for p in ui.get("popover")], ["⋯", "下载"])
             self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["来源未独立核查"])
             self.assertFalse(ui.checkbox)

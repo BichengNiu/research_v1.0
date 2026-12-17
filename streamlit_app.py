@@ -6,12 +6,10 @@ from pathlib import PurePosixPath
 from time import monotonic
 import json
 import html
-import io
 import os
 import re
 import sys
 from uuid import uuid4
-from zipfile import ZipFile, ZIP_DEFLATED
 
 import streamlit as st
 from filelock import Timeout
@@ -29,7 +27,7 @@ from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
-from research_core import retrieve
+from research_core import retrieve, report
 from research_core import validate
 from research_app import intake as intake_mod, references as references_mod
 
@@ -1387,10 +1385,8 @@ def draft_view(folder, state, *, current=None):
         with st.container(horizontal=True, vertical_alignment="center", gap="xsmall"):
             audit_summary(view["audit"])
             with st.popover("下载"):
-                for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
-                                               ("JSON", "json", "application/json")):
-                    name = "synthesis." + extension
-                    st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
+                report_downloads((final / "synthesis.html").read_bytes(), "synthesis",
+                                 markdown=(final / "synthesis.md").read_bytes(), key="synthesis-" + run)
         show_service_changes(state.get("service_changes", []))
         text = (final / "synthesis.md").read_text(encoding="utf-8")
     else:
@@ -1465,9 +1461,8 @@ def draft_view(folder, state, *, current=None):
         st.text(plan["selection"]["objective"])
         counts = audit["selection"]
         st.caption(f"逐项审查 {counts['reviewed']} 条，选入 {counts['included']} 条。")
-        report = folder / "output" / retrieval / "report.html"
-        st.download_button("下载相关信息报告", report.read_bytes, "selection.html", mime="text/html",
-                           key="selection-report-" + run)
+        report_downloads((folder / "output" / retrieval / "report.html").read_bytes(),
+                         "selection", key="synthesis-selection-" + run)
 
 
 def paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run):
@@ -1814,10 +1809,8 @@ def analysis_page(folder, state):
             st.markdown(f"**验收结论：{AUDIT_STATUS[checked['status']]}**")
             analysis_result(body["candidate"])
             with st.popover("下载"):
-                for label, extension, mime in (("HTML", "html", "text/html"), ("Markdown", "md", "text/markdown"),
-                                               ("JSON", "json", "application/json")):
-                    name = "analysis." + extension
-                    st.download_button("下载 " + label, (final / name).read_bytes, name, mime=mime)
+                report_downloads((final / "analysis.html").read_bytes(), "analysis",
+                                 markdown=(final / "analysis.md").read_bytes(), key="analysis-" + run)
     if phase not in {"published","analysis_published","evidence_review"}:
         st.info("请先完成检索或综合。")
         return
@@ -1943,12 +1936,13 @@ def shared_intake_page():
     new_intake()
 
 
-def result_archive(directory, audit):
-    archive = io.BytesIO()
-    with ZipFile(archive, "w", ZIP_DEFLATED) as zipped:
-        for name in ("audit.json", *audit["files"]):
-            zipped.write(directory / name, name)
-    return archive.getvalue()
+def report_downloads(page, name, *, markdown=None, key):
+    if markdown is None:
+        markdown = report.report_markdown(page)
+    st.download_button("下载 Markdown", markdown, name + ".md", mime="text/markdown",
+                       type="tertiary", key=key + "-md", on_click="ignore")
+    st.download_button("下载 PDF", partial(report.report_pdf, page), name + ".pdf", mime="application/pdf",
+                       type="tertiary", key=key + "-pdf", on_click="ignore")
 
 
 @st.dialog("放弃本批资料？")
@@ -1994,9 +1988,8 @@ def intake_batch_page(folder):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                           gap="small", key="intake-publish-actions"):
             with st.popover("下载"):
-                st.download_button("下载提取结果",
-                                   lambda: result_archive(folder / "output" / state["catalog_run"], audit),
-                                   "retrieval.zip", mime="application/zip", type="tertiary")
+                page = report.evidence_report(list(atoms.values()), titles, audit["status"])
+                report_downloads(page, "retrieval", key="retrieval-" + folder.name)
             publish = st.button("确认入库", type="primary")
         if publish:
             key = credential(state["provider"], folder)
@@ -2296,8 +2289,8 @@ def project_selection(root, folder, state, step_key):
             st.text(validate.display_quote(atom_list[picked[0]]))
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
             with st.popover("下载"):
-                st.download_button("下载结果", lambda: result_archive(folder / "output" / run, audit),
-                                   "selection.zip", mime="application/zip", type="tertiary")
+                report_downloads((folder / "output" / run / "report.html").read_bytes(),
+                                 "selection", key="selection-" + run)
             with st.popover("更多"):
                 if st.button("未选入的信息及排除理由", type="tertiary"):
                     excluded_information(root, plan["selection"], titles)
@@ -2328,6 +2321,17 @@ def completed_intake_result(db, batch):
         with st.container(gap="xxsmall"):
             st.markdown(f"**资料已成功入库**　{count:,} 份资料 · {sum(groups.values()):,} 条信息")
             st.caption(totals)
+        with st.popover("下载研究成果"):
+            rows = db.execute(
+                "SELECT v.payload,s.metadata FROM atom_versions v JOIN source_versions s "
+                "ON s.hash=v.source_hash WHERE s.path LIKE ? ORDER BY s.path,v.claim_id,v.hash", (prefix,)).fetchall()
+            atoms = [json.loads(payload) for payload, _ in rows]
+            titles = {atom["source"]: json.loads(metadata).get("bibliography", {}).get("title", {}).get("value")
+                      or json.loads(metadata).get("label", atom["source"])
+                      for atom, (_, metadata) in zip(atoms, rows)}
+            # Same-context review does not independently verify the sources.
+            report_downloads(report.evidence_report(atoms, titles, "provisional"), "retrieval",
+                             key="completed-retrieval-" + batch)
         st.button("×", key="close-intake-result", type="tertiary", help="关闭入库结果",
                   on_click=st.session_state.pop, args=("completed_intake", None))
 

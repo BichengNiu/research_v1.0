@@ -341,3 +341,122 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     # Only a blocked run needs a reader-facing warning; detailed quality records stay in audit.json.
     warning='<p class="notice">本次检索尚未完成，以下仅为部分结果。</p>' if report_status=='blocked' or status=='blocked' else ''
     return ''.join(H).replace('<!--blocked-warning-->',warning)+FILTER_JS+'</main></html>',audit
+
+
+def evidence_report(atoms, titles, status):
+    """A portable report of accepted evidence, without embedding original files."""
+    from research_core.common import reader_location
+    from research_core.validate import display_quote
+
+    labels = {"passed": "通过", "provisional": "暂定通过"}
+    if status not in labels:
+        raise ValueError("only accepted extraction results may be exported")
+    rows = ['<h1>信息提取报告</h1>',
+            '<p>验收状态：' + labels[status] + '；来源未独立核查。</p>',
+            f'<p>{len(atoms)} 条信息</p>']
+    for index, atom in enumerate(atoms, 1):
+        rows.append(f'<h2>{index}. {esc(atom["summary"])}</h2>')
+        rows.append('<p>来源：' + esc(titles.get(atom["source"], atom["source"])) +
+                    ' · ' + esc(reader_location(atom["location"])) + '</p>')
+        rows.append('<p>证据标识：' + esc(atom["id"]) + ' · ' +
+                    esc(atom["information_type"]) + '</p>')
+        rows.append('<blockquote>' + esc(display_quote(atom)) + '</blockquote>')
+    return ('<html lang="zh-CN"><body><main>' + ''.join(rows) + '</main></body></html>').encode("utf-8")
+
+
+def report_body(page):
+    """The visible body of our own generated publications, excluding controls."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(page, "html.parser")
+    body = soup.find("main") or soup.body
+    if body is None:
+        raise ValueError("report body missing")
+    for node in body.find_all(["script", "style", "link", "form", "button", "input", "select"]):
+        node.decompose()
+    if body.find(["img", "svg", "object", "iframe", "embed", "video", "audio"]):
+        raise ValueError("unsupported embedded report media")
+    return body
+
+
+def report_markdown(page):
+    """Convert the known evidence/selection report structure without model calls."""
+    from bs4 import NavigableString
+
+    def literal(value):
+        return re.sub(r'([\\*_#\[\]<>|])', r'\\\1', value)
+
+    def inline(node):
+        return literal(" ".join(node.get_text(" ", strip=True).split()))
+
+    def blocks(node):
+        if isinstance(node, NavigableString):
+            return literal(str(node).strip()) if str(node).strip() else ""
+        if node.name in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            return "#" * int(node.name[1]) + " " + inline(node)
+        if node.name == "table":
+            rows = [[inline(cell) for cell in row.find_all(["th", "td"], recursive=False)]
+                    for row in node.find_all("tr")]
+            if not rows:
+                return ""
+            if len({len(row) for row in rows}) != 1:
+                raise ValueError("nonrectangular report table")
+            rows.insert(1, ["---"] * len(rows[0]))
+            return "\n".join("| " + " | ".join(row) + " |" for row in rows)
+        if node.name == "blockquote":
+            return "> " + inline(node)
+        if node.name in {"ol", "ul"}:
+            rows = []
+            for index, child in enumerate(node.find_all("li", recursive=False), 1):
+                value = blocks(child)
+                marker = f"{index}. " if node.name == "ol" else "- "
+                rows.append(marker + value.replace("\n", "\n   "))
+            return "\n".join(rows)
+        if node.name in {"p", "strong", "summary", "span", "a"}:
+            return inline(node)
+        return "\n\n".join(part for child in node.children if (part := blocks(child)))
+
+    return (blocks(report_body(page)) + "\n").encode("utf-8")
+
+
+def report_pdf(page):
+    """Render the same report body with the installed PyMuPDF, never fetch resources."""
+    from io import BytesIO
+    import pymupdf
+
+    body = report_body(page)
+    for node in [body, *body.find_all(True)]:
+        node.attrs = {key: value for key, value in node.attrs.items()
+                      if key in {"colspan", "rowspan"}}
+        if node.name in {"main", "section", "nav", "details"}:
+            node.name = "div"
+        elif node.name == "summary":
+            node.name = "p"
+        elif node.name == "a":
+            node.name = "span"
+    css = """body{font-family:sans-serif;font-size:11pt;line-height:1.5;color:#20252b}
+    h1{font-size:19pt} h2{font-size:15pt} h3{font-size:12pt}
+    p{margin:0 0 7pt;white-space:pre-wrap} blockquote{margin:0 0 8pt 12pt}
+    table{border-collapse:collapse;width:100%;font-size:9pt;margin:7pt 0}
+    th,td{border:0.5pt solid #bbb;padding:4pt;vertical-align:top}
+    th{background-color:#eee} li{margin:0 0 5pt}"""
+    story = pymupdf.Story(html=str(body), user_css=css)
+    page_rect = pymupdf.paper_rect("a4")
+    content_rect = pymupdf.Rect(42, 42, page_rect.width - 42, page_rect.height - 42)
+    buffer = BytesIO()
+    writer = pymupdf.DocumentWriter(buffer)
+    try:
+        for _ in range(2000):
+            device = writer.begin_page(page_rect)
+            more, filled = story.place(content_rect)
+            story.draw(device)
+            writer.end_page()
+            if not more:
+                break
+            if pymupdf.Rect(filled).is_empty:
+                raise ValueError("report PDF could not make pagination progress")
+        else:
+            raise ValueError("report PDF exceeds 2000 pages")
+    finally:
+        writer.close()
+    return buffer.getvalue()
