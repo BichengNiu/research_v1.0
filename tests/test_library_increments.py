@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 
-from research_app import host, library_changes, library_increments, storage
+from research_app import host, library_increments, storage
 
 
 class IncrementCommand(unittest.TestCase):
@@ -64,9 +64,8 @@ class SharedIncrements(unittest.TestCase):
         with storage.transaction(self.db):
             self.add(second, meta)
             library_increments.save(self.db, decisions)
-        with closing(storage.open_library(self.root / "restored.db")) as restored:
-            for batch in library_changes.batches_after(self.db, 0):
-                library_changes.apply(restored, batch)
+        snapshot = storage.backup_library(self.db, self.root / "restored.db")
+        with closing(storage.open_library(snapshot)) as restored:
             self.assertEqual(restored.execute("SELECT * FROM increments").fetchall(),
                              self.db.execute("SELECT * FROM increments").fetchall())
 

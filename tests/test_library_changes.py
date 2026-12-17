@@ -1,26 +1,24 @@
-import copy
+"""Committed revisions, no-op protection and one-time journal migration."""
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import closing
 
-from research_app import library_changes as changes, storage
+from research_app import library_changes as changes, search, storage
 
 
-class IncrementalLibrary(unittest.TestCase):
+class LibraryRevision(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.db = storage.open_library(self.root / "live.db")
-        self.restored = storage.open_library(self.root / "restored.db")
         self.addCleanup(self.db.close)
-        self.addCleanup(self.restored.close)
 
     def populate(self):
         with storage.transaction(self.db):
-            storage.add_source(self.db, "D1", "sha256:one", "sources/one.txt",
-                               {"title": "Energy"})
+            storage.add_source(self.db, "D1", "sha256:one", "sources/one.txt", {"title": "Energy"})
             version = storage.put_atom(self.db, "sha256:one",
                                        {"source_id": "D1", "claim_id": "C1", "summary": "Energy"})
             self.db.execute("INSERT INTO projects VALUES ('P1','Project','Research')")
@@ -29,32 +27,26 @@ class IncrementalLibrary(unittest.TestCase):
             storage.freeze_selection(self.db, "P2", "R1", [version])
         return version
 
-    def batches(self):
-        return list(changes.batches_after(self.db, 0))
+    def business_rows(self, db):
+        return {table: db.execute(f"SELECT * FROM {table} ORDER BY {','.join(keys)}").fetchall()
+                for table, (keys, _) in changes.TABLES.items()}
 
-    def assert_same(self):
-        for table, (keys, _) in changes.TABLES.items():
-            sql = f"SELECT * FROM {table} ORDER BY {','.join(keys)}"
-            self.assertEqual(self.db.execute(sql).fetchall(), self.restored.execute(sql).fetchall())
-        self.assertEqual(changes.head(self.db), changes.head(self.restored))
-
-    def test_replay_insert_update_delete_and_frozen_selection(self):
+    def test_changed_transaction_advances_once_and_preserves_frozen_evidence(self):
         self.populate()
+        before = changes.head(self.db)
         with storage.transaction(self.db):
             self.db.execute("UPDATE projects SET objective='Revised' WHERE id='P2'")
             storage.put_atom(self.db, "sha256:one",
                              {"source_id": "D1", "claim_id": "C1", "summary": "Revised"})
             self.db.execute("DELETE FROM projects WHERE id='P1'")
-        first, second = self.batches()
-        self.assertTrue(changes.apply(self.restored, first))
-        self.assertTrue(changes.apply(self.restored, second))
-        self.assertFalse(changes.apply(self.restored, first))
-        self.assertFalse(changes.apply(self.restored, second))
-        self.assert_same()
-        self.assertEqual(storage.selected_atoms(self.restored, "P2", "R1")[0]["summary"], "Energy")
-        self.assertEqual(len(second["changes"]), 5)
+            self.assertEqual(changes.head(self.db), before)
+        after = changes.head(self.db)
+        self.assertEqual(after[0], before[0] + 1)
+        self.assertNotEqual(after[1], before[1])
+        self.assertEqual(storage.selected_atoms(self.db, "P2", "R1")[0]["summary"], "Energy")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM library_revision").fetchone(), (1,))
 
-    def test_rollback_duplicate_and_noop_generate_no_batch(self):
+    def test_rollback_duplicate_and_noop_do_not_advance_revision(self):
         self.populate()
         before = changes.head(self.db)
         with self.assertRaises(RuntimeError):
@@ -69,55 +61,50 @@ class IncrementalLibrary(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("DELETE FROM projects")
 
-    def test_reject_legacy_transaction_even_with_valid_checksum(self):
+    def legacy_fixture(self, *, pending=False):
         self.populate()
-        batch = self.batches()[0]
-        batch["schema"] = 1
-        batch["hash"] = changes.digest({k: v for k, v in batch.items() if k != "hash"})
-        with self.assertRaisesRegex(ValueError, "invalid batch version"):
-            changes.apply(self.restored, batch)
-        self.assertEqual(changes.head(self.restored), (0, changes.GENESIS))
+        before = changes.head(self.db)
+        rows = self.business_rows(self.db)
+        self.db.execute("BEGIN IMMEDIATE")
+        for table in changes.TABLES:
+            for event in changes.EVENTS:
+                self.db.execute(f"DROP TRIGGER revision_{table}_{event.lower()}")
+                self.db.execute(f"CREATE TRIGGER log_{table}_{event.lower()} AFTER {event} ON {table} BEGIN SELECT 1; END")
+        self.db.execute("DROP TABLE library_revision")
+        self.db.execute("CREATE TABLE sync_control (id INTEGER PRIMARY KEY, mode TEXT NOT NULL)")
+        self.db.execute("INSERT INTO sync_control VALUES (1,'idle')")
+        self.db.execute("CREATE TABLE sync_pending (seq INTEGER PRIMARY KEY, table_name TEXT NOT NULL, before_row TEXT, after_row TEXT)")
+        self.db.execute("CREATE TABLE sync_batches (seq INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, payload TEXT NOT NULL)")
+        self.db.execute("INSERT INTO sync_batches VALUES (?,?,?)", (*before, '{"changes":[]}'))
+        if pending:
+            self.db.execute("INSERT INTO sync_pending VALUES (1,'projects',NULL,'{}')")
+        self.db.execute("PRAGMA user_version=2")
+        self.db.commit()
+        self.db.close()
+        return before, rows
 
-    def test_reject_tampering_gaps_and_divergence(self):
-        self.populate()
-        with storage.transaction(self.db):
-            self.db.execute("UPDATE projects SET name='Updated' WHERE id='P1'")
-        first, second = self.batches()
-        with self.assertRaises(ValueError):
-            changes.apply(self.restored, second)
-        corrupt = copy.deepcopy(first)
-        corrupt["changes"][0]["after"]["id"] = "tampered"
-        with self.assertRaises(ValueError):
-            changes.apply(self.restored, corrupt)
-        self.assertEqual(changes.head(self.restored), (0, changes.GENESIS))
-        changes.apply(self.restored, first)
-        with storage.transaction(self.restored):
-            self.restored.execute("UPDATE projects SET name='Different' WHERE id='P1'")
-        with self.assertRaises(ValueError):
-            changes.apply(self.restored, second)
+    def test_migration_preserves_every_business_table_and_revision(self):
+        before, rows = self.legacy_fixture()
+        with closing(storage.open_library(self.root / "live.db")) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (changes.SCHEMA_VERSION,))
+            self.assertEqual(self.business_rows(db), rows)
+            self.assertEqual(changes.head(db), before)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertTrue(search.query_library(db, query="Energy"))
+            self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sync_%' OR name LIKE 'log_%'").fetchall())
+            with storage.transaction(db):
+                db.execute("UPDATE projects SET name='Updated' WHERE id='P1'")
+            self.assertEqual(changes.head(db)[0], before[0] + 1)
+            self.assertEqual(storage.selected_atoms(db, "P2", "R1")[0]["summary"], "Energy")
 
-    def test_failed_replay_rolls_back_all_rows(self):
-        self.populate()
-        batch = copy.deepcopy(self.batches()[0])
-        batch["changes"].append({"table": "projects", "before": {"id": "missing", "name": "x", "objective": "x"}, "after": None})
-        batch["hash"] = changes.digest({k: v for k, v in batch.items() if k != "hash"})
-        with self.assertRaises(ValueError):
-            changes.apply(self.restored, batch)
-        self.assertEqual(changes.head(self.restored), (0, changes.GENESIS))
-        self.assertEqual(self.restored.execute("SELECT count(*) FROM sources").fetchone(), (0,))
-
-    def test_snapshot_then_incremental_recovery(self):
-        self.populate()
-        self.restored.close()
-        backup = storage.backup_library(self.db, self.root / "base.db")
-        self.restored = storage.open_library(backup)
-        self.addCleanup(self.restored.close)
-        with storage.transaction(self.db):
-            self.db.execute("UPDATE projects SET objective='New' WHERE id='P2'")
-        pending = list(changes.batches_after(self.db, changes.head(self.restored)[0]))
-        self.assertEqual(len(pending), 1)
-        self.assertTrue(changes.apply(self.restored, pending[0]))
-        self.assert_same()
+    def test_failed_migration_preserves_old_database(self):
+        _, rows = self.legacy_fixture(pending=True)
+        with self.assertRaisesRegex(ValueError, "unfinished"):
+            storage.open_library(self.root / "live.db")
+        with closing(sqlite3.connect(self.root / "live.db")) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(self.business_rows(db), rows)
+            self.assertEqual(db.execute("SELECT count(*) FROM sync_pending").fetchone(), (1,))
 
 
 if __name__ == "__main__":

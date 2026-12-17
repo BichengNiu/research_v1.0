@@ -14,6 +14,7 @@ from research_core import analyze, common, document, increments, information, se
 
 FORMAT = "jinxuan-transfer"
 VERSION = 1
+LIBRARY_SCHEMA = 2  # Business record schema, independent of SQLite's internal revision table.
 MAX_BYTES = 200 * 1024 * 1024
 MAX_FILES = 20000
 LIBRARY_TABLES = ("sources", "source_versions", "atom_versions", "atoms", "increments",
@@ -333,7 +334,7 @@ def export_package(root, scope="workspace"):
     if rows["projects"]:
         verify_publications(Package(scope, rows, {name: raw for name, raw in files.items()
                                                  if OBJECT.fullmatch(name)}, ""))
-    manifest = {"format": FORMAT, "version": VERSION, "library_schema": library_changes.SCHEMA_VERSION,
+    manifest = {"format": FORMAT, "version": VERSION, "library_schema": LIBRARY_SCHEMA,
                 "scope": scope, "files": {name: {"sha256": common.digest(raw)[7:], "size": len(raw)}
                                          for name, raw in files.items()}}
     manifest_data = common.canonical(manifest)
@@ -366,7 +367,7 @@ def read_package(data):
             require(set(manifest) == {"format", "version", "library_schema", "scope", "files"}
                     and manifest["format"] == FORMAT and type(manifest["version"]) is int
                     and manifest["version"] == VERSION and type(manifest["library_schema"]) is int
-                    and manifest["library_schema"] == library_changes.SCHEMA_VERSION
+                    and manifest["library_schema"] == LIBRARY_SCHEMA
                     and manifest["scope"] in {"library", "workspace"}
                     and isinstance(manifest["files"], dict)
                     and set(manifest["files"]) == names - {"manifest.json"}, "不支持的研究数据格式或清单。")

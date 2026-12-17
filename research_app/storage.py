@@ -105,8 +105,8 @@ def open_library(path):
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA busy_timeout = 10000")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            # Only a brand-new database needs DDL or a writer lock.
+        if version in (0, 2):
+            # Initialize or convert the retired synchronization journal once.
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
@@ -120,8 +120,12 @@ def open_library(path):
                         db.execute(statement)
                 library_changes.install(db)
                 search.install_library_index(db)
-                db.execute(f"PRAGMA user_version = {library_changes.SCHEMA_VERSION}")
                 version = library_changes.SCHEMA_VERSION
+                db.execute(f"PRAGMA user_version = {version}")
+            elif version == 2:
+                library_changes.migrate_v2(db)
+                version = library_changes.SCHEMA_VERSION
+                db.execute(f"PRAGMA user_version = {version}")
             db.commit()
         if version != library_changes.SCHEMA_VERSION:
             raise ValueError("unsupported library schema version; use a new empty library")
@@ -135,7 +139,7 @@ def open_library(path):
 def transaction(db):
     db.execute("BEGIN IMMEDIATE")
     try:
-        library_changes.start(db, "record")
+        library_changes.start(db)
         yield
         library_changes.finish(db)
         db.commit()

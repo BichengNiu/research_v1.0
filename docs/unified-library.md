@@ -41,10 +41,14 @@ assessments, verification events, project selections and result references.
 Original documents, complete parsed chunks and raw web captures are temporary
 intake inputs, not published data. Only content-addressed research result objects
 are kept outside SQLite. After durable acceptance, committed intake can be
-cleared. The only supported database, manifest and transaction schema is version 2.
-Older schemas are rejected, not migrated or used as a fallback. Start with a
-new empty library; existing data is not automatically deleted. Corrections
-only revise summaries of accepted evidence.
+cleared. SQLite schema 3 uses a single committed revision record rather than
+retaining full row-change journals. Opening schema 2 performs a one-time atomic
+conversion, preserving all business tables, frozen evidence, and the previous
+revision identifier while removing the retired synchronization journal. Schema
+1 and unrelated databases are rejected without deletion or fallback. Make a
+local backup before upgrading if the retired journal itself must be retained.
+The portable business record schema remains 2. Corrections only revise summaries
+of accepted evidence.
 
 ## Local and temporary online storage
 

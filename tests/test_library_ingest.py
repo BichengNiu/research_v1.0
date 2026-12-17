@@ -115,8 +115,7 @@ class SharedIntake(unittest.TestCase):
                 self.assertFalse((self.root / row["source"]).exists())
                 self.assertTrue(row["quote"])
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
-            self.assertNotIn("chunks", {row["table"] for batch in library_changes.batches_after(db, 0)
-                                       for row in batch["changes"]})
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='sync_batches'").fetchone())
 
     def test_batch_id_and_source_paths_follow_uploaded_bytes(self):
         # Cassette replay needs identical evidence IDs across independent runs of the same uploads.
