@@ -8,13 +8,14 @@ import json
 import html
 import os
 import re
+import sqlite3
 import sys
 from uuid import uuid4
 
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_transfer, search, storage
 
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
@@ -1387,6 +1388,7 @@ def draft_view(folder, state, *, current=None):
             with st.popover("下载"):
                 report_downloads((final / "synthesis.html").read_bytes(), "synthesis",
                                  markdown=(final / "synthesis.md").read_bytes(), key="synthesis-" + run)
+                transfer_download("workspace", "synthesis-data-" + run)
         show_service_changes(state.get("service_changes", []))
         text = (final / "synthesis.md").read_text(encoding="utf-8")
     else:
@@ -1811,6 +1813,7 @@ def analysis_page(folder, state):
             with st.popover("下载"):
                 report_downloads((final / "analysis.html").read_bytes(), "analysis",
                                  markdown=(final / "analysis.md").read_bytes(), key="analysis-" + run)
+                transfer_download("workspace", "analysis-data-" + run)
     if phase not in {"published","analysis_published","evidence_review"}:
         st.info("请先完成检索或综合。")
         return
@@ -1945,6 +1948,115 @@ def report_downloads(page, name, *, markdown=None, key):
                        type="tertiary", key=key + "-pdf", on_click="ignore")
 
 
+def transfer_download(scope, key, *, label=None):
+    root = shared_root()
+    with closing(storage.open_library(root / "research.db")) as db:
+        has_sources = db.execute("SELECT 1 FROM sources LIMIT 1").fetchone() is not None
+        states = [json.loads(row[0]) for row in db.execute("SELECT payload FROM project_states")] if scope == "workspace" else []
+    stable = all(state["phase"] in library_transfer.STABLE_PHASES for state in states)
+    available = (has_sources or bool(states)) and stable
+    workspace = temporary_workspace() if shared_online() else None
+
+    def download():
+        return library_transfer.export_package(workspace.root if workspace else root, scope)
+
+    st.download_button(label or ("下载资料 ZIP" if scope == "library" else "下载研究数据 ZIP"),
+                       download if available else b"", "jinxuan-" + scope + ".zip",
+                       mime="application/zip", type="tertiary", key=key, disabled=not available,
+                       on_click="ignore", help="仅导出已确认资料与已验收成果，不包含原件、密钥或草稿。")
+    if not stable:
+        st.caption("完整工作区须等待研究任务完成；可先导出已确认资料。")
+
+
+def import_counts(counts):
+    labels = (("new_sources", "新增资料"), ("duplicate_sources", "重复资料"),
+              ("new_versions", "新增信息版本"), ("duplicate_versions", "重复信息版本"),
+              ("new_active", "待增量评估"), ("new_projects", "新增项目"),
+              ("duplicate_projects", "重复项目"), ("new_objects", "新增成果文件"),
+              ("skipped_dependencies", "跳过的关联记录"))
+    st.write(" · ".join(f"{label} {counts[key]:,}" for key, label in labels))
+
+
+@st.dialog("导入研究数据", width="large")
+def import_research_data():
+    if shared_online():
+        return
+    root = shared_root()
+    uploaded = st.file_uploader("选择金轩研究数据包", type=["zip"], key="transfer-upload")
+    if uploaded is None:
+        st.session_state.pop("transfer-preview", None)
+        return
+    data = uploaded.getvalue()
+    identity = common.digest(data)
+    preview = st.session_state.get("transfer-preview")
+    if not preview or preview["identity"] != identity:
+        st.session_state.pop("transfer-preview", None)
+        preview = None
+    if st.button("重新预检" if preview else "校验并预检", key="transfer-check"):
+        st.session_state.pop("transfer-preview", None)
+        try:
+            with st.spinner("校验数据包、冻结引用与本地冲突……"):
+                plan = library_transfer.plan_import(root, library_transfer.read_package(data))
+            preview = {"identity": identity, "plan": plan}
+            st.session_state["transfer-preview"] = preview
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            st.error(str(exc))
+            return
+    if preview is None:
+        return
+    plan = preview["plan"]
+    import_counts(plan.counts)
+    if plan.conflicts:
+        st.error("发现冲突，未写入任何研究数据。")
+        for conflict in plan.conflicts:
+            st.text(conflict)
+        return
+    if plan.active and "decisions" not in preview:
+        st.caption("仅评估新增有效信息；完全重复的信息不会调用 AI。")
+        saved_key = shared_deepseek_key()
+        with ai_settings_panel("transfer", key="transfer-ai-settings", has_deepseek_key=bool(saved_key),
+                               attention=False, connection=False) as (provider, settings):
+            key = saved_key
+            if provider == "deepseek" and not key:
+                key = st.text_input("本次导入使用的 DeepSeek API Key（如需）", type="password",
+                                    key="transfer-api-key")
+        if st.button("评估新增信息", key="transfer-assess"):
+            call = None
+
+            def generate(prompt, payload):
+                nonlocal call
+                if call is None:
+                    call = jobs_mod.job_generator({"provider": provider, "ai_settings": settings}, key, compact=False)
+                return call(prompt, payload)
+
+            generate.execution_identity = [provider, settings]
+            try:
+                with st.spinner("评估新增信息……"):
+                    preview["decisions"], _ = library_transfer.assess_import(root, plan, generate)
+            except (ValueError, OSError, sqlite3.Error, Timeout) as exc:
+                st.error(str(exc).replace(key, "[密钥已隐藏]") if key else str(exc))
+                return
+        if "decisions" not in preview:
+            return
+    decisions = preview.get("decisions", {})
+    if decisions:
+        relations = {}
+        for row in decisions.values():
+            relation = row["relation"]
+            relations[relation] = relations.get(relation, 0) + 1
+        st.write(" · ".join(f"{LIBRARY_RELATIONS[relation]} {count:,} 条" for relation, count in relations.items()))
+    confirmed = st.checkbox("确认仅追加数据，不覆盖本地已有记录", key="transfer-confirm-" + identity)
+    if st.button("确认导入", type="primary", disabled=not confirmed, key="transfer-commit"):
+        try:
+            result = library_transfer.import_package(root, plan, decisions)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            st.error(str(exc))
+        else:
+            st.session_state.pop("transfer-preview", None)
+            st.session_state["transfer-result"] = result
+            st.rerun()
+
+
 @st.dialog("放弃本批资料？")
 def confirm_discard_batch(folder):
     st.warning("本批上传文件和中间结果将永久删除。")
@@ -1990,6 +2102,7 @@ def intake_batch_page(folder):
             with st.popover("下载"):
                 page = report.evidence_report(list(atoms.values()), titles, audit["status"])
                 report_downloads(page, "retrieval", key="retrieval-" + folder.name)
+                st.caption("确认入库后可下载可导入的数据包。")
             publish = st.button("确认入库", type="primary")
         if publish:
             key = credential(state["provider"], folder)
@@ -2291,6 +2404,7 @@ def project_selection(root, folder, state, step_key):
             with st.popover("下载"):
                 report_downloads((folder / "output" / run / "report.html").read_bytes(),
                                  "selection", key="selection-" + run)
+                transfer_download("workspace", "selection-data-" + run)
             with st.popover("更多"):
                 if st.button("未选入的信息及排除理由", type="tertiary"):
                     excluded_information(root, plan["selection"], titles)
@@ -2334,6 +2448,7 @@ def completed_intake_result(db, batch):
             status = "provisional" if "provisional" in profiles else "passed"
             report_downloads(report.evidence_report(atoms, titles, status), "retrieval",
                              key="completed-retrieval-" + batch)
+            transfer_download("library", "completed-data-" + batch)
         st.button("×", key="close-intake-result", type="tertiary", help="关闭入库结果",
                   on_click=st.session_state.pop, args=("completed_intake", None))
 
@@ -2498,8 +2613,17 @@ def library_atom_actions(db, version, atom, by_version, names):
 def shared_catalog_page():
     root = shared_root()
     with st.container(key="shared-catalog", gap="small"):
-        heading, action = st.columns([4, 1], vertical_alignment="center")
+        heading, transfer, action = st.columns([4, 2, 1], vertical_alignment="center")
         heading.title(library_label())
+        with transfer.container(horizontal=True, gap="small"):
+            if not shared_online() and st.button("导入研究数据", key="transfer-import"):
+                import_research_data()
+            with st.popover("导出研究数据"):
+                transfer_download("library", "catalog-data-library", label="仅资料 ZIP")
+                transfer_download("workspace", "catalog-data-workspace", label="完整工作区 ZIP")
+        if result := st.session_state.pop("transfer-result", None):
+            st.success("研究数据导入成功。")
+            import_counts(result)
         pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
         intake_label = "继续处理资料" if pending else "添加资料"
         action.button(intake_label, key="nav-shared-intake", type="primary",

@@ -58,3 +58,23 @@ jobs hold the temporary directory alive; explicit cleanup is permitted only when
 jobs are idle. Session loss or a server restart may lose undownloaded results.
 An optional RESEARCH_DEEPSEEK_API_KEY can be configured by the host; personal
 credentials are encrypted with a separate random secret per session.
+
+## Portable data exchange
+
+Use the library's export control to download a ZIP of accepted sources and
+information, or the complete stable workspace including published selections,
+syntheses, analyses and frozen evidence. Reports are downloadable as Markdown
+or PDF. Confirm intake first to export its data; drafts and running or blocked
+projects are excluded from complete workspace export until resolved. The ZIP
+contains no uploaded originals, credentials, database pages or checkpoints.
+Only version 1 of the portable format with schema 2 is supported (200 MiB and
+20,000 entries maximum).
+
+On the local library page, import the ZIP, preflight against the destination,
+assess newly active information, then explicitly confirm the transaction. Exact
+records are skipped, local source metadata and increment judgments are retained,
+and conflicting project histories or evidence identities are never overwritten.
+When identical originals have different source identities, use a library-only
+package; references that cannot be preserved are reported and skipped. Full
+workspaces with incompatible frozen references are rejected. A changed local
+library requires a fresh preflight. Imported projects use local AI credentials.

@@ -479,7 +479,7 @@ class SharedCatalogUI(unittest.TestCase):
             more = popovers["更多"]
             # Download sits beside "下一步" like the other pages; "更多" keeps only management actions.
             self.assertEqual([b.proto.label for b in popovers["下载"].get("download_button")],
-                             ["下载 Markdown", "下载 PDF"])
+                             ["下载 Markdown", "下载 PDF", "下载研究数据 ZIP"])
             self.assertFalse(more.get("download_button"))
             self.assertEqual([panel.proto.popover.label for panel in ui.get("popover")
                               if panel.proto.popover.label in {"下载", "更多"}], ["下载", "更多"])
@@ -564,7 +564,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(
                 {b.proto.label for b in next(p for p in ui.get("popover") if p.proto.popover.label == "下载")
                  .get("download_button")},
-                {"下载 Markdown", "下载 PDF"})
+                {"下载 Markdown", "下载 PDF", "下载研究数据 ZIP"})
             labels = [p.proto.popover.label for p in ui.get("popover")]
             self.assertEqual(labels.index("发起新综合") < labels.index("下载") < labels.index("本次相关信息"), True)
             # The published outline is clickable navigation by section, like the draft's.
@@ -626,7 +626,7 @@ class SharedCatalogUI(unittest.TestCase):
             for text in ("候选解释", "资料口径可比较", "实际数据", "存在未检验的机制"):
                 self.assertIn(text, readable)
             self.assertEqual({b.proto.label for b in ui.get("download_button")},
-                             {"下载 Markdown", "下载 PDF"})
+                             {"下载 Markdown", "下载 PDF", "下载研究数据 ZIP"})
             self.assertEqual([p.proto.popover.label for p in ui.get("popover")], ["⋯", "下载"])
             self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["来源未独立核查"])
             self.assertFalse(ui.checkbox)
@@ -932,6 +932,33 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
 
+    def test_portable_library_import_from_ui(self):
+        from research_app import library_transfer
+        from test_library_transfer import accepted
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            source = Path(scratch) / "source-workspace"
+            accepted(source)
+            data = library_transfer.export_package(source, "library")
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            ui.button(key="transfer-import").click().run()
+            self.assertFalse(ui.exception)
+            ui.file_uploader[0].upload("jinxuan-library.zip", data, "application/zip").run()
+            ui.button(key="transfer-check").click().run()
+            self.assertFalse(ui.exception)
+            with patch.object(jobs_mod, "job_generator", side_effect=AssertionError("unexpected AI connection")):
+                ui.button(key="transfer-assess").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(ui.error)
+            self.assertTrue(ui.button(key="transfer-commit").disabled)
+            next(w for w in ui.checkbox if w.label.startswith("确认仅追加")).check().run()
+            ui.button(key="transfer-commit").click().run()
+            self.assertFalse(ui.exception)
+            with closing(storage.open_library(Path(scratch) / "unified" / "research.db")) as db:
+                self.assertEqual(len(storage.current_atoms(db)), 1)
+            self.assertTrue(any("导入成功" in w.value for w in ui.success))
+
     def test_cloud_sessions_are_isolated_and_create_projects_without_token(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0",
@@ -943,6 +970,10 @@ class SharedCatalogUI(unittest.TestCase):
             self.addCleanup(b.close)
             self.assertFalse(first.exception)
             self.assertFalse(first.error)
+            first.button(key="nav-shared-library").click().run()
+            self.assertFalse(any(w.key == "transfer-import" for w in first.button))
+            self.assertTrue(any(w.proto.label == "仅资料 ZIP" for w in first.get("download_button")))
+            first.button(key="nav-home").click().run()
             self.assertNotEqual(a.root, b.root)
             self.assertNotEqual(a.secret, b.secret)
             first.button(key="nav-new").click().run()
