@@ -113,6 +113,45 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "原子信息"):
             transfer.read_package(repack(data, tamper))
 
+    def test_rehashed_atom_cannot_certify_factual_truth(self):
+        data = transfer.export_package(self.root, "library")
+        def tamper(files):
+            rows = common.decode(files["library.json"])
+            row = rows["atom_versions"][0]
+            previous = row["hash"]
+            atom = common.decode(row["payload"])
+            atom["status"] = "verified"
+            row["payload"] = storage.encode(atom)
+            row["hash"] = storage.atom_version(row["source_hash"], atom)
+            for current in rows["atoms"]:
+                if current["version_hash"] == previous:
+                    current["version_hash"] = row["hash"]
+            rows["increments"] = []
+            update_file(files, "library.json", rows)
+        with self.assertRaisesRegex(ValueError, "原子信息"):
+            transfer.read_package(repack(data, tamper))
+
+    def test_rehashed_selection_report_must_match_frozen_evidence(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        run, _ = library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        package = transfer.read_package(transfer.export_package(self.root))
+        by_path = {row["path"]: row for row in package.rows["project_files"]}
+        report = by_path["output/" + run + "/report.html"]
+        audit = by_path["output/" + run + "/audit.json"]
+
+        def replace(row, raw):
+            package.objects.pop(transfer.library_artifacts.object_path(row["hash"]))
+            row["hash"] = common.digest(raw)
+            package.objects[transfer.library_artifacts.object_path(row["hash"])] = raw
+
+        replace(report, b"<html><body>Unrelated content</body></html>")
+        payload = common.unseal(common.decode(package.objects[transfer.library_artifacts.object_path(audit["hash"])]))
+        payload["files"]["report.html"] = report["hash"]
+        replace(audit, common.canonical(common.seal(payload)))
+        package.rows["selection_runs"][0]["audit_hash"] = audit["hash"]
+        with self.assertRaisesRegex(ValueError, "检索报告内容"):
+            transfer.verify_publications(package)
+
     def test_running_workspace_and_corrupt_artifact_are_rejected(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         run, _ = library_projects.select(self.root, pid, {}, "确认范围", select_model)

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from research_app import library_artifacts, library_changes, library_increments, library_projects, projects, storage
-from research_core import analyze, common, document, increments, information, validate
+from research_core import analyze, common, document, increments, information, selection, validate
 
 FORMAT = "jinxuan-transfer"
 VERSION = 1
@@ -151,7 +151,11 @@ def validate_records(rows):
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "来源标识或哈希不匹配。")
         metadata = object_json(row["metadata"])
         profile = metadata.get("acceptance", {}).get("profile", {})
-        require(profile.get("source") == path and profile.get("status") in {"passed", "provisional"},
+        acceptance = metadata["acceptance"]
+        require(profile.get("source") == path and profile.get("status") in {"passed", "provisional"}
+                and common.nonempty(acceptance.get("run"))
+                and all(isinstance(acceptance.get(key), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", acceptance[key])
+                        for key in ("audit_hash", "parse_checksum")),
                 "来源缺少正式验收记录。")
     for (version,), row in index["atom_versions"].items():
         atom = object_json(row["payload"])
@@ -161,9 +165,26 @@ def validate_records(rows):
                 and atom.get("claim_id") == row["claim_id"]
                 and re.fullmatch(r"C[0-9a-f]{24}", row["claim_id"])
                 and atom.get("id") == validate.evidence_id(atom)
-                and not validate.check_classification(atom)
+                and information.IDENTITY_FIELDS <= atom.keys()
+                and (atom["origin_id"] is None or re.fullmatch(r"O[0-9a-f]{24}", atom["origin_id"]))
+                and not validate.retained_field_issues(atom)
+                and all(common.nonempty(atom.get(key)) for key in ("chunk_id", "location", "quote"))
+                and type(atom.get("quote_start")) is int and atom["quote_start"] >= 0
                 and storage.atom_version(row["source_hash"], atom) == version,
                 "原子信息身份、分类或版本哈希不匹配。")
+        # Verify the retained quotation span and numeric bounds, not the unavailable original.
+        literal = atom.get("value_literal")
+        if atom["value"] is not None or literal is not None or atom.get("value_start") is not None:
+            require(common.nonempty(literal) and type(atom.get("value_start")) is int,
+                    "原子信息数值定位无效。")
+            start = atom["value_start"] - atom["quote_start"]
+            require(start >= 0 and atom["quote"][start:start+len(literal)] == literal,
+                    "原子信息数值与保留引文不匹配。")
+        if atom["value"] is not None:
+            require({k: atom.get(k) for k in ("value_min", "value_max")} == validate.value_bounds(atom["value"]),
+                    "原子信息数值边界不匹配。")
+        else:
+            require("value_min" not in atom and "value_max" not in atom, "原子信息数值边界无效。")
         atoms[version] = atom
         evidence_versions[atom["id"], information.evidence_version(atom)] = version
     for row in rows["increments"]:
@@ -247,9 +268,14 @@ def verify_publications(package):
             for (owner, run), kind in kinds.items():
                 if owner != pid or kind != "selection":
                     continue
-                plan, _, _, _ = library_projects.read_selection(root, pid, run)
+                plan, _, chosen, _ = library_projects.read_selection(root, pid, run)
                 candidates = library_projects.reviewed_candidates(root, plan)
                 require(all(eid == atom["id"] for eid, atom in candidates.items()), "冻结候选证据不匹配。")
+                # The producer's query orders candidates by immutable claim ID.
+                candidates = dict(sorted(candidates.items(), key=lambda pair: pair[1]["claim_id"]))
+                require(selection.render(plan["selection"], chosen, candidates) ==
+                        common.read_bytes(folder / "output" / run / "report.html"),
+                        "检索报告内容与冻结证据不一致。")
             for history in state["history"]:
                 result = document._reuse(folder, history["retrieve_run"], history["synth_run"],
                                          history["task"], historical=True)
