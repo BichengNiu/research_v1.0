@@ -18,8 +18,10 @@ def terms(atom):
     structured.extend(atom.get("subjects", []))
     words = []
     for value in structured:
-        if isinstance(value, str) and search.normalize(value) not in {"", "unknown"}:
-            words.extend(search.alternatives(search.normalize(value)))
+        if isinstance(value, str):
+            term = search.normalize(value)
+            if term not in {"", "unknown"}:
+                words.extend(search.alternatives(term))
     text = search.normalize(atom["summary"] + " " + atom["quote"])
     for token in re.findall(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+", text):
         if token.isdecimal():
@@ -35,8 +37,9 @@ PROJECTION = "SELECT v.hash,v.payload,s.metadata " + search.CURRENT
 
 
 def candidate_rows(rows):
+    unique = {version: (payload, metadata) for version, payload, metadata in rows}
     return {version: (json.loads(payload), json.loads(metadata))
-            for version, payload, metadata in rows}
+            for version, (payload, metadata) in unique.items()}
 
 
 def recall(db, atom, body_hash):
