@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin, library_changes, library_ingest, library_projects as projects, storage
+from research_app import library_admin, library_changes, library_ingest, library_projects as projects, library_transfer, storage
 from research_app import jobs as jobs_mod
 from research_core import common
 from research_app import host
@@ -509,6 +509,38 @@ class EndToEndLibrary(unittest.TestCase):
                 self.assertEqual(projects.restore_project(root, project), state)
                 self.assertEqual(analyze.verify(work, "A")["status"], "provisional")
                 self.assertEqual(dict(db.execute("SELECT path,hash FROM project_files WHERE project_id=?", (project,))), files)
+
+                # Cross-workspace transfer uses the actual accepted publications.
+                destination = root / "portable-local"
+                data = library_transfer.export_package(root, "workspace")
+                package = library_transfer.read_package(data)
+                plan = library_transfer.plan_import(destination, package)
+                self.assertFalse(plan.conflicts)
+                decisions, _ = library_transfer.assess_import(destination, plan, no_model)
+                result = library_transfer.import_package(destination, plan, decisions)
+                self.assertEqual(result["new_sources"], 2)
+                self.assertEqual(result["new_projects"], 1)
+                self.assertEqual(projects.restore_project(destination, project), state)
+                imported = projects.folder_for(destination, project)
+                self.assertEqual(projects.read_selection(destination, project, run), verified)
+                self.assertEqual(document._reuse(imported, run, "S", task, historical=True)["status"], "provisional")
+                self.assertEqual(analyze.verify(imported, "A")["status"], "provisional")
+                for path in ("output/S/synthesis.md", "output/S/synthesis.html",
+                             "output/A/analysis.md", "output/A/analysis.html"):
+                    self.assertEqual((imported / path).read_bytes(), (work / path).read_bytes())
+                with closing(storage.open_library(destination / "research.db")) as local:
+                    self.assertEqual(len(storage.current_atoms(local)), 8)
+                    self.assertEqual(local.execute("PRAGMA foreign_key_check").fetchall(), [])
+                    head = library_changes.head(local)
+                retry = library_transfer.plan_import(destination, package)
+                self.assertFalse(retry.conflicts)
+                self.assertEqual(retry.counts["new_versions"], 0)
+                library_transfer.import_package(destination, retry, {})
+                with closing(storage.open_library(destination / "research.db")) as local:
+                    self.assertEqual(library_changes.head(local), head)
+                continued = projects.create(destination, "继续研究", "Tourism views")
+                _, local_verified = projects.select(destination, continued, {"query":"tourism"}, "Tourism views", select_model)
+                self.assertEqual(local_verified[2], verified[2])
 
 
 if __name__ == "__main__":
