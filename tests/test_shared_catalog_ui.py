@@ -474,7 +474,13 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertTrue(ui.text)
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             more = popovers["更多"]
-            self.assertEqual([b.proto.label for b in more.get("download_button")], ["下载结果"])
+            # Download sits beside "下一步" like the other pages; "更多" keeps only management actions.
+            self.assertEqual([b.proto.label for b in popovers["下载"].get("download_button")], ["下载结果"])
+            self.assertFalse(more.get("download_button"))
+            self.assertEqual([panel.proto.popover.label for panel in ui.get("popover")
+                              if panel.proto.popover.label in {"下载", "更多"}], ["下载", "更多"])
+            self.assertFalse([panel.proto.popover.label for panel in ui.get("popover") if panel.proto.popover.type == "tertiary"
+                              and panel.proto.popover.label in {"下载", "更多", "本次相关信息"}])
             self.assertEqual([b.label for b in more.button],
                              ["未选入的信息及排除理由", "更新相关信息…", "补充研究资料", "情报分析"])
             # Only the next-step button stays beside the menu; the scope controls wait behind "更新相关信息…".
@@ -490,6 +496,8 @@ class SharedCatalogUI(unittest.TestCase):
             next(b for b in next(p for p in ui.get("popover") if p.proto.popover.label == "更多").button
                  if b.label == "情报分析").click().run()
             self.assertFalse(ui.exception)
+            # No analysis result yet: no orphan source notice.
+            self.assertFalse([row.value for row in ui.caption if "来源未独立核查" in row.value])
             self.assert_default_analysis_input(ui, state, state["catalog_run"], None)
             ui.button(key="project-step-button-1").click().run()
             next(b for b in next(p for p in ui.get("popover") if p.proto.popover.label == "更多").button
@@ -626,6 +634,7 @@ class SharedCatalogUI(unittest.TestCase):
         self.assertFalse(any(w.label == "使用已选信息或综合材料" for w in ui.selectbox))
         with patch.object(library_projects, "queue_job", return_value=state) as queue:
             self.assertIn("将使用上述已选信息范围发起分析。", [row.value for row in ui.caption])
+            self.assertFalse([row.value for row in ui.markdown if row.value.startswith("使用已交付综合对应") or row.value == "使用当前已选信息。"])
             next(w for w in ui.text_area if w.label == "研究主题或具体研究问题").set_value("")
             next(b for b in ui.button if b.label == "发现分析方向").click().run()
             queue.assert_not_called()
@@ -663,7 +672,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("〔证据 1", shown)
             self.assertTrue(ui.radio(key="para-" + run).options[0].startswith("第 1 段"))
             cited = next(row for row in ui.get("popover")
-                         if row.proto.popover.label.startswith("查看本段引用的证据"))
+                         if row.proto.popover.label.startswith("查看本段引用的相关信息"))
             self.assertTrue(cited.selectbox[0].options[0].startswith("证据 1 · "))
         finally:
             projects_mod.save(work / "candidate.json", original)
@@ -860,7 +869,7 @@ class SharedCatalogUI(unittest.TestCase):
             projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
             ui.run()
             self.assertFalse(ui.exception)
-            self.assertIn("AI 正在逐项审查共享证据", [row.value for row in ui.info])
+            self.assertIn("AI 正在逐项审查共享资料中的相关信息", [row.value for row in ui.info])
 
     def test_intake_reuses_saved_key_and_warns_about_chatgpt_quota(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {

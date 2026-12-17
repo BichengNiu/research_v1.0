@@ -56,7 +56,7 @@ def analysis_dialogue_job(folder, state, generate):
     request, research, evidence = analyze.context(folder, run)
     if (request["task"] != task["task"] or request["input"]["retrieve"]["retrieve_run"] != task["retrieve_run"]
             or (request["input"]["synthesis"] or {}).get("run") != task["synthesis_run"]):
-        raise ValueError("分析任务与冻结请求不一致")
+        raise ValueError("分析任务与已选定的请求不一致")
     expected = state["analysis_revision"]
     if research["revision"] == expected + 1:
         state["phase"] = "analysis_review"

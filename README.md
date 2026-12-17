@@ -10,7 +10,7 @@ Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.2。Analyze 0.1.0 为情报分析
 
 ## 全量信息提取与跨主题复用
 
-资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已冻结的资料库上逐项选证。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。只接受当前契约；原始资料保持只读。
+资料核对完成后，在 Streamlit 点击「开始提取」。每份文档逐块拆解为可定位原文的事实、数据、观点、假设和分析。发起综合或情报分析时填写研究问题，在已选定的资料库上逐项查找相关信息。同一资料库支持多项研究，共享信息点 ID。新增资料仅提取新文档和变化的版本。只接受当前契约；原始资料保持只读。
 
 研究选证 Run 交给 Synthesize 或 Analyze。 [原子信息与选证契约](skills/research-retrieve/references/atoms.md)
 
@@ -27,7 +27,7 @@ Retrieve 使用 retrieve-8、taxonomy-1 和 atom-1。计划冻结已验收缓存
 
 ## 情报分析
 
-详见 [Analyze Skill](skills/research-analyze/SKILL.md) 与 [数据契约](skills/research-analyze/references/contract.md)。支持基于冻结证据发现方向、研究对话确认、结构化方法研判及正式成果验收。应用支持显式授权的公开 HTTPS 网页获取、Retrieve 正式导入及重新检索；本地 Codex 宿主提供隔离的公开搜索入口，须实际观察搜索工具事件。DeepSeek 无通用搜索能力，可输入已知公开 URL 或上传授权原件。来源事实仍未独立核查。
+详见 [Analyze Skill](skills/research-analyze/SKILL.md) 与 [数据契约](skills/research-analyze/references/contract.md)。支持基于已选定的相关信息发现方向、研究对话确认、结构化方法研判及正式成果验收。应用支持显式授权的公开 HTTPS 网页获取、Retrieve 正式导入及重新检索；本地 Codex 宿主提供隔离的公开搜索入口，须实际观察搜索工具事件。DeepSeek 无通用搜索能力，可输入已知公开 URL 或上传授权原件。来源事实仍未独立核查。
 
 ## 验证
 
@@ -53,6 +53,6 @@ $env:PYTHONUTF8 = '1'
 python tests/run_related.py research_app/stages/synthesis/collaboration.py
 ```
 
-现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和选证。测试从原件和模拟标注现场构建，不使用历史发布结果。
+现行 Word 工程回归通过 `tests/test_master_integration.py` 在临时项目中重建原子目录和相关信息选取。测试从原件和模拟标注现场构建，不使用历史发布结果。
 
 原始 Word 冷启动生成 83 个解析块（73 个正文块，另含 `tests/fixtures/word-visuals.json` 中 4 张图片转录拆出的 10 块；跳过图片时为 73 块）、测试夹具 136 条证据，综合按逐主张映射组织。两阶段均 provisional、来源 unverified。该工程回归不等于新研究成果；真实宿主调度、独立上下文、新视觉复查和外部事实核查不属于本轮程序测试覆盖。不存在可以证明任意输入绝对无缺陷的有限测试。

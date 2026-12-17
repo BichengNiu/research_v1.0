@@ -383,7 +383,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     if failure is not None:
         raise failure
     if batch_failures:
-        raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可续跑复用：\n" + "\n".join(batch_failures))
+        raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可继续并复用：\n" + "\n".join(batch_failures))
 
 
 def finish_catalog(folder, state, run):

@@ -135,6 +135,12 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn('[data-testid="stMainBlockContainer"]:has(' + bars + ') {', source)
         self.assertIn('padding-top: 2.5rem;', source)
 
+    def test_pinned_action_bar_fades_above_its_edge(self):
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        bars = ":is(.st-key-intake-review-actions, .st-key-intake-submit)"
+        self.assertIn('[data-testid="stLayoutWrapper"]:has(> ' + bars + ')::before {', source)
+        self.assertIn("linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff)", source)
+
     def test_windows_uses_bundled_codex_without_searching_path(self):
         with TemporaryDirectory() as scratch:
             executable = Path(scratch) / "codex.exe"
@@ -1455,7 +1461,7 @@ class StreamlitWorkflow(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
             lines = [text.value for text in ui.text]
-            self.assertTrue(any("first.txt · 本次证据校验完成" in line for line in lines))
+            self.assertTrue(any("first.txt · 本次相关信息校验完成" in line for line in lines))
             self.assertTrue(any("second.txt · 第 2 / 3 批 · 原文块 9–16 / 20 · 第二轮补查遗漏" in line
                                 and "2 块待补查" in line for line in lines))
 
@@ -1527,7 +1533,7 @@ class StreamlitWorkflow(unittest.TestCase):
             document.update(stage="done", completed_batches=3, verified_batches=[1, 2, 3], active_batches=[])
             projects_mod.save(path, state)
             ui.run()
-            self.assertIn("正在验收证据并生成报告", [row.value for row in ui.info])
+            self.assertIn("正在验收相关信息并生成报告", [row.value for row in ui.info])
             self.assertEqual([row[2] for row in batch_rows()], ["已校验"] * 3)
 
             raw = r"PermissionError: [WinError 5] 拒绝访问。: 'C:\data\tmp' -> 'C:\data\state.json'"
