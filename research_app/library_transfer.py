@@ -140,6 +140,7 @@ def validate_records(rows):
     """Validate accepted identities and non-SQL references before using any package."""
     index = row_index(rows)
     sources = index["source_versions"]
+    body_hashes = {}
     atoms = {}
     evidence_versions = {}
     for (digest,), row in sources.items():
@@ -150,6 +151,7 @@ def validate_records(rows):
                 and row["source_id"] == information.source_id(path)
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "来源标识或哈希不匹配。")
         metadata = object_json(row["metadata"])
+        body_hashes[digest] = metadata.get("body_hash")
         profile = metadata.get("acceptance", {}).get("profile", {})
         acceptance = metadata["acceptance"]
         require(profile.get("source") == path and profile.get("status") in {"passed", "provisional"}
@@ -226,9 +228,9 @@ def validate_records(rows):
                         list(event["supporting_evidence"]), list(event["contradicting_evidence"]), event["reason"])
             if event["status"] != "unverified":
                 target = referenced[event["evidence_id"]]
-                body = object_json(sources[target["source_hash"],]["metadata"]).get("body_hash")
+                body = body_hashes[target["source_hash"]]
                 relevant = event["contradicting_evidence"] if event["status"] == "contradicted" else event["supporting_evidence"]
-                require(not body or all(body != object_json(sources[referenced[eid]["source_hash"],]["metadata"]).get("body_hash")
+                require(not body or all(body != body_hashes[referenced[eid]["source_hash"]]
                                         for eid in relevant), "核验不能以复制的同源文本作为佐证。")
         else:
             expected = information.origin_event(referenced, records, list(event["evidence"]),
@@ -549,8 +551,10 @@ def plan_import(root, package):
             active[version] = atom
     entries = {}
     for atom in active.values():
-        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = object_json(
-            source_rows[atom["source_hash"]]["metadata"])
+        versions = entries.setdefault(atom["source_id"], {"versions": {}})["versions"]
+        digest = atom["source_hash"]
+        if digest not in versions:
+            versions[digest] = object_json(source_rows[digest]["metadata"])
 
     # Local increment judgments are not overwritten. Reassess only new active
     # evidence; historical assessments may be kept if every reference survives.
