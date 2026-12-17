@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 
-from research_app import library_admin, library_changes, library_ingest, library_projects as projects, library_transfer, storage
+from research_app import library_admin, library_artifacts, library_changes, library_ingest, library_projects as projects, library_transfer, storage
 from research_app import jobs as jobs_mod
 from research_core import common
 from research_app import host
@@ -380,6 +380,10 @@ class SharedProjects(unittest.TestCase):
     def test_delete_project_keeps_shared_evidence_and_other_project(self):
         other = projects.create(self.root, "其他研究", "石油GDP")
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        other_run, _ = projects.select(self.root, other, {"query": "预计"}, "确认", self.model)
+        removed = {row[0] for row in self.db.execute("SELECT hash FROM project_files WHERE project_id=?", (self.project,))}
+        remaining = {row[0] for row in self.db.execute("SELECT hash FROM project_files WHERE project_id=?", (other,))}
+        self.assertTrue(removed & remaining)
         state = projects.read_state(self.db, self.project)
         before = storage.current_atoms(self.db)
         with self.assertRaises(ValueError):
@@ -398,6 +402,33 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual([p["id"] for p in projects.list_projects(self.db)], [other])
         self.assertFalse(projects.folder_for(self.root, self.project).exists())
         self.assertEqual(self.db.execute("SELECT count(*) FROM selections WHERE project_id=?", (self.project,)).fetchone(), (0,))
+        for digest in removed - remaining:
+            self.assertFalse((self.root / library_artifacts.object_path(digest)).exists())
+        for digest in remaining:
+            self.assertTrue((self.root / library_artifacts.object_path(digest)).is_file())
+        self.assertTrue(projects.read_selection(self.root, other, other_run)[2])
+
+    def test_replaced_or_rolled_back_checkpoint_objects_are_retired(self):
+        folder = projects.folder_for(self.root, self.project)
+        checkpoint = folder / "checkpoints" / "fixture" / "step.json"
+        common.atomic(checkpoint, b"first")
+        with library_artifacts.transaction(self.db, self.root) as touched:
+            library_artifacts.capture_run(self.db, self.root, self.project, folder, "fixture", touched)
+        old = self.root / library_artifacts.object_path(common.digest(b"first"))
+        self.assertTrue(old.exists())
+        common.atomic(checkpoint, b"second")
+        with library_artifacts.transaction(self.db, self.root) as touched:
+            library_artifacts.capture_run(self.db, self.root, self.project, folder, "fixture", touched)
+        current = self.root / library_artifacts.object_path(common.digest(b"second"))
+        self.assertFalse(old.exists())
+        self.assertTrue(current.exists())
+        common.atomic(checkpoint, b"uncommitted")
+        with self.assertRaises(RuntimeError):
+            with library_artifacts.transaction(self.db, self.root) as touched:
+                library_artifacts.capture_run(self.db, self.root, self.project, folder, "fixture", touched)
+                raise RuntimeError("rollback")
+        self.assertTrue(current.exists())
+        self.assertFalse((self.root / library_artifacts.object_path(common.digest(b"uncommitted"))).exists())
 
     def test_reject_stale_selection_and_unconfirmed_scope(self):
         with self.assertRaises(ValueError):

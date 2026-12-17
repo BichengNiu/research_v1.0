@@ -652,31 +652,16 @@ def import_package(root, plan, decisions):
     require(not plan.conflicts, "存在导入冲突，未写入任何研究数据。")
     require(decisions.keys() == plan.active.keys(), "请完成新增信息的增量评估。")
     root = Path(root)
-    created = []
-    with closing(storage.open_library(root / "research.db")) as db:
-        try:
-            with storage.transaction(db):
-                require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
-                for name, raw in plan.objects.items():
-                    target = common.safe_path(root / name)
-                    if target.exists():
-                        require(common.file_digest(target)[0] == common.digest(raw), "本地成果对象已变化。")
-                    else:
-                        common.atomic(target, raw)
-                        created.append(target)
-                insert_rows(db, plan.rows)
-                library_increments.save(db, decisions)
-                require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "导入后数据引用不完整。")
-        except BaseException:
-            if created:
-                # The failed write released its transaction; recheck references
-                # under the writer lock before removing newly created objects.
-                db.execute("BEGIN IMMEDIATE")
-                try:
-                    for target in created:
-                        if not db.execute("SELECT 1 FROM project_files WHERE hash=?", ("sha256:" + target.name,)).fetchone():
-                            target.unlink(missing_ok=True)
-                finally:
-                    db.rollback()
-            raise
+    with closing(storage.open_library(root / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
+        require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
+        for name, raw in plan.objects.items():
+            target = common.safe_path(root / name)
+            if target.exists():
+                require(common.file_digest(target)[0] == common.digest(raw), "本地成果对象已变化。")
+            else:
+                common.atomic(target, raw)
+                touched.add("sha256:" + target.name)
+        insert_rows(db, plan.rows)
+        library_increments.save(db, decisions)
+        require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "导入后数据引用不完整。")
     return dict(plan.counts, relations=dict(Counter(row["relation"] for row in decisions.values())))

@@ -362,9 +362,13 @@ def sidebar():
                     if busy:
                         st.warning("研究任务仍在运行，完成后方可清理。")
                     else:
-                        workspace.close()
-                        st.session_state.clear()
-                        st.rerun()
+                        try:
+                            workspace.close()
+                        except (ValueError, OSError) as exc:
+                            st.warning(str(exc))
+                        else:
+                            st.session_state.clear()
+                            st.rerun()
 
 
 def submit_job(folder, key, state):
@@ -1958,7 +1962,10 @@ def transfer_download(scope, key, *, label=None):
     workspace = temporary_workspace() if shared_online() else None
 
     def download():
-        return library_transfer.export_package(workspace.root if workspace else root, scope)
+        if workspace is None:
+            return library_transfer.export_package(root, scope)
+        with workspace.use() as active_root:
+            return library_transfer.export_package(active_root, scope)
 
     st.download_button(label or ("下载资料 ZIP" if scope == "library" else "下载研究数据 ZIP"),
                        download if available else b"", "jinxuan-" + scope + ".zip",
