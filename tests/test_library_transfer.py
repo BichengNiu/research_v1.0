@@ -327,6 +327,25 @@ class TransferContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             transfer.import_package(local, plan, {})
 
+    def test_multiple_projects_compare_only_their_own_history(self):
+        ids = [library_projects.create(self.root, f"研究{i}", "石油GDP预测") for i in range(3)]
+        for pid in ids[:2]:
+            library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        local = self.root.parent / "local"
+        package = transfer.read_package(transfer.export_package(self.root))
+        plan = transfer.plan_import(local, package)
+        decisions, _ = transfer.assess_import(local, plan, compare)
+        transfer.import_package(local, plan, decisions)
+        retry = transfer.plan_import(local, package)
+        self.assertFalse(retry.conflicts)
+        self.assertEqual(retry.counts["duplicate_projects"], 3)
+        self.assertTrue(all(not retry.rows[table] for table in transfer.PROJECT_TABLES))
+        with closing(storage.open_library(local / "research.db")) as db, storage.transaction(db):
+            state = library_projects.read_state(db, ids[1])
+            library_projects.save_state(db, ids[1], dict(state, revision=state["revision"] + 1))
+        retry = transfer.plan_import(local, package)
+        self.assertEqual(retry.conflicts, (f"研究项目：{ids[1]} 与本地记录不同，不会覆盖。",))
+
     def test_failure_rolls_back_rows_and_new_artifacts(self):
         pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
         library_projects.select(self.root, pid, {}, "确认范围", select_model)
