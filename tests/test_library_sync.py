@@ -278,6 +278,16 @@ class GitLfsLibrary(unittest.TestCase):
                 client.remote_check(url, url)
             self.assertNotIn("secret-token", str(caught.exception))
 
+    def test_github_lfs_budget_rejection_from_either_output_stream(self):
+        message = "batch response: This repository exceeded its LFS budget. secret-token"
+        for stdout, stderr in ((message, "failed to push"), ("", message)):
+            with self.subTest(stdout=bool(stdout)):
+                with patch.object(sync.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 1, stdout, stderr)):
+                    with self.assertRaisesRegex(sync.SyncError, "LFS 预算或免费额度已用尽") as caught:
+                        self.store._git(self.checkout, "push", "origin", "HEAD")
+                self.assertNotIn("secret-token", str(caught.exception))
+
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):

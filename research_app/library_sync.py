@@ -39,9 +39,12 @@ class PublicationPending(SyncError):
     """A candidate exists but Actions has not yet published it to main."""
 
 
-def git_failure(operation, stderr):
+def git_failure(operation, stderr, stdout=""):
     """Classify Git failures without returning raw output or credentials."""
-    detail = (stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr).lower()
+    detail = " ".join(part.decode(errors="replace") if isinstance(part, bytes) else part
+                      for part in (stderr, stdout)).lower()
+    if "lfs budget" in detail or ("lfs" in detail and "quota" in detail):
+        return SyncError(f"Git {operation} 失败：GitHub LFS 预算或免费额度已用尽，请检查 GitHub 账单与 LFS 预算。")
     if any(marker in detail for marker in ("authentication failed", "bad credentials", "write access to repository not granted", "permission denied", "403", "401", "could not read username", "invalid username or token")):
         return SyncError(f"Git {operation} 授权失败：检查令牌有效期及仓库 Contents 读写权限。")
     if "git-lfs" in detail or "git lfs" in detail or "lfs" in operation:
@@ -150,7 +153,7 @@ class GitLibrary:
         except subprocess.TimeoutExpired:
             raise SyncError(f"Git {operation} 操作超时。") from None
         if result.returncode:
-            raise git_failure(operation, result.stderr)
+            raise git_failure(operation, result.stderr, result.stdout)
         return result.stdout.strip()
 
     def _check_remote(self):

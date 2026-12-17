@@ -27,7 +27,7 @@ def github_remote(data_root, repository, token):
             except subprocess.TimeoutExpired:
                 raise library_sync.SyncError("Git clone 操作超时。") from None
             if result.returncode:
-                raise library_sync.git_failure("clone", result.stderr)
+                raise library_sync.git_failure("clone", result.stderr, result.stdout)
         remote._check_remote()
     return remote
 
