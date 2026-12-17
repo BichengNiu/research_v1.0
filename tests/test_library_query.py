@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 import unittest
+from unittest.mock import patch
 
 from research_app import search, storage
 
@@ -41,6 +42,19 @@ class LibraryQuery(unittest.TestCase):
         self.assertEqual(ids(query="阿联酋经济"), ["D1"])
         self.assertEqual(ids(query="阿联酋", limit=1, offset=1), ["D2"])
         self.assertEqual(ids(query="unrelated"), [])
+
+    def test_version_projection_matches_evidence_order_and_filters(self):
+        with storage.transaction(self.db):
+            self.add("D2", "The UAE economy")
+            self.add("D1", "阿联酋经济", attribute_tags=["能源"])
+            self.add("D3", "Other information")
+        expected = [version for version, _ in search.query_library(self.db)]
+        with patch.object(search.json, "loads", side_effect=AssertionError("unneeded payload decode")):
+            self.assertEqual(search.query_library_versions(self.db), expected)
+        for filters in ({"query": "uae"}, {"query": "经济", "tag": "能源"}, {"query": "missing"}):
+            with self.subTest(filters=filters):
+                self.assertEqual(search.query_library_versions(self.db, **filters),
+                                 [version for version, _ in search.query_library(self.db, **filters)])
 
     def test_relation_filter_precedes_pagination(self):
         with storage.transaction(self.db):
@@ -90,7 +104,6 @@ class LibraryQuery(unittest.TestCase):
         def counted(*args, **kwargs):
             calls.append(1)
             return original(*args, **kwargs)
-        from unittest.mock import patch
         with patch.object(search, "matches_information", side_effect=counted):
             self.assertEqual([row["claim_id"] for _, row in search.query_library(self.db, query="石油")], ["D0432"])
         self.assertEqual(len(calls), 1)

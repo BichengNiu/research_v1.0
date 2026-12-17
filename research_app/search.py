@@ -199,6 +199,12 @@ def count_library(db, **filters):
     return db.execute("SELECT count(*) " + sql, args).fetchone()[0]
 
 
+def query_library_versions(db, **filters):
+    """Freeze the matching version IDs without loading their evidence payloads."""
+    sql, args = _library_filter(**filters)
+    return [version for (version,) in db.execute("SELECT v.hash " + sql + " ORDER BY a.claim_id", args)]
+
+
 def query_library(db, *, query="", source=None, category="全部", period=None,
                   subject=None, subtype=None, event_time=None, published=None,
                   institution=None, tag=None, relation=None, limit=None, offset=0):
