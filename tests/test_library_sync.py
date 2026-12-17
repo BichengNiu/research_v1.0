@@ -278,6 +278,31 @@ class GitLfsLibrary(unittest.TestCase):
                 client.remote_check(url, url)
             self.assertNotIn("secret-token", str(caught.exception))
 
+    def test_github_credential_helper_is_scoped_and_does_not_persist(self):
+        client = sync.github_library(self.checkout, sync.REPOSITORY, "fixture-token")
+        config = self.checkout / ".git" / "config"
+        before = config.read_bytes()
+        for host, allowed in (("github.com", True), ("example.invalid", False)):
+            result = subprocess.run(
+                ["git", "-C", str(self.checkout), "credential", "fill"],
+                input=f"protocol=https\nhost={host}\n\n", text=True,
+                capture_output=True, env=client.env)
+            if allowed:
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("username=x-access-token", result.stdout)
+                self.assertIn("password=fixture-token", result.stdout)
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("fixture-token", result.stdout + result.stderr)
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_git_push_failure_from_stdout_is_classified(self):
+        with patch.object(sync.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 1, "batch response: storage quota exceeded secret-token", "failed to push")):
+            with self.assertRaisesRegex(sync.SyncError, "额度受限") as caught:
+                self.store._git(self.checkout, "push", "origin", "HEAD")
+        self.assertNotIn("secret-token", str(caught.exception))
+
     def test_network_origin_without_verification_rejected(self):
         git(self.checkout, "remote", "set-url", "origin", "https://github.com/example/public.git")
         with self.assertRaises(sync.SyncError):

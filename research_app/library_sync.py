@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-import base64
 import hashlib
 import json
 import os
@@ -39,9 +38,18 @@ class PublicationPending(SyncError):
     """A candidate exists but Actions has not yet published it to main."""
 
 
-def git_failure(operation, stderr):
+def git_failure(operation, stderr, stdout=""):
     """Classify Git failures without returning raw output or credentials."""
-    detail = (stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr).lower()
+    detail = " ".join(part.decode(errors="replace") if isinstance(part, bytes) else part
+                      for part in (stderr, stdout)).lower()
+    if "quota" in detail or "bandwidth" in detail or "storage limit" in detail:
+        return SyncError(f"Git {operation} 失败：Git LFS 存储或流量额度受限。")
+    if "duplicate authorization" in detail or "multiple authorization" in detail:
+        return SyncError(f"Git {operation} 失败：Git LFS 请求授权头冲突。")
+    if "protected branch" in detail or "repository rule" in detail or "gh013" in detail:
+        return SyncError(f"Git {operation} 被 GitHub 仓库规则拒绝。")
+    if "missing" in detail and ("lfs" in detail or "object" in detail):
+        return SyncError(f"Git {operation} 失败：Git LFS 对象缺失。")
     if any(marker in detail for marker in ("authentication failed", "bad credentials", "write access to repository not granted", "permission denied", "403", "401", "could not read username", "invalid username or token")):
         return SyncError(f"Git {operation} 授权失败：检查令牌有效期及仓库 Contents 读写权限。")
     if "git-lfs" in detail or "git lfs" in detail or "lfs" in operation:
@@ -150,7 +158,7 @@ class GitLibrary:
         except subprocess.TimeoutExpired:
             raise SyncError(f"Git {operation} 操作超时。") from None
         if result.returncode:
-            raise git_failure(operation, result.stderr)
+            raise git_failure(operation, result.stderr, result.stdout)
         return result.stdout.strip()
 
     def _check_remote(self):
@@ -456,11 +464,27 @@ def github_library(checkout, repository, token):
         if info.get("full_name", "").lower() != repository.lower():
             raise SyncError("unexpected research repository identity")
 
-    auth = base64.b64encode(("x-access-token:" + token).encode()).decode()
+    # Git LFS upload requests may carry a separate server-issued Authorization
+    # header. A fixed http.extraHeader can duplicate it; use Git's credential
+    # protocol instead, scoped to GitHub, and keep the token in child process env.
+    helper = (
+        '!f() { [ "$1" = get ] || return 0; protocol=; host=; '
+        'while IFS= read -r line && [ -n "$line" ]; do '
+        'case "$line" in protocol=*) protocol="${line#protocol=}";; '
+        'host=*) host="${line#host=}";; esac; done; '
+        'if [ "$protocol" = https ] && [ "$host" = github.com ]; then '
+        'printf "%s\\n" username=x-access-token "password=$RESEARCH_GIT_TOKEN"; '
+        'fi; }; f'
+    )
     return GitLibrary(checkout, remote_check=verify, env={
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
-        "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
-        "GIT_CONFIG_KEY_1": "http.followRedirects",
-        "GIT_CONFIG_VALUE_1": "false",
+        "RESEARCH_GIT_TOKEN": token,
+        "GIT_CONFIG_COUNT": "4",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
+        "GIT_CONFIG_VALUE_1": helper,
+        "GIT_CONFIG_KEY_2": "http.https://github.com/.extraHeader",
+        "GIT_CONFIG_VALUE_2": "",
+        "GIT_CONFIG_KEY_3": "http.followRedirects",
+        "GIT_CONFIG_VALUE_3": "false",
     })
