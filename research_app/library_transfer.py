@@ -1,6 +1,7 @@
 """Portable accepted research data. No database pages, credentials or remote sync."""
 from contextlib import closing
 from dataclasses import dataclass
+from collections import Counter
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 import re
@@ -8,7 +9,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
-from research_app import library_artifacts, library_changes, library_projects, projects, storage
+from research_app import library_artifacts, library_changes, library_increments, library_projects, projects, storage
 from research_core import analyze, common, document, increments, information, validate
 
 FORMAT = "jinxuan-transfer"
@@ -39,10 +40,18 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def table_rows(db, table):
+def table_rows(db, table, *, field=None, values=()):
     keys, columns = library_changes.TABLES[table]
-    return [dict(zip(columns, row)) for row in db.execute(
-        f"SELECT {','.join(columns)} FROM {table} ORDER BY {','.join(keys)}")]
+    order = "project_id,rowid" if table == "selection_runs" else "seq" if table == "verification_events" else ",".join(keys)
+    sql = f"SELECT {','.join(columns)} FROM {table}"
+    args = ()
+    if field is not None:
+        require(field in columns, "invalid transfer lookup")
+        if not values:
+            return []
+        sql += f" WHERE {field} IN (SELECT value FROM json_each(?))"
+        args = (storage.encode(list(values)),)
+    return [dict(zip(columns, row)) for row in db.execute(sql + " ORDER BY " + order, args)]
 
 
 def object_json(raw):
@@ -69,6 +78,8 @@ def project_runs(rows):
     expected = {}
     kinds = {}
     selections = {(row["project_id"], row["run_id"]) for row in rows["selection_runs"]}
+    require(all((row["project_id"], row["run_id"]) in selections for row in rows["selections"]),
+            "冻结证据缺少选证运行。")
 
     def add(pid, run, kind, names):
         require(pid in project_ids and isinstance(run, str) and RUN.fullmatch(run),
@@ -170,24 +181,34 @@ def validate_records(rows):
         targets.setdefault(row["event_id"], set()).add(row["version_hash"])
     for row in sorted(rows["verification_events"], key=lambda r: r["seq"]):
         event = object_json(row["payload"])
+        require(isinstance(row["seq"], str) and re.fullmatch(r"[0-9]{20}", row["seq"]) and int(row["seq"]) > 0,
+                "无效核验事件顺序。")
         require(event.get("id") == row["id"] == "V" + common.key(
                     {k: v for k, v in event.items() if k != "id"})[:24]
                 and event.get("kind") in {"verification", "origin"}
                 and (event.get("previous") is None or event["previous"] in prior)
                 and (event.get("supersedes") is None or event["supersedes"] in prior),
                 "无效核验事件或前序引用。")
-        if event["kind"] == "verification":
-            own = {event["evidence_id"]: event["evidence_hash"]}
-            refs = own | event["supporting_evidence"] | event["contradicting_evidence"]
-            require(event.get("status") in information.STATUSES, "无效核验状态。")
-        else:
-            own = refs = event["evidence"]
+        own, refs = event_references(event)
         require(all((eid, version) in evidence_versions for eid, version in refs.items())
                 and targets.get(row["id"], set()) == {evidence_versions[eid, version]
                                                        for eid, version in own.items()},
                 "核验事件引用缺失。")
         prior.add(row["id"])
+    for row in rows["atom_revisions"]:
+        previous, current = atoms.get(row["old_hash"]), atoms.get(row["new_hash"])
+        require(previous is not None and (row["new_hash"] is None or (
+                    current is not None and previous["claim_id"] == current["claim_id"]))
+                and common.nonempty(row["reason"]), "无效证据修订记录。")
     return index
+
+
+def event_references(event):
+    if event["kind"] == "verification":
+        own = {event["evidence_id"]: event["evidence_hash"]}
+        require(event.get("status") in information.STATUSES, "无效核验状态。")
+        return own, own | event["supporting_evidence"] | event["contradicting_evidence"]
+    return event["evidence"], event["evidence"]
 
 
 def insert_rows(db, rows):
@@ -262,6 +283,9 @@ def export_package(root, scope="workspace"):
         db.commit()
     require(len(files) + 1 <= MAX_FILES and sum(map(len, files.values())) <= MAX_BYTES,
             "研究数据包超过大小限制。")
+    if rows["projects"]:
+        verify_publications(Package(scope, rows, {name: raw for name, raw in files.items()
+                                                 if OBJECT.fullmatch(name)}, ""))
     manifest = {"format": FORMAT, "version": VERSION, "library_schema": library_changes.SCHEMA_VERSION,
                 "scope": scope, "files": {name: {"sha256": common.digest(raw)[7:], "size": len(raw)}
                                          for name, raw in files.items()}}
@@ -307,7 +331,7 @@ def read_package(data):
                         and (not OBJECT.fullmatch(name) or name == "artifacts/" + entry["sha256"]),
                         "研究数据文件哈希不匹配。")
                 files[name] = raw
-    except (BadZipFile, RuntimeError, NotImplementedError) as exc:
+    except (BadZipFile, RuntimeError, NotImplementedError, TypeError, KeyError, OSError) as exc:
         raise ValueError("无法读取研究数据压缩包。") from exc
     library, project = object_json(files.pop("library.json")), object_json(files.pop("projects.json"))
     require(set(library) == set(LIBRARY_TABLES) and set(project) == set(PROJECT_TABLES),
@@ -322,3 +346,265 @@ def read_package(data):
     except (KeyError, TypeError, AttributeError, IndexError, sqlite3.Error, OSError) as exc:
         raise ValueError("研究数据记录或引用无效。") from exc
     return package
+
+
+
+@dataclass(frozen=True)
+class ImportPlan:
+    head: tuple
+    rows: dict
+    active: dict
+    entries: dict
+    objects: dict
+    counts: dict
+    conflicts: tuple
+
+
+def local_matches(db, rows):
+    """Fetch only matching identities, not an entire existing research corpus."""
+    related = {}
+    def lookup(table, field, values):
+        return table_rows(db, table, field=field, values=set(values))
+
+    source_ids = [row["id"] for row in rows["sources"]]
+    source_hashes = [row["hash"] for row in rows["source_versions"]]
+    source_paths = [row["path"] for row in rows["source_versions"]]
+    claims = [row["claim_id"] for row in rows["atom_versions"]]
+    versions = [row["hash"] for row in rows["atom_versions"]]
+    events = [row["id"] for row in rows["verification_events"]]
+    pids = [row["id"] for row in rows["projects"]]
+    related["sources"] = lookup("sources", "id", source_ids)
+    related["source_versions"] = list({row["hash"]: row for row in
+        lookup("source_versions", "hash", source_hashes) + lookup("source_versions", "path", source_paths)}.values())
+    related["atom_versions"] = lookup("atom_versions", "claim_id", claims)
+    related["atoms"] = lookup("atoms", "claim_id", claims)
+    related["increments"] = lookup("increments", "target_hash", versions)
+    related["verification_events"] = lookup("verification_events", "id", events)
+    related["verification_targets"] = lookup("verification_targets", "event_id", events)
+    related["atom_revisions"] = lookup("atom_revisions", "id", [row["id"] for row in rows["atom_revisions"]])
+    for table in PROJECT_TABLES:
+        related[table] = lookup(table, "id" if table == "projects" else "project_id", pids)
+    return related
+
+
+def plan_import(root, package):
+    """Prepare additive writes against a fixed local head. Never update existing records."""
+    root = Path(root)
+    incoming = package.rows
+    additions = {table: [] for table in (*LIBRARY_TABLES, *PROJECT_TABLES)}
+    conflicts = []
+    skipped_sources = set()
+    skipped_dependencies = 0
+    with closing(storage.open_library(root / "research.db")) as db:
+        db.execute("BEGIN")
+        head = library_changes.head(db)
+        matching = local_matches(db, incoming)
+        last_seq = int(db.execute("SELECT coalesce(max(seq),'0') FROM verification_events").fetchone()[0])
+        db.commit()
+    local = row_index(matching)
+    incoming_index = row_index(incoming)
+
+    def conflict(table, identity):
+        conflicts.append(f"{table}：{identity} 与本地记录不同，不会覆盖。")
+
+    def add(table, row):
+        keys, _ = library_changes.TABLES[table]
+        identity = tuple(row[key] for key in keys)
+        old = local[table].get(identity)
+        if old is None:
+            additions[table].append(row)
+        elif old != row:
+            conflict(table, identity[0])
+
+    # Same original bytes can have a different scoped path/identity online.
+    for row in incoming["source_versions"]:
+        existing = local["source_versions"].get((row["hash"],))
+        if existing and (existing["source_id"], existing["path"]) != (row["source_id"], row["path"]):
+            skipped_sources.add(row["source_id"])
+            if incoming["projects"]:
+                conflicts.append(f"重复原件 {row['path']} 的来源身份不同，完整项目的冻结引用无法保留；请使用仅资料包。")
+    local_paths = {row["path"]: row["hash"] for row in matching["source_versions"]}
+    for row in incoming["sources"]:
+        if row["id"] not in skipped_sources:
+            add("sources", row)
+    skipped_hashes = {row["hash"] for row in incoming["source_versions"] if row["source_id"] in skipped_sources}
+    for row in incoming["source_versions"]:
+        if row["hash"] in skipped_hashes:
+            continue
+        if row["path"] in local_paths and local_paths[row["path"]] != row["hash"]:
+            conflict("source_versions", row["path"])
+        else:
+            add("source_versions", row)
+
+    skipped_versions = {row["hash"] for row in incoming["atom_versions"] if row["source_hash"] in skipped_hashes}
+    old_claims = {row["claim_id"] for row in matching["atom_versions"]}
+    incoming_claims = {row["claim_id"] for row in incoming["atom_versions"] if row["hash"] not in skipped_versions}
+    for claim in incoming_claims & old_claims:
+        if local["atoms"].get((claim,)) != incoming_index["atoms"].get((claim,)):
+            conflict("atoms", claim)
+    for row in incoming["atom_versions"]:
+        if row["hash"] not in skipped_versions:
+            if row["claim_id"] in old_claims and (row["hash"],) not in local["atom_versions"]:
+                conflict("atom_versions", row["claim_id"])
+            else:
+                add("atom_versions", row)
+    for row in incoming["atoms"]:
+        if row["version_hash"] not in skipped_versions and row["claim_id"] not in old_claims:
+            add("atoms", row)
+    atom_rows = {row["hash"]: object_json(row["payload"]) for row in incoming["atom_versions"]}
+    source_rows = {row["hash"]: row for row in incoming["source_versions"]}
+    current_sources = {row["id"]: row["current_hash"] for row in incoming["sources"]}
+    available = {row["hash"] for row in matching["atom_versions"] + additions["atom_versions"]}
+    active = {}
+    for row in additions["atoms"]:
+        version = row["version_hash"]
+        atom = atom_rows[version]
+        if current_sources[atom["source_id"]] == atom["source_hash"]:
+            active[version] = atom
+    entries = {}
+    for atom in active.values():
+        entries.setdefault(atom["source_id"], {"versions": {}})["versions"][atom["source_hash"]] = object_json(
+            source_rows[atom["source_hash"]]["metadata"])
+
+    # Local increment judgments are not overwritten. Reassess only new active
+    # evidence; historical assessments may be kept if every reference survives.
+    for row in incoming["increments"]:
+        version = row["target_hash"]
+        if version in skipped_versions or version in active or (version,) in local["increments"]:
+            continue
+        if version not in available:
+            continue
+        delta = object_json(row["payload"])
+        if any(ref["version_hash"] not in available for ref in delta["related_ids"]):
+            skipped_dependencies += 1
+            delta = dict(evidence_hash=information.evidence_version(atom_rows[version]), relation="pending",
+                         related_ids=[], increment="", reason="导入去重后原增量引用不可用，待重新评估",
+                         compared=0, eligible=0, method="transfer")
+            row = dict(row, payload=storage.encode(delta))
+        additions["increments"].append(row)
+
+    # Event payload/identity is immutable; sequence belongs to the destination.
+    by_evidence = {(atom["id"], information.evidence_version(atom)): version for version, atom in atom_rows.items()}
+    event_ids = {row["id"] for row in matching["verification_events"]}
+    incoming_targets = {}
+    for row in incoming["verification_targets"]:
+        incoming_targets.setdefault(row["event_id"], set()).add(row["version_hash"])
+    local_targets = {}
+    for row in matching["verification_targets"]:
+        local_targets.setdefault(row["event_id"], set()).add(row["version_hash"])
+    for row in sorted(incoming["verification_events"], key=lambda r: r["seq"]):
+        event = object_json(row["payload"])
+        old = local["verification_events"].get((row["id"],))
+        if old:
+            if old["payload"] != row["payload"] or local_targets.get(row["id"]) != incoming_targets.get(row["id"]):
+                conflict("verification_events", row["id"])
+            continue
+        _, refs = event_references(event)
+        if (any(by_evidence[eid, version] not in available for eid, version in refs.items())
+                or any(event.get(field) is not None and event[field] not in event_ids
+                       for field in ("previous", "supersedes"))):
+            skipped_dependencies += 1
+            continue
+        last_seq += 1
+        additions["verification_events"].append(dict(row, seq=f"{last_seq:020d}"))
+        event_ids.add(row["id"])
+        for version in sorted(incoming_targets[row["id"]]):
+            additions["verification_targets"].append(dict(event_id=row["id"], version_hash=version))
+    for row in incoming["atom_revisions"]:
+        if any(row[key] is not None and row[key] not in available for key in ("old_hash", "new_hash")):
+            skipped_dependencies += 1
+        else:
+            add("atom_revisions", row)
+
+    # An identical previously imported project is a no-op. Different project
+    # histories are not merged or overwritten in this format.
+    expected, _ = project_runs(incoming)
+    existing_projects = {row["id"] for row in matching["projects"]}
+    for table in PROJECT_TABLES:
+        keys, _ = library_changes.TABLES[table]
+        field = "id" if table == "projects" else "project_id"
+        for pid in existing_projects:
+            sent = [row for row in incoming[table] if row[field] == pid]
+            here = [row for row in matching[table] if row[field] == pid and
+                    (table != "project_files" or (pid, row["path"]) in expected)]
+            if table != "selection_runs":
+                sent = sorted(sent, key=lambda row: tuple(row[k] for k in keys))
+                here = sorted(here, key=lambda row: tuple(row[k] for k in keys))
+            if sent != here:
+                conflict("研究项目", pid)
+        additions[table] = [row for row in incoming[table] if row[field] not in existing_projects]
+
+    objects = {}
+    new_objects = {library_artifacts.object_path(row["hash"]) for row in additions["project_files"]}
+    for name, raw in package.objects.items():
+        path = common.safe_path(root / name)
+        if path.exists():
+            if common.file_digest(path)[0] != common.digest(raw):
+                conflict("成果对象", name)
+        elif name in new_objects:
+            objects[name] = raw
+        else:
+            conflicts.append(f"本地已有项目缺少成果对象 {name}。")
+
+    counts = dict(new_sources=len(additions["source_versions"]),
+                  duplicate_sources=sum((row["hash"],) in local["source_versions"] for row in incoming["source_versions"]),
+                  new_versions=len(additions["atom_versions"]), new_active=len(active),
+                  duplicate_versions=sum((row["hash"],) in local["atom_versions"] or row["hash"] in skipped_versions
+                                         for row in incoming["atom_versions"]),
+                  new_projects=len(additions["projects"]), duplicate_projects=len(existing_projects),
+                  new_objects=len(objects), skipped_dependencies=skipped_dependencies)
+    return ImportPlan(head, additions, active, entries, objects, counts, tuple(dict.fromkeys(conflicts)))
+
+
+def assess_import(root, plan, generate=None):
+    """Run the existing semantic increment engine only for newly active atoms."""
+    require(not plan.conflicts, "存在导入冲突，不能评估或写入。")
+    with closing(storage.open_library(Path(root) / "research.db")) as db:
+        require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
+        if not plan.active:
+            return {}, {}
+        def unavailable(*args):
+            raise ValueError("需要可用的 AI 服务评估新增信息。")
+        atoms = {atom["id"]: atom for atom in plan.active.values()}
+        require(len(atoms) == len(plan.active), "待导入有效证据身份重复。")
+        entries = {sid: {"versions": dict(record["versions"])} for sid, record in plan.entries.items()}
+        with TemporaryDirectory(prefix="jinxuan-import-assess-") as tmp:
+            decisions, metrics = library_increments.assess(db, atoms, entries, generate or unavailable, Path(tmp))
+        require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
+        require(decisions.keys() == plan.active.keys(), "增量评估未覆盖所有新信息。")
+        return decisions, metrics
+
+
+def import_package(root, plan, decisions):
+    """One destination transaction; immutable files are written before their references."""
+    require(not plan.conflicts, "存在导入冲突，未写入任何研究数据。")
+    require(decisions.keys() == plan.active.keys(), "请完成新增信息的增量评估。")
+    root = Path(root)
+    created = []
+    with closing(storage.open_library(root / "research.db")) as db:
+        try:
+            with storage.transaction(db):
+                require(library_changes.head(db) == plan.head, "本地资料库已变化，请重新预检。")
+                for name, raw in plan.objects.items():
+                    target = common.safe_path(root / name)
+                    if target.exists():
+                        require(common.file_digest(target)[0] == common.digest(raw), "本地成果对象已变化。")
+                    else:
+                        common.atomic(target, raw)
+                        created.append(target)
+                insert_rows(db, plan.rows)
+                library_increments.save(db, decisions)
+                require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "导入后数据引用不完整。")
+        except BaseException:
+            if created:
+                # The failed write released its transaction; recheck references
+                # under the writer lock before removing newly created objects.
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    for target in created:
+                        if not db.execute("SELECT 1 FROM project_files WHERE hash=?", ("sha256:" + target.name,)).fetchone():
+                            target.unlink(missing_ok=True)
+                finally:
+                    db.rollback()
+            raise
+    return dict(plan.counts, relations=dict(Counter(row["relation"] for row in decisions.values())))

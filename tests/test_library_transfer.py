@@ -7,7 +7,7 @@ from unittest.mock import patch
 from zipfile import ZipFile, ZIP_DEFLATED
 import unittest
 
-from research_app import host, library_ingest, library_projects, library_transfer as transfer, projects, storage
+from research_app import host, library_admin, library_changes, library_ingest, library_projects, library_transfer as transfer, projects, storage
 from research_core import common
 from test_synthesize import retrieval
 
@@ -131,3 +131,135 @@ class TransferContracts(unittest.TestCase):
         (self.root / transfer.library_artifacts.object_path(digest)).write_bytes(b"corrupt")
         with self.assertRaisesRegex(ValueError, "损坏"):
             transfer.export_package(self.root)
+
+
+    def test_import_library_then_workspace_and_repeat_without_model(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        run, verified = library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        local = self.root.parent / "local"
+        library = transfer.read_package(transfer.export_package(self.root, "library"))
+        full = transfer.read_package(transfer.export_package(self.root))
+        def no_model(*args):
+            self.fail("机械合并或空库入库不应调用模型")
+        plan = transfer.plan_import(local, library)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["new_sources"], 1)
+        decisions, _ = transfer.assess_import(local, plan, no_model)
+        result = transfer.import_package(local, plan, decisions)
+        self.assertEqual(result["relations"], {"new": 1})
+        plan = transfer.plan_import(local, full)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["new_active"], 0)
+        self.assertEqual(plan.counts["new_projects"], 1)
+        decisions, _ = transfer.assess_import(local, plan, no_model)
+        transfer.import_package(local, plan, decisions)
+        self.assertEqual(library_projects.read_selection(local, pid, run), verified)
+        with closing(storage.open_library(local / "research.db")) as db:
+            head = library_changes.head(db)
+            self.assertEqual(len(storage.current_atoms(db)), 1)
+        for _ in range(2):
+            plan = transfer.plan_import(local, full)
+            self.assertFalse(plan.conflicts)
+            self.assertEqual(plan.counts["new_versions"], 0)
+            self.assertEqual(plan.counts["new_projects"], 0)
+            decisions, _ = transfer.assess_import(local, plan, no_model)
+            transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_changes.head(db), head)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_import_into_nonempty_library_assesses_only_new_atoms(self):
+        local = self.root.parent / "local"
+        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长5.5%。".encode())
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, package)
+        self.assertFalse(plan.conflicts)
+        calls = []
+        def compare_new(prompt, payload):
+            calls.append(payload)
+            return compare(prompt, payload)
+        decisions, _ = transfer.assess_import(local, plan, compare_new)
+        self.assertEqual(len(decisions), 1)
+        self.assertTrue(calls)
+        self.assertEqual(len(plan.active), 1)
+        result = transfer.import_package(local, plan, decisions)
+        self.assertEqual(result["relations"], {"pending": 1})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(len(storage.current_atoms(db)), 2)
+
+    def test_duplicate_original_different_source_identity(self):
+        local = self.root.parent / "local"
+        accepted(local, "other.txt")
+        library = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, library)
+        self.assertFalse(plan.conflicts)
+        self.assertEqual(plan.counts["duplicate_sources"], 1)
+        self.assertEqual(plan.counts["new_versions"], 0)
+        self.assertEqual(transfer.assess_import(local, plan), ({}, {}))
+        with closing(storage.open_library(local / "research.db")) as db:
+            before = library_changes.head(db)
+        transfer.import_package(local, plan, {})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_changes.head(db), before)
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        full = transfer.read_package(transfer.export_package(self.root))
+        conflict = transfer.plan_import(local, full)
+        self.assertTrue(conflict.conflicts)
+        with self.assertRaises(ValueError):
+            transfer.import_package(local, conflict, {})
+
+    def test_project_conflict_and_stale_plan_do_not_overwrite(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        local = self.root.parent / "local"
+        package = transfer.read_package(transfer.export_package(self.root))
+        plan = transfer.plan_import(local, package)
+        decisions, _ = transfer.assess_import(local, plan)
+        library_projects.create(local, "本地项目", "本地问题")
+        with self.assertRaisesRegex(ValueError, "已变化"):
+            transfer.import_package(local, plan, decisions)
+        plan = transfer.plan_import(local, package)
+        decisions, _ = transfer.assess_import(local, plan)
+        transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db, storage.transaction(db):
+            state = library_projects.read_state(db, pid)
+            library_projects.save_state(db, pid, dict(state, revision=state["revision"] + 1))
+        plan = transfer.plan_import(local, package)
+        self.assertTrue(plan.conflicts)
+        with self.assertRaises(ValueError):
+            transfer.import_package(local, plan, {})
+
+    def test_failure_rolls_back_rows_and_new_artifacts(self):
+        pid = library_projects.create(self.root, "研究项目", "石油GDP预测")
+        library_projects.select(self.root, pid, {}, "确认范围", select_model)
+        local = self.root.parent / "local"
+        accepted(local, "prior.txt", "机构A预计2026年石油GDP增长5.5%。".encode())
+        package = transfer.read_package(transfer.export_package(self.root))
+        plan = transfer.plan_import(local, package)
+        decisions, _ = transfer.assess_import(local, plan, compare)
+        with closing(storage.open_library(local / "research.db")) as db:
+            before = library_changes.head(db)
+        with patch.object(transfer.library_increments, "save", side_effect=OSError("fixture failure")):
+            with self.assertRaises(OSError):
+                transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertEqual(library_changes.head(db), before)
+            self.assertEqual(len(storage.current_atoms(db)), 1)
+            self.assertEqual(library_projects.list_projects(db), [])
+        self.assertFalse(any((local / "artifacts").glob("*")))
+
+    def test_import_does_not_revive_locally_withdrawn_evidence(self):
+        local = self.root.parent / "local"
+        package = transfer.read_package(transfer.export_package(self.root, "library"))
+        plan = transfer.plan_import(local, package)
+        decisions, _ = transfer.assess_import(local, plan)
+        transfer.import_package(local, plan, decisions)
+        with closing(storage.open_library(local / "research.db")) as db:
+            version, = db.execute("SELECT version_hash FROM atoms").fetchone()
+            library_admin.withdraw_atom(db, version, "本地撤回")
+        plan = transfer.plan_import(local, package)
+        self.assertTrue(plan.conflicts)
+        with self.assertRaises(ValueError):
+            transfer.import_package(local, plan, {})
+        with closing(storage.open_library(local / "research.db")) as db:
+            self.assertFalse(storage.current_atoms(db))
