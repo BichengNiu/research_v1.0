@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from research_app import host, library_increments, storage
 
@@ -48,6 +49,17 @@ class SharedIncrements(unittest.TestCase):
         entries = {atom["source_id"]: {"versions": {atom["source_hash"]: metadata}}}
         return library_increments.assess(self.db, {atom["id"]: atom}, entries, generate,
                                          self.root / "checkpoint")
+
+    def test_recalled_duplicates_decode_only_once(self):
+        first, meta = self.atom("one", "石油GDP增速")
+        second, second_meta = self.atom("two", "石油出口")
+        rows = [(a["id"], storage.encode(a), storage.encode(m))
+                for a, m in ((first, meta), (second, second_meta))]
+        with patch.object(library_increments.json, "loads", wraps=library_increments.json.loads) as decode:
+            result = library_increments.candidate_rows([rows[0], rows[1], rows[0]])
+        self.assertEqual(list(result), [first["id"], second["id"]])
+        self.assertEqual(result, {first["id"]: (first, meta), second["id"]: (second, second_meta)})
+        self.assertEqual(decode.call_count, 4)
 
     def test_exact_body_duplicate_requires_no_model(self):
         first, meta = self.atom("one", "石油GDP预计增长6.5%", body="same")
