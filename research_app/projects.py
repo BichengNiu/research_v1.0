@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
+MAX_SOURCE_BYTES = 20 * 1024 * 1024
 
 
 AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt}
@@ -88,8 +89,8 @@ def upload_inventory(uploads, prefix):
             raise ValueError(f"不支持「{filename}」的文件格式")
         if not raw:
             raise ValueError(f"「{filename}」是空文件，请重新上传")
-        if len(raw) > 20 * 1024 * 1024:
-            raise ValueError(f"「{filename}」超过单份 20 MiB 的大小限制")
+        if len(raw) > MAX_SOURCE_BYTES:
+            raise ValueError(f"「{filename}」超过单份 {MAX_SOURCE_BYTES // (1024 * 1024)} MiB 的大小限制")
         if suffix in {"docx", "xlsx"}:
             try:
                 with ZipFile(BytesIO(raw)) as archive:
