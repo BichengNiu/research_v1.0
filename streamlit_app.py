@@ -592,6 +592,48 @@ def intake_header(title, step, *, batch=None, running=False):
                      color="green" if index < step else "blue" if index == step else "gray")
 
 
+def localize_uploader(key, limit_bytes):
+    # Localize the built-in controls until the uploader exposes a locale option.
+    script = r"""
+    <script>
+    requestAnimationFrame(() => {
+        const root = document.querySelector(".st-key-__KEY__");
+        if (!root || root.dataset.localized) return;
+        root.dataset.localized = "true";
+        const text = new Map([
+            ["Upload", "上传文件"],
+            ["Upload directories", "上传文件夹"],
+            ["Drag and drop directories here", "将文件夹拖到这里"],
+            ["Drag and drop files here", "将文件拖到这里"],
+            ["Drag and drop a file here", "将文件拖到这里"],
+        ]);
+        const translate = () => {
+            const zone = root.querySelector('[data-testid="stFileUploaderDropzone"]');
+            if (!zone) return;
+            const nodes = document.createTreeWalker(zone, NodeFilter.SHOW_TEXT);
+            for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+                const original = node.nodeValue;
+                const translated = text.get(original)
+                    ?? original.replace(/^[\d.]+MB per file$/, "每份最多 __LIMIT__ MiB")
+                               .replace(/^ • (.+)$/, " · 支持 $1");
+                if (translated !== original) node.nodeValue = translated;
+            }
+            const input = zone.querySelector('input[type="file"]');
+            if (input && input.getAttribute("aria-label") === "file upload") {
+                input.setAttribute("aria-label", zone.getAttribute("aria-label"));
+            }
+        };
+        new MutationObserver(translate).observe(root, {
+            childList: true, subtree: true, characterData: true
+        });
+        translate();
+    });
+    </script>
+    """
+    st.html(script.replace("__KEY__", key).replace("__LIMIT__", str(limit_bytes // (1024 * 1024))),
+            unsafe_allow_javascript=True)
+
+
 def intake_upload():
     with st.container(key="intake-upload", gap="small"):
         mode = st.segmented_control("上传方式", ("选择文件", "选择文件夹"), default="选择文件",
@@ -603,43 +645,7 @@ def intake_upload():
                                  label_visibility="collapsed")
         st.caption(f"每批最多 {projects_mod.MAX_PROJECT_SOURCES} 份，合计不超过 "
                    f"{projects_mod.MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
-        # Localize the built-in controls until the uploader exposes a locale option.
-        st.html(r"""
-        <script>
-        requestAnimationFrame(() => {
-            const root = document.querySelector(".st-key-intake-upload");
-            if (!root || root.dataset.localized) return;
-            root.dataset.localized = "true";
-            const text = new Map([
-                ["Upload", "上传文件"],
-                ["Upload directories", "上传文件夹"],
-                ["Drag and drop directories here", "将文件夹拖到这里"],
-                ["Drag and drop files here", "将文件拖到这里"],
-                ["Drag and drop a file here", "将文件拖到这里"],
-            ]);
-            const translate = () => {
-                const zone = root.querySelector('[data-testid="stFileUploaderDropzone"]');
-                if (!zone) return;
-                const nodes = document.createTreeWalker(zone, NodeFilter.SHOW_TEXT);
-                for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-                    const original = node.nodeValue;
-                    const translated = text.get(original)
-                        ?? original.replace(/^([\d.]+)MB per file$/, "每份最多 $1 MiB")
-                                   .replace(/^ • (.+)$/, " · 支持 $1");
-                    if (translated !== original) node.nodeValue = translated;
-                }
-                const input = zone.querySelector('input[type="file"]');
-                if (input && input.getAttribute("aria-label") === "file upload") {
-                    input.setAttribute("aria-label", zone.getAttribute("aria-label"));
-                }
-            };
-            new MutationObserver(translate).observe(root, {
-                childList: true, subtree: true, characterData: true
-            });
-            translate();
-        });
-        </script>
-        """, unsafe_allow_javascript=True)
+        localize_uploader("intake-upload", projects_mod.MAX_PROJECT_BYTES)
     return files
 
 
@@ -1999,7 +2005,9 @@ def import_research_data():
         clear_transfer_preview()
         st.rerun()
     root = shared_root()
-    uploaded = st.file_uploader("选择金轩研究数据包", type=["zip"], key="transfer-upload")
+    with st.container(key="transfer-upload-box"):
+        uploaded = st.file_uploader("选择金轩研究数据包", type=["zip"], key="transfer-upload")
+        localize_uploader("transfer-upload-box", library_transfer.MAX_BYTES)
     if uploaded is None:
         st.session_state.pop("transfer-preview", None)
         return
@@ -2630,7 +2638,7 @@ def library_atom_actions(db, version, atom, by_version, names):
 def shared_catalog_page():
     root = shared_root()
     with st.container(key="shared-catalog", gap="small"):
-        heading, transfer, action = st.columns([4, 2, 1], vertical_alignment="center")
+        heading, transfer, action = st.columns([3, 3, 1], vertical_alignment="center")
         heading.title(library_label())
         with transfer.container(horizontal=True, gap="small"):
             if not shared_online() and st.button("导入研究数据", key="transfer-import"):

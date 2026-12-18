@@ -932,6 +932,23 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
 
+    def test_upload_limit_matches_package_limit_and_dialog_is_chinese(self):
+        import tomllib
+        from research_app import library_transfer
+        config = tomllib.loads((jobs_mod.ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(config["server"]["maxUploadSize"] * 1024 * 1024, library_transfer.MAX_BYTES)
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            ui.button(key="transfer-import").click().run()
+            self.assertFalse(ui.exception)
+            scripts = [element.proto.body for element in ui.get("html") if "transfer-upload-box" in element.proto.body]
+            self.assertEqual(len(scripts), 1)
+            self.assertIn(f"每份最多 {library_transfer.MAX_BYTES // (1024 * 1024)} MiB", scripts[0])
+            self.assertIn("上传文件", scripts[0])
+            self.assertIn("将文件拖到这里", scripts[0])
+
     def test_portable_library_import_from_ui(self):
         from research_app import library_transfer
         from test_library_transfer import accepted
