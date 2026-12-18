@@ -642,10 +642,11 @@ def intake_upload():
         files = st.file_uploader(mode, type=list(projects_mod.FORMATS),
                                  accept_multiple_files="directory" if directory else True,
                                  key="project-folder" if directory else "project-files",
+                                 max_upload_size=projects_mod.MAX_SOURCE_BYTES // (1024 * 1024),
                                  label_visibility="collapsed")
         st.caption(f"每批最多 {projects_mod.MAX_PROJECT_SOURCES} 份，合计不超过 "
                    f"{projects_mod.MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
-        localize_uploader("intake-upload", projects_mod.MAX_PROJECT_BYTES)
+        localize_uploader("intake-upload", projects_mod.MAX_SOURCE_BYTES)
     return files
 
 
