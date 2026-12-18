@@ -932,6 +932,21 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertFalse(ui.exception)
 
+    def test_library_header_is_one_flex_row_not_ratio_columns(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py")).run()
+            ui.button(key="nav-shared-library").click().run()
+            self.assertFalse(ui.exception)
+            catalog = next(b for b in ui.main if getattr(b, "key", None) == "shared-catalog")
+            header = next(b for b in catalog if getattr(b, "key", None) == "shared-catalog-header")
+            # Ratio columns leave a screen-width-dependent gap; one flex row keeps the controls adjacent.
+            self.assertEqual(header.proto.flex_container.direction, header.proto.flex_container.HORIZONTAL)
+            self.assertFalse(any(child.type == "column" for child in header))
+            self.assertEqual([child.type for child in header if child.type in {"title", "button", "popover"}],
+                             ["title", "button", "popover", "button"])
+            self.assertEqual([button.key for button in header.button], ["transfer-import", "nav-shared-intake"])
+
     def test_upload_limit_matches_package_limit_and_dialog_is_chinese(self):
         import tomllib
         from research_app import library_transfer
