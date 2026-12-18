@@ -34,16 +34,17 @@ class SharedLibrary(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM sources").fetchone(), (1,))
 
     def test_old_schema_is_rejected_without_migration(self):
-        old = self.root / "old.db"
-        with closing(sqlite3.connect(old)) as db, db:
-            db.execute("CREATE TABLE chunks(payload TEXT)")
-            db.execute("INSERT INTO chunks VALUES ('historical content')")
-            db.execute("PRAGMA user_version = 1")
-        with self.assertRaisesRegex(ValueError, "unsupported library schema"):
-            storage.open_library(old)
-        with closing(sqlite3.connect(old)) as db, db:
-            self.assertEqual(db.execute("SELECT payload FROM chunks").fetchone(), ("historical content",))
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+        for version in (1, 2, storage.library_changes.SCHEMA_VERSION + 1):
+            with self.subTest(version=version):
+                old = self.root / f"unsupported-{version}.db"
+                with closing(sqlite3.connect(old)) as db, db:
+                    db.execute("CREATE TABLE chunks(payload TEXT)")
+                    db.execute("INSERT INTO chunks VALUES ('historical content')")
+                    db.execute(f"PRAGMA user_version = {version}")
+                before = old.read_bytes()
+                with self.assertRaisesRegex(ValueError, "unsupported library schema"):
+                    storage.open_library(old)
+                self.assertEqual(old.read_bytes(), before)
         self.assertIsNone(self.db.execute("SELECT name FROM sqlite_master WHERE name='chunks'").fetchone())
 
     def test_projects_share_frozen_versions_and_delete_independently(self):
