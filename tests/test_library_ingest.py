@@ -14,7 +14,63 @@ from research_core import common
 from research_app import host
 from research_app import jobs as jobs_mod
 from research_core import ingest
+from research_core import validate
+from research_app.stages.extraction import batches, passes
+from test_atom_workflow import word_document
 from test_synthesize import retrieval
+
+
+def mixed_intake(root, *, provider="deepseek", credential_secret="fixture-secret"):
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((50, 50), "Annual growth was 4.5%.")
+        page.insert_text((50, 86), "Emissions fell by 4.7%.")
+        raw = pdf.tobytes()
+    with patch.object(host, "model", return_value={"fields": {}}):
+        folder, _ = library_ingest.initialize_batch(root, [
+            ("report.docx", word_document()), ("estimates.pdf", raw),
+            ("public.html", b"<html><body><h1>Public report</h1><p>Oil output was 5% higher.</p></body></html>"),
+        ], provider=provider, api_key="fixture-key", credential_secret=credential_secret)
+    state = projects_mod.read_project(folder)
+    state.update(phase="retrieve_queued", retrieve_run="mixed-intake")
+    projects_mod.save(folder / "state.json", state)
+    return folder, state
+
+
+def intake_model(prompt, payload, *, fail=False, **options):
+    if "target" in payload:
+        evidence = []
+        reasons = {}
+        for row in payload["target"]:
+            cid, quote = row["chunk_id"], row["text"]
+            numbers = validate.numeric_spans(row)
+            reasons[cid] = "Checked original text"
+            if not numbers or not numbers[0][2].endswith("%"):
+                continue
+            start, _, literal = numbers[0]
+            evidence.append(dict(chunk_id=cid, quote=quote, quote_start=0, summary=quote, subjects=["Growth"],
+                indicator="Growth", reference_period="2026", value_literal=literal,
+                value_start=start, value=literal[:-1], unit="%",
+                information_type="事实数据", information_subtype="水平数据", classification_reason="Printed value"))
+        return dict(evidence=evidence, reasons=reasons)
+    reviews = {}
+    for row in payload["chunks"]:
+        if fail and row["location"].startswith("page "):
+            raise host.InvalidModelOutput('partial numeric range: {"id":"CH000","hash":"sha256:test"}')
+        reviews[row["chunk_id"]] = dict(reason="Checked original text", reject={}, add=[], numbers={})
+    return dict(reviews=reviews)
+
+
+def pause_mixed_intake(folder, state):
+    try:
+        batches.retrieve_job(folder, state, lambda *args, **kwargs: intake_model(*args, **kwargs, fail=True))
+    except passes.BatchReviewError as exc:
+        jobs_mod.block_job(state, "retrieve_queued", exc, None)
+        projects_mod.save(folder / "state.json", state)
+    else:
+        raise AssertionError("expected the PDF to remain pending")
 
 
 class SharedIntake(unittest.TestCase):
@@ -40,6 +96,75 @@ class SharedIntake(unittest.TestCase):
         state = projects_mod.read_project(folder)
         state.update(phase="evidence_review", catalog_run="fixture-catalog")
         projects_mod.save(folder / "state.json", state)
+
+    def test_paused_pdf_allows_separate_confirmation_and_retry_of_remaining_source(self):
+        folder, state = mixed_intake(self.root)
+        pause_mixed_intake(folder, state)
+        by_label = {row["label"]: row["source"] for row in state["sources"]}
+        word, pdf, html = (by_label[label] for label in ("report.docx", "estimates.pdf", "public.html"))
+        self.assertEqual(set(state["extraction_issues"]), {pdf})
+        self.assertEqual([row["page"] for row in state["extraction_issues"][pdf]], [1, 1])
+        with self.assertRaisesRegex(ValueError, "只能确认已验收"):
+            library_ingest.publish_batch(self.root, folder, self.compare, sources=[pdf])
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word]), 1)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word, html]), 1)
+        self.assertEqual(library_ingest.committed_sources(self.root, state), {word, html})
+        self.assertEqual(projects_mod.read_project(folder)["phase"], "blocked")
+        self.assertTrue(folder.exists())
+        state["phase"] = "retrieve_queued"
+        with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
+            batches.retrieve_job(folder, state, intake_model)
+        self.assertEqual([call.args[1]["source"] for call in work.call_args_list], [pdf])
+        projects_mod.save(folder / "state.json", state)
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word, pdf, html})
+        library_ingest.finish_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+
+    def test_failed_remainder_can_be_discarded_after_subset_confirmation(self):
+        folder, state = mixed_intake(self.root)
+        pause_mixed_intake(folder, state)
+        word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word]), 1)
+        library_ingest.discard_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word})
+
+    def test_committed_batch_without_pending_review_still_cannot_be_discarded(self):
+        folder, state = mixed_intake(self.root)
+        pause_mixed_intake(folder, state)
+        word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
+        library_ingest.publish_batch(self.root, folder, self.compare, sources=[word])
+        state = projects_mod.read_project(folder)
+        state.pop("extraction_issues"); state["error_type"] = "ValueError"
+        projects_mod.save(folder / "state.json", state)
+        with self.assertRaisesRegex(ValueError, "只可放弃"):
+            library_ingest.discard_batch(self.root, folder)
+        self.assertTrue(folder.exists())
+
+    def test_paused_page_shows_plain_guidance_and_folds_technical_details(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            root = Path(data) / "unified"
+            folder, state = mixed_intake(root)
+            pause_mixed_intake(folder, state)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            visible = " ".join(str(item.value) for item in [*ui.warning, *ui.markdown, *ui.caption])
+            visible += " ".join(item.proto.body for item in ui.get("html"))
+            self.assertIn("estimates.pdf", visible)
+            self.assertIn("第 1 页", visible)
+            self.assertIn("重试待处理资料", [button.label for button in ui.button])
+            for internal in ("sha256:", "partial numeric range", "BatchReviewError", "sources/"):
+                self.assertNotIn(internal, visible)
+            details = [box for box in ui.expander if box.label == "技术细节"]
+            self.assertEqual(len(details), 1)
+            self.assertIn("partial numeric range", details[0].code[0].value)
 
     def test_discard_only_deletes_the_target_batch(self):
         old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])
