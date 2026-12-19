@@ -1,8 +1,9 @@
 """Upload parsing, initial publication scan and bibliography identification."""
-import csv
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
+from io import BytesIO
+from itertools import islice
 from threading import Event, Lock
 from time import monotonic
 import re
@@ -72,7 +73,21 @@ def publication_sample(units):
 
 def initial_scan(folder, source, *, include_images=False):
     """Read bounded publication clues and image inventory, without formal parsing."""
-    path = folder / source
+    try:
+        return _initial_scan(folder / source, include_images=include_images)
+    except SourceReadError:
+        raise
+    except ingest.TextReadError as exc:
+        raise SourceReadError(str(exc)) from exc
+    except Exception as exc:
+        raise SourceReadError("无法读取资料。请检查原件是否损坏、加密或与文件扩展名不符，再重新上传。") from exc
+
+
+class SourceReadError(ValueError):
+    pass
+
+
+def _initial_scan(path, *, include_images):
     suffix = path.suffix.lower()
     pictures = []
     def unit(location, text):
@@ -81,10 +96,10 @@ def initial_scan(folder, source, *, include_images=False):
         with ZipFile(path) as archive:
             parts = ingest.word_parts(archive)
             if "word/document.xml" not in parts:
-                raise ValueError("Word 缺少正文文件")
+                raise SourceReadError("Word 缺少正文文件，请检查原件后重新上传。")
             root = parts["word/document.xml"]
             if root.find(ingest.W + "body") is None:
-                raise ValueError("Word 缺少正文")
+                raise SourceReadError("Word 缺少正文，请检查原件后重新上传。")
             def paragraphs():
                 for name, part in sorted(parts.items(), key=lambda item: (item[0] != "word/document.xml", item[0])):
                     if not re.fullmatch(r"word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml", name):
@@ -94,17 +109,19 @@ def initial_scan(folder, source, *, include_images=False):
             units = publication_sample(paragraphs())
             pictures = list(ingest.image_occurrences(archive, parts, include_data=include_images))
     elif suffix == ".pdf":
-        import fitz
-        with fitz.open(path) as pdf:
+        import pymupdf
+        with pymupdf.open(stream=path.read_bytes(), filetype="pdf") as pdf:
+            if not pdf.is_pdf:
+                raise SourceReadError("文件内容与 PDF 扩展名不符，请检查原件后重新上传。")
             if pdf.needs_pass:
-                raise ValueError("PDF 已加密")
+                raise SourceReadError("PDF 已加密，请解除密码保护后重新上传。")
             indices = sorted(set(range(min(4, len(pdf)))) | set(range(max(0, len(pdf) - 2), len(pdf))))
             units = publication_sample(unit(f"page {index + 1}/line {line}", text)
                 for index in indices for line, text in enumerate(pdf[index].get_text().splitlines(), 1))
     elif suffix == ".html":
-        from bs4 import BeautifulSoup
+        from research_core.local_sources import local_html
         with path.open("rb") as stream:
-            soup = BeautifulSoup(stream, "html.parser")
+            soup = local_html(stream.read())
         head = soup.head
         clues = []
         if head:
@@ -124,30 +141,35 @@ def initial_scan(folder, source, *, include_images=False):
                     for i, text in enumerate(soup.stripped_strings, 1))[:20-len(metadata)]
     elif suffix == ".xlsx":
         from openpyxl import load_workbook
-        book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+        book = load_workbook(BytesIO(path.read_bytes()), read_only=True, data_only=True, keep_links=False)
         try:
             props = [unit("XLSX properties", f"{name}: {getattr(book.properties, name)}")
                      for name in ("title", "creator", "subject", "description")
                      if getattr(book.properties, name)]
-            units = (props + [unit(f"{sheet.title}/row {index}", " | ".join(str(v) if v is not None else "" for v in row))
-                    for sheet in book.worksheets[:3]
-                    for index, row in enumerate(sheet.iter_rows(max_row=min(sheet.max_row or 12, 12), max_col=min(sheet.max_column or 20, 20), values_only=True), 1)
-                    if any(v is not None for v in row)])[:20]
+            def rows():
+                for sheet in book.worksheets:
+                    for index, row in enumerate(sheet.iter_rows(max_row=12, max_col=20, values_only=True), 1):
+                        if any(v is not None for v in row):
+                            yield unit(f"{sheet.title}/row {index}", " | ".join(
+                                str(v) if v is not None else "" for v in row))
+
+            units = props + list(islice(rows(), 20 - len(props)))
         finally:
             book.close()
-    elif suffix in (".txt", ".csv"):
-        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+    elif suffix in (*ingest.TEXT_SUFFIXES, ".csv"):
+        def consume(stream):
             if suffix == ".csv":
-                reader = csv.reader(stream, strict=True)
-                units = publication_sample(unit(f"line {reader.line_num}", " | ".join(row)) for row in reader)
-            else:
-                units = publication_sample(unit(f"line {i}", line.rstrip("\r\n")) for i, line in enumerate(stream, 1))
+                return publication_sample(unit(location, " | ".join(row))
+                    for location, row, _, _ in ingest.delimited_rows(stream, suffix)
+                    if any(cell.strip() for cell in row))
+            return publication_sample(ingest.text_units(stream, markdown=suffix != ".txt"))
+        units = ingest.read_text(lambda encoding: path.open(encoding=encoding, newline=""), consume)
     else:
-        raise ValueError("不支持的资料格式")
+        raise SourceReadError("不支持的资料格式。")
     blocks = [dict(chunk_id=f"metadata-{index}", location=row["location"], text=row["text"][:4000])
               for index, row in enumerate(units, 1) if row["text"].strip()]
     if not blocks and not pictures:
-        raise ValueError("资料没有可读取的出版信息线索或正文，请检查原件")
+        raise SourceReadError("资料没有可读取的出版信息线索或正文，请检查原件。")
     return blocks, pictures
 
 
@@ -277,7 +299,10 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
             check_stop()
             source = item["source"]
             with stage(f"扫描资料 {source}"):
-                blocks, pictures = initial_scan(folder, source, include_images=local_vision)
+                try:
+                    blocks, pictures = initial_scan(folder, source, include_images=local_vision)
+                except SourceReadError as exc:
+                    raise SourceReadError(f"「{item['label']}」{exc}") from None
             scans[source] = (blocks, [meta for meta, _ in pictures])
             check_stop()
             with stage(f"调度资料 {source} ({len(blocks)} 个书目线索，{len(pictures)} 处图片)"):

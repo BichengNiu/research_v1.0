@@ -3,8 +3,10 @@ import hashlib, json, math, os, re, tempfile, time, uuid
 from contextlib import contextmanager
 from pathlib import Path
 VERSION = '0.9.1'
-PARSE_VERSIONS = {'text':'text-3','docx':'docx-6','web':'web-4','pdf-local':'pdf-local-2',
-                  'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
+PARSE_VERSIONS = {'text':'text-4','docx':'docx-6','web':'web-4','pdf-local':'pdf-local-3',
+                  'html-local':'html-local-2','xlsx-local':'xlsx-local-2'}
+PREVIOUS_PARSE_VERSIONS = {'text':'text-3','pdf-local':'pdf-local-2',
+                           'html-local':'html-local-1','xlsx-local':'xlsx-local-1'}
 RETRIEVE_VERSION = 'retrieve-8'
 TAXONOMY_VERSION = 'taxonomy-1'
 # Windows denies replacing, deleting or opening a file while another handle (a reader, antivirus) briefly holds it.
@@ -13,7 +15,8 @@ SHARING_RETRY_SECONDS = 2.0
 
 
 def supported_parse_version(backend, version):
-    return backend in PARSE_VERSIONS and version == PARSE_VERSIONS[backend]
+    return isinstance(version, str) and (version == PARSE_VERSIONS.get(backend)
+                                         or version == PREVIOUS_PARSE_VERSIONS.get(backend))
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
