@@ -4,13 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
+from itertools import product
 import re
 
 from research_core import common
 from research_core import information
 from research_core import increments
 from research_core import document
-from research_core.document.review import without_review_locations
+from research_core.document.review import without_review_locations, without_review_partition
 from research_core.document.validate import cross_section_repeats, repeat_disclosures, unit_statement
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
@@ -595,6 +596,7 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
     for index, repaired in zip(repair_indices, generated):
         section, title = sections[index], outline["sections"][index]["title"]
         part, subset = section["draft"], {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+        diagnostic_section = index
         try:
             if isinstance(repaired, ValueError):
                 raise repaired
@@ -602,6 +604,7 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 repaired, subset, task, books, section_title=title, retained=context_mod.retained_evidence(section["candidate"]),
                 importance=part.get("important_evidence"), limitations=part.get("limitations", []),
                 allow_open_omissions=True)
+            diagnostic_section = None
             if normalized["blocks"] == part["blocks"]:
                 raise ValueError("定向修改未改动任何正文块")
             trial = list(sections)
@@ -610,7 +613,8 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             if trial_merged[-1].keys() - merged[-1].keys():
                 raise ValueError("定向修改引入新的跨节定量重复")
         except ValueError as exc:
-            reason = exc.diagnostic(200) if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200]
+            reason = (exc.diagnostic(200, section=diagnostic_section)
+                      if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200])
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + reason)
             continue
         sections = trial
@@ -687,13 +691,14 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
         previous = common.load_record(receipt_path)
         if {k: v for k, v in previous.items() if k != "draft_hash"} != receipt:
             raise ValueError("分节合并凭据与实际稿件不一致")
-        previous_notes = [without_review_locations(note) for note in review_notes]
-        for version in (None, "partition", "local", "original"):
+        previous_notes = dict.fromkeys(tuple(map(strip_locations, review_notes))
+                                       for strip_locations in (without_review_partition, without_review_locations))
+        for process_notes, version in product(previous_notes, (None, "partition", "local", "original")):
             if previous["draft_hash"] == common.key(dict(candidate=candidate, markdown=markdown)):
                 break
             legacy = notes if version is None else [
                 legacy_finding(issue, summaries=summaries, version=version, **location_args) for issue in open_issues]
-            candidate, markdown = compile_final(legacy, previous_notes)
+            candidate, markdown = compile_final(legacy, process_notes)
         if previous["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
             raise ValueError("分节合并凭据与实际稿件不一致")
     document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)

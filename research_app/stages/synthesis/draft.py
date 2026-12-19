@@ -25,8 +25,8 @@ class SynthesisDefect(ValueError):
         self.sentences = dict(sentences or {})
         self.paragraph_blocks = tuple(paragraph_blocks)
 
-    def diagnostic(self, limit):
-        return locate_review_blocks(str(self)[:limit], self.paragraph_blocks)
+    def diagnostic(self, limit, *, section=None):
+        return locate_review_blocks(str(self)[:limit], self.paragraph_blocks, section=section)
 
 
 class EmptySectionDraft(SynthesisDefect):

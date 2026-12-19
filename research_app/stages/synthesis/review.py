@@ -164,8 +164,10 @@ def review_sections(ctx, sections):
                     importance=current["draft"].get("important_evidence"),
                     limitations=current["draft"].get("limitations", []), allow_open_omissions=True)
             except draft_mod.SynthesisDefect as exc:
+                # ReviewPatch only replaces sentences, so these block indices also
+                # identify the retained partition. Its compiled paragraph IDs may differ.
                 notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核修订未通过程序校验，"
-                             "保留原稿：" + exc.diagnostic(300))
+                             "保留原稿：" + exc.diagnostic(300, section=index))
                 opinions.extend(collaboration.open_note(row) for row in findings.values())
                 break
             updated_sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)

@@ -434,6 +434,8 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                                   for atom in numeric_repairs[cid][0].values()]
     linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
     nearby = adjacent + batches.pending_context(group, related, ids, linked)
+    visible = ids | {row["chunk_id"] for row in nearby}
+    nearby += [anchor_chunks[cid] for cid in sorted(linked - visible) if cid in anchor_chunks]
     request_visible = {row["chunk_id"]: row for row in nearby + pending}
     number_ids = {}
     for chunk in pending:
@@ -445,9 +447,11 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
     response = generate(instructions, {
         "chunks": [model_block(row) for row in pending],
         "adjacent": [model_block(row) for row in nearby],
-        "first": [{key: value for key, value in row.items() if key not in
+        "first": [dict({key: value for key, value in row.items() if key not in
                    {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
-                   and value is not None}
+                   and value is not None},
+                   relation_anchors=[anchor for anchor in row["relation_anchors"]
+                                     if anchor["chunk_id"] in request_visible])
                   for row in candidates],
         "numeric_tokens": {index: (dict(tokens_by_chunk[cid][index], evidence_ids=[])
                                     if cid in numeric_repairs else tokens_by_chunk[cid][index])

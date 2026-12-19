@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from research_core import common, information, retrieve
 from research_core import validate
-from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
+from research_app.stages.extraction import batches as batches_mod, contracts, passes as passes_mod, protocol
 
 from research_core import ingest
 
@@ -41,6 +42,45 @@ def review_record(chunk, evidence):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_compact_pdf_review_includes_unit_source_outside_the_batch(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        cid = row["chunk_id"]
+        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%",
+                       reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
+        self.assertEqual(atom["unit"], "%")
+        self.assertEqual(atom["relation_anchors"][0]["chunk_id"], note["chunk_id"])
+
+        def generate(prompt, payload, **options):
+            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
+                                              reasoning_effort="low", **options)
+
+        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
+
+        def respond(_prompt, request, **_options):
+            self.assertEqual(set(request["target"]), {"1"})
+            self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
+            self.assertEqual(request["first"][0]["relation_anchors"], [{"chunk_id": "c1", "quote": "%"}])
+            return {"reviews": {"1": {"reason": "原表及单位核对通过", "edits": []}}}
+
+        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
+                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
+        for candidate in (atom, dict(atom, unit="unknown", relation_anchors=[])):
+            with self.subTest(saved=candidate is not atom), patch.object(protocol.chatgpt, "generate", side_effect=respond):
+                accepted = passes_mod.review_atoms(doc, [row], [], {atom["id"]: candidate}, {cid: "原表"},
+                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
+                self.assertEqual(accepted[cid]["evidence"][0]["unit"], "%")
+
     def test_grid_pdf_units_are_scoped_to_the_adjacent_table_and_keep_legacy_cache(self):
         import pymupdf
 
