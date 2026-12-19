@@ -14,7 +14,9 @@ from research_app import chatgpt, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 
-FORMATS = ("docx", "pdf", "html", "txt", "xlsx", "csv")
+FORMATS = ("docx", "pdf", "html", "md", "markdown", "txt", "xlsx", "csv")
+FORMAT_HINT = "支持格式：DOCX、PDF、HTML、Markdown（.md、.markdown）、TXT、XLSX、CSV。"
+LEGACY_OFFICE_HINT = "旧版 .doc / .xls 文件请另存为 .docx / .xlsx 后再上传。"
 MAX_PROJECT_SOURCES = 20
 MAX_PROJECT_BYTES = 60 * 1024 * 1024
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
@@ -85,8 +87,10 @@ def upload_inventory(uploads, prefix):
     for index, (filename, raw) in enumerate(uploads, 1):
         filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
         suffix = Path(filename).suffix.lower().lstrip(".")
+        if suffix in {"doc", "xls"}:
+            raise ValueError(f"「{filename}」：{LEGACY_OFFICE_HINT}")
         if suffix not in FORMATS:
-            raise ValueError(f"不支持「{filename}」的文件格式")
+            raise ValueError(f"不支持「{filename}」的文件格式。{FORMAT_HINT}")
         if not raw:
             raise ValueError(f"「{filename}」是空文件，请重新上传")
         if len(raw) > MAX_SOURCE_BYTES:
@@ -97,7 +101,7 @@ def upload_inventory(uploads, prefix):
                     if sum(item.file_size for item in archive.infolist()) > 64 * 1024 * 1024:
                         raise ValueError(f"{filename} 解压后超过 64 MiB")
             except (BadZipFile, OSError) as exc:
-                raise ValueError(f"{filename} 无法打开") from exc
+                raise ValueError(f"「{filename}」无法打开，请检查原件是否损坏后重新上传。") from exc
         digest = common.digest(raw)
         if digest in seen:
             raise ValueError(f"「{filename}」与已上传资料内容完全相同，请移除重复文件")

@@ -629,12 +629,24 @@ def localize_uploader(key, limit_bytes):
                 const original = node.nodeValue;
                 const translated = text.get(original)
                     ?? original.replace(/^[\d.]+MB per file$/, "每份最多 __LIMIT__ MiB")
-                               .replace(/^ • (.+)$/, " · 支持 $1");
+                               .replace(/^ • .+$/, "");
                 if (translated !== original) node.nodeValue = translated;
             }
             const input = zone.querySelector('input[type="file"]');
             if (input && input.getAttribute("aria-label") === "file upload") {
                 input.setAttribute("aria-label", zone.getAttribute("aria-label"));
+            }
+            for (const alert of root.querySelectorAll('[data-testid="stFileChip"] [role="alert"]')) {
+                const original = alert.textContent;
+                const name = alert.closest('[data-testid="stFileChip"]')
+                    .querySelector('[data-testid="stFileChipName"]')?.getAttribute("title") ?? "";
+                if (/^Error: .+ files? (?:are|is) not allowed\.$/.test(original)) {
+                    alert.textContent = /\.(doc|xls)$/i.test(name)
+                        ? "请另存为 .docx / .xlsx 后再上传。"
+                        : "不支持此文件格式，请按下方的支持格式重新上传。";
+                } else if (/^Error: File must be .+ or smaller\.$/.test(original)) {
+                    alert.textContent = "超过单份 __LIMIT__ MiB 的大小限制。";
+                }
             }
         };
         new MutationObserver(translate).observe(root, {
@@ -660,6 +672,7 @@ def intake_upload():
                                  label_visibility="collapsed")
         st.caption(f"每批最多 {projects_mod.MAX_PROJECT_SOURCES} 份，合计不超过 "
                    f"{projects_mod.MAX_PROJECT_BYTES // (1024 * 1024)} MiB。")
+        st.caption(projects_mod.FORMAT_HINT + projects_mod.LEGACY_OFFICE_HINT)
         localize_uploader("intake-upload", projects_mod.MAX_SOURCE_BYTES)
     return files
 
@@ -1090,7 +1103,7 @@ def bibliography_page(folder, state):
         key = f"{folder.name}-{source}-{state['revision']}"
         with original:
             pictures = source_images(folder, state, source) if book["images"] else []
-            plain_text = PurePosixPath(source).suffix in {".txt", ".html", ".csv", ".json"}
+            plain_text = PurePosixPath(source).suffix in {".txt", ".md", ".markdown", ".html", ".csv", ".json"}
             if pictures:
                 with st.container(border=True):
                     st.markdown("#### 图表转录")

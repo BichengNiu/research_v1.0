@@ -3,7 +3,8 @@ import csv, hashlib, io, re, zipfile, xml.etree.ElementTree as ET, posixpath
 import ipaddress, socket, urllib.request, urllib.parse, urllib.error, uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from collections import defaultdict
+from collections import Counter, defaultdict
+from itertools import chain, islice, pairwise
 from research_core.common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
                     nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
@@ -81,43 +82,142 @@ def parse_docx(raw, adapter=None):
         return supplement(z,xml,units,issues,adapter,positions)
 
 def parse_pdf(raw):
-    import fitz
+    import pymupdf
+    from research_core.local_sources import csv_line
+
     units=[]
     issues=[]
-    with fitz.open(stream=raw,filetype='pdf') as doc:
+    with pymupdf.open(stream=raw,filetype='pdf') as doc:
+        if not doc.is_pdf: raise ValueError('file contents are not PDF')
         if doc.needs_pass: raise ValueError('encrypted PDF')
         if doc.embfile_count(): issues.append('embedded files need inspection')
         for i,page in enumerate(doc,1):
-            blocks=page.get_text('blocks',sort=True)
-            if page.get_images() or page.get_drawings() or page.first_annot or page.first_widget: issues.append(f'page {i}: images/drawings/annotations/forms outside supported PDF text extraction')
-            found=0
-            for j,b in enumerate(blocks,1):
+            drawings = page.get_drawings()
+            tables = page.find_tables().tables if drawings else []
+            page_units = []
+            regions = []
+            for table_number, table in enumerate(tables, 1):
+                rows = table.extract()
+                if not any(any(cell and cell.strip() for cell in row) for row in rows):
+                    continue
+                table_words = Counter(word for row in rows for cell in row if cell for word in cell.split())
+                regions.append((pymupdf.Rect(table.bbox), table_words))
+                for row_number, (row, geometry) in enumerate(zip(rows, table.rows, strict=True), 1):
+                    if any(cell and cell.strip() for cell in row):
+                        page_units.append(dict(location=f'page {i}/table {table_number}/row {row_number}',
+                                               kind='csv_row', text=csv_line(row), page=i, bbox=list(geometry.bbox)))
+            if page.get_images() or any(not any(area.contains(drawing['rect']) for area, _ in regions)
+                                      for drawing in drawings) or page.first_annot or page.first_widget:
+                issues.append(f'第 {i} 页有需要人工核对的图片、图形、批注或表单')
+            for j,b in enumerate(page.get_text('blocks',sort=True),1):
                 if b[6]!=0: continue
+                # Text blocks may overlap a table and surrounding prose. Only suppress
+                # blocks entirely covered by a recognized table.
+                if any(area.contains(b[:4]) and not (Counter(b[4].split()) - words)
+                       for area, words in regions):
+                    continue
                 v=b[4].strip('\n')
                 if v.strip():
-                    found+=1
-                    units.append(dict(location=f'page {i}/block {j}',kind='text_block',text=v,page=i,bbox=list(b[:4])))
-            if not found: issues.append(f'page {i}: no extractable text; OCR unsupported')
+                    page_units.append(dict(location=f'page {i}/block {j}',kind='text_block',text=v,page=i,bbox=list(b[:4])))
+            if not page_units:
+                issues.append(f'第 {i} 页没有可读文本，请使用含文字层的 PDF')
+            units.extend(sorted(page_units, key=lambda unit: (unit['bbox'][1], unit['bbox'][0])))
     return units,issues
+
+
+TEXT_SUFFIXES = ('.txt', '.md', '.markdown')
+TEXT_ENCODINGS = ('utf-8-sig', 'gbk')
+
+
+def text_units(stream, *, markdown=False):
+    fence = None
+    for index, (line, next_line) in enumerate(pairwise(chain(stream, ('',))), 1):
+        text = line.rstrip('\r\n')
+        if not text.strip():
+            continue
+        level = None
+        if markdown:
+            marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', text)
+            if fence:
+                if marker and marker[1].startswith(fence) and not marker[2].strip():
+                    fence = None
+            elif marker:
+                fence = marker[1]
+            else:
+                heading = re.match(r'^ {0,3}(#{1,6})(?:[ \t]+|$)', text)
+                underline = re.fullmatch(r' {0,3}(=+|-+)[ \t]*[\r\n]*', next_line)
+                if heading:
+                    level = len(heading[1])
+                elif underline and not re.match(r'^(?: {4}|\t| {0,3}(?:[>#]|[-+*][ \t]|\d+[.)][ \t]))', text):
+                    level = 1 if underline[1].startswith('=') else 2
+        location = f'line {index}'
+        if level:
+            location += f'/heading {level}'
+        yield dict(location=location, kind='heading' if level or (
+            not markdown and short_heading(text)) else 'line', text=text)
+
+
+def delimited_rows(stream, suffix):
+    delimiter = '\t' if suffix == '.tsv' else ','
+    if suffix == '.csv':
+        sample = stream.read(32768)
+        stream.seek(0)
+        def score(candidate):
+            widths = defaultdict(int)
+            for row in islice(csv.reader(io.StringIO(sample, newline=''), delimiter=candidate), 24):
+                if len(row) > 1:
+                    widths[len(row)] += 1
+            return max(widths.values(), default=0), sum(widths.values())
+        delimiter = max((',', ';', '\t'), key=score)
+    physical_lines = []
+
+    def tracked_lines():
+        for line in stream:
+            physical_lines.append(line)
+            yield line
+
+    reader = csv.reader(tracked_lines(), delimiter=delimiter, strict=True)
+    previous = 0
+    for row in reader:
+        end = reader.line_num
+        location = f'line {end}' if end == previous + 1 else f'lines {previous + 1}-{end}'
+        yield location, row, ''.join(physical_lines).rstrip('\r\n'), delimiter
+        physical_lines.clear()
+        previous = end
+
+
+def read_text(open_stream, consume):
+    for encoding in TEXT_ENCODINGS:
+        try:
+            with open_stream(encoding) as stream:
+                return consume(stream)
+        except UnicodeDecodeError:
+            continue
+    raise TextReadError('无法识别文字编码，请将原件另存为 UTF-8 后再上传。')
+
+
+class TextReadError(ValueError):
+    pass
+
 
 def parse(raw,suffix):
     if suffix in ('.html', '.xlsx'):
         from research_core.local_sources import html_units, xlsx_units
         return (html_units if suffix == '.html' else xlsx_units)(raw)
-    if suffix in ('.csv','.tsv'):
-        text=raw.decode('utf-8-sig')
-        lines=io.StringIO(text,newline='').readlines()
-        units=[]; previous=0
-        reader=csv.reader(io.StringIO(text,newline=''),delimiter=',' if suffix=='.csv' else '\t',strict=True)
-        for _ in reader:
-            # Reader's line_num tracks physical source lines even for quoted multiline cells.
-            end=reader.line_num
-            v=''.join(lines[previous:end]).rstrip('\r\n')
-            if v.strip(): units.append(dict(location=f'line {previous+1}' if end==previous+1 else f'lines {previous+1}-{end}',kind=suffix[1:]+'_row',text=v))
-            previous=end
-        return units,[]
-    if suffix in ('.txt','.md','.markdown'):
-        return [dict(location=f'line {i}',kind='heading' if short_heading(t) else 'line',text=t) for i,t in enumerate(raw.decode('utf-8-sig').splitlines(),1) if t.strip()],[]
+    if suffix in (*TEXT_SUFFIXES, '.csv', '.tsv'):
+        def open_stream(encoding):
+            return io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, newline='')
+
+        def consume(stream):
+            if suffix in TEXT_SUFFIXES:
+                return list(text_units(stream, markdown=suffix != '.txt'))
+            from research_core.local_sources import csv_line
+            return [dict(location=location, kind=suffix[1:] + '_row',
+                         text=csv_line(row) if suffix == '.csv' and delimiter != ',' else original)
+                    for location, row, original, delimiter in delimited_rows(stream, suffix)
+                    if original.strip()]
+
+        return read_text(open_stream, consume), []
     if suffix=='.pdf': return parse_pdf(raw)
     raise ValueError('unsupported format; no parser available')
 
@@ -548,10 +648,15 @@ def parse_document(raw, source, adapter=None):
                 th=digest(t.encode())
                 cid='CH'+key([source,h,position,th])[:24]
                 rec['chunks'].append(dict(chunk_id=cid,location=position,kind=kind,text=t,text_hash=th,**{k:u[k] for k in ('page','bbox') if k in u}))
-        rec['issues']=list(dict.fromkeys(issues if units else [*issues,'no extractable content']))
+        rec['issues']=list(dict.fromkeys(issues if units else [*issues,'资料没有可读取的内容，请检查原件。']))
         rec['parse_status']=parse_status(rec['chunks'],rec['issues'])
     except Exception as e:
-        message=f'{type(e).__name__}: {e}'
+        if isinstance(e, TextReadError):
+            message = str(e)
+        elif adapter is None and suffix in (*TEXT_SUFFIXES, '.pdf', '.docx', '.xlsx', '.html', '.csv'):
+            message = '无法解析资料。请检查原件是否损坏、加密或与文件扩展名不符，再重新上传。'
+        else:
+            message = f'{type(e).__name__}: {e}'
         rec['issues']=[message]
         rec['chunks']=[]
         rec['visuals']=[]
