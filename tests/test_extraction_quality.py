@@ -102,6 +102,48 @@ class ExtractionQuality(unittest.TestCase):
                     self.assertIn("unit not supported by literal/quoted unit context",
                                   validate.atom_issues(doc, invalid, foreign, visible))
 
+    def test_exact_csv_unit_cell_survives_submission_and_cache_reuse(self):
+        with TemporaryDirectory() as temp:
+            project = Path(temp)
+            (project / "sources").mkdir()
+            source = project / "sources" / "growth.csv"
+            source.write_text('季度,增速,指数\n单位,"%",点\n一季度,7.1,8.3\n', encoding="utf-8")
+            job, = retrieve.plan(project, "initial")["jobs"]
+            doc = retrieve.read_parse(project / "library", job)
+            header, units, row = doc["chunks"]
+            blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+            anchor = dict(chunk_id=units["chunk_id"], quote="%", quote_start=units["text"].index("%"))
+            atoms = []
+            for value, unit, anchors in (("7.1", "%", [anchor]), ("8.3", "unknown", [])):
+                raw = raw_atom(row, row["text"], value, unit=unit, relation_anchors=anchors,
+                               summary=f"一季度数据为{value}", reference_period="一季度")
+                atom, = passes_mod.attach_candidates([raw], doc, blocks, "增长表").values()
+                self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
+                atoms.append(atom)
+            self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                doc, dict(atoms[1], unit="%", relation_anchors=[anchor]), row, blocks))
+            self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                doc, dict(atoms[0], unit="点"), row, blocks))
+            reviews = []
+            for chunk, ids in ((header, []), (units, []), (row, [atom["id"] for atom in atoms])):
+                decision = "include" if ids else "exclude"
+                reviews.append(dict(chunk_id=chunk["chunk_id"], final_ids=ids, unresolved=[],
+                                    numeric_dispositions=[], first_pass=dict(decision=decision, candidates=ids, reason="原表"),
+                                    second_pass=dict(decision=decision, candidates=ids, reason="原表")))
+            bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
+                          retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                          review_provenance=dict(origin="离线测试"), evidence=atoms, reviews=reviews)
+            retrieve.commit(project, "initial", job["key"], bundle)
+            plan = retrieve.plan(project, "cached")
+            reused, = plan["jobs"]
+            self.assertEqual(reused["action"], "reuse")
+            self.assertEqual(plan["metrics"]["quarantined"], 0)
+            _, lib, _, work = retrieve.roots(project, "cached")
+            saved, _, _ = retrieve.accepted_document(work, lib, reused, "cached", "same_context")
+            percent, = [atom for atom in saved["evidence"] if atom["value"] == "7.1"]
+            self.assertEqual(percent["unit"], "%")
+            self.assertIn(anchor, percent["relation_anchors"])
+
     def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
         import pymupdf
 

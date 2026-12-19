@@ -1392,6 +1392,58 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertIn(f"「第二组」（第2节第{paragraph}段第1句）、「第一组」（第1节）", finding)
             self.assertFalse(any("修正跨节重复陈述" in text for text in checked))
 
+    def test_unresolved_findings_follow_assembled_headings_after_partitions_merge(self):
+        task = synthesis_fixture.TASK
+        titles = ["共同主题", "共同主题", "无正文主题", "后续主题"]
+        sections = [dict(draft=dict(title=title, blocks=[dict(kind="paragraph", claims=[])]))
+                    for title in titles]
+        mapping = {f"P{number:03}": dict(section=section, paragraph="P001")
+                   for number, section in enumerate((0, 1, 3), 1)}
+        markdown = ("# 总标题\n\n## 一、共同主题\n\n<!-- P001 -->\n第一段正文。\n\n"
+                    "<!-- P002 -->\n第二段正文。\n\n## 二、后续主题\n\n<!-- P003 -->\n第三段正文。")
+        locations = pipeline_mod.assembled_section_locations(document.parse_document(markdown, zh=True), mapping, True)
+        self.assertEqual(locations, {0: (1, titles[0]), 1: (1, titles[1]), 3: (2, titles[3])})
+        note = pipeline_mod.reader_finding(dict(sections=[1, 0, 3, 2], block=0, problem="需要复核"),
+                                           sections=sections, mapping=mapping, task=task, locations=locations)
+        self.assertIn("「共同主题」（第1节第2段）、「后续主题」（第2节）、涉及未成段的内容", note)
+
+    def test_resume_with_legacy_mapping_receipt_reuses_all_model_steps(self):
+        with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
+            folder, _, state = self.large_synthesis_state(temp)
+            calls = Counter()
+            fixture_model = self.large_synthesis_model(calls, write=lambda _, payload: payload["evidence"])
+
+            def model(prompt, payload):
+                if prompt.startswith("Audit reviewed sections"):
+                    calls["global"] += 1
+                    return {"issues": [{"sections": [1, 0], "block": 0, "problem": "有待核对"}]}
+                return fixture_model(prompt, payload)
+
+            def old_finding(issue, *, sections, mapping, task, locations):
+                return collaboration_mod.OPEN_PREFIX + "「第二组」（第2节第3段）、「第一组」（第1节）：有待核对"
+
+            original_save = projects_mod.save
+
+            def interrupt(path, value):
+                if path.name == "candidate.json":
+                    raise OSError("模拟回执已落盘、候选稿尚未写入的中断")
+                return original_save(path, value)
+
+            with patch.object(pipeline_mod, "reader_finding", side_effect=old_finding), \
+                    patch.object(projects_mod, "save", side_effect=interrupt):
+                with self.assertRaisesRegex(OSError, "回执已落盘"):
+                    pipeline_mod.synthesis_job(folder, state, model)
+            receipt_path = folder / "checkpoints/s/large/mapping.json"
+            previous_receipt = receipt_path.read_bytes()
+            cached_calls = calls.copy()
+            pipeline_mod.synthesis_job(folder, state, model)
+            self.assertEqual(calls, cached_calls)
+            self.assertEqual(state["phase"], "draft_review")
+            self.assertEqual(receipt_path.read_bytes(), previous_receipt)
+            candidate = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
+            self.assertTrue(any(note.endswith("「第二组」（第2节第3段）、「第一组」（第1节）：有待核对")
+                                for note in candidate["limitations"]))
+
     def test_open_abstract_finding_is_disclosed(self):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder = synthesis_fixture.project(Path(temp) / "project")

@@ -2256,7 +2256,6 @@ def paused_intake_review(folder, state, committed):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     issues = state.get("extraction_issues") or {}
     diagnostic = state.get("error_detail") or state.get("error") or ""
-    recoverable = True
     st.warning("有资料未通过验收，其余已验收的资料可以先入库。未通过的资料会保留。")
     try:
         plan, profiles, atoms, _ = library_ingest.pending_publication(folder, state)
@@ -2283,7 +2282,6 @@ def paused_intake_review(folder, state, committed):
             # cannot identify a failed file when there is more than one.
             unit_sources = {line.split(":", 1)[0] for line in diagnostic.splitlines()
                             if validate.UNIT_CONTEXT_ERROR in line} & failed
-        recoverable = bool(failed - unit_sources)
         for source, label in labels.items():
             if source in profiles and source not in issues:
                 continue
@@ -2299,9 +2297,9 @@ def paused_intake_review(folder, state, committed):
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
         if unit_sources:
             names = "、".join(label for source, label in labels.items() if source in unit_sources)
-            st.caption(f"请订正「{names}」，把单位明确写在对应数值旁，或补齐表头及单位。"
-                       "确认已验收资料入库后，可放弃失败文件并上传订正版本。")
-        if recoverable and issues:
+            st.caption(f"请核对「{names}」的原文单位。若原文件缺少明确的单位，"
+                       "可补齐数值旁或表头的单位。确认已验收资料入库后，可放弃失败文件并上传订正版本。")
+        if issues:
             st.caption("「重试待处理资料」只会重新处理未通过的文件。")
         if committed:
             st.caption(f"本批已入库 {len(committed)} 份资料。")
@@ -2333,10 +2331,7 @@ def paused_intake_review(folder, state, committed):
             st.caption("已验收资料全部入库后，即可只放弃失败文件。")
         if st.button("只放弃失败文件", disabled=bool(ready)):
             confirm_discard_batch(folder, failed_only=True)
-    if recoverable:
-        resume_run(folder, state, label="重试待处理资料")
-    else:
-        blocked_details(state)
+    resume_run(folder, state, label="重试待处理资料")
 
 
 def intake_batch_page(folder):

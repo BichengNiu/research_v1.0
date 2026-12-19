@@ -260,7 +260,8 @@ def attach_candidates(raw_candidates, document, visible, report_label):
         attach_source_context(item, chunk, document["chunks"], visible)
         if (chunk["kind"] in ("csv_row", "tsv_row") and item.get("value") is not None
                 and common.nonempty(literal) and type(start) is int and not validate.printed_value(literal)[1]):
-            explicit = validate.delimited_column_unit(chunk, start, start + len(literal), document["chunks"])
+            explicit = validate.delimited_column_unit(chunk, start, start + len(literal), document["chunks"],
+                                                      anchors=item["relation_anchors"])
             if explicit and explicit[0] == item["unit"] and item["unit"] not in item["summary"]:
                 number = re.compile(rf"(?<![\d.,]){re.escape(item['value'])}(?![\d.,])")
                 if len(number.findall(item["summary"])) == 1:

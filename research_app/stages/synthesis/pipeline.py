@@ -302,23 +302,76 @@ def save_sections(ctx, sections):
                 common.save_record(path, dict(record, result=section), overwrite=True)
 
 
-def reader_finding(issue, *, sections, summaries, mapping, task):
-    indices = issue["sections"]
-    primary = indices[0]
-    section = sections[primary]["draft"]
-    local_paragraphs = {f"P{i:03}" for i, block in enumerate(document.paragraph_blocks(section, task), 1)
-                        if block == issue.get("block")}
-    paragraphs = [str(int(pid[1:])) for pid, row in mapping.items()
-                  if row["section"] == primary and row["paragraph"] in local_paragraphs]
-    locations = {index: f"第{index + 1}节" for index in indices}
-    if paragraphs:
-        locations[primary] += "第" + "、".join(paragraphs) + "段"
-        if len(paragraphs) == 1 and issue.get("claim") is not None:
-            locations[primary] += f"第{issue['claim'] + 1}句"
-    target = "、".join(f"「{summaries[index]['title']}」（{locations[index]}）" for index in indices)
+def finding_note(issue, target):
     note = collaboration.open_note(dict(issue, target=target))
     ids = [eid for eid in issue.get("evidence_ids", []) if eid not in note]
     return note + ("。涉及证据：" + "、".join(ids) if ids else "")
+
+
+def assembled_section_locations(parsed, mapping, zh):
+    """Map synthesis partitions to the top-level headings visible in the compiled draft."""
+    locations = {}
+    current = None
+    ordinal = 0
+    for kind, row in parsed["order"]:
+        if kind == "heading" and row["level"] == 2:
+            ordinal += 1
+            title = row["title"].partition("、")[2] if zh else row["title"]
+            current = ordinal, title
+        elif kind == "block" and row in mapping and current is not None:
+            locations.setdefault(mapping[row]["section"], current)
+    return locations
+
+
+def finding_paragraphs(issue, sections, task):
+    section = sections[issue["sections"][0]]["draft"]
+    return [i for i, block in enumerate(document.paragraph_blocks(section, task), 1)
+            if block == issue.get("block")]
+
+
+def finding_position(paragraphs, issue):
+    if not paragraphs:
+        return ""
+    position = "第" + "、".join(map(str, paragraphs)) + "段"
+    if len(paragraphs) == 1 and issue.get("claim") is not None:
+        position += f"第{issue['claim'] + 1}句"
+    return position
+
+
+def reader_finding(issue, *, sections, mapping, task, locations):
+    primary, *others = issue["sections"]
+    local = {f"P{i:03}" for i in finding_paragraphs(issue, sections, task)}
+    paragraphs = [int(pid[1:]) for pid, row in mapping.items()
+                  if row["section"] == primary and row["paragraph"] in local]
+    targets = {}
+    for index in (primary, *others):
+        if location := locations.get(index):
+            ordinal, title = location
+            position = finding_position(paragraphs, issue) if index == primary else ""
+            targets.setdefault(location, f"「{title}」（第{ordinal}节{position}）")
+    if any(index not in locations for index in issue["sections"]):
+        targets[None] = "涉及未成段的内容"
+    return finding_note(issue, "、".join(targets.values()))
+
+
+def legacy_finding(issue, *, sections, summaries, mapping, task, version):
+    """Reconstruct the note text used by receipts written before assembled heading numbering."""
+    indices = issue["sections"]
+    primary = indices[0]
+    local = finding_paragraphs(issue, sections, task)
+    if version == "local":
+        titles = "、".join(f"「{sections[index]['draft']['title']}」" for index in indices)
+        return finding_note(issue, titles + finding_position(local, issue))
+    if version == "partition":
+        local_ids = {f"P{i:03}" for i in local}
+        paragraphs = [int(pid[1:]) for pid, row in mapping.items()
+                      if row["section"] == primary and row["paragraph"] in local_ids]
+        titles = "、".join(f"「{summaries[index]['title']}」（第{index + 1}节"
+                          + (finding_position(paragraphs, issue) if index == primary else "") + "）"
+                          for index in indices)
+        return finding_note(issue, titles)
+    return re.sub(r"第(\d+)节", lambda m: f"第{int(m[1]) + 1}节"
+                  if int(m[1]) < len(summaries) else m[0], collaboration.open_note(issue))
 
 
 def semantic_defect(index, *, issues, located):
@@ -574,8 +627,10 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown, _ = merged
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
-    global_notes = [reader_finding(issue, sections=sections, summaries=summaries, mapping=mapping, task=task)
-                    for number, issue in enumerate(issues) if number not in resolved]
+    open_issues = [issue for number, issue in enumerate(issues) if number not in resolved]
+    parsed = document.parse_document(markdown, zh=zh)
+    locations = assembled_section_locations(parsed, mapping, zh)
+    location_args = dict(sections=sections, mapping=mapping, task=task)
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
     abstract_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries)
     abstract_repairs = [synthesis_contracts_mod.SYNTHESIS_ABSTRACT_REPAIRS]
@@ -599,27 +654,44 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
                          "Do not revise or reopen the accepted body.")
     kept = limitations_check.result()
     draft["abstract"] = result["abstract"]
-    opinions = [*global_notes, *review_opinions, *collaboration.open_notes(audit)]
-    disclosures = context_mod.finding_disclosures(opinions)
-    repeats = cross_section_repeats(document.parse_document(markdown, zh=zh), body["paragraphs"],
+    other_opinions = [*review_opinions, *collaboration.open_notes(audit)]
+    repeats = cross_section_repeats(parsed, body["paragraphs"],
         {unit["id"]: (unit_statement(unit["statement"]), unit["evidence_ids"]) for unit in body["units"]}, evidence)
     kept = [text for text in kept if not text.startswith(document.REPEAT_PREFIX[zh])]
-    draft["limitations"] = [*kept, *review_notes, *disclosures, *repeat_disclosures(repeats, zh)]
+    repeated = repeat_disclosures(repeats, zh)
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + audit_key
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
                   fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])
-    candidate, markdown = document.compile_draft(draft, evidence, task, review)
-    context_mod.check_finding_disclosures(candidate["limitations"], disclosures)
-    candidate["references"] = references.reference_rows(candidate, evidence, books)
-    document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)
-    receipt = dict(paragraphs=mapping, draft_hash=common.key(dict(candidate=candidate, markdown=markdown)),
-                   section_paths=section_paths, section_hashes=[common.key(section) for section in sections])
+    def compile_final(notes):
+        disclosures = context_mod.finding_disclosures([*notes, *other_opinions])
+        final_draft = deepcopy(draft)
+        final_draft["limitations"] = [*kept, *review_notes, *disclosures, *repeated]
+        candidate, text = document.compile_draft(final_draft, evidence, task, dict(review))
+        context_mod.check_finding_disclosures(candidate["limitations"], disclosures)
+        candidate["references"] = references.reference_rows(candidate, evidence, books)
+        return candidate, text
+
+    notes = [reader_finding(issue, locations=locations, **location_args) for issue in open_issues]
+    candidate, markdown = compile_final(notes)
+    receipt = dict(paragraphs=mapping, section_paths=section_paths,
+                   section_hashes=[common.key(section) for section in sections])
     receipt_path = root / "mapping.json"
     if receipt_path.exists():
-        if common.load_record(receipt_path) != receipt:
+        previous = common.load_record(receipt_path)
+        if {k: v for k, v in previous.items() if k != "draft_hash"} != receipt:
             raise ValueError("分节合并凭据与实际稿件不一致")
-    else:
+        for version in ("partition", "local", "original"):
+            if previous["draft_hash"] == common.key(dict(candidate=candidate, markdown=markdown)):
+                break
+            legacy = [legacy_finding(issue, summaries=summaries, version=version, **location_args)
+                      for issue in open_issues]
+            candidate, markdown = compile_final(legacy)
+        if previous["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
+            raise ValueError("分节合并凭据与实际稿件不一致")
+    document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)
+    if not receipt_path.exists():
+        receipt["draft_hash"] = common.key(dict(candidate=candidate, markdown=markdown))
         common.save_record(receipt_path, receipt)
     return candidate, markdown
 

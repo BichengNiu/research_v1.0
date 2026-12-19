@@ -324,44 +324,58 @@ def numeric_spans(chunk):
     return sorted(matches)
 
 
-def delimited_column_unit(chunk, start, end, chunks):
-    """Find an explicit unit in the matching column of a CSV or worksheet header."""
+def delimited_table(location):
+    if match := re.fullmatch(r'(.+)!A(\d+):[A-Z]+\2', location):
+        return ('sheet', match[1]), int(match[2])
+    if match := re.fullmatch(r'(page \d+/table \d+)/row (\d+)', location):
+        return ('pdf', match[1]), int(match[2])
+    if match := re.fullmatch(r'lines? (\d+)(?:-\d+)?', location):
+        return ('text',), int(match[1])
+    return None, None
+
+
+def delimited_column_unit(chunk, start, end, chunks, *, anchors=()):
+    """Resolve a header unit or an exactly quoted unit cell in the same column."""
     kind = chunk['kind']
-    if kind not in ('csv_row', 'tsv_row'):
-        return None
-    location = chunk['location']
-    sheet = re.fullmatch(r'(.+)!A(\d+):[A-Z]+\2', location)
-    table = re.fullmatch(r'(page \d+/table \d+)/row \d+', location)
-    if sheet:
-        header_location = re.compile(re.escape(sheet[1]) + r'!A1:[A-Z]+1')
-    elif table:
-        header_location = re.compile(re.escape(table[1]) + '/row 1')
-    elif re.fullmatch(r'lines? \d+(?:-\d+)?', location):
-        header_location = re.compile(r'line 1|lines 1-\d+')
-    else:
-        return None
-    header = next((source for source in chunks if source['kind'] == kind
-                   and header_location.fullmatch(source['location'])), None)
-    if header is None or header['chunk_id'] == chunk['chunk_id']:
+    if kind not in ('csv_row', 'tsv_row') or not (table := delimited_table(chunk['location'])[0]):
         return None
     cells = numeric_cells(chunk['text'], kind)
-    headings = numeric_cells(header['text'], kind)
-    if len(cells) != len(headings):
+    column = next((i for i, (pos, value) in enumerate(cells)
+                   if pos <= start < end <= pos + len(value) and re.fullmatch(VALUE, value.strip())), None)
+    if column is None:
         return None
-    for column, ((pos, value), (head_pos, label)) in enumerate(zip(cells, headings)):
-        if not (pos <= start < end <= pos + len(value) and re.fullmatch(VALUE, value.strip())):
+    units = (*UNITS, '万桶/日', '桶/日', '美元/桶', '迪拉姆/桶', '美元/升', '迪拉姆/升', '点', '指数点')
+    quoted_chunks = {anchor['chunk_id'] for anchor in anchors if isinstance(anchor, dict)
+                     and isinstance(anchor.get('chunk_id'), str)}
+    quoted_units = {}
+    for source in chunks:
+        if source['kind'] != kind or source['chunk_id'] == chunk['chunk_id']:
             continue
-        contexts = [(header, head_pos, label)]
-        if table and column:
-            contexts.append((chunk, *cells[0]))
-        for source, offset, heading in contexts:
-            match = re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', heading)
-            if match:
-                unit = unicodedata.normalize('NFKC', match[1])
-                if unit in (*UNITS, '万桶/日', '桶/日', '美元/桶', '迪拉姆/桶', '美元/升', '迪拉姆/升'):
-                    return unit, dict(chunk_id=source['chunk_id'], quote=match[1], quote_start=offset+match.start(1))
-        break
-    return None
+        source_table, row = delimited_table(source['location'])
+        if source_table != table or (row != 1 and source['chunk_id'] not in quoted_chunks):
+            continue
+        headings = numeric_cells(source['text'], kind)
+        if len(headings) != len(cells):
+            continue
+        offset, cell = headings[column]
+        if row == 1 and (match := re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', cell)):
+            quote, offset = match[1], offset + match.start(1)
+        else:
+            quote, offset = cell.strip(), offset + len(cell) - len(cell.lstrip())
+        unit = unicodedata.normalize('NFKC', quote)
+        anchor = dict(chunk_id=source['chunk_id'], quote=quote, quote_start=offset)
+        if row == 1 and unit in units:
+            return unit, anchor
+        has_unit_label = column > 0 and re.fullmatch(r'单位|units?', headings[0][1].strip(), re.I)
+        if (unit in units or unit and has_unit_label) and anchor in anchors:
+            quoted_units.setdefault(unit, anchor)
+    if table[0] == 'pdf' and column:
+        pos, label = cells[0]
+        if match := re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', label):
+            unit = unicodedata.normalize('NFKC', match[1])
+            if unit in units:
+                return unit, dict(chunk_id=chunk['chunk_id'], quote=match[1], quote_start=pos+match.start(1))
+    return next(iter(quoted_units.items())) if len(quoted_units) == 1 else None
 
 
 def visual_segments(text):
@@ -896,7 +910,7 @@ def host_context(e, chunk, chunks):
     e['relation_anchors'] = anchors
     start, literal = e.get('value_start'), e.get('value_literal')
     if e.get('value') is not None and type(start) is int and nonempty(literal) and not printed_value(literal)[1]:
-        explicit = source_table_unit(chunk, start, start+len(literal), chunks)
+        explicit = source_table_unit(chunk, start, start+len(literal), chunks, anchors=anchors)
         if explicit and (e.get('unit') in (None, 'unknown', explicit[0])
                          or explicit[0] == '%' and e.get('unit') == '％'):
             e['unit'], unit_anchor = explicit
@@ -1091,10 +1105,10 @@ def retained_field_issues(e):
     return problems
 
 
-def source_table_unit(chunk, start, end, chunks):
+def source_table_unit(chunk, start, end, chunks, *, anchors=()):
     if anchor := pdf_table_unit(chunk, start, end, chunks):
         return '%', anchor
-    return delimited_column_unit(chunk, start, end, chunks)
+    return delimited_column_unit(chunk, start, end, chunks, anchors=anchors)
 
 
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
@@ -1140,7 +1154,8 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values())
+                explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
+                                             anchors=e.get('relation_anchors', []))
                 unit = explicit[0] if explicit else None
                 scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
                                                   and doc.get('backend') != 'html-local')
