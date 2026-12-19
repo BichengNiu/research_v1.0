@@ -206,7 +206,6 @@ def accepted_submission(out,lib,j,run_id):
 
 def accepted_document(out,lib,j,run_id,required):
     """Read a document's accepted record using the identity fixed by the plan."""
-    require_current_xlsx_plan(j)
     if j['action']=='reuse':
         bundle,checksum=read_record(evidence_path(lib,j))
         if checksum!=j['record_checksum']: raise ValueError('evidence record changed since plan')
@@ -216,11 +215,6 @@ def accepted_document(out,lib,j,run_id,required):
     if required=='independent_context' and bundle.get('review_method')!='independent_context': raise ValueError('independent review pending')
     if audit['status'] not in ('passed','provisional'): raise ValueError(str(audit['issues']))
     return bundle,audit,checksum
-
-
-def require_current_xlsx_plan(job):
-    if job.get('backend') == 'xlsx-local' and job.get('parse_version') != PARSE_VERSIONS['xlsx-local']:
-        raise ValueError('此 XLSX 验收计划早于单元格显示格式修复，请新建检索运行，重新解析原件。')
 
 def host_bundle(bundle,doc):
     """Apply host-owned derived fields from the whole document. A review receipt
@@ -250,7 +244,6 @@ def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     # reuse the plan it just constructed or verified; finish still checks disk.
     p=load_plan(out) if _plan is None else _plan
     j=get_job(p,job_key)
-    require_current_xlsx_plan(j)
     if final.exists(): raise ValueError('run finalized')
     if j['action']!='scan': raise ValueError('job not pending')
     # Only current document is read; other live files checked once at finish.

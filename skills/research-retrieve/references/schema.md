@@ -36,7 +36,7 @@ JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为
 
 ## 文档记录与图表
 
-`parsed/<parse-key>.json` payload: `source`（sources/相对路径）、`source_hash`、`size`、`backend`、`parse_version`、`adapter_hash`、`parse_status`（parsed/partial/failed）、`issues`、`chunks`、`visuals`、可选 `web`。每个 chunk: `chunk_id, location, kind, text, text_hash`。解析阶段识别结构标题；超长文本优先按临近句界切分，无法找到句界时保留连续字符位置，宿主需结合相邻块阅读。PDF chunk 另有 `page`（1基）及 `bbox`（解析器坐标）。XLSX 按单元格显示格式序列化数值。含日期或时间的行记录可选 `xlsx_dates`（0 基列下标），这些列只提供日期或期间上下文。无法可靠读取的显示格式标为不完整。位置和 ID 来自程序；DOCX 图表由宿主视觉转录；PDF 文字层之外内容、复杂表格、对象无法核验时阻塞。原始 DOCX/PDF 文档保持只读，`visuals` 仅存原图位置、哈希及处置元数据。解析记录只保存一份转录正文，并保留图表 method、review_note、status、resolved；完整状态不得含未解决图表。DOCX 单元格段落保留换行，原生线性数学文字保留；无法可靠表达的结构化公式标不完整。TXT、Markdown 和 CSV 自动识别 UTF-8（含 BOM）或 GBK。Markdown 保留原始行，识别的标题在 location 中标记层级。逗号 CSV 与 TSV 保留原始行，分号或制表符分隔的 CSV 按相同单元格边界序列化为逗号 CSV。显式视觉适配改变时更新当前解析记录。原始文件的解析能力受宿主、PyMuPDF 与格式限制。
+`parsed/<parse-key>.json` payload: `source`（sources/相对路径）、`source_hash`、`size`、`backend`、`parse_version`、`adapter_hash`、`parse_status`（parsed/partial/failed）、`issues`、`chunks`、`visuals`、可选 `web`。每个 chunk: `chunk_id, location, kind, text, text_hash`。解析阶段识别结构标题；超长文本优先按临近句界切分，无法找到句界时保留连续字符位置，宿主需结合相邻块阅读。PDF chunk 另有 `page`（1基）及 `bbox`（解析器坐标）。位置和 ID 来自程序；DOCX 图表由宿主视觉转录；PDF 文字层之外内容、复杂表格、对象无法核验时阻塞。原始 DOCX/PDF 文档保持只读，`visuals` 仅存原图位置、哈希及处置元数据。解析记录只保存一份转录正文，并保留图表 method、review_note、status、resolved；完整状态不得含未解决图表。DOCX 单元格段落保留换行，原生线性数学文字保留；无法可靠表达的结构化公式标不完整。TXT、Markdown 和 CSV 自动识别 UTF-8（含 BOM）或 GBK。Markdown 保留原始行，识别的标题在 location 中标记层级。逗号 CSV 与 TSV 保留原始行，分号或制表符分隔的 CSV 按相同单元格边界序列化为逗号 CSV。显式视觉适配改变时更新当前解析记录。原始文件的解析能力受宿主、PyMuPDF 与格式限制。
 
 所有宿主和 CLI 统一采用 `docx-6`，按完整行缩小图表转录块，同一原图的转录文本和字符位置连续保留；转录块置于原图在正文中的阅读位置（所在段落或表格之后），与所在章节标题和相邻正文共享上下文。块 ID 不变；`docx-5` 解析记录按新版本重新解析（适配器保留时无需重新转录），其原子缓存随解析校验和变化重新提取。
 

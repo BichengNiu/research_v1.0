@@ -35,91 +35,6 @@ def raw_atom(chunk, quote, literal, **fields):
 
 
 class ExtractionQuality(unittest.TestCase):
-    def test_xlsx_uses_displayed_percent_currency_science_and_dates(self):
-        from datetime import date
-        from openpyxl import Workbook
-
-        book = Workbook()
-        sheet = book.active
-        sheet.append(["月份", "增长率 (%)", "普通比例 (%)", "收入 (USD)", "指数", "产量"])
-        sheet.append([date(2026, 5, 1), 0.071, 0.071, 1234.504, 12345, 9876.543])
-        for column, fmt in zip("ABDEF", ("yyyy-mm", "0.0%", '"$"#,##0.00_-', "0.00E+00", "#,##0.00")):
-            sheet[f"{column}2"].number_format = fmt
-        buffer = io.BytesIO()
-        book.save(buffer)
-        doc = ingest.parse_document(buffer.getvalue(), "sources/display.xlsx")
-        self.assertEqual(doc["parse_status"], "parsed", doc["issues"])
-        validate.validate_parse(doc)
-        _, row = doc["chunks"]
-        self.assertEqual(row["text"], '2026-05,7.1%,0.071,"$1,234.50",1.23E+04,"9,876.54"')
-        self.assertEqual([token for _, _, token in validate.numeric_spans(row)],
-                         ["7.1%", "0.071", "$1,234.50", "1.23E+04", "9,876.54"])
-        blocks = {c["chunk_id"]: c for c in doc["chunks"]}
-        for literal, value, supplied, expected, incorrect in (
-            ("7.1%", "7.1", "%", "%", "0.071"),
-            ("0.071", "0.071", "unknown", "%", "7.1"),
-            ("$1,234.50", "1234.50", "unknown", "美元", "1234.504"),
-            ("1.23E+04", "12300", "unknown", "unknown", "12345"),
-            ("9,876.54", "9876.54", "unknown", "unknown", "9876.543"),
-        ):
-            with self.subTest(literal=literal):
-                raw = raw_atom(row, row["text"], literal, value=value, unit=supplied,
-                               summary=f"显示数值为{literal}", reference_period="2026-05")
-                atom, = passes_mod.attach_candidates([raw], doc, blocks, "显示值").values()
-                self.assertEqual(atom["unit"], expected)
-                self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
-                self.assertIn("numeric magnitude/sign mismatch",
-                              validate.atom_issues(doc, dict(atom, value=incorrect), row, blocks))
-                if literal == "7.1%":
-                    self.assertNotIn("0.071%", atom["summary"])
-                if literal == "0.071":
-                    self.assertIn("0.071%", atom["summary"])
-        raw = raw_atom(row, row["text"], "2026-05", unit="unknown", reference_period="2026-05")
-        atom, = passes_mod.attach_candidates([raw], doc, blocks, "日期").values()
-        self.assertIn("XLSX date cell cannot be quantitative evidence",
-                      validate.atom_issues(doc, atom, row, blocks))
-
-    def test_xlsx_unknown_display_format_does_not_expose_raw_value(self):
-        from openpyxl import Workbook
-
-        book = Workbook()
-        sheet = book.active
-        sheet.append(["月份", "增长率 (%)"])
-        sheet.append(["五月", 0.071])
-        sheet["B2"].number_format = "[>1]0%;0.0%"
-        buffer = io.BytesIO()
-        book.save(buffer)
-        doc = ingest.parse_document(buffer.getvalue(), "sources/display.xlsx")
-        self.assertEqual(doc["parse_status"], "partial")
-        self.assertTrue(any("B2 的显示格式无法可靠读取" in issue for issue in doc["issues"]))
-        self.assertEqual(doc["chunks"][1]["text"], "五月,")
-
-    def test_xlsx_column_units_are_limited_to_contiguous_tables(self):
-        from openpyxl import Workbook
-
-        workbook = Workbook()
-        sheet = workbook.active
-        for row in [["月份", "收入 (USD)"], ["五月", 190], [], ["统计"], ["月份", "人数 (人)"],
-                    ["五月", 210], [], ["五月", 300]]:
-            sheet.append(row)
-        buffer = io.BytesIO()
-        workbook.save(buffer)
-        doc = ingest.parse_document(buffer.getvalue(), "sources/tables.xlsx")
-        blocks = {c["chunk_id"]: c for c in doc["chunks"]}
-        first, row1, _, second, row2, no_header = doc["chunks"]
-        for row, literal, unit, header in ((row1, "190", "美元", first), (row2, "210", "人", second),
-                                           (no_header, "300", "unknown", None)):
-            raw = raw_atom(row, row["text"], literal, unit="unknown", summary=f"五月数值为{literal}")
-            atom, = passes_mod.attach_candidates([raw], doc, blocks, "工作表").values()
-            self.assertEqual(atom["unit"], unit)
-            self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
-            self.assertEqual([a["chunk_id"] for a in atom["relation_anchors"]],
-                             [header["chunk_id"]] if header else [])
-            if header is not first:
-                foreign = dict(chunk_id=first["chunk_id"], quote="USD", quote_start=first["text"].index("USD"))
-                self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
-                    doc, dict(atom, unit="美元", relation_anchors=[foreign]), row, blocks))
-
     def test_legacy_csv_standalone_percentage_declaration_reuses_accepted_cache(self):
         for full_quote in (False, True):
             with self.subTest(full_quote=full_quote), TemporaryDirectory() as temp:
@@ -176,30 +91,12 @@ class ExtractionQuality(unittest.TestCase):
     def test_bare_table_cells_inherit_only_their_explicit_unit(self):
         for kind, header, row, locations, literal, unit in (
             ("csv_row", '季度,"通胀率(%)",指数', "2025Q1,7.1,8.3", ("line 1", "line 2"), "7.1", "%"),
-            ("csv_row", "月份,阿联酋原油日产量（万桶/日）,指数", "5月,190,210",
-             ("产量!A1:C1", "产量!A2:C2"), "190", "万桶/日"),
             ("text_block", "2023 2024 2025", "Non-oil export growth (%) 7.1 8.3 9.0",
              ("page 1/block 1", "page 1/block 2"), "7.1", "%"),
         ):
             with self.subTest(row=row):
-                if unit == "万桶/日":
-                    from openpyxl import Workbook
-
-                    workbook = Workbook()
-                    sheet = workbook.active
-                    sheet.title = "产量"
-                    sheet.append(header.split(","))
-                    sheet.append(["5月", 190, 210])
-                    another = workbook.create_sheet("另一张表")
-                    another.append(["月份", "指数", "指数"])
-                    another.append(["5月", 400, 410])
-                    buffer = io.BytesIO()
-                    workbook.save(buffer)
-                    chunks = ingest.parse_document(buffer.getvalue(), "sources/output.xlsx")["chunks"]
-                    self.assertEqual([chunk["location"] for chunk in chunks[:2]], list(locations))
-                else:
-                    chunks = [dict(chunk_id=f"CH{i}", kind=kind, text=line, location=location, page=1)
-                              for i, (line, location) in enumerate(zip((header, row), locations))]
+                chunks = [dict(chunk_id=f"CH{i}", kind=kind, text=line, location=location, page=1)
+                          for i, (line, location) in enumerate(zip((header, row), locations))]
                 chunk = chunks[1]
                 visible = {c["chunk_id"]: c for c in chunks}
                 doc = dict(source="sources/test", source_hash="a" * 64, chunks=chunks)
@@ -220,13 +117,6 @@ class ExtractionQuality(unittest.TestCase):
                     self.assertIn("unit not supported by literal/quoted unit context",
                                   result(other, unit, atom["relation_anchors"])[1])
                     self.assertEqual(result(other, "unknown")[1], [])
-                if unit == "万桶/日":
-                    foreign = chunks[-1]
-                    raw = raw_atom(foreign, foreign["text"], "400", unit=unit,
-                                   relation_anchors=atom["relation_anchors"])
-                    invalid, = passes_mod.attach_candidates([raw], doc, visible, "跨工作表").values()
-                    self.assertIn("unit not supported by literal/quoted unit context",
-                                  validate.atom_issues(doc, invalid, foreign, visible))
 
     def test_exact_csv_unit_cell_survives_submission_and_cache_reuse(self):
         with TemporaryDirectory() as temp:

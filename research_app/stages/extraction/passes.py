@@ -342,7 +342,9 @@ def attach_source_context(item, chunk, chunks, visible, *, unit_index=None):
     """Host-owned, deterministic source context: table header, column period and
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
-    ordered = (chunks if chunk["kind"] in ("text_block", "csv_row", "tsv_row")
+    delimited = (chunk["kind"] in ("csv_row", "tsv_row")
+                 and validate.delimited_table(chunk["location"])[0] is not None)
+    ordered = (chunks if chunk["kind"] == "text_block" or delimited
                else [row for row in chunks if row["chunk_id"] in visible])
     # host_context returns the complete record; fields it removes must not survive.
     record = validate.host_context(item, chunk, ordered, unit_index=unit_index)
@@ -661,7 +663,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = ({row["chunk_id"]: row for row in document["chunks"]}
-                     if pdf or any(row["kind"] in ("csv_row", "tsv_row") for row in group) else
+                     if pdf or (document.get("backend") == "text"
+                                and any(row["kind"] in ("csv_row", "tsv_row") for row in group)) else
                      {row["chunk_id"]: row for row in adjacent} | by_chunk)
     related = batches.required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without
