@@ -589,14 +589,14 @@ def live_status(folder, key, shared=False):
 INTAKE_STEPS = ("添加资料", "核对资料", "提取信息", "确认入库")
 
 
-def intake_header(title, step, *, batch=None, running=False):
+def intake_header(title, step, *, batch=None, running=False, partial=False):
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                       gap="small", key="intake-navigation"):
         st.button(f"← {library_label()}", on_click=st.session_state.update, kwargs={"route": "shared-library"},
                   help="返回后，已经启动的处理会继续在后台运行。" if running else None)
         if batch is not None and st.button("放弃本批", disabled=running,
                                           help="请等当前处理结束后再放弃。" if running else None):
-            confirm_discard_batch(batch)
+            confirm_discard_batch(batch, partial=partial)
     st.title(title)
     with st.container(horizontal=True, gap="small", vertical_alignment="center"):
         for index, label in enumerate(INTAKE_STEPS, 1):
@@ -2141,8 +2141,9 @@ def import_research_data():
 
 
 @st.dialog("放弃本批资料？")
-def confirm_discard_batch(folder):
-    st.warning("本批上传文件和中间结果将永久删除。")
+def confirm_discard_batch(folder, *, partial=False):
+    st.warning("已入库的资料不受影响，仅放弃未通过的文件及中间结果。" if partial
+               else "本批上传文件和中间结果将永久删除。")
     cancel, confirm = st.columns(2)
     if cancel.button("取消"):
         st.rerun()
@@ -2227,11 +2228,11 @@ def intake_batch_page(folder):
     step = (4 if phase in {"evidence_review", "library_committed"} else
             3 if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else 2)
     running = phase in jobs_mod.JOBS or background_worker().progress(folder) is not None
-    pending_review = phase == "blocked" and state.get("retry") == "retrieve_queued" and (
-        state.get("error_type") == "BatchReviewError" or state.get("extraction_issues"))
+    pending_review = library_ingest.has_pending_review(state)
     committed = library_ingest.committed_sources(shared_root(), state) if pending_review else set()
     intake_header(INTAKE_STEPS[step - 1], step,
-                  batch=None if phase == "library_committed" or committed else folder, running=running)
+                  batch=None if phase == "library_committed" else folder, running=running,
+                  partial=bool(committed))
     if running:
         st.caption(f"返回{library_label()}后，已经启动的处理会继续在后台运行。")
     if phase == "library_committed":

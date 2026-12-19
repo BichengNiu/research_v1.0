@@ -122,6 +122,28 @@ class SharedIntake(unittest.TestCase):
         library_ingest.finish_batch(self.root, folder)
         self.assertFalse(folder.exists())
 
+    def test_failed_remainder_can_be_discarded_after_subset_confirmation(self):
+        folder, state = mixed_intake(self.root)
+        pause_mixed_intake(folder, state)
+        word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word]), 1)
+        library_ingest.discard_batch(self.root, folder)
+        self.assertFalse(folder.exists())
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word})
+
+    def test_committed_batch_without_pending_review_still_cannot_be_discarded(self):
+        folder, state = mixed_intake(self.root)
+        pause_mixed_intake(folder, state)
+        word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
+        library_ingest.publish_batch(self.root, folder, self.compare, sources=[word])
+        state = projects_mod.read_project(folder)
+        state.pop("extraction_issues"); state["error_type"] = "ValueError"
+        projects_mod.save(folder / "state.json", state)
+        with self.assertRaisesRegex(ValueError, "只可放弃"):
+            library_ingest.discard_batch(self.root, folder)
+        self.assertTrue(folder.exists())
+
     def test_paused_page_shows_plain_guidance_and_folds_technical_details(self):
         from streamlit.testing.v1 import AppTest
 

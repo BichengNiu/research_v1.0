@@ -78,10 +78,14 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
         return destination, []
 
 
+def has_pending_review(state):
+    return state["phase"] == "blocked" and state.get("retry") == "retrieve_queued" and bool(
+        state.get("error_type") == "BatchReviewError" or state.get("extraction_issues"))
+
+
 def pending_publication(folder, state):
     """Expose only completed document receipts while a validation failure is pending."""
-    if state["phase"] != "blocked" or state.get("retry") != "retrieve_queued" or not (
-            state.get("error_type") == "BatchReviewError" or state.get("extraction_issues")):
+    if not has_pending_review(state):
         raise ValueError("intake has no pending extraction review")
     run = state["retrieve_run"]
     _, lib, _, work = retrieve.roots(folder, run)
@@ -216,7 +220,8 @@ def discard_batch(root, folder):
                                            (row["hash"], row["source"])).fetchone() for row in state["sources"])
         except sqlite3.Error as exc:
             raise ValueError("无法核实本批是否已经入库，请稍后重试。") from exc
-        if committed:
+        # Subsets already confirmed are durable in research.db; only the pending files are dropped.
+        if committed and not has_pending_review(state):
             raise ValueError("只可放弃未入库且未运行的批次。")
         shutil.rmtree(folder)
 
