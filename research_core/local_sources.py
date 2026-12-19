@@ -22,7 +22,8 @@ def local_html(raw):
 
 
 def html_units(raw):
-    from bs4 import Comment, NavigableString
+    from bs4 import NavigableString
+    from bs4.element import PreformattedString
 
     soup = local_html(raw)
     body = soup.body or soup
@@ -58,7 +59,7 @@ def html_units(raw):
         inline = []
         kind = "heading" if tag in headings else "paragraph"
         for child in element.children:
-            if isinstance(child, Comment):
+            if isinstance(child, PreformattedString):
                 continue
             if child.name in blocks or (child.name and child.name != "br" and child.find(blocks)):
                 emit(tag, kind, "".join(inline).strip())

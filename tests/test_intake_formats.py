@@ -177,6 +177,7 @@ class IntakeFormats(unittest.TestCase):
             "form.html": "<body><form><h1>资料报告</h1><p>12</p><p>34</p></form></body>",
             "center.html": "<body><center><h1>资料报告</h1><p>12</p><p>34</p></center></body>",
             "span.html": "<body><span><h1>资料报告</h1><p>12</p><p>34</p></span></body>",
+            "doctype.html": "<!DOCTYPE html><html><h1>资料报告</h1><p>12</p><p>34</p></html>",
             "nobody.html": "<html><h1>资料报告</h1><p>12</p><p>34</p></html>",
         }
         for name, html in cases.items():
