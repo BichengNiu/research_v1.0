@@ -95,8 +95,8 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
     instructions = contracts.EXTRACT_PROMPT
     related = batches.required_context(chunks)
     compact = protocol.uses_compact_atom_protocol(generate)
-    if unit_index is None:
-        unit_index = validate.DelimitedUnitIndex(document["chunks"])
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
 
     def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
@@ -178,8 +178,8 @@ def attach_candidates(raw_candidates, document, visible, report_label, *, unit_i
     candidates = {}
     cells_by_chunk = {}
     document_blocks = None
-    if unit_index is None:
-        unit_index = validate.DelimitedUnitIndex(document["chunks"])
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
     for raw in raw_candidates:
         item = dict(raw)
         if not common.nonempty(item.get("summary")):
@@ -267,12 +267,6 @@ def attach_candidates(raw_candidates, document, visible, report_label, *, unit_i
                         if not unknown_issues:
                             item["unit"] = "unknown"
         attach_source_context(item, chunk, document["chunks"], visible, unit_index=unit_index)
-        if (chunk["kind"] in ("csv_row", "tsv_row") and item.get("value") is not None
-                and common.nonempty(literal) and type(start) is int and not validate.printed_value(literal)[1]):
-            explicit = unit_index.unit(chunk, start, start + len(literal), item["relation_anchors"])
-            if (explicit and item["unit"] and explicit[0] == validate.table_unit_name(item["unit"])
-                    and item["unit"] not in item["summary"]):
-                item["summary"] = summary_with_unit(item)
         item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
@@ -285,31 +279,6 @@ SOURCE_DATE = re.compile(r"\d{4}(?:[—–-]\d{4})?年(?:第[一二三四]季度
 LIST_MARKER = re.compile(r"\s*\d+[.、](?!\d)\s*")
 REPORT_MONTH = re.compile(r"\d{4}年\d{1,2}月(?:\d{1,2}日)?")
 YEAR_COLUMN = re.compile(r"\d{4}年?[A-Za-z]?")
-SUMMARY_PERIOD = re.compile(
-    r"(?<!\d)\d{4}年?\s*[-－–—至到/]\s*\d{4}年?(?!\d)"
-    r"|(?<!\d)\d{4}(?:[-/.－–—]\d{1,2}(?:[-/.－–—]\d{1,2})?|\s*(?:Q[1-4]|H[12])\b"
-    r"|年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?)(?!\d)"
-    r"|\b(?:Q[1-4]|H[12])\s*\d{4}\b"
-    r"|\b(?:Jan\w*|Feb\w*|Mar\w*|Apr\w*|May|Jun\w*|Jul\w*|Aug\w*|Sep\w*|Oct\w*|Nov\w*|Dec\w*)"
-    r"\.?\s+\d{1,2}(?:,?\s+\d{4})?\b"
-    r"|(?<!\d)\d{1,2}(?:\s*[-—–至到]\s*\d{1,2})?\s*[年月日季度]"
-    r"|" + SOURCE_DATE.pattern, re.I)
-
-
-def summary_with_unit(item):
-    """Insert the unit only at an unambiguous value mention outside periods."""
-    summary = item["summary"]
-    number = re.compile(rf"(?<![\d.,]){re.escape(item['value'])}(?![\d.,])")
-    protected = [match.span() for match in SUMMARY_PERIOD.finditer(summary)]
-    if period := item.get("reference_period"):
-        protected.extend(match.span() for match in re.finditer(re.escape(period), summary))
-    values = [match for match in number.finditer(summary)
-              if all(match.end() <= lo or match.start() >= hi for lo, hi in protected)]
-    if len(values) == 1 and not validate.UNIT_AFTER_VALUE.match(summary, values[0].end()):
-        end = values[0].end()
-        return summary[:end] + item["unit"] + summary[end:]
-    return summary
-
 
 def row_label(quote):
     return quote.strip().strip("|").split("|")[0].strip()
@@ -342,9 +311,7 @@ def attach_source_context(item, chunk, chunks, visible, *, unit_index=None):
     """Host-owned, deterministic source context: table header, column period and
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
-    delimited = (chunk["kind"] in ("csv_row", "tsv_row")
-                 and validate.delimited_table(chunk["location"])[0] is not None)
-    ordered = (chunks if chunk["kind"] == "text_block" or delimited
+    ordered = (chunks if chunk["kind"] == "text_block"
                else [row for row in chunks if row["chunk_id"] in visible])
     # host_context returns the complete record; fields it removes must not survive.
     record = validate.host_context(item, chunk, ordered, unit_index=unit_index)
@@ -649,8 +616,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
     instructions = contracts.REVIEW_PROMPT
     compact = protocol.uses_compact_atom_protocol(generate)
     pdf = document.get("backend") == "pdf-local"
-    if unit_index is None:
-        unit_index = validate.DelimitedUnitIndex(document["chunks"])
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
     if pdf:
         # A paused run may have saved candidates before the host could attach the table unit.
         blocks = {row["chunk_id"]: row for row in group}
@@ -663,8 +630,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = ({row["chunk_id"]: row for row in document["chunks"]}
-                     if pdf or (document.get("backend") == "text"
-                                and any(row["kind"] in ("csv_row", "tsv_row") for row in group)) else
+                     if pdf else
                      {row["chunk_id"]: row for row in adjacent} | by_chunk)
     related = batches.required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without

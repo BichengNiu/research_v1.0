@@ -325,20 +325,13 @@ def numeric_spans(chunk):
     return sorted(matches)
 
 
-def delimited_table(location):
-    if match := re.fullmatch(r'(page \d+/table \d+)/row (\d+)', location):
-        row = int(match[2])
-        return ('pdf', match[1]), row, row
-    if match := re.fullmatch(r'lines? (\d+)(?:-(\d+))?', location):
-        return ('text',), int(match[1]), int(match[2] or match[1])
-    return None, None, None
+PDF_GRID_ROW = re.compile(r'(page \d+/table \d+)/row (\d+)')
 
 
 TABLE_UNIT_ALIASES = {
     'usd': '美元', 'us$': '美元', 'aed': '迪拉姆', 'cny': '元', 'rmb': '元', '人民币': '元',
     'eur': '欧元', 'gbp': '英镑', 'jpy': '日元', 'hkd': '港元', 'cad': '加元',
     'aud': '澳元', 'chf': '瑞士法郎', 'percent': '%', 'percentage': '%', '百分比': '%',
-    'people': '人',
     'pct': '%', 'pct.': '%', '千分比': '‰', '‰': '‰',
     'us dollar': '美元', 'us dollars': '美元',
     'usd million': '百万美元', 'usd millions': '百万美元', 'million usd': '百万美元',
@@ -356,7 +349,6 @@ TABLE_UNIT_PATTERN = '|'.join(
     re.escape(unit) for unit in sorted(TABLE_HEADER_UNITS | TABLE_UNIT_ALIASES.keys(), key=lambda unit: (-len(unit), unit))
 )
 UNIT_SUFFIX = re.compile(r'(?<=[\s,:，：])(' + TABLE_UNIT_PATTERN + r')\s*$', re.I)
-UNIT_AFTER_VALUE = re.compile(r'\s*[(（]?\s*(?:' + TABLE_UNIT_PATTERN + r')(?![A-Za-z])', re.I)
 PDF_GRID_PERIOD_COLUMN = re.compile(
     r'(?:year|month|quarter|date|(?:reference |reporting )?period|年|年份|月|月份|季度|日期|期间|时期)', re.I)
 
@@ -397,49 +389,25 @@ def pdf_grid_note(note, edge, *, before):
     return None
 
 
-class DelimitedUnitIndex:
-    """Index table rows and their unit cells once for all evidence in a document."""
+class PdfGridUnitIndex:
+    """Index detected PDF grids and their nearby unit declarations once per document."""
 
     def __init__(self, chunks):
         self.rows = {}
         self.headers = {}
         self.pdf_notes = {}
-        self.section_headings = {}
-        pdf_rows = {}
-        previous_text_row = 0
-        text_table_start = 0
-        heading = None
+        pdf_rows = defaultdict(list)
         chunks = list(chunks)
         for position, chunk in enumerate(chunks):
-            kind = chunk['kind']
-            if kind not in ('csv_row', 'tsv_row'):
-                if is_section_heading(chunk):
-                    heading = chunk
+            if chunk['kind'] != 'csv_row' or not (location := PDF_GRID_ROW.fullmatch(chunk['location'])):
                 continue
-            self.section_headings[chunk['chunk_id']] = heading
-            table, row_start, row_end = delimited_table(chunk['location'])
-            if table is None:
-                continue
-            cells = numeric_cells(chunk['text'], kind)
-            is_text = table[0] == 'text'
-            if is_text:
-                if not any(value.strip() for _, value in cells):
-                    text_table_start = 0
-                    continue
-                if not text_table_start or row_start != previous_text_row + 1:
-                    text_table_start = row_start
-                previous_text_row = row_end
-                table = (*table, text_table_start)
-            first = row_start == (text_table_start if is_text else 1)
-            key = kind, table
+            key, row = location.groups()
             cid = chunk['chunk_id']
-            offsets = [offset for offset, _ in cells]
-            self.rows[cid] = (key, offsets, cells)
-            if table[0] == 'pdf':
-                pdf_rows.setdefault(key, []).append(position)
-            if first and (not is_text or not any(
-                    VALUE.fullmatch(value.strip()) or PAT.fullmatch(value.strip()) for _, value in cells)):
-                self.headers.setdefault(key, (cid, tuple(header_unit(cid, *cell) for cell in cells)))
+            cells = numeric_cells(chunk['text'], chunk['kind'])
+            self.rows[cid] = (key, [offset for offset, _ in cells], cells)
+            pdf_rows[key].append(position)
+            if row == '1':
+                self.headers[key] = (cid, tuple(header_unit(cid, *cell) for cell in cells))
         note_tables = defaultdict(list)
         for key, positions in pdf_rows.items():
             for edge, neighbor, before in ((positions[0], positions[0]-1, True),
@@ -453,13 +421,6 @@ class DelimitedUnitIndex:
                     self.pdf_notes[key] = note
                 elif self.pdf_notes[key] and self.pdf_notes[key][0] != note[0]:
                     self.pdf_notes[key] = None
-
-    def local_anchors(self, chunk, anchors):
-        """Keep exact legacy anchors unless the source identifies another table."""
-        row = self.rows.get(chunk['chunk_id'])
-        return [anchor for anchor in anchors if not isinstance(anchor, dict)
-                or (source := self.rows.get(anchor.get('chunk_id'))) is None
-                or (row is not None and source[0] == row[0])]
 
     def unit(self, chunk, start, end, anchors):
         cid = chunk['chunk_id']
@@ -477,7 +438,7 @@ class DelimitedUnitIndex:
             source, units = header
             if source != cid and len(units) == len(cells) and units[column]:
                 return units[column]
-        if key[1][0] == 'pdf' and (not header or header[0] != cid):
+        if not header or header[0] != cid:
             if column:
                 offset, label = cells[0]
                 if UNIT_IN_PARENS.search(label) and (unit := header_unit(cid, offset, label)):
@@ -506,15 +467,6 @@ class DelimitedUnitIndex:
             if unit in TABLE_HEADER_UNITS or unit and column and re.fullmatch(r'单位|units?', source_cells[0][1].strip(), re.I):
                 units.setdefault(unit, anchor)
         return next(iter(units.items())) if len(units) == 1 else None
-
-
-def delimited_column_unit(chunk, start, end, chunks, *, anchors=(), unit_index=None):
-    """Resolve an explicit header or a precisely quoted unit in the same column."""
-    if chunk['kind'] not in ('csv_row', 'tsv_row'):
-        return None
-    if unit_index is None:
-        unit_index = DelimitedUnitIndex(chunks)
-    return unit_index.unit(chunk, start, end, anchors)
 
 
 def visual_segments(text):
@@ -613,8 +565,7 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
 UNIT_CONTEXT_ERROR = 'unit not supported by literal/quoted unit context'
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_unit=False,
-                  legacy_declaration=False):
+def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_unit=False):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -683,11 +634,6 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_u
     if not literal_unit and table_unit:
         permitted = {unit} if table_unit_name(unit) == table_unit else {table_unit}
     if not base and not scoped_unit and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
-        permitted.add(unit)
-    if legacy_declaration and not literal_unit and any(
-        table_unit_name(match[1]) == table_unit_name(unit)
-        for quote in anchors if (match := re.fullmatch(r'\s*(?:单位|units?)\s*[:：]\s*(.+?)\s*', quote, re.I))
-    ):
         permitted.add(unit)
     if not base and not table_unit and not any(literal_unit.startswith(u) for u in UNITS):
         # Small explicit bilingual lexicon for units/counted entities in the same quoted clause or table row.
@@ -1065,10 +1011,7 @@ def host_context(e, chunk, chunks, *, unit_index=None):
                 e['unit'] = canonical_unit
             if unit_anchor not in anchors:
                 anchors.append(unit_anchor)
-    if unit_index is not None and chunk['kind'] in ('csv_row','tsv_row'):
-        heading = unit_index.section_headings.get(chunk['chunk_id'])
-    else:
-        heading = section_heading(chunks, chunk['chunk_id'])
+    heading = section_heading(chunks, chunk['chunk_id'])
     if heading:
         institution, title = heading_provenance(heading)
         anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
@@ -1260,11 +1203,15 @@ def retained_field_issues(e):
 def source_table_unit(chunk, start, end, chunks, *, anchors=(), unit_index=None):
     if anchor := pdf_table_unit(chunk, start, end, chunks):
         return '%', anchor
-    return delimited_column_unit(chunk, start, end, chunks, anchors=anchors, unit_index=unit_index)
+    if chunk['kind'] != 'csv_row' or not PDF_GRID_ROW.fullmatch(chunk['location']):
+        return None
+    if unit_index is None:
+        unit_index = PdfGridUnitIndex(chunks)
+    return unit_index.unit(chunk, start, end, anchors)
 
 
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
-                unit_index=None,allow_legacy_table_units=False):
+                unit_index=None):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
     bad=problems.append
@@ -1308,25 +1255,12 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
                 anchors = e.get('relation_anchors', [])
-                legacy_csv = (allow_legacy_table_units and ch['kind'] in ('csv_row','tsv_row')
-                              and doc.get('backend') == 'text')
-                if legacy_csv:
-                    if unit_index is None:
-                        unit_index = DelimitedUnitIndex(anchor_chunks.values())
-                    anchors = unit_index.local_anchors(ch, anchors)
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
                                              anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
-                if legacy_csv and e.get('unit') == 'unknown':
-                    # Previously accepted CSV/TSV records may quote a standalone unit
-                    # declaration or predate the host's detection of a column unit.
-                    unit = None
-                scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
-                                                  and doc.get('backend') not in ('html-local', 'xlsx-local') and not legacy_csv)
-                numeric_evidence = dict(e, relation_anchors=anchors) if legacy_csv else e
-                check_numeric(numeric_evidence,ch['text'],a,b,bad,ch['kind'],cells=cells,
-                              table_unit=unit, scoped_unit=scoped_unit,
-                              legacy_declaration=legacy_csv and unit is None)
+                scoped_unit = unit is not None or (ch['kind'] == 'csv_row' and doc.get('backend') == 'pdf-local')
+                check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
+                              table_unit=unit, scoped_unit=scoped_unit)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')
@@ -1357,7 +1291,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
 
 
 def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_numbers=None,
-             unit_index=None,allow_legacy_table_units=False):
+             unit_index=None):
     errs=[]
     add=errs.append
     # Only retrieve's checked record loader supplies parsed_checksum. Direct callers validate the parse.
@@ -1368,8 +1302,8 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     bundle_fields(bundle)
     chunks={c['chunk_id']:c for c in doc.get('chunks',[])}
     anchor_chunks = chunks if anchor_chunks is None else anchor_chunks
-    if unit_index is None:
-        unit_index = DelimitedUnitIndex(anchor_chunks.values())
+    if unit_index is None and doc.get('backend') == 'pdf-local':
+        unit_index = PdfGridUnitIndex(anchor_chunks.values())
     if doc.get('parse_status')!='parsed': add('incomplete source: '+str(doc.get('issues')))
     if bundle.get('atom_version')!=ATOM_VERSION or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
     method=bundle.get('review_method')
@@ -1408,7 +1342,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
         # New candidates are checked strictly before sealing; host_context clears invalid
         # source fields supplied by external submitters.
         problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False,
-                             unit_index=unit_index,allow_legacy_table_units=allow_legacy_table_units)
+                             unit_index=unit_index)
         if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
         if problems: errs.extend(f'{eid}: {x}' for x in problems)
