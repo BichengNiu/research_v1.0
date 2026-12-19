@@ -992,9 +992,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="transfer-check").click().run()
             self.assertFalse(ui.exception)
             self.assertIn("transfer-preview", ui.session_state)
-            ui.button(key="transfer-cancel").click().run()
-            self.assertFalse(ui.exception)
-            self.assertNotIn("transfer-preview", ui.session_state)
+            # The dialog close button (x) is the only cancel path; no second in-body cancel button remains.
+            self.assertNotIn("transfer-cancel", [button.key for button in ui.button])
             ui.button(key="transfer-import").click().run()
             ui.file_uploader[0].upload("jinxuan-library.zip", data, "application/zip").run()
             ui.button(key="transfer-check").click().run()

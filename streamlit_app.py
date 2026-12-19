@@ -90,6 +90,9 @@ SIDEBAR_STYLE = """
     padding-top: 3rem;
 }
 [data-testid="stMainBlockContainer"]:has(.st-key-project-interface) { padding: 2.75rem clamp(1rem, 5vw, 5rem) 4rem; }
+/* Wide screens: the project pages (steps, selects, AI settings) stop at a readable width; 1280 is unchanged. */
+.st-key-project-interface { width: 100%; max-width: 68rem; margin-inline: auto; }
+.st-key-project-create { width: 100%; max-width: 55rem; margin-inline: auto; }
 .st-key-project-interface h2 { font-size: 1.65rem; padding-block: .15rem .6rem; }
 .st-key-project-interface [data-testid="stElementContainer"]:has([data-testid="stHeading"] h3) { margin-bottom: 1.1rem; }
 /* One secondary button style for the whole main area: white fill, blue outline. */
@@ -159,6 +162,13 @@ SIDEBAR_STYLE = """
     height: 12px;
     background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
     pointer-events: none;
+}
+/* With the AI panel open the form is long: the bar stops being pinned and follows the form, so it never hides the login buttons. */
+[data-testid="stMainBlockContainer"]:has(.st-key-intake-ai-settings details[open]) [data-testid="stLayoutWrapper"]:has(> .st-key-intake-submit) {
+    position: static;
+}
+[data-testid="stMainBlockContainer"]:has(.st-key-intake-ai-settings details[open]) [data-testid="stLayoutWrapper"]:has(> .st-key-intake-submit)::before {
+    display: none;
 }
 :is(.st-key-intake-review-actions, .st-key-intake-submit) {
     border-top: 1px solid #dce4ec;
@@ -787,7 +797,12 @@ def new_intake():
                     if folder is None:
                         return
             except Exception as exc:
-                message = str(exc) if isinstance(exc, ValueError) else "初始化失败，请检查资料或连接后重试。"
+                if isinstance(exc, ValueError):
+                    message = str(exc)
+                elif url and isinstance(exc, TimeoutError) and not isinstance(exc, Timeout):
+                    message = "抓取网页超时，请稍后重试或上传可授权的原件。"
+                else:
+                    message = "初始化失败，请检查资料或连接后重试。"
                 if key:
                     message = message.replace(key, "[密钥已隐藏]")
                 problems.error(message or "初始化失败，请重试。")
@@ -2000,13 +2015,10 @@ def clear_transfer_preview():
     st.session_state.pop("transfer-preview", None)
 
 
-@st.dialog("导入研究数据", width="large", on_dismiss=clear_transfer_preview)
+@st.dialog("导入研究数据", on_dismiss=clear_transfer_preview)
 def import_research_data():
     if shared_online():
         return
-    if st.button("取消导入", key="transfer-cancel"):
-        clear_transfer_preview()
-        st.rerun()
     root = shared_root()
     with st.container(key="transfer-upload-box"):
         uploaded = st.file_uploader("选择金轩研究数据包", type=["zip"], key="transfer-upload")
@@ -2156,23 +2168,24 @@ def intake_batch_page(folder):
 def shared_projects_page(*, create=False):
     root = shared_root()
     if create:
-        project_back()
-        st.header("新建研究项目", anchor=False)
-        name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
-        objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
-        has_key = bool(shared_deepseek_key())
-        with ai_settings_panel("shared-project", key="project-ai-settings", has_deepseek_key=has_key) as (provider, settings):
-            if provider == "deepseek" and not has_key:
-                st.caption("尚未保存 DeepSeek 密钥，创建后可在项目页设置。"
-                           if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
-        if st.button("创建研究项目", type="primary"):
-            try:
-                pid = library_projects.create(root, name, objective, provider=provider,
-                    ai_settings=settings)
-            except ValueError as exc:
-                st.error(str(exc))
-            else:
-                save_and_rerun("shared-project/" + pid)
+        with st.container(key="project-create", gap="small"):
+            project_back()
+            st.header("新建研究项目", anchor=False)
+            name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
+            objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
+            has_key = bool(shared_deepseek_key())
+            with ai_settings_panel("shared-project", key="project-ai-settings", has_deepseek_key=has_key) as (provider, settings):
+                if provider == "deepseek" and not has_key:
+                    st.caption("尚未保存 DeepSeek 密钥，创建后可在项目页设置。"
+                               if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
+            if st.button("创建研究项目", type="primary"):
+                try:
+                    pid = library_projects.create(root, name, objective, provider=provider,
+                        ai_settings=settings)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    save_and_rerun("shared-project/" + pid)
         return
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
         st.header("研究项目", anchor=False, width="content")

@@ -141,6 +141,49 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn('[data-testid="stLayoutWrapper"]:has(> ' + bars + ')::before {', source)
         self.assertIn("linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff)", source)
 
+    def test_wide_screens_cap_project_pages_and_keep_ai_panel_login_reachable(self):
+        # AppTest cannot render CSS; the rules were verified with Playwright at 1280/1600/1920 (issue #123).
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        self.assertIn(".st-key-project-interface { width: 100%; max-width: 68rem; margin-inline: auto; }", source)
+        self.assertIn(".st-key-project-create { width: 100%; max-width: 55rem; margin-inline: auto; }", source)
+        self.assertIn('st.container(key="project-create", gap="small")', source)
+        # Open AI panel: the pinned bar follows the form instead of covering the login buttons; collapsed stays pinned.
+        opened = '[data-testid="stMainBlockContainer"]:has(.st-key-intake-ai-settings details[open]) '
+        bar = '[data-testid="stLayoutWrapper"]:has(> .st-key-intake-submit)'
+        self.assertIn(opened + bar + " {" + chr(10) + "    position: static;", source)
+        self.assertIn(opened + bar + "::before {" + chr(10) + "    display: none;", source)
+
+    def test_web_capture_timeout_has_its_own_message_and_other_failures_keep_theirs(self):
+        from filelock import Timeout
+        from streamlit.testing.v1 import AppTest
+
+        cases = [(TimeoutError("timed out"), "抓取网页超时"), (ValueError("网址未指向公开网络。"), "网址未指向公开网络。"),
+                 (OSError("connection reset"), "初始化失败"), (Timeout("batch.lock"), "初始化失败")]
+        for error, expected in cases:
+            with self.subTest(error=repr(error)), TemporaryDirectory() as scratch, patch.dict(
+                os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+            ), patch.object(chatgpt, "check_login"),                     patch("research_app.library_ingest.initialize_web_batch", side_effect=error):
+                ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+                ui.run()
+                ui.button(key="nav-shared-library").click().run()
+                ui.button(key="nav-shared-intake").click().run()
+                ui.session_state["intake-source"] = "公开网页"
+                ui.run()
+                ui.text_input(key="intake-url").set_value("https://example.com/a").run()
+                ui.checkbox(key="intake-url-approved").check().run()
+                next(button for button in ui.button if button.label == "开始处理").click().run()
+                self.assertFalse(ui.exception)
+                self.assertEqual(len(ui.error), 1)
+                self.assertIn(expected, ui.error[0].value)
+
+    def test_import_dialog_has_default_width_and_one_cancel_path(self):
+        import re
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        self.assertIn('@st.dialog("导入研究数据", on_dismiss=clear_transfer_preview)', source)
+        self.assertNotIn("取消导入", source)
+        # The close button (x) is the one exit and it clears the same preview the removed button cleared.
+        self.assertRegex(source, re.compile(r"def clear_transfer_preview\(\):\s+st\.session_state\.pop\(\"transfer-preview\", None\)"))
+
     def test_windows_uses_bundled_codex_without_searching_path(self):
         with TemporaryDirectory() as scratch:
             executable = Path(scratch) / "codex.exe"
