@@ -17,6 +17,11 @@ def model_block(row):
 class BatchReviewError(ValueError):
     """Local semantic failure; other independent batches may still complete."""
 
+    def __init__(self, message, *, chunks=(), documents=None):
+        super().__init__(message)
+        self.chunks = chunks
+        self.documents = documents or {}
+
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
                     on_timeout_split=None, handoff=None):
@@ -53,7 +58,7 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
                     errors[row["chunk_id"]] = str(exc)
                 return
             if len(pending) == 1:
-                raise BatchReviewError("单个原文块超出模型输出上限，请检查原文块大小") from exc
+                raise BatchReviewError("单个原文块超出模型输出上限，请检查原文块大小", chunks=pending) from exc
             middle = len(pending) // 2
             evaluate_pending(pending[:middle], attempt, timeout=timeout)
             evaluate_pending(pending[middle:], attempt, timeout=timeout)
@@ -77,7 +82,8 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
         evaluate_pending(pending, attempt)
     pending = [row for row in chunks if outstanding(row)]
     if pending:
-        raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000])
+        raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000],
+                               chunks=pending)
     return done
 
 
@@ -294,7 +300,7 @@ def attach_source_context(item, chunk, chunks, visible):
     """Host-owned, deterministic source context: table header, column period and
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
-    ordered = [row for row in chunks if row["chunk_id"] in visible]
+    ordered = chunks if chunk["kind"] == "text_block" else [row for row in chunks if row["chunk_id"] in visible]
     # host_context returns the complete record; fields it removes must not survive.
     record = validate.host_context(item, chunk, ordered)
     item.clear()
@@ -597,13 +603,21 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                  *, report_label, show_stage, accepted=None, save_accepted=None, spans=None):
     instructions = contracts.REVIEW_PROMPT
     compact = protocol.uses_compact_atom_protocol(generate)
+    pdf = document.get("backend") == "pdf-local"
+    if pdf:
+        # A paused run may have saved candidates before the host could attach the table unit.
+        blocks = {row["chunk_id"]: row for row in group}
+        first = {eid: validate.host_context(item, blocks[item["chunk_id"]], document["chunks"])
+                 for eid, item in first.items()}
     first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
     for eid, row in first.items():
         first_by_chunk[row["chunk_id"]][eid] = row
     for index, token in enumerate(validate.number_candidates(group, list(first.values()), spans=spans), 1):
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
-    anchor_chunks = {row["chunk_id"]: row for row in adjacent} | by_chunk
+    anchor_chunks = ({row["chunk_id"]: row for row in document["chunks"]}
+                     if pdf else
+                     {row["chunk_id"]: row for row in adjacent} | by_chunk)
     related = batches.required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without
     # making another model call or treating the first pass as accepted.

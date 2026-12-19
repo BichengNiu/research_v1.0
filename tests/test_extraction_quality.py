@@ -1,5 +1,8 @@
 """Extraction data quality: section context, table headers, provenance, duplicates and numeric bounds."""
 import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
@@ -31,6 +34,56 @@ def raw_atom(chunk, quote, literal, **fields):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
+        import pymupdf
+
+        fixture = json.loads((Path(__file__).parent / "fixtures/batch-k-chart-periods.json").read_text(encoding="utf-8"))
+        units = "Source: engineering fixture, translated excerpt. Values are percentages."
+        # Market GDP's 2025/2026e/2027f observations are printed in the first chart block.
+        market = fixture["chunks"][0]["text"].splitlines()[-2].strip("|").split("|")[-4:-1]
+        emissions = fixture["chunks"][1]["text"].splitlines()[-1].strip("|").split("|")[-4:-1]
+        rows = ["Real GDP growth (market prices) " + " ".join(v.strip() for v in market),
+                "Greenhouse gas emissions growth " + " ".join(v.strip() for v in emissions)]
+        with TemporaryDirectory() as tmp, pymupdf.open() as pdf:
+            page = pdf.new_page()
+            for index, line in enumerate([units, "Indicator 2025 2026e 2027f", *rows, "Forecast spread 1.2 - 3.4 5.6 7.8"]):
+                page.insert_text((50, 50 + 36 * index), line)
+            project = Path(tmp)
+            (project / "sources").mkdir()
+            pdf.save(project / "sources" / "table.pdf")
+            job, = retrieve.plan(project, "pdf-fixture")["jobs"]
+            document = retrieve.read_parse(project / "library", job)
+            blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
+
+            def issues(chunk, literal, *, context=None, unit="%"):
+                visible = blocks if context is None else context
+                raw = raw_atom(chunk, chunk["text"], literal, unit=unit)
+                atom, = passes_mod.attach_candidates(
+                    [raw], dict(document, chunks=list(visible.values())), visible, "table.pdf").values()
+                return validate.atom_issues(document, atom, chunk, visible), atom
+
+            declaration, _, *data = blocks.values()
+            for chunk, literals in zip(data, (market, emissions)):
+                for literal in map(str.strip, literals):
+                    with self.subTest(literal=literal, row=chunk["text"]):
+                        problems, atom = issues(chunk, literal)
+                        self.assertEqual(problems, [])
+                        self.assertTrue(any(a["chunk_id"] == declaration["chunk_id"] for a in atom["relation_anchors"]))
+            chunk = data[0]
+            without_unit = {key: row for key, row in blocks.items() if row is not declaration}
+            self.assertIn("unit not supported by literal/quoted unit context",
+                          issues(chunk, market[0].strip(), context=without_unit)[0])
+            self.assertIn("unit not supported by literal/quoted unit context",
+                          issues(chunk, market[0].strip(), unit="美元")[0])
+            other_page = blocks | {declaration["chunk_id"]: dict(declaration, page=2)}
+            self.assertIn("unit not supported by literal/quoted unit context",
+                          issues(chunk, market[0].strip(), context=other_page)[0])
+            points = blocks | {declaration["chunk_id"]: dict(declaration, text="Values are percentage points.")}
+            self.assertIn("unit not supported by literal/quoted unit context",
+                          issues(chunk, market[0].strip(), context=points)[0])
+            self.assertIn("partial numeric range", issues(data[-1], "1.2")[0])
+            self.assertEqual(issues(data[-1], "1.2 - 3.4")[0], [])
+
     def test_docx_visual_transcription_keeps_reading_position(self):
         from PIL import Image
 

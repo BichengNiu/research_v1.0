@@ -206,6 +206,79 @@ def validate_parse(doc):
             if not isinstance(bbox,list) or len(bbox)!=4 or any(type(x) not in (int,float) or not math.isfinite(x) for x in bbox) or bbox[0]>bbox[2] or bbox[1]>bbox[3]: raise ValueError('invalid PDF coordinates')
     return doc
 
+PDF_CELL_NUMBER = rf'{NUM}(?:\s?[%％])?'
+PDF_DATA_CELL = re.compile(
+    rf'{PDF_CELL_NUMBER}(?:(?:[ \t]*-[ \t]+|[ \t]*[–—][ \t]*|-){PDF_CELL_NUMBER})?'
+)
+PDF_YEAR_HEADER = re.compile(r'(?P<label>\D+?)\s+(?P<years>\d{4}[A-Za-z]?(?:[ \t]+\d{4}[A-Za-z]?){2,})')
+PDF_PERCENT = r'(?:(?:percentages?|percent)(?![ \t]+points?\b)|[%％])(?=\W|$)'
+PDF_PERCENT_NOTE = re.compile(
+    rf'\b(?:all\s+)?(?:table\s+)?values\s+(?:are\s+)?(?:in\s+)?{PDF_PERCENT}'
+    rf'|\bunits?\s*[:：]\s*{PDF_PERCENT}'
+    r'|单位\s*[:：]\s*(?:百分比|[%％])', re.I
+)
+
+
+def pdf_row_cells(line):
+    """Read a label followed by a run of numeric columns, retaining range cells."""
+    label = re.match(r'\s*\D+?(?=[ \t]+[+\-−]?\d)', line)
+    if not label:
+        return []
+    matches = list(PDF_DATA_CELL.finditer(line, label.end()))
+    if len(matches) < 3:
+        return []
+    end = label.end()
+    for match in matches:
+        if not re.fullmatch(r'[ \t]+', line[end:match.start()]):
+            return []
+        end = match.end()
+    if line[end:].strip():
+        return []
+    return matches
+
+
+def pdf_table_unit(chunk, start, end, chunks):
+    """Find the declaration of the contiguous, same-page table containing this cell."""
+    if chunk['kind'] != 'text_block':
+        return None
+    page = chunk.get('page')
+    previous = []
+    for block in chunks:
+        if block.get('page') != page:
+            continue
+        offset = 0
+        for raw_line in block['text'].splitlines(keepends=True):
+            line = raw_line.rstrip('\r\n')
+            if block['chunk_id'] == chunk['chunk_id'] and offset <= start < offset+len(line):
+                cells = pdf_row_cells(line)
+                if not any(offset+m.start() <= start < end <= offset+m.end() for m in cells):
+                    return None
+                while previous and len(pdf_row_cells(previous[-1][2])) == len(cells):
+                    previous.pop()
+                for index in (-1, -2):
+                    if len(previous) < abs(index):
+                        continue
+                    block_id, pos, heading = previous[index]
+                    header = PDF_YEAR_HEADER.fullmatch(heading.strip())
+                    if not header or len(header['years'].split()) != len(cells):
+                        continue
+                    inline = re.search(r'[(（]\s*([%％])\s*[)）]', header['label'])
+                    if inline and index == -1:
+                        return dict(chunk_id=block_id, quote=inline[1],
+                                    quote_start=pos+heading.index(heading.strip())+inline.start(1))
+                    # The whole-table note can directly precede or follow the column labels.
+                    note_index = index-1 if index == -1 else -1
+                    if len(previous) >= abs(note_index):
+                        note_id, note_pos, note = previous[note_index]
+                        if match := PDF_PERCENT_NOTE.search(note):
+                            return dict(chunk_id=note_id, quote=match.group(), quote_start=note_pos+match.start())
+                return None
+            if line.strip():
+                previous.append((block['chunk_id'], offset, line))
+            offset += len(raw_line)
+    return None
+
+
 def numeric_cells(text,kind):
     if kind in ('csv_row','tsv_row'):
         sep=',' if kind=='csv_row' else '\t'
@@ -218,6 +291,16 @@ def numeric_cells(text,kind):
             cells.append((offset,value))
     elif kind in ('table_row','visual_text','visual_transcription'):
         cells=[(m.start(),m.group()) for m in re.finditer(r'[^|\n]+',text)]
+    elif kind == 'text_block':
+        cells = []
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            if matches := pdf_row_cells(line.rstrip('\r\n')):
+                cells.append((offset, line[:matches[0].start()]))
+                cells.extend((offset+m.start(), m.group()) for m in matches)
+            else:
+                cells.append((offset, line))
+            offset += len(line)
     else:
         cells=[(0,text)]
     return cells
@@ -330,7 +413,7 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
                  if offset<=start and end<=offset+len(value)),None)
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
+def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,pdf_percent=False):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -395,8 +478,10 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     if base in ('美元','迪拉姆'):
         if '每桶' in unit_context: permitted.add(base+'/桶')
         if '每升' in unit_context: permitted.add(base+'/升')
-    # For header-only units, require explicit anchor to exact unit, not inference from indicator.
-    if not base and any(x.strip()==unit for x in anchors): permitted.add(unit)
+    # PDF percentage declarations must belong to this table, even if a model quotes another unit note.
+    if not base and pdf_percent: permitted.add('%')
+    if not base and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
+        permitted.add(unit)
     if not base and not any(literal_unit.startswith(u) for u in UNITS):
         # Small explicit bilingual lexicon for units/counted entities in the same quoted clause or table row.
         # Semantic association of a count to its entity still belongs to the reviewer.
@@ -761,6 +846,13 @@ def host_context(e, chunk, chunks):
     if header is not None and header not in anchors:
         anchors.append(header)
     e['relation_anchors'] = anchors
+    start, literal = e.get('value_start'), e.get('value_literal')
+    if e.get('value') is not None and type(start) is int and nonempty(literal) and not printed_value(literal)[1]:
+        unit_anchor = pdf_table_unit(chunk, start, start+len(literal), chunks)
+        if unit_anchor and e.get('unit') in (None, 'unknown', '%', '％'):
+            e['unit'] = '%'
+            if unit_anchor not in anchors:
+                anchors.append(unit_anchor)
     heading = section_heading(chunks, chunk['chunk_id'])
     if heading:
         institution, title = heading_provenance(heading)
@@ -993,7 +1085,9 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells)
+                unit_anchor = pdf_table_unit(ch, st, st+len(v), anchor_chunks.values())
+                check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
+                              pdf_percent=bool(unit_anchor and unit_anchor in e.get('relation_anchors', [])))
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')

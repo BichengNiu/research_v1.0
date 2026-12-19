@@ -78,24 +78,64 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
         return destination, []
 
 
-def publish_batch(root, folder, generate):
-    """Import a fully accepted batch once. Never scan the existing corpus."""
+def pending_publication(folder, state):
+    """Expose only completed document receipts while a validation failure is pending."""
+    if state["phase"] != "blocked" or state.get("retry") != "retrieve_queued" or not (
+            state.get("error_type") == "BatchReviewError" or state.get("extraction_issues")):
+        raise ValueError("intake has no pending extraction review")
+    run = state["retrieve_run"]
+    _, lib, _, work = retrieve.roots(folder, run)
+    plan = retrieve.load_plan(work)
+    profiles, atoms, documents = {}, {}, {}
+    for job in plan["jobs"]:
+        if job["action"] != "reuse" and (job["action"] != "scan" or not (
+                work / (job["key"] + ".json")).is_file()):
+            continue
+        source = job["source"]
+        bundle, coverage, checksum = retrieve.accepted_document(work, lib, job, run, plan["required_review"])
+        profiles[source] = dict(source=source, action=job["action"], status=coverage["status"],
+                                coverage=coverage, record_checksum=checksum)
+        documents[source] = retrieve.read_parse(lib, job)
+        for atom in bundle["evidence"]:
+            if atom["source"] != source or atom["id"] in atoms or not information.IDENTITY_FIELDS <= atom.keys():
+                raise ValueError("invalid evidence in accepted intake")
+            atoms[atom["id"]] = atom
+    return plan, profiles, atoms, documents
+
+
+def committed_sources(root, state):
+    with closing(storage.open_library(root / "research.db")) as db:
+        return {row["source"] for row in state["sources"] if db.execute(
+            "SELECT 1 FROM source_versions WHERE hash=? AND path=?", (row["hash"], row["source"])).fetchone()}
+
+
+def publish_batch(root, folder, generate, *, sources=None):
+    """Import accepted sources once, including a selected subset of a paused intake."""
     root, folder = Path(root).resolve(), Path(folder).resolve()
     intake = root / ".intake"
     if folder.parent != intake or not projects_mod.UUID.fullmatch(folder.name):
         raise ValueError("not a shared-library intake batch")
     with projects_mod.project_lock(intake, timeout=5), projects_mod.project_lock(folder, timeout=5):
         state = projects_mod.read_project(folder)
-        if state is None or state["phase"] not in {"evidence_review", "library_committed"}:
+        if state is None or (sources is None and state["phase"] not in {"evidence_review", "library_committed"}):
             raise ValueError("intake extraction has not been accepted")
-        run = state["catalog_run"]
-        plan, audit, atoms, audit_hash = retrieve.read_publication(folder, run, allow_selection=False)
-        if audit["status"] not in {"passed", "provisional"}:
-            raise ValueError("intake extraction was blocked")
         lib = folder / "library"
-        registry = common.load_record(lib / "sources.json")["sources"]
+        if sources is None:
+            run = state["catalog_run"]
+            plan, audit, atoms, audit_hash = retrieve.read_publication(folder, run, allow_selection=False)
+            if audit["status"] not in {"passed", "provisional"}:
+                raise ValueError("intake extraction was blocked")
+            profiles = {row["source"]: row for row in audit["profiles"]}
+            registry = common.load_record(lib / "sources.json")["sources"]
+        else:
+            run = state["retrieve_run"]
+            plan, profiles, atoms, documents = pending_publication(folder, state)
+            if not sources or not set(sources) <= profiles.keys():
+                raise ValueError("只能确认已验收的资料。")
+            registry = information.register_sources(lib, plan["inventory"], documents,
+                books=state.get("frozen_books", state["books"]), captures=plan["web_captures"])["sources"]
+            audit_hash = common.digest(common.canonical([run, *[profiles[source] for source in sorted(sources)]]))
         jobs = {job["source"]: job for job in plan["jobs"]}
-        profiles = {row["source"]: row for row in audit["profiles"]}
         captures = {row["source"]: row for row in plan["web_captures"]}
         by_source = defaultdict(list)
         for atom in atoms.values():
@@ -108,6 +148,8 @@ def publish_batch(root, folder, generate):
         with closing(storage.open_library(root / "research.db")) as db:
             head = library_changes.head(db)
             for source, job in jobs.items():
+                if sources is not None and source not in sources:
+                    continue
                 if not source.startswith(f"sources/{folder.name}/"):
                     raise ValueError("intake source identity is not globally scoped")
                 digest = job["source_hash"]
@@ -147,7 +189,7 @@ def publish_batch(root, folder, generate):
                             storage.put_atom(db, digest, atom)
                     library_increments.save(db, assessments)
         inserted = len(prepared)
-        if state["phase"] != "library_committed":
+        if sources is None and state["phase"] != "library_committed":
             state.update(phase="library_committed", revision=state["revision"] + 1)
             projects_mod.save(folder / "state.json", state)
         return inserted
