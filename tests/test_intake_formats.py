@@ -172,6 +172,21 @@ class IntakeFormats(unittest.TestCase):
         self.assertEqual([chunk["text"] for chunk in chunks],
                          ["资料报告", "散排正文", "段落", "段落后的文字", "指标表", "指标,数值", "收入,42", "末行,17"])
 
+    def test_html_wrapper_elements_keep_block_structure(self):
+        cases = {
+            "form.html": "<body><form><h1>资料报告</h1><p>12</p><p>34</p></form></body>",
+            "center.html": "<body><center><h1>资料报告</h1><p>12</p><p>34</p></center></body>",
+            "span.html": "<body><span><h1>资料报告</h1><p>12</p><p>34</p></span></body>",
+            "nobody.html": "<html><h1>资料报告</h1><p>12</p><p>34</p></html>",
+        }
+        for name, html in cases.items():
+            with self.subTest(name=name):
+                chunks = self.step_through_intake(name, html.encode())
+                self.assertEqual([chunk["text"] for chunk in chunks], ["资料报告", "12", "34"])
+        table = "<body><font><h1>资料报告</h1><table><tr><td>a</td><td>1</td></tr></table></font></body>"
+        chunks = self.step_through_intake("font.html", table.encode())
+        self.assertEqual([(chunk["kind"], chunk["text"]) for chunk in chunks], [("heading", "资料报告"), ("csv_row", "a,1")])
+
     def test_upload_size_empty_and_legacy_guidance(self):
         cases = [
             ([("报告.txt", b"")], "空文件"),

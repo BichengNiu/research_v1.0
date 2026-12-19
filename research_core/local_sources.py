@@ -60,7 +60,7 @@ def html_units(raw):
         for child in element.children:
             if isinstance(child, Comment):
                 continue
-            if child.name in blocks:
+            if child.name in blocks or (child.name and child.name != "br" and child.find(blocks)):
                 emit(tag, kind, "".join(inline).strip())
                 inline.clear()
                 walk(child)
