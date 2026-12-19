@@ -296,6 +296,34 @@ class AnalyzeContracts(unittest.TestCase):
         self.assertFalse((self.root/'sources/web').exists())
         self.assertEqual(state['analysis_run'],'a')
 
+    def test_incomplete_web_message_is_chinese_without_raw_diagnostics(self):
+        from unittest.mock import patch
+
+        from research_app import host
+        from research_app.stages import analysis as analysis_mod
+        url='https://example.com/preview'
+        state=dict(online=True,sources=[],books={},analysis_web_url=url,analysis_run='a')
+        with patch.object(host,'public_html',return_value=(b'<html><h1>Preview</h1></html>',url,{})):
+            with self.assertRaises(ValueError) as caught: analysis_mod.analysis_web_job(self.root,state,None)
+        message=str(caught.exception)
+        self.assertIn('网页未完整解析，未纳入资料',message)
+        self.assertIn('页面正文过短',message)
+        self.assertFalse(any('a'<=c.lower()<='z' for c in message.replace('https','')),message)
+
+    def test_web_issue_text_covers_every_known_diagnostic(self):
+        import re
+        from pathlib import Path
+        from research_app.stages import analysis as analysis_mod
+        source=(Path(__file__).resolve().parents[1]/'research_core/ingest.py').read_text(encoding='utf-8')
+        web=source[source.index('def parse_html'):source.index('def parse_status')]+source[source.index('def snapshot_units'):source.index('return units,list(dict.fromkeys(issues)),metadata')]
+        known=set(re.findall(r"issues\.append\('([^']+)'\)",web))
+        self.assertTrue(known)
+        self.assertEqual(known-set(analysis_mod.WEB_ISSUE_TEXT),set())
+        for text in analysis_mod.WEB_ISSUE_TEXT.values():
+            self.assertIsNone(re.search('[A-Za-z]',text),text)
+        self.assertIn('/x.png',analysis_mod.web_issue_text('unresolved web asset: https://e.com/x.png'))
+        with self.assertRaisesRegex(ValueError,'未识别'): analysis_mod.web_issue_text('brand new issue')
+
 
 if __name__ == '__main__':
     unittest.main()
