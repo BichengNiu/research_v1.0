@@ -2639,21 +2639,20 @@ def library_atom_actions(db, version, atom, by_version, names):
 def shared_catalog_page():
     root = shared_root()
     with st.container(key="shared-catalog", gap="small"):
-        heading, transfer, action = st.columns([3, 3, 1], vertical_alignment="center")
-        heading.title(library_label())
-        with transfer.container(horizontal=True, gap="small"):
+        with st.container(horizontal=True, gap="medium", vertical_alignment="center", key="shared-catalog-header"):
+            st.title(library_label(), width="content")
             if not shared_online() and st.button("导入研究数据", key="transfer-import"):
                 import_research_data()
             with st.popover("导出研究数据"):
                 transfer_download("library", "catalog-data-library", label="仅资料 ZIP")
                 transfer_download("workspace", "catalog-data-workspace", label="完整工作区 ZIP")
+            pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
+            intake_label = "继续处理资料" if pending else "添加资料"
+            st.button(intake_label, key="nav-shared-intake", type="primary",
+                      on_click=st.session_state.update, kwargs={"route": "shared-intake"})
         if result := st.session_state.pop("transfer-result", None):
             st.success("研究数据导入成功。")
             import_counts(result)
-        pending = any(projects_mod.UUID.fullmatch(p.parent.name) for p in (root / ".intake").glob("*/state.json"))
-        intake_label = "继续处理资料" if pending else "添加资料"
-        action.button(intake_label, key="nav-shared-intake", type="primary",
-                      width="stretch", on_click=st.session_state.update, kwargs={"route": "shared-intake"})
         if project := st.session_state.get("library_return_project"):
             if st.button("返回原研究项目"):
                 st.session_state.pop("library_return_project", None)
