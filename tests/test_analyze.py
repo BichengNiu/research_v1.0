@@ -283,6 +283,34 @@ class AnalyzeContracts(unittest.TestCase):
         self.assertEqual(intake_mod.parsed_upload(self.root,source)['web']['url'],url)
         self.assertFalse(state['books'][source]['confirmed'])
 
+    def _web_preview_state(self,body):
+        from unittest.mock import patch
+        from research_core import common
+        from research_app import host
+        from research_app.stages import analysis as analysis_mod
+        url='https://example.com/report'
+        raw=('<html lang="en"><body><article><h1>Public report</h1>'+body+'</article></body></html>').encode()
+        state=dict(online=True,sources=[dict(source='sources/a.txt',label='a',hash=common.file_digest(self.root/'sources/a.txt')[0])],
+                   books={},analysis_web_url=url,analysis_run='a',phase='analysis_web_queued',history=[],feedback=[])
+        with patch.object(host,'public_html',return_value=(raw,url,{'status':200})):
+            analysis_mod.analysis_web_job(self.root,state,None)
+        return state['books'][state['sources'][-1]['source']]
+
+    def test_web_capture_review_has_snapshot_preview_with_special_characters(self):
+        para='Synthetic <b>&amp;</b> "quoted" 数据 '+'public statistical methodology and annual estimates. '*4
+        book=self._web_preview_state('<p>'+para+'</p><p>Second paragraph with enough words to be kept as a block of text.</p>')
+        self.assertIn('Public report',book['preview'][0]['text'])
+        self.assertTrue(any('数据' in b['text'] and '"quoted"' in b['text'] for b in book['preview']))
+        self.assertFalse(book['preview_truncated'])
+
+    def test_web_capture_preview_is_bounded_and_flagged(self):
+        from research_app.stages import analysis as analysis_mod
+        body=''.join(f'<p>Paragraph {i} '+'public statistical methodology. '*8+'</p>' for i in range(analysis_mod.WEB_PREVIEW_BLOCKS+5))
+        book=self._web_preview_state(body)
+        self.assertEqual(len(book['preview']),analysis_mod.WEB_PREVIEW_BLOCKS)
+        self.assertTrue(book['preview_truncated'])
+        self.assertTrue(all(len(b['text'])<=analysis_mod.WEB_PREVIEW_CHARS for b in book['preview']))
+
     def test_incomplete_web_preflight_does_not_change_corpus(self):
         from unittest.mock import patch
 

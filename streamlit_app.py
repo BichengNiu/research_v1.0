@@ -1048,7 +1048,7 @@ def bibliography_page(folder, state):
         key = f"{folder.name}-{source}-{state['revision']}"
         with original:
             pictures = source_images(folder, state, source) if book["images"] else []
-            plain_text = PurePosixPath(source).suffix in {".txt", ".html", ".csv"}
+            plain_text = PurePosixPath(source).suffix in {".txt", ".html", ".csv", ".json"}
             if pictures:
                 with st.container(border=True):
                     st.markdown("#### 图表转录")
@@ -1063,6 +1063,8 @@ def bibliography_page(folder, state):
                         if preview:
                             with st.container(key="plain-source-excerpt"):
                                 st.text("\n\n".join(block["text"] for block in preview), width="stretch")
+                            if book.get("preview_truncated"):
+                                st.caption("仅显示抓取正文的开头部分，完整内容以已保存的网页快照为准。")
                     else:
                         st.markdown("#### 原文")
                         if preview:
