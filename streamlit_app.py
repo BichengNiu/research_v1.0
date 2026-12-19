@@ -90,6 +90,10 @@ SIDEBAR_STYLE = """
     padding-top: 3rem;
 }
 [data-testid="stMainBlockContainer"]:has(.st-key-project-interface) { padding: 2.75rem clamp(1rem, 5vw, 5rem) 4rem; }
+/* The project page starts below the 60px top bar. Its entry script (a zero-height element) is taken out of
+   the flow, so the page sits at the same place on first render and after any interaction. */
+[data-testid="stMainBlockContainer"]:has([class*="st-key-project-menu-"]) { padding-top: 3.75rem; }
+[data-testid="stMainBlockContainer"]:has([class*="st-key-project-menu-"]) > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > script) { display: none; }
 /* Wide screens: the project pages (steps, selects, AI settings) stop at a readable width; 1280 is unchanged. */
 .st-key-project-interface { width: 100%; max-width: 68rem; margin-inline: auto; }
 .st-key-project-create { width: 100%; max-width: 55rem; margin-inline: auto; }
@@ -751,6 +755,9 @@ def intake_ai_settings(saved_key):
     return provider, project_key, settings
 
 
+INTAKE_RECHECK = "intake-start"
+
+
 def new_intake():
     with st.container(horizontal=True, horizontal_alignment="center", gap=None), \
             st.container(width=720, gap="small"):
@@ -765,11 +772,24 @@ def new_intake():
         saved_key = shared_deepseek_key()
         provider, project_key, settings = intake_ai_settings(saved_key)
         # Pinned below the form, whatever the AI panel state; errors appear directly above the button.
+        pause = st.session_state.get("intake-pause")
+        pause = pause if pause and pause["provider"] == provider else None
         with st.container(key="intake-submit", gap="small"):
             problems = st.container(gap="small")
-            with st.container(horizontal=True, horizontal_alignment="right"):
-                initialize = st.button("开始处理", type="primary")
+            if pause:
+                # The paused start: one notice with the cause, the re-check beside the button it gates.
+                problems.warning(pause["message"])
+            disabled, hint = (recheck_gate(INTAKE_RECHECK, provider, balance_block=pause["kind"] == "balance",
+                                           quota_block=pause["kind"] == "quota") if pause else (False, ""))
+            with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
+                initialize = st.button("开始处理", type="primary", disabled=disabled)
+                if pause:
+                    recheck_actions(INTAKE_RECHECK, provider, project_key, balance_block=pause["kind"] == "balance",
+                                    quota_block=pause["kind"] == "quota")
+            if hint:
+                st.caption(hint)
         if initialize:
+            st.session_state.pop("intake-pause", None)
             errors = projects_mod.project_input_errors("资料入库", files or ([url] if url else []))
             if web_tab.open:
                 if not url:
@@ -797,6 +817,13 @@ def new_intake():
                     if folder is None:
                         return
             except Exception as exc:
+                if isinstance(exc, (host.ModelBalanceError, host.ModelQuotaError)):
+                    for marker in (INTAKE_RECHECK + "-balance", INTAKE_RECHECK + "-quota"):
+                        st.session_state.pop(marker, None)
+                    st.session_state["intake-pause"] = dict(
+                        provider=provider, message=str(exc).replace(key, "[密钥已隐藏]") if key else str(exc),
+                        kind="balance" if isinstance(exc, host.ModelBalanceError) else "quota")
+                    st.rerun()
                 if isinstance(exc, ValueError):
                     message = str(exc)
                 elif url and isinstance(exc, TimeoutError) and not isinstance(exc, Timeout):
@@ -1605,6 +1632,36 @@ def update_key_action(folder, state, provider, key):
         project_key_dialog(folder)
 
 
+def recheck_gate(scope, provider, *, balance_block, quota_block):
+    """(disabled, hint) of the primary button of a balance or quota pause, from the re-checks stored under `scope`.
+
+    The pause notice already names the cause, so the grey hint is only for what the notice cannot know."""
+    balance = st.session_state.get(scope + "-balance")
+    quota_marker = scope + "-quota"
+    if provider == "deepseek" and (balance is False or (balance_block and balance is not True)):
+        return True, "DeepSeek 余额不足。" if balance is False and not balance_block else ""
+    if quota_block and st.session_state.get(quota_marker) is not True:
+        if quota_marker not in st.session_state:
+            return True, ""
+        return True, ("暂时无法确认 ChatGPT 额度已恢复。" if st.session_state[quota_marker] is None
+                      else "重新查询后，ChatGPT 额度仍未恢复。")
+    return False, ""
+
+
+def recheck_actions(scope, provider, key, *, balance_block, quota_block):
+    """The re-check buttons of a balance or quota pause; each stores its result under `scope` and reruns."""
+    balance = st.session_state.get(scope + "-balance")
+    if provider == "deepseek" and key and (balance_block or balance is False) and st.button(
+            "重新查询 DeepSeek 余额", key=scope + "-check"):
+        with st.spinner("正在查询 DeepSeek 余额……"):
+            st.session_state[scope + "-balance"] = host.balance_available(key)
+        st.rerun()
+    if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
+        with st.spinner("正在查询 Codex 共用额度……"):
+            st.session_state[scope + "-quota"] = chatgpt.quota_available()
+        st.rerun()
+
+
 def resume_run(folder, state, *, label=None, back=None):
     """The paused page's actions: login or key entry, the primary resume button, a re-check that only
     balance or quota pauses get, one text link back (`back` = (label, action)) and the AI switch panel."""
@@ -1628,23 +1685,14 @@ def resume_run(folder, state, *, label=None, back=None):
     balance_block = provider == state["provider"] == "deepseek" and (
         state.get("error_type") == "ModelBalanceError" or "余额不足" in (state.get("error") or ""))
     marker = scope + "-balance"
-    balance = st.session_state.get(marker)
     quota_block = provider == state["provider"] == "chatgpt" and (
         state.get("error_type") == "ModelQuotaError" or "订阅额度已用完" in (state.get("error") or ""))
-    quota_marker = scope + "-quota"
-    quota_recovered = st.session_state.get(quota_marker) is True
     need_key = retry in AI_RUNNING and provider == "deepseek" and not key
     # The pause notice above already gives the cause; only what the notice cannot know is added here.
-    disabled, hint = False, ""
     if need_key:
         disabled, hint = True, "请先配置 DeepSeek API Key。"
-    elif provider == "deepseek" and (balance is False or (balance_block and balance is not True)):
-        disabled, hint = True, "DeepSeek 余额不足。" if balance is False else ""
-    elif quota_block and not quota_recovered:
-        disabled = True
-        if quota_marker in st.session_state:
-            hint = ("暂时无法确认 ChatGPT 额度已恢复。" if st.session_state[quota_marker] is None
-                    else "重新查询后，ChatGPT 额度仍未恢复。")
+    else:
+        disabled, hint = recheck_gate(scope, provider, balance_block=balance_block, quota_block=quota_block)
     with action_row:
         if st.button(label, key=scope, type="primary", disabled=disabled):
             if provider == "deepseek" and retry in AI_RUNNING and not deepseek_preflight(key):
@@ -1652,16 +1700,8 @@ def resume_run(folder, state, *, label=None, back=None):
                 st.rerun()
             changes = projects_mod.resume_settings(state, provider, settings)
             transition(folder, state, retry, resume_key=key, **changes)
-        # Re-checks follow the primary button; each stores its result and reruns.
-        if provider == "deepseek" and key and (balance_block or balance is False) and st.button(
-                "重新查询 DeepSeek 余额", key=scope + "-check"):
-            with st.spinner("正在查询 DeepSeek 余额……"):
-                st.session_state[marker] = host.balance_available(key)
-            st.rerun()
-        if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
-            with st.spinner("正在查询 Codex 共用额度……"):
-                st.session_state[quota_marker] = chatgpt.quota_available()
-            st.rerun()
+        # Re-checks follow the primary button.
+        recheck_actions(scope, provider, key, balance_block=balance_block, quota_block=quota_block)
         if need_key and st.button("配置 DeepSeek API Key", key=scope + "-key"):
             project_key_dialog(folder)
     with back_slot:
@@ -2388,12 +2428,13 @@ def project_selection(root, folder, state, step_key):
         st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
                 if not state.get("catalog_run") else "当前资料库没有有效信息，已选定的研究信息仍可使用。")
     selection_job = library_projects.SELECTION_JOB
+    # Created before the pause block so its menu stays with the controls, not under the block's actions.
+    controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
     if phase == selection_job or (phase == "blocked" and state.get("retry") == selection_job):
         project_job_status(folder, state)
         if phase == "blocked":
             resume_run(folder, state, back=("返回相关信息", partial(
                 transition, folder, state, state["selection_request"]["return_phase"])))
-    controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")
     run = state.get("catalog_run")
     selectable = bool(total) and phase in {"new", "evidence_review", "published", "analysis_published"}
     update_key = "project-update-" + pid

@@ -12,7 +12,7 @@ from research_app import library_projects, storage
 from research_app import jobs as jobs_mod
 from research_app import chatgpt
 from research_core import analyze, common, document
-from research_app import host
+from research_app import host, library_ingest
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import projects as projects_mod
@@ -1050,3 +1050,96 @@ class SharedCatalogUI(unittest.TestCase):
             second.run()
             self.assertFalse(second.exception)
             self.assertTrue(second.error)
+
+    def test_project_page_clears_top_bar_and_entry_script_takes_no_space(self):
+        # AppTest cannot render CSS; both rules were measured with Playwright at 1280, 1600 and 1920 wide.
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        page = '[data-testid="stMainBlockContainer"]:has([class*="st-key-project-menu-"])'
+        self.assertIn(page + " { padding-top: 3.75rem; }", source)
+        self.assertIn(page + ' > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]'
+                      ':has(> [data-testid="stHtml"] > script) { display: none; }', source)
+        # Home and the new-project page keep the shared 2.75rem start.
+        self.assertIn('has(.st-key-project-interface) { padding: 2.75rem clamp(1rem, 5vw, 5rem) 4rem; }', source)
+
+    def test_deepseek_recheck_does_not_repeat_the_cause_the_notice_gives(self):
+        base = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture", provider="deepseek",
+                    ai_settings=projects_mod.resolve_ai_settings("deepseek"),
+                    error="DeepSeek 账户余额不足。余额恢复后可继续，也可切换 AI 服务。", error_type="ModelBalanceError")
+        env = {"RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(host, "balance_available", return_value=False):
+            ui, _ = self.shared_project(scratch, **base)
+            projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
+            ui.run()
+            next(b for b in ui.button if b.label == "重新查询 DeepSeek 余额").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(len(ui.warning), 1)
+            self.assertFalse(any("余额不足" in row.value for row in ui.caption))
+            self.assertTrue(next(b for b in ui.button if b.label == "继续信息综合").proto.disabled)
+        # A pause the notice did not attribute to the balance still gets the grey line after a failed re-check.
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(host, "balance_available", return_value=False):
+            ui, _ = self.shared_project(scratch, **base | dict(
+                error="无法连接 DeepSeek，请检查网络后继续", error_type="ModelTransportError"))
+            projects_mod.save_project_key(Path(scratch) / "unified" / ".credentials", "fixture-key", UI_SECRET)
+            ui.session_state[f"resume-{ui.session_state['route'].split('/')[-1]}-0-balance"] = False
+            ui.run()
+            self.assertIn("DeepSeek 余额不足。", [row.value for row in ui.caption])
+
+    def test_paused_selection_without_results_keeps_more_menu_with_the_controls(self):
+        def order(node):
+            for child in getattr(node, "children", {}).values():
+                yield child
+                yield from order(child)
+
+        paused = dict(provider="chatgpt", ai_settings=projects_mod.resolve_ai_settings("chatgpt"),
+                      phase="blocked", retry=library_projects.SELECTION_JOB,
+                      selection_request=dict(scope={}, confirmation="确认", return_phase="new"),
+                      error="ChatGPT 订阅额度已用完", error_type="ModelQuotaError")
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **paused)
+            self.assertFalse(ui.exception)
+            kinds = [(node.type, node.key) for node in order(ui.main)]
+            menu = kinds.index(("button", "project-add-material"))
+            self.assertLess(menu, next(i for i, (kind, _) in enumerate(kinds) if kind == "warning"))
+            self.assertLess(menu, next(i for i, (_, key) in enumerate(kinds) if key and key.startswith("resume-")))
+
+    def test_intake_start_with_exhausted_quota_or_balance_offers_the_recheck(self):
+        env = {"RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}
+        cases = (("chatgpt", host.ModelQuotaError("ChatGPT 订阅额度已用完。等待额度恢复后继续，或切换 AI 服务。"),
+                  "重新查询 ChatGPT 额度", chatgpt, "quota_available", "重新查询后，ChatGPT 额度仍未恢复。"),
+                 ("deepseek", host.ModelBalanceError("DeepSeek 账户余额不足。余额恢复后可继续，也可切换 AI 服务。"),
+                  "重新查询 DeepSeek 余额", host, "balance_available", None))
+        for provider, error, recheck, module, probe, grey in cases:
+            with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                    patch.object(chatgpt, "check_login", return_value=("fixture", {})), \
+                    patch.object(library_ingest, "initialize_batch", side_effect=error), \
+                    patch.object(module, probe, side_effect=[False, True]):
+                st.cache_data.clear()
+                ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+                ui.session_state["route"] = "shared-intake"
+                ui.run()
+                if provider == "deepseek":
+                    ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
+                    next(f for f in ui.text_input if f.label == "DeepSeek API Key").set_value("fixture-key")
+                ui.file_uploader[0].upload("first.txt", b"Report", "text/plain").run()
+                next(b for b in ui.button if b.label == "开始处理").click().run()
+                self.assertFalse(ui.exception)
+                bar = ui.get_by_key("intake-submit")
+                # One yellow box with the cause once, no red error, the re-check beside the disabled start button.
+                self.assertEqual([row.value for row in bar.warning], [str(error)])
+                self.assertFalse(bar.error)
+                self.assertEqual([b.label for b in bar.button], ["开始处理", recheck])
+                self.assertTrue(bar.button[0].proto.disabled)
+                self.assertEqual(bar.button[0].proto.type, "primary")
+                next(b for b in ui.button if b.label == recheck).click().run()
+                self.assertFalse(ui.exception)
+                self.assertTrue(next(b for b in ui.button if b.label == "开始处理").proto.disabled)
+                self.assertEqual(len(ui.get_by_key("intake-submit").warning), 1)
+                if grey:
+                    self.assertIn(grey, [row.value for row in ui.caption])
+                next(b for b in ui.button if b.label == recheck).click().run()
+                self.assertFalse(next(b for b in ui.button if b.label == "开始处理").proto.disabled)
