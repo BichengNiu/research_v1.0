@@ -24,7 +24,7 @@ from research_core import analyze
 from research_core import increments
 from research_core import ingest
 from research_core import document
-from research_core.document.review import without_review_locations
+from research_core.document.review import review_positions, without_review_locations
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -1460,9 +1460,9 @@ def readable_text(text, numbers, by_id):
     return EVIDENCE_ID.sub(lambda match: evidence_label(match[0], numbers, by_id), text)
 
 
-def readable_review(text, numbers, by_id, language):
+def readable_review(text, numbers, by_id, language, positions=None):
     if language.lower().startswith("zh"):
-        text = document.review_notice(text)
+        text = document.review_notice(text, positions)
     return readable_text(text, numbers, by_id)
 
 
@@ -1548,15 +1548,20 @@ def draft_view(folder, state, *, current=None):
         discarded = [x for x in view["limitations"] if x not in open_notes
                      and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
         repeated = [x for x in view["limitations"] if x.startswith(repeat_prefix)]
+        checkpoint = folder / "checkpoints" / run / "large"
+        positions = {}
+        if (open_notes or discarded) and (checkpoint / "mapping.json").is_file():
+            parsed = document.parse_document(text, zh=language.lower().startswith("zh"))
+            positions = review_positions(checkpoint, parsed, state["task"])
         pending = []
         if open_notes:
             pending.append(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
                            + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
-                                                              numbers, by_id, language) for x in open_notes))
+                                                              numbers, by_id, language, positions) for x in open_notes))
         pending.extend(repeated)
         if discarded:
             pending.append("**修订校验结果**\n\n" + "\n".join(
-                "- " + readable_review(note, numbers, by_id, language) for note in discarded))
+                "- " + readable_review(note, numbers, by_id, language, positions) for note in discarded))
         if pending:
             st.warning("**待复核事项**\n\n" + "\n\n".join(pending))
         diagnostics = [note for note in open_notes if document.review_notice(note) != note] + discarded

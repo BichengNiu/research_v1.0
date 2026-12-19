@@ -357,6 +357,8 @@ TABLE_UNIT_PATTERN = '|'.join(
 )
 UNIT_SUFFIX = re.compile(r'(?<=[\s,:，：])(' + TABLE_UNIT_PATTERN + r')\s*$', re.I)
 UNIT_AFTER_VALUE = re.compile(r'\s*[(（]?\s*(?:' + TABLE_UNIT_PATTERN + r')(?![A-Za-z])', re.I)
+PDF_GRID_PERIOD_COLUMN = re.compile(
+    r'(?:year|month|quarter|date|(?:reference |reporting )?period|年|年份|月|月份|季度|日期|期间|时期)', re.I)
 
 
 def table_unit_name(unit):
@@ -375,17 +377,40 @@ def header_unit(source, offset, cell):
     return None
 
 
+def pdf_grid_note(note, edge, *, before):
+    """An explicit, adjacent unit declaration aligned with a detected PDF table."""
+    if note['kind'] != 'text_block' or note['location'].split('/', 1)[0] != edge['location'].split('/', 1)[0]:
+        return None
+    box, grid = note.get('bbox'), edge.get('bbox')
+    if box and grid:
+        gap = grid[1] - box[3] if before else box[1] - grid[3]
+        if not -2 <= gap <= 30 or min(box[2], grid[2]) <= max(box[0], grid[0]):
+            return None
+    raw_lines = note['text'].splitlines(keepends=True)
+    line = (raw_lines[-1] if before else raw_lines[0]).rstrip('\r\n')
+    offset = sum(map(len, raw_lines[:-1])) if before else 0
+    match = re.fullmatch(r'\s*(?:units?|单位)\s*[:：]\s*(.+?)\s*', line, re.I)
+    if match:
+        return header_unit(note['chunk_id'], offset + match.start(1), match[1])
+    if match := PDF_PERCENT_NOTE.fullmatch(line.strip()):
+        return '%', dict(chunk_id=note['chunk_id'], quote=match[0], quote_start=offset + line.index(match[0]))
+    return None
+
+
 class DelimitedUnitIndex:
     """Index table rows and their unit cells once for all evidence in a document."""
 
     def __init__(self, chunks):
         self.rows = {}
         self.headers = {}
+        self.pdf_notes = {}
         self.section_headings = {}
+        pdf_rows = {}
         previous_text_row = 0
         text_table_start = 0
         heading = None
-        for chunk in chunks:
+        chunks = list(chunks)
+        for position, chunk in enumerate(chunks):
             kind = chunk['kind']
             if kind not in ('csv_row', 'tsv_row'):
                 if is_section_heading(chunk):
@@ -395,21 +420,39 @@ class DelimitedUnitIndex:
             table, row_start, row_end = delimited_table(chunk['location'])
             if table is None:
                 continue
-            text = table[0] == 'text'
-            if text:
+            cells = numeric_cells(chunk['text'], kind)
+            is_text = table[0] == 'text'
+            if is_text:
+                if not any(value.strip() for _, value in cells):
+                    text_table_start = 0
+                    continue
                 if not text_table_start or row_start != previous_text_row + 1:
                     text_table_start = row_start
                 previous_text_row = row_end
                 table = (*table, text_table_start)
-            first = row_start == (text_table_start if text else 1)
+            first = row_start == (text_table_start if is_text else 1)
             key = kind, table
             cid = chunk['chunk_id']
-            cells = numeric_cells(chunk['text'], kind)
             offsets = [offset for offset, _ in cells]
             self.rows[cid] = (key, offsets, cells)
-            if first and (not text or not any(
+            if table[0] == 'pdf':
+                pdf_rows.setdefault(key, []).append(position)
+            if first and (not is_text or not any(
                     VALUE.fullmatch(value.strip()) or PAT.fullmatch(value.strip()) for _, value in cells)):
                 self.headers.setdefault(key, (cid, tuple(header_unit(cid, *cell) for cell in cells)))
+        note_tables = defaultdict(list)
+        for key, positions in pdf_rows.items():
+            for edge, neighbor, before in ((positions[0], positions[0]-1, True),
+                                           (positions[-1], positions[-1]+1, False)):
+                if 0 <= neighbor < len(chunks) and (note := pdf_grid_note(chunks[neighbor], chunks[edge], before=before)):
+                    note_tables[neighbor].append((key, note))
+        for matches in note_tables.values():
+            if len(matches) == 1:
+                key, note = matches[0]
+                if key not in self.pdf_notes:
+                    self.pdf_notes[key] = note
+                elif self.pdf_notes[key] and self.pdf_notes[key][0] != note[0]:
+                    self.pdf_notes[key] = None
 
     def local_anchors(self, chunk, anchors):
         """Keep exact legacy anchors unless the source identifies another table."""
@@ -429,14 +472,21 @@ class DelimitedUnitIndex:
         pos, value = cells[column]
         if end > pos + len(value) or not re.fullmatch(VALUE, value.strip()):
             return None
-        if header := self.headers.get(key):
+        header = self.headers.get(key)
+        if header:
             source, units = header
             if source != cid and len(units) == len(cells) and units[column]:
                 return units[column]
-        if key[1][0] == 'pdf' and column:
-            offset, label = cells[0]
-            if UNIT_IN_PARENS.search(label) and (unit := header_unit(cid, offset, label)):
-                return unit
+        if key[1][0] == 'pdf' and (not header or header[0] != cid):
+            if column:
+                offset, label = cells[0]
+                if UNIT_IN_PARENS.search(label) and (unit := header_unit(cid, offset, label)):
+                    return unit
+            if header and (note := self.pdf_notes.get(key)):
+                header_cells = self.rows[header[0]][2]
+                if (len(header_cells) == len(cells)
+                        and not PDF_GRID_PERIOD_COLUMN.fullmatch(header_cells[column][1].strip())):
+                    return note
         units = {}
         for anchor in anchors:
             if not isinstance(anchor, dict):

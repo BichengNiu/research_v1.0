@@ -1951,10 +1951,50 @@ class Readability(unittest.TestCase):
         _, candidate, markdown = self.compile(blocks, limitations=limitations)
         md, html, _ = render(candidate, markdown, self.es, TASK, self.snap)
         for output in (md, html):
-            self.assertIn('第1节第1段第1句', output)
+            self.assertIn('分区 1 正文块 1 第1条论断', output)
             self.assertIn('论断引用了本次选证范围外的证据', output)
             for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a):
                 self.assertNotIn(technical, output)
+
+    def test_saved_review_targets_follow_compiled_paragraphs_in_merged_sections(self):
+        from research_core.document.review import review_notice, review_positions
+
+        title = "共同主题"
+        heading = dict(kind="heading", level=2, text=title)
+        paragraphs = [dict(kind="paragraph", claims=[dict(text=self.es[eid]["quote"], evidence_ids=[eid])])
+                      for eid in (self.ids[0], self.ids[2])]
+        first = "section 0, block 1, claim 0：首段待核对"
+        second = "第2节第2块第1条：后续分区待核对"
+        unknown = "section 3, block 0, claim 0：位置待核对"
+        _, candidate, markdown = self.compile(
+            [heading, *paragraphs], limitations=[s.REVIEW_PREFIX + note for note in (first, second, unknown)])
+        run = "mapped-review"
+        s.prepare(self.root, "R", run, TASK)
+        final, work = core.run_paths(self.root, run, "synthesize")
+        core.write_json(work / "candidate.json", candidate)
+        (work / "candidate.md").write_text(markdown, encoding="utf-8")
+        checkpoint = self.root / "checkpoints" / run / "large"
+        checkpoint.mkdir(parents=True)
+        sections = [dict(draft=dict(blocks=[heading, paragraph]),
+                         candidate=dict(paragraphs=[dict(id="P001")])) for paragraph in paragraphs]
+        for i, section in enumerate(sections):
+            core.save_record(checkpoint / f"section-{i}.json", dict(result=section))
+        core.save_record(checkpoint / "mapping.json", dict(
+            section_paths=["section-0.json", "section-1.json"], section_hashes=[core.key(row) for row in sections],
+            paragraphs={f"P{i+1:03}": dict(section=i, paragraph="P001") for i in range(2)},
+            draft_hash=core.key(dict(candidate=candidate, markdown=markdown))))
+        positions = review_positions(checkpoint, s.parse_document(markdown, zh=True), TASK)
+        self.assertIn("第1节第1段第1句", review_notice(first, positions))
+        self.assertIn("第1节第2段第1句", review_notice(second, positions))
+        self.assertIn("分区 4 正文块 1", review_notice(unknown, positions))
+        self.assertIn("分区 1 正文块 1", review_notice("section 0, block 0", positions))
+        s.finish(self.root, run)
+        for file in ("synthesis.md", "synthesis.html"):
+            output = (final / file).read_text(encoding="utf-8")
+            self.assertIn("第1节第1段第1句", output)
+            self.assertIn("第1节第2段第1句", output)
+            self.assertIn("分区 4 正文块 1", output)
+            self.assertNotIn("section 0, block 1", output)
 
     def test_substantive_negative_conclusion_stays_in_body_and_abstract(self):
         a = self.ids[0]
