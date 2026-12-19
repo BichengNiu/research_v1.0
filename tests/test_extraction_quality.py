@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from research_core import retrieve
+from research_core import common, information, retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
 
@@ -143,6 +144,86 @@ class ExtractionQuality(unittest.TestCase):
             percent, = [atom for atom in saved["evidence"] if atom["value"] == "7.1"]
             self.assertEqual(percent["unit"], "%")
             self.assertIn(anchor, percent["relation_anchors"])
+
+    def test_currency_header_preserves_exact_anchors_and_legacy_cached_atoms(self):
+        with TemporaryDirectory() as temp:
+            project = Path(temp)
+            (project / "sources").mkdir()
+            (project / "sources" / "revenue.csv").write_text(
+                "月份,出口总值 USD,增速（百分点）,出口指数(%),支出（AED）\n五月,190,2.3,8.3,200\n",
+                encoding="utf-8")
+            job, = retrieve.plan(project, "initial")["jobs"]
+            doc = retrieve.read_parse(project / "library", job)
+            header, row = doc["chunks"]
+            blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+            atoms = []
+            for literal, source_unit, reported in (
+                ("190", "USD", "USD"), ("2.3", "百分点", "百分点"),
+                ("8.3", "%", "%"), ("200", "AED", "unknown"),
+            ):
+                anchor = dict(chunk_id=header["chunk_id"], quote=source_unit,
+                              quote_start=header["text"].index(source_unit))
+                raw = raw_atom(row, row["text"], literal, unit=reported, summary=f"五月数值为{literal}",
+                               relation_anchors=[] if reported == "unknown" else [anchor])
+                current, = passes_mod.attach_candidates([raw], doc, blocks, "出口表").values()
+                self.assertEqual(validate.atom_issues(doc, current, row, blocks), [])
+                self.assertIn(anchor, current["relation_anchors"])
+                if reported == "unknown":
+                    # This header unit was unrecognized before the upgrade.
+                    current = dict(current, unit="unknown", summary=raw["summary"])
+                    current["id"] = validate.evidence_id(current)
+                    self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, current, row, blocks))
+                atoms.append(current)
+            self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                doc, dict(atoms[0], unit="加元"), row, blocks))
+            reviews = []
+            for chunk, ids in ((header, []), (row, [atom["id"] for atom in atoms])):
+                decision = "include" if ids else "exclude"
+                reviews.append(dict(chunk_id=chunk["chunk_id"], final_ids=ids, unresolved=[],
+                                    numeric_dispositions=[], first_pass=dict(decision=decision, candidates=ids, reason="原表"),
+                                    second_pass=dict(decision=decision, candidates=ids, reason="原表")))
+            bundle = information.identify(dict(atom_version=validate.ATOM_VERSION, parse_checksum=job["parse_checksum"],
+                retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                review_provenance=dict(origin="旧版离线记录"), evidence=atoms, reviews=reviews))
+            cache = retrieve.evidence_path(project / "library", job)
+            common.save_record(cache, bundle)
+            before = cache.read_bytes()
+            plan = retrieve.plan(project, "reuse")
+            self.assertEqual(plan["jobs"][0]["action"], "reuse")
+            self.assertEqual(plan["metrics"]["quarantined"], 0)
+            self.assertEqual(cache.read_bytes(), before)
+
+    def test_summary_unit_changes_the_value_and_preserves_periods(self):
+        for period, value in (("2026-05", "05"), ("2026-05", "2026"), ("2026-05-05", "05"), ("2026至2027", "2026"),
+                              ("2026/5", "5"), ("2026年5月", "5"), ("2026年5月5日", "5"), ("May 5, 2026", "5")):
+            doc = ingest.parse_document(f"月份,指标(USD)\n五月,{value}\n".encode(), "sources/periods.csv")
+            _, row = doc["chunks"]
+            blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+            for summary, expected in ((f"{period}公布", f"{period}公布"),
+                                      (f"{period}公布的数值为{value}", f"{period}公布的数值为{value}美元")):
+                with self.subTest(summary=summary):
+                    raw = raw_atom(row, row["text"], value, unit="unknown", reference_period=period, summary=summary)
+                    atom, = passes_mod.attach_candidates([raw], doc, blocks, "五月统计").values()
+                    self.assertEqual(atom["summary"], expected)
+                    self.assertEqual(atom["reference_period"], period)
+        summary = "2026年5月公布的数值为5美元"
+        raw = raw_atom(row, row["text"], "5", unit="USD", summary=summary)
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "五月统计").values()
+        self.assertEqual(atom["summary"], summary)
+
+    def test_unit_index_parses_cells_once_for_a_large_table(self):
+        width, height = 32, 400
+        rows = [dict(kind="csv_row", chunk_id="header", location="line 1",
+                     text=",".join(f"指标{i} (USD)" for i in range(width)))]
+        rows.extend(dict(kind="csv_row", chunk_id=f"r{i}", location=f"line {i+2}",
+                         text=",".join("7" for _ in range(width))) for i in range(height))
+        with patch.object(validate, "numeric_cells", wraps=validate.numeric_cells) as parse_cells, \
+                patch.object(validate, "delimited_table", wraps=validate.delimited_table) as locate_table:
+            index = validate.DelimitedUnitIndex(rows)
+            self.assertEqual(sum(index.unit(row, column * 2, column * 2 + 1, ())[0] == "美元"
+                                 for row in rows[1:] for column in range(width)), width * height)
+            self.assertEqual(parse_cells.call_count, len(rows))
+            self.assertEqual(locate_table.call_count, len(rows))
 
     def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
         import pymupdf

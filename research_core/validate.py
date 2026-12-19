@@ -1,6 +1,7 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
 from research_core.information import IDENTITY_FIELDS, source_id
+from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 from datetime import date
@@ -334,48 +335,119 @@ def delimited_table(location):
     return None, None
 
 
-def delimited_column_unit(chunk, start, end, chunks, *, anchors=()):
-    """Resolve a header unit or an exactly quoted unit cell in the same column."""
-    kind = chunk['kind']
-    if kind not in ('csv_row', 'tsv_row') or not (table := delimited_table(chunk['location'])[0]):
+TABLE_UNIT_ALIASES = {
+    'usd': '美元', 'us$': '美元', 'aed': '迪拉姆', 'cny': '元', 'rmb': '元', '人民币': '元',
+    'eur': '欧元', 'gbp': '英镑', 'jpy': '日元', 'hkd': '港元', 'cad': '加元',
+    'aud': '澳元', 'chf': '瑞士法郎', 'percent': '%', 'percentage': '%', '百分比': '%',
+    'pct': '%', 'pct.': '%', '千分比': '‰', '‰': '‰',
+    'us dollar': '美元', 'us dollars': '美元',
+    'usd million': '百万美元', 'usd millions': '百万美元', 'million usd': '百万美元',
+    'usd billion': '十亿美元', 'usd billions': '十亿美元', 'billion usd': '十亿美元',
+    '百分点': '个百分点', 'percentage point': '个百分点', 'percentage points': '个百分点',
+    'pp': '个百分点', 'p.p.': '个百分点',
+    'basis point': '基点', 'basis points': '基点', 'bp': '基点', 'bps': '基点',
+}
+TABLE_HEADER_UNITS = frozenset((
+    *UNITS, *TABLE_UNIT_ALIASES.values(), '万桶/日', '桶/日', '美元/桶', '迪拉姆/桶',
+    '美元/升', '迪拉姆/升', '点', '指数点',
+))
+UNIT_IN_PARENS = re.compile(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$')
+TABLE_UNIT_PATTERN = '|'.join(
+    re.escape(unit) for unit in sorted(TABLE_HEADER_UNITS | TABLE_UNIT_ALIASES.keys(), key=lambda unit: (-len(unit), unit))
+)
+UNIT_SUFFIX = re.compile(r'(?<=[\s,:，：])(' + TABLE_UNIT_PATTERN + r')\s*$', re.I)
+UNIT_AFTER_VALUE = re.compile(r'\s*[(（]?\s*(?:' + TABLE_UNIT_PATTERN + r')(?![A-Za-z])', re.I)
+
+
+def table_unit_name(unit):
+    unit = unicodedata.normalize('NFKC', unit).strip()
+    return TABLE_UNIT_ALIASES.get(unit.casefold(), unit)
+
+
+def header_unit(source, offset, cell):
+    if match := UNIT_IN_PARENS.search(cell) or UNIT_SUFFIX.search(cell):
+        quote, offset = match[1], offset + match.start(1)
+    else:
+        quote, offset = cell.strip(), offset + len(cell) - len(cell.lstrip())
+    unit = table_unit_name(quote)
+    if unit in TABLE_HEADER_UNITS:
+        return unit, dict(chunk_id=source, quote=quote, quote_start=offset)
+    return None
+
+
+class DelimitedUnitIndex:
+    """Index table rows and their unit cells once for all evidence in a document."""
+
+    def __init__(self, chunks):
+        self.rows = {}
+        self.headers = {}
+        self.section_headings = {}
+        heading = None
+        for chunk in chunks:
+            kind = chunk['kind']
+            if kind not in ('csv_row', 'tsv_row'):
+                if is_section_heading(chunk):
+                    heading = chunk
+                continue
+            self.section_headings[chunk['chunk_id']] = heading
+            table, row_number = delimited_table(chunk['location'])
+            if table is None:
+                continue
+            key = kind, table
+            cid = chunk['chunk_id']
+            cells = numeric_cells(chunk['text'], kind)
+            offsets = [offset for offset, _ in cells]
+            self.rows[cid] = (key, offsets, cells)
+            if row_number == 1:
+                self.headers.setdefault(key, (cid, tuple(header_unit(cid, *cell) for cell in cells)))
+
+    def unit(self, chunk, start, end, anchors):
+        cid = chunk['chunk_id']
+        if cid not in self.rows:
+            return None
+        key, offsets, cells = self.rows[cid]
+        column = bisect_right(offsets, start) - 1
+        if column < 0:
+            return None
+        pos, value = cells[column]
+        if end > pos + len(value) or not re.fullmatch(VALUE, value.strip()):
+            return None
+        if header := self.headers.get(key):
+            source, units = header
+            if source != cid and len(units) == len(cells) and units[column]:
+                return units[column]
+        if key[1][0] == 'pdf' and column:
+            offset, label = cells[0]
+            if UNIT_IN_PARENS.search(label) and (unit := header_unit(cid, offset, label)):
+                return unit
+        units = {}
+        for anchor in anchors:
+            if not isinstance(anchor, dict):
+                continue
+            source = anchor.get('chunk_id')
+            if not isinstance(source, str) or source == cid or source not in self.rows:
+                continue
+            source_key, _, source_cells = self.rows[source]
+            if source_key != key or len(source_cells) != len(cells):
+                continue
+            offset, cell = source_cells[column]
+            quote = cell.strip()
+            if (anchor.get('quote') != quote
+                    or anchor.get('quote_start') != offset + len(cell) - len(cell.lstrip())):
+                continue
+            unit = table_unit_name(quote)
+            if unit in TABLE_HEADER_UNITS or unit and column and re.fullmatch(r'单位|units?', source_cells[0][1].strip(), re.I):
+                units.setdefault(unit, anchor)
+        return next(iter(units.items())) if len(units) == 1 else None
+
+
+def delimited_column_unit(chunk, start, end, chunks, *, anchors=(), unit_index=None):
+    """Resolve an explicit header or a precisely quoted unit in the same column."""
+    if chunk['kind'] not in ('csv_row', 'tsv_row'):
         return None
-    cells = numeric_cells(chunk['text'], kind)
-    column = next((i for i, (pos, value) in enumerate(cells)
-                   if pos <= start < end <= pos + len(value) and re.fullmatch(VALUE, value.strip())), None)
-    if column is None:
-        return None
-    units = (*UNITS, '万桶/日', '桶/日', '美元/桶', '迪拉姆/桶', '美元/升', '迪拉姆/升', '点', '指数点')
-    quoted_chunks = {anchor['chunk_id'] for anchor in anchors if isinstance(anchor, dict)
-                     and isinstance(anchor.get('chunk_id'), str)}
-    quoted_units = {}
-    for source in chunks:
-        if source['kind'] != kind or source['chunk_id'] == chunk['chunk_id']:
-            continue
-        source_table, row = delimited_table(source['location'])
-        if source_table != table or (row != 1 and source['chunk_id'] not in quoted_chunks):
-            continue
-        headings = numeric_cells(source['text'], kind)
-        if len(headings) != len(cells):
-            continue
-        offset, cell = headings[column]
-        if row == 1 and (match := re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', cell)):
-            quote, offset = match[1], offset + match.start(1)
-        else:
-            quote, offset = cell.strip(), offset + len(cell) - len(cell.lstrip())
-        unit = unicodedata.normalize('NFKC', quote)
-        anchor = dict(chunk_id=source['chunk_id'], quote=quote, quote_start=offset)
-        if row == 1 and unit in units:
-            return unit, anchor
-        has_unit_label = column > 0 and re.fullmatch(r'单位|units?', headings[0][1].strip(), re.I)
-        if (unit in units or unit and has_unit_label) and anchor in anchors:
-            quoted_units.setdefault(unit, anchor)
-    if table[0] == 'pdf' and column:
-        pos, label = cells[0]
-        if match := re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', label):
-            unit = unicodedata.normalize('NFKC', match[1])
-            if unit in units:
-                return unit, dict(chunk_id=chunk['chunk_id'], quote=match[1], quote_start=pos+match.start(1))
-    return next(iter(quoted_units.items())) if len(quoted_units) == 1 else None
+    if unit_index is None:
+        unit_index = DelimitedUnitIndex(chunks)
+    return unit_index.unit(chunk, start, end, anchors)
 
 
 def visual_segments(text):
@@ -541,7 +613,7 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_u
         if '每升' in unit_context: permitted.add(base+'/升')
     # PDF percentage declarations must belong to this table, even if a model quotes another unit note.
     if not literal_unit and table_unit:
-        permitted = {table_unit}
+        permitted = {unit} if table_unit_name(unit) == table_unit else {table_unit}
     if not base and not scoped_unit and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
         permitted.add(unit)
     if not base and not table_unit and not any(literal_unit.startswith(u) for u in UNITS):
@@ -898,7 +970,7 @@ def citing_institution(value, issuer, cited):
     return value if value == issuer and value != cited else None
 
 
-def host_context(e, chunk, chunks):
+def host_context(e, chunk, chunks, *, unit_index=None):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
     only there, and numeric bounds. chunks are in reading order. Returns a new record."""
@@ -910,13 +982,20 @@ def host_context(e, chunk, chunks):
     e['relation_anchors'] = anchors
     start, literal = e.get('value_start'), e.get('value_literal')
     if e.get('value') is not None and type(start) is int and nonempty(literal) and not printed_value(literal)[1]:
-        explicit = source_table_unit(chunk, start, start+len(literal), chunks, anchors=anchors)
-        if explicit and (e.get('unit') in (None, 'unknown', explicit[0])
-                         or explicit[0] == '%' and e.get('unit') == '％'):
-            e['unit'], unit_anchor = explicit
+        explicit = source_table_unit(chunk, start, start+len(literal), chunks, anchors=anchors,
+                                     unit_index=unit_index)
+        reported = e.get('unit')
+        if explicit and (reported in (None, 'unknown')
+                         or isinstance(reported, str) and table_unit_name(reported) == explicit[0]):
+            canonical_unit, unit_anchor = explicit
+            if reported in (None, 'unknown') or reported == '％':
+                e['unit'] = canonical_unit
             if unit_anchor not in anchors:
                 anchors.append(unit_anchor)
-    heading = section_heading(chunks, chunk['chunk_id'])
+    if unit_index is not None and chunk['kind'] in ('csv_row','tsv_row'):
+        heading = unit_index.section_headings.get(chunk['chunk_id'])
+    else:
+        heading = section_heading(chunks, chunk['chunk_id'])
     if heading:
         institution, title = heading_provenance(heading)
         anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
@@ -1105,13 +1184,14 @@ def retained_field_issues(e):
     return problems
 
 
-def source_table_unit(chunk, start, end, chunks, *, anchors=()):
+def source_table_unit(chunk, start, end, chunks, *, anchors=(), unit_index=None):
     if anchor := pdf_table_unit(chunk, start, end, chunks):
         return '%', anchor
-    return delimited_column_unit(chunk, start, end, chunks, anchors=anchors)
+    return delimited_column_unit(chunk, start, end, chunks, anchors=anchors, unit_index=unit_index)
 
 
-def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
+def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
+                unit_index=None,allow_legacy_table_units=False):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
     bad=problems.append
@@ -1154,9 +1234,14 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
+                anchors = e.get('relation_anchors', [])
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
-                                             anchors=e.get('relation_anchors', []))
+                                             anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
+                if (allow_legacy_table_units and explicit and ch['kind'] in ('csv_row','tsv_row')
+                        and e.get('unit') == 'unknown'):
+                    # Older accepted bundles could leave a now-recognized header unit unspecified.
+                    unit = None
                 scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
                                                   and doc.get('backend') != 'html-local')
                 check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
@@ -1190,7 +1275,8 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     return problems
 
 
-def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_numbers=None):
+def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_numbers=None,
+             unit_index=None,allow_legacy_table_units=False):
     errs=[]
     add=errs.append
     # Only retrieve's checked record loader supplies parsed_checksum. Direct callers validate the parse.
@@ -1201,6 +1287,8 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     bundle_fields(bundle)
     chunks={c['chunk_id']:c for c in doc.get('chunks',[])}
     anchor_chunks = chunks if anchor_chunks is None else anchor_chunks
+    if unit_index is None:
+        unit_index = DelimitedUnitIndex(anchor_chunks.values())
     if doc.get('parse_status')!='parsed': add('incomplete source: '+str(doc.get('issues')))
     if bundle.get('atom_version')!=ATOM_VERSION or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
     method=bundle.get('review_method')
@@ -1238,7 +1326,8 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
         # Accepted historical bundles retain their original source-field contract.
         # New candidates are checked strictly before sealing; host_context clears invalid
         # source fields supplied by external submitters.
-        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False)
+        problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False,
+                             unit_index=unit_index,allow_legacy_table_units=allow_legacy_table_units)
         if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
         if problems: errs.extend(f'{eid}: {x}' for x in problems)

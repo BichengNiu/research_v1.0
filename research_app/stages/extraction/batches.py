@@ -210,6 +210,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
         tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path,
                           record=record, spans={cid: spans[cid] for cid in ids}))
     return dict(document=document, job=job, feedback=feedback, report_label=report_label,
+                unit_index=validate.DelimitedUnitIndex(document["chunks"]),
                 bundle=bundle, tasks=tasks, retained=retained, active={}, failed_batches=set(),
                 completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in tasks))
 
@@ -267,14 +268,15 @@ def run_batch(work, task, *, call, events, stopped):
                 report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
                 on_timeout_split=lambda count, part: stage(
                     "extract_timeout_split", split_blocks=count, split_part=part),
-                accepted=record.get("first_partial"), spans=task["spans"],
+                accepted=record.get("first_partial"), spans=task["spans"], unit_index=work["unit_index"],
                 save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
             first = dict(candidates=candidates, reasons=reasons)
             checkpoint(dict(first=first, accepted=record["accepted"]))
         return {"accepted": passes.review_atoms(work["document"], group, adjacent, first["candidates"],
             first["reasons"], work["bundle"], work["feedback"], call,
             report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
-            save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
+            save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)),
+            spans=task["spans"], unit_index=work["unit_index"])}
     except DispatchStopped:
         raise
     except passes.BatchReviewError as exc:

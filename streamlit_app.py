@@ -1544,6 +1544,8 @@ def draft_view(folder, state, *, current=None):
         text = (work / "candidate.md").read_text(encoding="utf-8")
         repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
         open_notes = [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]
+        discarded = [x for x in view["limitations"] if x not in open_notes
+                     and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
         repeated = [x for x in view["limitations"] if x.startswith(repeat_prefix)]
         pending = []
         if open_notes:
@@ -1551,9 +1553,12 @@ def draft_view(folder, state, *, current=None):
                            + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
                                                               numbers, by_id, language) for x in open_notes))
         pending.extend(repeated)
+        if discarded:
+            pending.append("**修订校验结果**\n\n" + "\n".join(
+                "- " + readable_review(note, numbers, by_id, language) for note in discarded))
         if pending:
             st.warning("**待复核事项**\n\n" + "\n\n".join(pending))
-        diagnostics = [note for note in open_notes if document.review_notice(note) != note]
+        diagnostics = [note for note in open_notes if document.review_notice(note) != note] + discarded
         if diagnostics:
             with st.expander("复核技术细节"):
                 st.code("\n".join(diagnostics), language=None)

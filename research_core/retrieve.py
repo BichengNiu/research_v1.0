@@ -9,7 +9,7 @@ from research_core.common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAX
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, fields, record_payload, read_bytes)
 from research_core import ingest
 from research_core import information
-from research_core.validate import ATOM_VERSION,validate,validate_parse,host_context,review_record_hash
+from research_core.validate import ATOM_VERSION,DelimitedUnitIndex,validate,validate_parse,host_context,review_record_hash
 
 
 class SubmissionReviewError(ValueError):
@@ -109,7 +109,7 @@ def reusable(lib,j,doc,required,metrics):
         bundle,checksum=read_record(path)
         if any(not information.IDENTITY_FIELDS <= e.keys() for e in bundle['evidence']):
             raise ValueError('missing accepted evidence identity')
-        full=validate(doc,bundle,parsed_checksum=j['parse_checksum'])
+        full=validate(doc,bundle,parsed_checksum=j['parse_checksum'],allow_legacy_table_units=True)
         if full['status']=='blocked':
             raise ValueError(str(full['issues']))
         j['record_checksum']=checksum
@@ -222,8 +222,9 @@ def host_bundle(bundle,doc):
     because the submitter may have seen only part of the document."""
     if not isinstance(bundle,dict) or not isinstance(bundle.get('evidence'),list): return bundle
     chunks={c['chunk_id']:c for c in doc['chunks']}
+    unit_index=DelimitedUnitIndex(chunks.values())
     submitted=bundle['evidence']
-    evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'])
+    evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'],unit_index=unit_index)
               if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in submitted]
     bundle=dict(bundle,evidence=evidence)
     if evidence==submitted or not isinstance(bundle.get('reviews'),list): return bundle
