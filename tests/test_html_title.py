@@ -25,6 +25,9 @@ class HtmlTitleCandidate(unittest.TestCase):
     def test_header_inside_article_counts_but_site_header_does_not(self):
         self.assertEqual(self.candidate("header-in-article.html"), "Annual outlook")
 
+    def test_body_classes_and_hero_banner_wrappers_do_not_hide_the_title(self):
+        self.assertEqual(self.candidate("body-classes.html"), "Quarterly review")
+
     def test_intake_fills_labelled_unconfirmed_title_only_when_ai_found_none(self):
         def run(name, fields):
             with TemporaryDirectory() as scratch, patch.object(

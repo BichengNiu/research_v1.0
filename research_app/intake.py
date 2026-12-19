@@ -173,7 +173,7 @@ def _initial_scan(path, *, include_images):
     return blocks, pictures
 
 
-_PAGE_CHROME = re.compile(r"cookie|consent|gdpr|banner|breadcrumb|navbar|(^|[-_ ])(nav|menu|footer|sidebar|popup|modal)([-_ ]|$)", re.I)
+_PAGE_CHROME = re.compile(r"cookie|consent|gdpr|breadcrumb|navbar|(^|[-_ ])(nav|menu|footer|sidebar|popup|modal)([-_ ]|$)", re.I)
 
 
 def html_title_candidate(path):
@@ -187,7 +187,7 @@ def html_title_candidate(path):
             if (node.name in {"nav", "footer", "aside", "dialog", "script", "style", "noscript", "template"}
                     or node.has_attr("hidden") or node.get("aria-hidden") == "true"
                     or node.get("role") in {"navigation", "banner", "contentinfo", "dialog", "complementary"}
-                    or _PAGE_CHROME.search(label)
+                    or node.name not in {"html", "body"} and _PAGE_CHROME.search(label)
                     or node.name == "header" and not node.find_parent(["article", "main"])):
                 return True
         return False
