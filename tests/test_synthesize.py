@@ -1549,6 +1549,26 @@ class OmissionAndAttribution(unittest.TestCase):
 
 
 class Readability(unittest.TestCase):
+    def test_discarded_diagnostic_locates_a_split_prose_block_after_a_heading(self):
+        from research_app.stages.synthesis import draft
+        from research_core.document.review import reader_terms, without_review_locations
+
+        source = dict(title="综合", blocks=[
+            dict(kind="heading", level=2, text="经济增长"),
+            dict(kind="paragraph", claims=[
+                dict(text="原文讨论增长变化" * 28, evidence_ids=[]),
+                dict(text="研究说明了经济前景" * 28, evidence_ids=["E" + "a" * 24]),
+            ]),
+        ])
+        self.assertEqual(s.paragraph_blocks(source, TASK), [1, 1])
+        with self.assertRaisesRegex(ValueError, r"block:1: unknown claim evidence") as caught:
+            s.compile_body(source, {}, TASK)
+        detail = str(caught.exception)[:300]
+        located = draft.locate_defect(caught.exception, source, TASK).diagnostic(300)
+        self.assertEqual(without_review_locations(located), detail)
+        self.assertIn("第1、2段：论断引用了本次选证范围外的证据", reader_terms(located))
+        self.assertIn("正文块 2：论断引用了本次选证范围外的证据", reader_terms(detail))
+
     """Regressions for batch C: reader-facing structure, attribution placement and clean exports."""
     @classmethod
     def setUpClass(cls):

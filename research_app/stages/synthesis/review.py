@@ -165,7 +165,7 @@ def review_sections(ctx, sections):
                     limitations=current["draft"].get("limitations", []), allow_open_omissions=True)
             except draft_mod.SynthesisDefect as exc:
                 notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核修订未通过程序校验，"
-                             "保留原稿：" + str(exc)[:300])
+                             "保留原稿：" + exc.diagnostic(300))
                 opinions.extend(collaboration.open_note(row) for row in findings.values())
                 break
             updated_sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)

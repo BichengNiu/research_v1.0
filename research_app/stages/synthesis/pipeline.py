@@ -10,6 +10,7 @@ from research_core import common
 from research_core import information
 from research_core import increments
 from research_core import document
+from research_core.document.review import without_review_locations
 from research_core.document.validate import cross_section_repeats, repeat_disclosures, unit_statement
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
@@ -122,7 +123,10 @@ def build_group(group, generate, *, ctx, outline, revision):
 def merged_validation(ctx, candidate_sections, outline):
     evidence, task, zh = ctx.evidence, ctx.task, ctx.zh
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
-    body, markdown, _ = document.compile_body(draft, evidence, task)
+    try:
+        body, markdown, _ = document.compile_body(draft, evidence, task)
+    except ValueError as exc:
+        raise draft_mod.locate_defect(exc, draft, task) from exc
     repeats = document.validate_sections(document.parse_document(markdown, zh=zh), body["paragraphs"],
         {unit["id"]: (unit["statement"], unit["evidence_ids"]) for unit in body["units"]}, evidence)
     return draft, dispositions, mapping, summaries, body, markdown, repeats
@@ -501,7 +505,8 @@ def review_and_merge(ctx, outline, sections):
         # pre-review sections that already passed their own program checks and revalidate.
         sections = before_review
         review_opinions = review_material
-        review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + str(exc)[:300])
+        reason = exc.diagnostic(300) if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:300]
+        review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + reason)
         sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
     return sections, merged, review_notes, review_opinions
 
@@ -605,7 +610,8 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             if trial_merged[-1].keys() - merged[-1].keys():
                 raise ValueError("定向修改引入新的跨节定量重复")
         except ValueError as exc:
-            review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + str(exc)[:200])
+            reason = exc.diagnostic(200) if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200]
+            review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + reason)
             continue
         sections = trial
         merged = trial_merged
@@ -663,17 +669,17 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
                   + "；摘要审查凭据 " + audit["receipt_hash"],
                   coverage_note="全部分节逐项处置证据，汇总后程序再次核对完整覆盖",
                   fidelity_note="各节按原始证据审查，汇总阶段复核全局逻辑与摘要", unresolved=[])
-    def compile_final(notes):
+    def compile_final(notes, process_notes):
         disclosures = context_mod.finding_disclosures([*notes, *other_opinions])
         final_draft = deepcopy(draft)
-        final_draft["limitations"] = [*kept, *review_notes, *disclosures, *repeated]
+        final_draft["limitations"] = [*kept, *process_notes, *disclosures, *repeated]
         candidate, text = document.compile_draft(final_draft, evidence, task, dict(review))
         context_mod.check_finding_disclosures(candidate["limitations"], disclosures)
         candidate["references"] = references.reference_rows(candidate, evidence, books)
         return candidate, text
 
     notes = [reader_finding(issue, locations=locations, **location_args) for issue in open_issues]
-    candidate, markdown = compile_final(notes)
+    candidate, markdown = compile_final(notes, review_notes)
     receipt = dict(paragraphs=mapping, section_paths=section_paths,
                    section_hashes=[common.key(section) for section in sections])
     receipt_path = root / "mapping.json"
@@ -681,12 +687,13 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
         previous = common.load_record(receipt_path)
         if {k: v for k, v in previous.items() if k != "draft_hash"} != receipt:
             raise ValueError("分节合并凭据与实际稿件不一致")
-        for version in ("partition", "local", "original"):
+        previous_notes = [without_review_locations(note) for note in review_notes]
+        for version in (None, "partition", "local", "original"):
             if previous["draft_hash"] == common.key(dict(candidate=candidate, markdown=markdown)):
                 break
-            legacy = [legacy_finding(issue, summaries=summaries, version=version, **location_args)
-                      for issue in open_issues]
-            candidate, markdown = compile_final(legacy)
+            legacy = notes if version is None else [
+                legacy_finding(issue, summaries=summaries, version=version, **location_args) for issue in open_issues]
+            candidate, markdown = compile_final(legacy, previous_notes)
         if previous["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
             raise ValueError("分节合并凭据与实际稿件不一致")
     document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)

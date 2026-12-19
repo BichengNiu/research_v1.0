@@ -647,7 +647,8 @@ def parse_document(raw, source, adapter=None):
                 position=loc if len(t)==len(text) else f'{loc}/chars {start+1}-{start+len(t)}'
                 th=digest(t.encode())
                 cid='CH'+key([source,h,position,th])[:24]
-                rec['chunks'].append(dict(chunk_id=cid,location=position,kind=kind,text=t,text_hash=th,**{k:u[k] for k in ('page','bbox') if k in u}))
+                rec['chunks'].append(dict(chunk_id=cid,location=position,kind=kind,text=t,text_hash=th,
+                                          **{k:u[k] for k in ('page','bbox','xlsx_dates') if k in u}))
         rec['issues']=list(dict.fromkeys(issues if units else [*issues,'资料没有可读取的内容，请检查原件。']))
         rec['parse_status']=parse_status(rec['chunks'],rec['issues'])
     except Exception as e:

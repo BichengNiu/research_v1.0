@@ -97,7 +97,9 @@ READER_TERMS = (
      lambda m: f'第{int(m[1]) + 1}节第{int(m[2]) + 1}段' + (f'第{int(m[3]) + 1}句' if m[3] else '')),
     (re.compile(r'第\s*(\d+)\s*节\s*第\s*(\d+)\s*块(?:\s*第\s*(\d+)\s*条)?'),
      lambda m: f'第{m[1]}节第{max(1, int(m[2]))}段' + (f'第{max(1, int(m[3]))}句' if m[3] else '')),
-    (re.compile(r'\bblock:(\d+):\s*'), lambda m: f'第{int(m[1]) + 1}段：'),
+    (re.compile(r'\bblock:(\d+)(?:/(P\d+(?:,P\d+)*))?:\s*'),
+     lambda m: ('第' + '、'.join(str(int(pid[1:])) for pid in m[2].split(',')) + '段：')
+     if m[2] else f'正文块 {int(m[1]) + 1}：'),
     (re.compile(r'The revision removed important evidence that the accepted body included\.\s*'
                 r'Keep each item in the body with its attribution:\s*'),
      '修订遗漏了原稿已引用的重要证据，请核对正文中的证据及其来源：'),
@@ -159,6 +161,24 @@ def reader_terms(text):
         for pattern, replacement in READER_TERMS:
             pieces[index] = pattern.sub(replacement, pieces[index])
     return ''.join(pieces)
+
+
+def locate_review_blocks(text, paragraph_blocks):
+    """Record compiled paragraph IDs for a diagnostic's draft block indices."""
+    by_block = {}
+    for index, block in enumerate(paragraph_blocks, 1):
+        by_block.setdefault(block, []).append(f'P{index:03}')
+
+    def mapped(match):
+        paragraphs = by_block.get(int(match[1]))
+        return f'block:{match[1]}/{",".join(paragraphs)}:' if paragraphs else match[0]
+
+    return re.sub(r'\bblock:(\d+):', mapped, text)
+
+
+def without_review_locations(text):
+    """Recover the original diagnostic, including for older synthesis receipts."""
+    return re.sub(r'(\bblock:\d+)/(?:P\d+)(?:,P\d+)*:', r'\1:', text)
 
 
 def review_notice(text):

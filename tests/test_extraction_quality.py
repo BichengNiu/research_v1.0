@@ -35,6 +35,131 @@ def raw_atom(chunk, quote, literal, **fields):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_xlsx_uses_displayed_percent_currency_science_and_dates(self):
+        from datetime import date
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["月份", "增长率 (%)", "普通比例 (%)", "收入 (USD)", "指数", "产量"])
+        sheet.append([date(2026, 5, 1), 0.071, 0.071, 1234.504, 12345, 9876.543])
+        for column, fmt in zip("ABDEF", ("yyyy-mm", "0.0%", '"$"#,##0.00_-', "0.00E+00", "#,##0.00")):
+            sheet[f"{column}2"].number_format = fmt
+        buffer = io.BytesIO()
+        book.save(buffer)
+        doc = ingest.parse_document(buffer.getvalue(), "sources/display.xlsx")
+        self.assertEqual(doc["parse_status"], "parsed", doc["issues"])
+        validate.validate_parse(doc)
+        _, row = doc["chunks"]
+        self.assertEqual(row["text"], '2026-05,7.1%,0.071,"$1,234.50",1.23E+04,"9,876.54"')
+        self.assertEqual([token for _, _, token in validate.numeric_spans(row)],
+                         ["7.1%", "0.071", "$1,234.50", "1.23E+04", "9,876.54"])
+        blocks = {c["chunk_id"]: c for c in doc["chunks"]}
+        for literal, value, supplied, expected, incorrect in (
+            ("7.1%", "7.1", "%", "%", "0.071"),
+            ("0.071", "0.071", "unknown", "%", "7.1"),
+            ("$1,234.50", "1234.50", "unknown", "美元", "1234.504"),
+            ("1.23E+04", "12300", "unknown", "unknown", "12345"),
+            ("9,876.54", "9876.54", "unknown", "unknown", "9876.543"),
+        ):
+            with self.subTest(literal=literal):
+                raw = raw_atom(row, row["text"], literal, value=value, unit=supplied,
+                               summary=f"显示数值为{literal}", reference_period="2026-05")
+                atom, = passes_mod.attach_candidates([raw], doc, blocks, "显示值").values()
+                self.assertEqual(atom["unit"], expected)
+                self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
+                self.assertIn("numeric magnitude/sign mismatch",
+                              validate.atom_issues(doc, dict(atom, value=incorrect), row, blocks))
+                if literal == "7.1%":
+                    self.assertNotIn("0.071%", atom["summary"])
+                if literal == "0.071":
+                    self.assertIn("0.071%", atom["summary"])
+        raw = raw_atom(row, row["text"], "2026-05", unit="unknown", reference_period="2026-05")
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "日期").values()
+        self.assertIn("XLSX date cell cannot be quantitative evidence",
+                      validate.atom_issues(doc, atom, row, blocks))
+
+    def test_xlsx_unknown_display_format_does_not_expose_raw_value(self):
+        from openpyxl import Workbook
+
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["月份", "增长率 (%)"])
+        sheet.append(["五月", 0.071])
+        sheet["B2"].number_format = "[>1]0%;0.0%"
+        buffer = io.BytesIO()
+        book.save(buffer)
+        doc = ingest.parse_document(buffer.getvalue(), "sources/display.xlsx")
+        self.assertEqual(doc["parse_status"], "partial")
+        self.assertTrue(any("B2 的显示格式无法可靠读取" in issue for issue in doc["issues"]))
+        self.assertEqual(doc["chunks"][1]["text"], "五月,")
+
+    def test_xlsx_column_units_are_limited_to_contiguous_tables(self):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        for row in [["月份", "收入 (USD)"], ["五月", 190], [], ["统计"], ["月份", "人数 (人)"],
+                    ["五月", 210], [], ["五月", 300]]:
+            sheet.append(row)
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        doc = ingest.parse_document(buffer.getvalue(), "sources/tables.xlsx")
+        blocks = {c["chunk_id"]: c for c in doc["chunks"]}
+        first, row1, _, second, row2, no_header = doc["chunks"]
+        for row, literal, unit, header in ((row1, "190", "美元", first), (row2, "210", "人", second),
+                                           (no_header, "300", "unknown", None)):
+            raw = raw_atom(row, row["text"], literal, unit="unknown", summary=f"五月数值为{literal}")
+            atom, = passes_mod.attach_candidates([raw], doc, blocks, "工作表").values()
+            self.assertEqual(atom["unit"], unit)
+            self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
+            self.assertEqual([a["chunk_id"] for a in atom["relation_anchors"]],
+                             [header["chunk_id"]] if header else [])
+            if header is not first:
+                foreign = dict(chunk_id=first["chunk_id"], quote="USD", quote_start=first["text"].index("USD"))
+                self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                    doc, dict(atom, unit="美元", relation_anchors=[foreign]), row, blocks))
+
+    def test_legacy_csv_standalone_percentage_declaration_reuses_accepted_cache(self):
+        for full_quote in (False, True):
+            with self.subTest(full_quote=full_quote), TemporaryDirectory() as temp:
+                project = Path(temp)
+                (project / "sources").mkdir()
+                (project / "sources" / "growth.csv").write_text("单位：%\n2025,7.1\n", encoding="utf-8")
+                job, = retrieve.plan(project, "initial")["jobs"]
+                doc = retrieve.read_parse(project / "library", job)
+                declaration, row = doc["chunks"]
+                blocks = {c["chunk_id"]: c for c in doc["chunks"]}
+                quote = declaration["text"] if full_quote else "%"
+                anchor = dict(chunk_id=declaration["chunk_id"], quote=quote,
+                              quote_start=declaration["text"].index(quote))
+                raw = raw_atom(row, row["text"], "7.1", unit="%", summary="2025年增长率为7.1%",
+                               reference_period="2025", relation_anchors=[anchor])
+                atom, = passes_mod.attach_candidates([raw], doc, blocks, "增长表").values()
+                self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, atom, row, blocks))
+                reviews = []
+                for chunk, ids in ((declaration, []), (row, [atom["id"]])):
+                    decision = "include" if ids else "exclude"
+                    review = dict(decision=decision, candidates=ids, reason="原表")
+                    date_disposition = [dict(start=0, end=4, token="2025", decision="metadata", reason="年份")]
+                    reviews.append(dict(chunk_id=chunk["chunk_id"], final_ids=ids, unresolved=[],
+                                        numeric_dispositions=date_disposition if ids else [],
+                                        first_pass=review, second_pass=review))
+                bundle = information.identify(dict(atom_version=validate.ATOM_VERSION,
+                    parse_checksum=job["parse_checksum"], retrieval_version=retrieve.RETRIEVE_VERSION,
+                    review_method="same_context", review_provenance=dict(origin="旧版已验收记录"),
+                    evidence=[atom], reviews=reviews))
+                audit = validate.validate(doc, bundle, parsed_checksum=job["parse_checksum"],
+                                          allow_legacy_table_units=True)
+                self.assertNotEqual(audit["status"], "blocked", audit["issues"])
+                cache = retrieve.evidence_path(project / "library", job)
+                common.save_record(cache, bundle)
+                before = cache.read_bytes()
+                plan = retrieve.plan(project, "reuse")
+                self.assertEqual(plan["jobs"][0]["action"], "reuse")
+                self.assertEqual(plan["metrics"]["quarantined"], 0)
+                self.assertEqual(cache.read_bytes(), before)
+
     def test_saved_html_table_accepts_separately_quoted_unit(self):
         document = ingest.parse_document(
             b"<p>Units: %</p><table><tr><th>Year</th><th>Growth</th></tr>"

@@ -170,7 +170,8 @@ def validate_parse(doc):
     kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block','csv_row'},
            'html-local':{'heading','paragraph','csv_row'},'xlsx-local':{'csv_row'}}[doc['backend']]
     for c in chunks:
-        fields(c, ('chunk_id','location','kind','text','text_hash'), ('page','bbox') if doc['backend']=='pdf-local' else (), 'chunk')
+        optional = {'pdf-local': ('page','bbox'), 'xlsx-local': ('xlsx_dates',)}.get(doc['backend'], ())
+        fields(c, ('chunk_id','location','kind','text','text_hash'), optional, 'chunk')
         if not all(nonempty(c[k]) for k in ('location','kind','text')) or c['kind'] not in kinds: raise ValueError('invalid chunk fields')
         loc=c['location']
         h=digest(c['text'].encode())
@@ -178,6 +179,11 @@ def validate_parse(doc):
         if c['chunk_id']!=cid or c['text_hash']!=h or cid in seen or loc in locs: raise ValueError('invalid parsed chunk')
         seen.add(cid)
         locs.add(loc)
+        if 'xlsx_dates' in c:
+            columns = sequence(c['xlsx_dates'], 'XLSX date columns')
+            width = len(numeric_cells(c['text'], c['kind']))
+            if any(type(index) is not int or not 0 <= index < width for index in columns) or len(set(columns)) != len(columns):
+                raise ValueError('invalid XLSX date columns')
     visual_groups=defaultdict(list)
     for c in chunks:
         if c['kind']=='visual_transcription':
@@ -315,7 +321,15 @@ def numeric_spans(chunk):
     cells=numeric_cells(text,kind)
     bare=kind in ('csv_row','tsv_row','table_row','visual_text','visual_transcription')
     matches=[]
-    for offset,value in cells:
+    dates = set(chunk.get('xlsx_dates', []))
+    xlsx = is_xlsx_row(chunk)
+    for column,(offset,value) in enumerate(cells):
+        if column in dates:
+            continue
+        if xlsx and xlsx_displayed_amount(value.strip()):
+            start = offset + len(value) - len(value.lstrip())
+            matches.append((start, start+len(value.strip()), value.strip()))
+            continue
         found=[(m.start(),m.end(),m.group()) for m in PAT.finditer(value)]
         found.extend((m.start(),m.end(),m.group()) for m in FRACTION_PATTERN.finditer(value))
         if bare:
@@ -333,6 +347,10 @@ def delimited_table(location):
     if match := re.fullmatch(r'lines? (\d+)(?:-\d+)?', location):
         return ('text',), int(match[1])
     return None, None
+
+
+def is_xlsx_row(chunk):
+    return chunk['kind'] == 'csv_row' and bool(re.fullmatch(r'.+!A(\d+):[A-Z]+\1', chunk.get('location', '')))
 
 
 TABLE_UNIT_ALIASES = {
@@ -357,6 +375,29 @@ TABLE_UNIT_PATTERN = '|'.join(
 )
 UNIT_SUFFIX = re.compile(r'(?<=[\s,:，：])(' + TABLE_UNIT_PATTERN + r')\s*$', re.I)
 UNIT_AFTER_VALUE = re.compile(r'\s*[(（]?\s*(?:' + TABLE_UNIT_PATTERN + r')(?![A-Za-z])', re.I)
+_XLSX_CURRENCY = r'(?:[$€£¥￥]|USD|AED|EUR|GBP|JPY|CNY|RMB|HKD|CAD|AUD|CHF)'
+_XLSX_AMOUNT = re.compile(rf'(?P<sign>[+-])?\s*(?P<prefix>{_XLSX_CURRENCY})?\s*'
+                         rf'(?P<number>{NUM}(?:E[+-]?\d+)?)\s*(?P<suffix>{_XLSX_CURRENCY})?', re.I)
+_XLSX_SYMBOL_UNITS = {'$': {'美元','港元','加元','澳元'}, '¥': {'元','日元'}}
+_XLSX_UNAMBIGUOUS_SYMBOL_UNITS = {'€': '欧元', '£': '英镑'}
+
+
+def xlsx_displayed_amount(text):
+    """Return an exact displayed scientific or monetary magnitude and any currency affix."""
+    accounting = text.startswith('(') and text.endswith(')')
+    match = _XLSX_AMOUNT.fullmatch(text[1:-1] if accounting else text)
+    if not match:
+        return None
+    sign, prefix, number, suffix = match.groups()
+    currency = prefix or suffix
+    if not currency and 'e' not in number.lower() and not accounting:
+        return None
+    if prefix and suffix or (sign or accounting) and number.startswith(('+','-','−')):
+        return None
+    amount = Decimal(normalize_number(number))
+    if accounting or sign == '-':
+        amount = -amount
+    return amount, currency
 
 
 def table_unit_name(unit):
@@ -381,7 +422,10 @@ class DelimitedUnitIndex:
     def __init__(self, chunks):
         self.rows = {}
         self.headers = {}
+        self.sheet_headers = {}
         self.section_headings = {}
+        sheet_rows = {}
+        active_sheet_headers = {}
         heading = None
         for chunk in chunks:
             kind = chunk['kind']
@@ -393,12 +437,30 @@ class DelimitedUnitIndex:
             table, row_number = delimited_table(chunk['location'])
             if table is None:
                 continue
+            if table[0] == 'sheet':
+                last, first = sheet_rows.get(table, (0, 0))
+                if row_number != last + 1 or not first:
+                    first = row_number
+                sheet_rows[table] = row_number, first
+                table = (*table, first)
+                row_number = row_number - first + 1
             key = kind, table
             cid = chunk['chunk_id']
             cells = numeric_cells(chunk['text'], kind)
             offsets = [offset for offset, _ in cells]
             self.rows[cid] = (key, offsets, cells)
-            if row_number == 1:
+            if table[0] == 'sheet':
+                if key in active_sheet_headers:
+                    self.sheet_headers[cid] = active_sheet_headers[key]
+                if not chunk.get('xlsx_dates') and not any(
+                    VALUE.fullmatch(value.strip()) or PAT.fullmatch(value.strip()) or xlsx_displayed_amount(value.strip())
+                    for _, value in cells
+                ):
+                    units = tuple(header_unit(cid, *cell) for cell in cells)
+                    if any(units):
+                        active_sheet_headers[key] = cid, units
+                        self.sheet_headers.pop(cid, None)
+            elif row_number == 1:
                 self.headers.setdefault(key, (cid, tuple(header_unit(cid, *cell) for cell in cells)))
 
     def unit(self, chunk, start, end, anchors):
@@ -410,9 +472,11 @@ class DelimitedUnitIndex:
         if column < 0:
             return None
         pos, value = cells[column]
-        if end > pos + len(value) or not re.fullmatch(VALUE, value.strip()):
+        if (end > pos + len(value) or column in chunk.get('xlsx_dates', [])
+                or not (re.fullmatch(VALUE, value.strip()) or key[1][0] == 'sheet' and xlsx_displayed_amount(value.strip()))):
             return None
-        if header := self.headers.get(key):
+        header = self.sheet_headers.get(cid) if key[1][0] == 'sheet' else self.headers.get(key)
+        if header:
             source, units = header
             if source != cid and len(units) == len(cells) and units[column]:
                 return units[column]
@@ -546,7 +610,8 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
 UNIT_CONTEXT_ERROR = 'unit not supported by literal/quoted unit context'
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_unit=False):
+def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_unit=False,
+                  xlsx=False,legacy_declaration=False):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -558,6 +623,23 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_u
     if cell is None:
         bad('numeric literal crosses cell boundary'); return
     lo,hi=cell
+    if xlsx and (shown := xlsx_displayed_amount(text[lo:hi].strip())):
+        if literal != text[lo:hi].strip():
+            bad('value must quote the whole formatted XLSX cell')
+        amount, currency = shown
+        if not re.fullmatch(NUM, value) or Decimal(normalize_number(value)) != amount:
+            bad('numeric magnitude/sign mismatch')
+        reported = table_unit_name(unit)
+        if currency:
+            currency = table_unit_name(currency)
+            choices = _XLSX_SYMBOL_UNITS.get(currency, set())
+            if reported not in (currency, _XLSX_UNAMBIGUOUS_SYMBOL_UNITS.get(currency)) and (
+                    reported != table_unit or reported not in choices):
+                bad(UNIT_CONTEXT_ERROR)
+        elif reported != (table_unit or 'unknown'):
+            bad(UNIT_CONTEXT_ERROR)
+        check_qualifier(e,text,bad,lo,hi)
+        return
     # Keep lexical checks and local qualifiers within the same cell.
     # No numeric conversions, except documented common exact Chinese fractions and explicit direction.
     if literal in FRACTIONS:
@@ -615,6 +697,11 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_u
     if not literal_unit and table_unit:
         permitted = {unit} if table_unit_name(unit) == table_unit else {table_unit}
     if not base and not scoped_unit and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
+        permitted.add(unit)
+    if legacy_declaration and not literal_unit and any(
+        table_unit_name(match[1]) == table_unit_name(unit)
+        for quote in anchors if (match := re.fullmatch(r'\s*(?:单位|units?)\s*[:：]\s*(.+?)\s*', quote, re.I))
+    ):
         permitted.add(unit)
     if not base and not table_unit and not any(literal_unit.startswith(u) for u in UNITS):
         # Small explicit bilingual lexicon for units/counted entities in the same quoted clause or table row.
@@ -981,10 +1068,18 @@ def host_context(e, chunk, chunks, *, unit_index=None):
         anchors.append(header)
     e['relation_anchors'] = anchors
     start, literal = e.get('value_start'), e.get('value_literal')
-    if e.get('value') is not None and type(start) is int and nonempty(literal) and not printed_value(literal)[1]:
+    xlsx_amount = xlsx_displayed_amount(literal) if is_xlsx_row(chunk) and nonempty(literal) else None
+    if e.get('value') is not None and type(start) is int and nonempty(literal) and (xlsx_amount or not printed_value(literal)[1]):
         explicit = source_table_unit(chunk, start, start+len(literal), chunks, anchors=anchors,
                                      unit_index=unit_index)
         reported = e.get('unit')
+        if xlsx_amount and xlsx_amount[1] and reported in (None, 'unknown'):
+            printed = table_unit_name(xlsx_amount[1])
+            if explicit and explicit[0] in _XLSX_SYMBOL_UNITS.get(printed, ()):
+                e['unit'] = explicit[0]
+            else:
+                e['unit'] = _XLSX_UNAMBIGUOUS_SYMBOL_UNITS.get(printed, printed)
+            reported = e['unit']
         if explicit and (reported in (None, 'unknown')
                          or isinstance(reported, str) and table_unit_name(reported) == explicit[0]):
             canonical_unit, unit_anchor = explicit
@@ -1235,17 +1330,25 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
                 anchors = e.get('relation_anchors', [])
+                if dates := ch.get('xlsx_dates'):
+                    row_cells = cells if cells is not None else numeric_cells(ch['text'], ch['kind'])
+                    if any(row_cells[i][0] <= st < row_cells[i][0] + len(row_cells[i][1]) for i in dates):
+                        bad('XLSX date cell cannot be quantitative evidence')
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
                                              anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
-                if (allow_legacy_table_units and explicit and ch['kind'] in ('csv_row','tsv_row')
-                        and e.get('unit') == 'unknown'):
-                    # Older accepted bundles could leave a now-recognized header unit unspecified.
+                legacy_csv = (allow_legacy_table_units and ch['kind'] in ('csv_row','tsv_row')
+                              and doc.get('backend') == 'text')
+                if legacy_csv and (e.get('unit') == 'unknown' or unit is None
+                                   or isinstance(e.get('unit'),str) and table_unit_name(e['unit']) != unit):
+                    # Previously accepted CSV/TSV records may quote a standalone unit
+                    # declaration or predate the host's detection of a column unit.
                     unit = None
                 scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
-                                                  and doc.get('backend') != 'html-local')
+                                                  and doc.get('backend') != 'html-local' and not legacy_csv)
                 check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
-                              table_unit=unit, scoped_unit=scoped_unit)
+                              table_unit=unit, scoped_unit=scoped_unit, xlsx=is_xlsx_row(ch),
+                              legacy_declaration=legacy_csv and unit is None)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')

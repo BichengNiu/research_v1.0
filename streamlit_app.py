@@ -24,6 +24,7 @@ from research_core import analyze
 from research_core import increments
 from research_core import ingest
 from research_core import document
+from research_core.document.review import without_review_locations
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -1561,7 +1562,7 @@ def draft_view(folder, state, *, current=None):
         diagnostics = [note for note in open_notes if document.review_notice(note) != note] + discarded
         if diagnostics:
             with st.expander("复核技术细节"):
-                st.code("\n".join(diagnostics), language=None)
+                st.code("\n".join(map(without_review_locations, diagnostics)), language=None)
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])

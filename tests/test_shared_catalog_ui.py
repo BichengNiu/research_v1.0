@@ -675,7 +675,7 @@ class SharedCatalogUI(unittest.TestCase):
         note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
         repeat = document.REPEAT_PREFIX[True] + "两个同主题段落均写入同一预测值。"
-        discarded = "「增长」定向修改未通过程序校验，保留原稿：block:0: unsupported numbers in cited sentence: 9.8"
+        discarded = "「增长」定向修改未通过程序校验，保留原稿：block:1/P001: unsupported numbers in cited sentence: 9.8"
         projects_mod.save(work / "candidate.json",
                           original | {"limitations": [note, repeat, discarded, *original["limitations"]]})
         try:
@@ -687,9 +687,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
             self.assertIn(repeat, warning)
             self.assertIn("第1段：引用的原文未支持句中的数值: 9.8", warning)
-            self.assertNotIn("block:0", warning)
+            self.assertNotIn("block:", warning)
             technical = next(panel for panel in ui.expander if panel.label == "复核技术细节")
-            self.assertIn(discarded, technical.code[0].value)
+            self.assertIn(discarded.replace("block:1/P001", "block:1"), technical.code[0].value)
             self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["候选稿 · 来源未独立核查"])
             labels = [p.proto.popover.label for p in ui.get("popover")]
             self.assertEqual(labels[-1], "本次相关信息")
