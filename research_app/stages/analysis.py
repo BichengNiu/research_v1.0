@@ -12,6 +12,34 @@ ROOT = Path(__file__).resolve().parents[2]
 ANALYSIS_ROOT = ROOT / "skills/research-analyze"
 
 
+WEB_ISSUE_TEXT = {
+    "article/main container missing; host-rendered capture required": "未找到网页正文容器，需要浏览器渲染后的完整页面",
+    "multiple article containers; boundary needs review": "页面含多个文章区块，正文边界需要人工确认",
+    "generic main container; article boundary needs review": "页面正文容器不明确，文章边界需要人工确认",
+    "hidden article text requires review": "页面含隐藏的正文文字，需要人工确认",
+    "embedded visual/media requires inspection": "页面含图片或多媒体内容，需要人工检查",
+    "table nested within another text block; order needs review": "表格嵌套在其他文本块中，顺序需要人工确认",
+    "complex table spans/nesting require review": "页面含合并单元格或嵌套表格，需要人工确认",
+    "unmapped article text requires review": "页面含未能识别归属的正文文字，需要人工确认",
+    "no extractable article blocks": "未能提取到文章内容",
+    "title missing": "网页缺少标题",
+    "access/interstitial or incomplete content suspected": "页面疑似为访问限制、验证或不完整内容",
+    "very short article; completeness uncertain": "页面正文过短，无法确认内容完整",
+    "no extractable content": "未能提取到任何内容",
+    "no extractable article body": "只提取到标题，未提取到文章正文",
+    "capture is not complete source content": "抓取结果不是完整的原始内容",
+}
+WEB_ASSET_ISSUE_PREFIX = "unresolved web asset: "
+
+
+def web_issue_text(issue):
+    if issue in WEB_ISSUE_TEXT:
+        return WEB_ISSUE_TEXT[issue]
+    if issue.startswith(WEB_ASSET_ISSUE_PREFIX):
+        return "页面含尚未转录或确认的图片/媒体：" + issue[len(WEB_ASSET_ISSUE_PREFIX):]
+    raise ValueError("网页解析出现未识别的诊断项，未纳入资料：" + issue)
+
+
 def analysis_prompt(*references):
     return (ANALYSIS_ROOT / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(
         (ANALYSIS_ROOT / "references" / (name + ".md")).read_text(encoding="utf-8")
@@ -209,7 +237,7 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
         preview=ingest.parse_html(raw,final_url)
         units,issues,_=ingest.snapshot_units(preview)
         if ingest.parse_status(units,issues)!="parsed":
-            raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。"+ "；".join(issues))
+            raise ValueError("网页未完整解析，未纳入资料；请上传可授权的完整原件。原因："+"；".join(web_issue_text(x) for x in issues))
         existing_size=sum(common.source_path(sources,r["source"]).stat().st_size for r in state["sources"])
         if existing_size+len(common.canonical(preview))+1>60*1024*1024:
             raise ValueError("资料总大小超过限制")
