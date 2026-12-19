@@ -1709,6 +1709,34 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(saved[second], state["books"][second])
             self.assertTrue(next(b for b in ui.button if b.label == "开始提取").disabled)
 
+    def test_web_snapshot_review_shows_capture_preview_with_truncation_notice(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("网页核对", [("report.txt", b"Example report")], False)
+            state_path = folder / "state.json"
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            old, new = "sources/001.txt", "sources/001.json"
+            (folder / old).rename(folder / new)
+            state["sources"][0]["source"] = new
+            state["books"] = {new: dict(state["books"].pop(old), source_type="webpage", preview_truncated=True,
+                preview=[dict(location="web/00001/heading", text="抓取标题 <b>&amp;</b>"),
+                         dict(location="web/00002/paragraph", text="正文第一段 \"引号\"")])}
+            projects_mod.save(state_path, state)
+
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("原文", [panel.label for panel in ui.expander])
+            shown = "\n".join(text.value for text in ui.text)
+            self.assertIn("抓取标题 <b>&amp;</b>", shown)
+            self.assertIn("正文第一段 \"引号\"", shown)
+            self.assertTrue(any("仅显示抓取正文的开头部分" in caption.value for caption in ui.caption))
+
     def test_source_type_tabs_save_citation_fields_without_online_candidates(self):
         from streamlit.testing.v1 import AppTest
 
