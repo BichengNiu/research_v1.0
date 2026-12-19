@@ -253,7 +253,7 @@ def pdf_table_unit(chunk, start, end, chunks):
                 cells = pdf_row_cells(line)
                 if not any(offset+m.start() <= start < end <= offset+m.end() for m in cells):
                     return None
-                while previous and len(pdf_row_cells(previous[-1][2])) == len(cells):
+                while previous and not PDF_YEAR_HEADER.fullmatch(previous[-1][2].strip()) and len(pdf_row_cells(previous[-1][2])) == len(cells):
                     previous.pop()
                 for index in (-1, -2):
                     if len(previous) < abs(index):

@@ -84,6 +84,18 @@ class ExtractionQuality(unittest.TestCase):
             self.assertIn("partial numeric range", issues(data[-1], "1.2")[0])
             self.assertEqual(issues(data[-1], "1.2 - 3.4")[0], [])
 
+    def test_pdf_table_unit_with_plain_year_header(self):
+        text = "Values are percentages.\nIndicator 2021 2022 2023\nReal GDP growth 1.5 2.5 3.5\nInflation 2.0 2.1 2.2"
+        chunk = dict(chunk_id="CH1", kind="text_block", page=1, text=text)
+        start = text.index("1.5")
+        unit = validate.pdf_table_unit(chunk, start, start + 3, [chunk])
+        self.assertEqual(unit["quote"], "Values are percentages")
+        start = text.index("2.1")
+        self.assertIsNotNone(validate.pdf_table_unit(chunk, start, start + 3, [chunk]))
+        bare = dict(chunk, text=text.split("\n", 1)[1])
+        start = bare["text"].index("1.5")
+        self.assertIsNone(validate.pdf_table_unit(bare, start, start + 3, [bare]))
+
     def test_docx_visual_transcription_keeps_reading_position(self):
         from PIL import Image
 
