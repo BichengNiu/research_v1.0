@@ -182,6 +182,10 @@ def analysis_search_job(folder, state, _generate):
     state["phase"]=state["analysis_return_phase"]
 
 
+WEB_PREVIEW_BLOCKS=12
+WEB_PREVIEW_CHARS=1500
+
+
 def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     if not state["online"]:
         raise ValueError("项目未授权网络访问")
@@ -221,7 +225,10 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
         if common.nonempty(value):
             fields[k]=dict(value=value,status="原件提取",source="网页快照元数据")
     state["sources"].append(dict(label=metadata.get("title") or url,source=source,hash=receipt["source_hash"]))
-    state["books"][source]=dict(fields=fields,candidates=[],note="",preview=[],images=[],
+    chunks=document["chunks"]
+    preview=[dict(location=c["location"],text=c["text"][:WEB_PREVIEW_CHARS]) for c in chunks[:WEB_PREVIEW_BLOCKS]]
+    truncated=len(chunks)>WEB_PREVIEW_BLOCKS or any(len(c["text"])>WEB_PREVIEW_CHARS for c in chunks[:WEB_PREVIEW_BLOCKS])
+    state["books"][source]=dict(fields=fields,candidates=[],note="",preview=preview,preview_truncated=truncated,images=[],
                                  confirmed=False,auto_confirmed=False,source_type="webpage")
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run",
