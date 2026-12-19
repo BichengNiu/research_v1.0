@@ -11,6 +11,11 @@ from research_core import ingest
 from research_core import information
 from research_core.validate import ATOM_VERSION,validate,validate_parse,host_context,review_record_hash
 
+
+class SubmissionReviewError(ValueError):
+    """The submitted document failed evidence validation."""
+
+
 def roots(project,run_id):
     p=project_root(project)
     root,lib=p/'sources',p/'library'
@@ -198,6 +203,19 @@ def accepted_submission(out,lib,j,run_id):
     if checksum!=receipt['record_checksum']: raise ValueError('submitted evidence changed since acceptance')
     return bundle,receipt['coverage'],checksum
 
+
+def accepted_document(out,lib,j,run_id,required):
+    """Read a document's accepted record using the identity fixed by the plan."""
+    if j['action']=='reuse':
+        bundle,checksum=read_record(evidence_path(lib,j))
+        if checksum!=j['record_checksum']: raise ValueError('evidence record changed since plan')
+        audit=j['validated_coverage']
+    else:
+        bundle,audit,checksum=accepted_submission(out,lib,j,run_id)
+    if required=='independent_context' and bundle.get('review_method')!='independent_context': raise ValueError('independent review pending')
+    if audit['status'] not in ('passed','provisional'): raise ValueError(str(audit['issues']))
+    return bundle,audit,checksum
+
 def host_bundle(bundle,doc):
     """Apply host-owned derived fields from the whole document. A review receipt
     bound to the submitted rows of its block is re-bound to the completed rows,
@@ -241,7 +259,7 @@ def commit(project,run_id,job_key,bundle,*,_plan=None,claim_links=None):
     if claim_links and not j.get('correction'): raise ValueError('claim links require authorized correction')
     bundle=information.identify(bundle,old,claim_links)
     audit=validate(doc,bundle,parsed_checksum=j['parse_checksum'])
-    if audit['status']=='blocked': raise ValueError(json.dumps(audit,ensure_ascii=False))
+    if audit['status']=='blocked': raise SubmissionReviewError(json.dumps(audit,ensure_ascii=False))
     if p['required_review']=='independent_context' and bundle['review_method']!='independent_context': raise ValueError('required independent review not met')
     record_checksum=digest(canonical(bundle))
     if old is not None:
@@ -289,14 +307,7 @@ def finish(project,run_id,*,allow_partial=False,books=None):
             if live.get(j['source'])!=j['source_hash']: raise ValueError('source no longer current')
             if j['action']=='blocked': raise ValueError(j.get('reason','blocked job'))
             if doc['parse_status']!='parsed': raise ValueError(str(doc['issues']))
-            if j['action']=='reuse':
-                bundle,checksum=read_record(evidence_path(lib,j))
-                if checksum!=j['record_checksum']: raise ValueError('evidence record changed since plan')
-                audit=j['validated_coverage']
-            else:
-                bundle,audit,checksum=accepted_submission(out,lib,j,run_id)
-            if p['required_review']=='independent_context' and bundle.get('review_method')!='independent_context': raise ValueError('independent review pending')
-            if audit['status']=='blocked': raise ValueError(str(audit['issues']))
+            bundle,audit,checksum=accepted_document(out,lib,j,run_id,p['required_review'])
             if any(e['id'] in evidence and evidence[e['id']]!=e for e in bundle['evidence']): raise ValueError('conflicting evidence ID')
             profile.update(status=audit['status'],coverage=audit)
             profile['record_checksum'] = checksum

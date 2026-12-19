@@ -278,7 +278,7 @@ def run_batch(work, task, *, call, events, stopped):
     except DispatchStopped:
         raise
     except passes.BatchReviewError as exc:
-        raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}") from exc
+        raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}", chunks=exc.chunks) from exc
     except ValueError as exc:
         stopped.set()
         raise ValueError(f"第 {task['number']} 批：{exc}") from exc
@@ -321,6 +321,23 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
 
     active, failure = 0, None
     batch_failures = []
+    review_locations = defaultdict(list)
+
+    def record_review_failure(work, task, exc):
+        source = work["job"].get("source", work["report_label"])
+        if task is not None:
+            work["failed_batches"].add(task["number"])
+        batch_failures.append(f"{source}: {exc}")
+        review_locations[source].extend(
+            {"page": chunk.get("page"), "text": chunk["text"]} for chunk in exc.chunks
+        )
+
+    def finish_review(work):
+        try:
+            finish_document(work, on_done=on_done, on_progress=on_progress)
+        except retrieve.SubmissionReviewError as exc:
+            record_review_failure(work, None, passes.BatchReviewError(str(exc)))
+
     workers = calls.retrieval_worker_count()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         def start_next():
@@ -335,7 +352,7 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             future.add_done_callback(lambda result: events.put(("finished", work, task, result)))
             active += 1
         for work in works:
-            finish_document(work, on_done=on_done, on_progress=on_progress)
+            finish_review(work)
         for _ in range(workers):
             start_next()
         for work in works:
@@ -361,12 +378,11 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 del work["active"][task["offset"]]
                 try:
                     persist_batch(work, task, value.result())
-                    finish_document(work, on_done=on_done, on_progress=on_progress)
+                    finish_review(work)
                 except DispatchStopped:
                     pass
                 except passes.BatchReviewError as exc:
-                    work["failed_batches"].add(task["number"])
-                    batch_failures.append(f"{work['job'].get('source', work['report_label'])}: {exc}")
+                    record_review_failure(work, task, exc)
                 except Exception as exc:
                     work["failed_batches"].add(task["number"])
                     stopped.set()
@@ -383,7 +399,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     if failure is not None:
         raise failure
     if batch_failures:
-        raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可继续并复用：\n" + "\n".join(batch_failures))
+        raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可继续并复用：\n" + "\n".join(batch_failures),
+                                      documents=dict(review_locations))
 
 
 def finish_catalog(folder, state, run):
@@ -394,6 +411,7 @@ def finish_catalog(folder, state, run):
 
 def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
+    state.pop("extraction_issues", None)
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
@@ -455,7 +473,11 @@ def retrieve_job(folder, state, generate):
         projects.save(folder / "state.json", state)
         last_progress, dirty = monotonic(), False
 
-    extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
+    try:
+        extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
+    except passes.BatchReviewError as exc:
+        state["extraction_issues"] = exc.documents
+        raise
     state["progress"]["stage"] = "finish"
     projects.save(folder / "state.json", state)
     audit = retrieve.finish(folder, run, books=state.get("frozen_books", state["books"]))

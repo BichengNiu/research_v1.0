@@ -589,14 +589,14 @@ def live_status(folder, key, shared=False):
 INTAKE_STEPS = ("添加资料", "核对资料", "提取信息", "确认入库")
 
 
-def intake_header(title, step, *, batch=None, running=False):
+def intake_header(title, step, *, batch=None, running=False, partial=False):
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                       gap="small", key="intake-navigation"):
         st.button(f"← {library_label()}", on_click=st.session_state.update, kwargs={"route": "shared-library"},
                   help="返回后，已经启动的处理会继续在后台运行。" if running else None)
         if batch is not None and st.button("放弃本批", disabled=running,
                                           help="请等当前处理结束后再放弃。" if running else None):
-            confirm_discard_batch(batch)
+            confirm_discard_batch(batch, partial=partial)
     st.title(title)
     with st.container(horizontal=True, gap="small", vertical_alignment="center"):
         for index, label in enumerate(INTAKE_STEPS, 1):
@@ -1221,7 +1221,7 @@ def inline_parse_warnings(folder, state):
         st.warning(f"{labels.get(issue['source'], issue['source'])} 解析未完成。{issue['reason']}")
 
 
-def extraction_form(folder, state):
+def extraction_form(folder, state, *, intake=False):
     pending_books, pending_images = intake_mod.extraction_readiness(state)
     blocked = state["phase"] == "blocked"
     initialization_failed = blocked and state.get("retry") in {"bibliography_queued"}
@@ -1233,7 +1233,10 @@ def extraction_form(folder, state):
         done = sum(document.get("completed_batches", 0) for document in documents)
         total = sum(document.get("batches", 0) for document in documents)
         saved = f"已校验的 {done} / {total} 批已保存，" if total else "已完成的部分已保存，"
-        blocked_notice(state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
+        notice_state = state
+        if intake and state.get("error_type") == "ValueError":
+            notice_state = dict(state, error="提取结果需要核对")
+        blocked_notice(notice_state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
         if not (resumable and not pending_books):
             blocked_details(state)
     inline_parse_warnings(folder, state)
@@ -2151,8 +2154,9 @@ def import_research_data():
 
 
 @st.dialog("放弃本批资料？")
-def confirm_discard_batch(folder):
-    st.warning("本批上传文件和中间结果将永久删除。")
+def confirm_discard_batch(folder, *, partial=False):
+    st.warning("已入库的资料不受影响，仅放弃未通过的文件及中间结果。" if partial
+               else "本批上传文件和中间结果将永久删除。")
     cancel, confirm = st.columns(2)
     if cancel.button("取消"):
         st.rerun()
@@ -2168,14 +2172,80 @@ def confirm_discard_batch(folder):
             st.rerun()
 
 
+def paused_intake_review(folder, state, committed):
+    labels = {row["source"]: row["label"] for row in state["sources"]}
+    issues = state.get("extraction_issues") or {}
+    st.warning("有资料未通过数值校验，其余已验收的资料可以先入库。未通过的资料会保留，不会丢失。")
+    try:
+        plan, profiles, atoms, _ = library_ingest.pending_publication(folder, state)
+        if not issues:
+            # Earlier runs stored failed block IDs only inside the diagnostic.
+            documents = (state.get("progress") or {}).get("documents", {})
+            raw = state.get("error_detail") or state.get("error") or ""
+            ids = set(re.findall(r'"(CH[a-f0-9]{24})"\s*:', raw))
+            for job in plan["jobs"]:
+                source = job["source"]
+                if documents.get(source, {}).get("failed_batches"):
+                    doc = retrieve.read_parse(folder / "library", job)
+                    issues[source] = [dict(page=chunk.get("page"), text=chunk["text"]) for chunk in doc["chunks"]
+                                      if chunk["chunk_id"] in ids]
+    except (ValueError, OSError):
+        st.warning("暂时无法读取已验收的资料，请重试提取。")
+    else:
+        for source, label in labels.items():
+            if source in profiles and source not in issues:
+                continue
+            lines = []
+            for row in issues.get(source, [])[:4]:
+                page = f"第 {row['page']} 页 · " if row.get("page") else ""
+                excerpt = " ".join(row["text"].split())
+                lines.append(html.escape(page + excerpt[:140] + ("…" if len(excerpt) > 140 else "")))
+            if len(issues.get(source, [])) > 4:
+                lines.append(f"还有 {len(issues[source]) - 4} 处待核对，可展开技术细节。")
+            st.html(f"<div><strong>{html.escape(label)}</strong>：需要核对以下原文中的数值和单位" +
+                    "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
+        if issues:
+            st.caption("下一步：点击「重试待处理资料」，只会重新处理未通过的文件；若仍未通过，请对照原文核对上述数值。")
+        if committed:
+            st.caption(f"本批已入库 {len(committed)} 份资料。")
+        ready = [source for source in labels if source in profiles and source not in committed]
+        if ready:
+            picked = st.multiselect("已验收，可确认入库的资料", ready, default=ready, format_func=labels.__getitem__,
+                                    key=f"intake-accepted-{folder.name}-{len(committed)}")
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                publish = st.button("确认已验收资料入库", disabled=not picked)
+                if picked:
+                    count = sum(atom["source"] in picked for atom in atoms.values())
+                    st.caption(f"已选 {len(picked)} 份 · {count} 条信息")
+            if publish:
+                key = credential(state["provider"], folder)
+                if state["provider"] == "deepseek" and not key:
+                    project_key_dialog(folder)
+                else:
+                    try:
+                        with st.spinner(f"正在对照{library_label()}并提交…"):
+                            library_ingest.publish_batch(shared_root(), folder,
+                                jobs_mod.job_generator(state, key, compact=False), sources=picked)
+                    except (ValueError, OSError, sqlite3.Error, Timeout) as exc:
+                        st.error("这次未能确认入库，请稍后重试。")
+                        with st.expander("入库技术细节"):
+                            st.code(str(exc).replace(key, "[密钥已隐藏]") if key else str(exc), language=None)
+                    else:
+                        save_and_rerun()
+    resume_run(folder, state, label="重试待处理资料")
+
+
 def intake_batch_page(folder):
     state = active_project(folder)
     phase = state["phase"]
     step = (4 if phase in {"evidence_review", "library_committed"} else
             3 if phase == "retrieve_queued" or state.get("retry") == "retrieve_queued" else 2)
     running = phase in jobs_mod.JOBS or background_worker().progress(folder) is not None
+    pending_review = library_ingest.has_pending_review(state)
+    committed = library_ingest.committed_sources(shared_root(), state) if pending_review else set()
     intake_header(INTAKE_STEPS[step - 1], step,
-                  batch=None if phase == "library_committed" else folder, running=running)
+                  batch=None if phase == "library_committed" else folder, running=running,
+                  partial=bool(committed))
     if running:
         st.caption(f"返回{library_label()}后，已经启动的处理会继续在后台运行。")
     if phase == "library_committed":
@@ -2213,9 +2283,12 @@ def intake_batch_page(folder):
     project_job_status(folder, state)
     if phase == "bibliography_review":
         bibliography_page(folder, state)
-        extraction_form(folder, state)
+        extraction_form(folder, state, intake=True)
     elif phase == "blocked":
-        extraction_form(folder, state)
+        if pending_review:
+            paused_intake_review(folder, state, committed)
+        else:
+            extraction_form(folder, state, intake=True)
 
 
 def shared_projects_page(*, create=False):
