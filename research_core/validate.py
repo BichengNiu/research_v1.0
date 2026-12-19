@@ -327,16 +327,18 @@ def numeric_spans(chunk):
 
 def delimited_table(location):
     if match := re.fullmatch(r'(page \d+/table \d+)/row (\d+)', location):
-        return ('pdf', match[1]), int(match[2])
-    if match := re.fullmatch(r'lines? (\d+)(?:-\d+)?', location):
-        return ('text',), int(match[1])
-    return None, None
+        row = int(match[2])
+        return ('pdf', match[1]), row, row
+    if match := re.fullmatch(r'lines? (\d+)(?:-(\d+))?', location):
+        return ('text',), int(match[1]), int(match[2] or match[1])
+    return None, None, None
 
 
 TABLE_UNIT_ALIASES = {
     'usd': '美元', 'us$': '美元', 'aed': '迪拉姆', 'cny': '元', 'rmb': '元', '人民币': '元',
     'eur': '欧元', 'gbp': '英镑', 'jpy': '日元', 'hkd': '港元', 'cad': '加元',
     'aud': '澳元', 'chf': '瑞士法郎', 'percent': '%', 'percentage': '%', '百分比': '%',
+    'people': '人',
     'pct': '%', 'pct.': '%', '千分比': '‰', '‰': '‰',
     'us dollar': '美元', 'us dollars': '美元',
     'usd million': '百万美元', 'usd millions': '百万美元', 'million usd': '百万美元',
@@ -380,6 +382,8 @@ class DelimitedUnitIndex:
         self.rows = {}
         self.headers = {}
         self.section_headings = {}
+        previous_text_row = 0
+        text_table_start = 0
         heading = None
         for chunk in chunks:
             kind = chunk['kind']
@@ -388,16 +392,31 @@ class DelimitedUnitIndex:
                     heading = chunk
                 continue
             self.section_headings[chunk['chunk_id']] = heading
-            table, row_number = delimited_table(chunk['location'])
+            table, row_start, row_end = delimited_table(chunk['location'])
             if table is None:
                 continue
+            text = table[0] == 'text'
+            if text:
+                if not text_table_start or row_start != previous_text_row + 1:
+                    text_table_start = row_start
+                previous_text_row = row_end
+                table = (*table, text_table_start)
+            first = row_start == (text_table_start if text else 1)
             key = kind, table
             cid = chunk['chunk_id']
             cells = numeric_cells(chunk['text'], kind)
             offsets = [offset for offset, _ in cells]
             self.rows[cid] = (key, offsets, cells)
-            if row_number == 1:
+            if first and (not text or not any(
+                    VALUE.fullmatch(value.strip()) or PAT.fullmatch(value.strip()) for _, value in cells)):
                 self.headers.setdefault(key, (cid, tuple(header_unit(cid, *cell) for cell in cells)))
+
+    def local_anchors(self, chunk, anchors):
+        """Keep exact legacy anchors unless the source identifies another table."""
+        row = self.rows.get(chunk['chunk_id'])
+        return [anchor for anchor in anchors if not isinstance(anchor, dict)
+                or (source := self.rows.get(anchor.get('chunk_id'))) is None
+                or (row is not None and source[0] == row[0])]
 
     def unit(self, chunk, start, end, anchors):
         cid = chunk['chunk_id']
@@ -1239,19 +1258,23 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
                 anchors = e.get('relation_anchors', [])
+                legacy_csv = (allow_legacy_table_units and ch['kind'] in ('csv_row','tsv_row')
+                              and doc.get('backend') == 'text')
+                if legacy_csv:
+                    if unit_index is None:
+                        unit_index = DelimitedUnitIndex(anchor_chunks.values())
+                    anchors = unit_index.local_anchors(ch, anchors)
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
                                              anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
-                legacy_csv = (allow_legacy_table_units and ch['kind'] in ('csv_row','tsv_row')
-                              and doc.get('backend') == 'text')
-                if legacy_csv and (e.get('unit') == 'unknown' or unit is None
-                                   or isinstance(e.get('unit'),str) and table_unit_name(e['unit']) != unit):
+                if legacy_csv and e.get('unit') == 'unknown':
                     # Previously accepted CSV/TSV records may quote a standalone unit
                     # declaration or predate the host's detection of a column unit.
                     unit = None
                 scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
                                                   and doc.get('backend') not in ('html-local', 'xlsx-local') and not legacy_csv)
-                check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
+                numeric_evidence = dict(e, relation_anchors=anchors) if legacy_csv else e
+                check_numeric(numeric_evidence,ch['text'],a,b,bad,ch['kind'],cells=cells,
                               table_unit=unit, scoped_unit=scoped_unit,
                               legacy_declaration=legacy_csv and unit is None)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:

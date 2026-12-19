@@ -160,6 +160,39 @@ class ExtractionQuality(unittest.TestCase):
             self.assertEqual(percent["unit"], "%")
             self.assertIn(anchor, percent["relation_anchors"])
 
+    def test_delimited_unit_headers_and_anchors_stop_at_blank_rows(self):
+        for suffix, delimiter in (("csv", ","), ("tsv", "\t")):
+            with self.subTest(suffix=suffix):
+                rows = [
+                    ["Month", '"Revenue\n(USD)"'], ["May", "10"], [],
+                    ["Month", "Population (people)"], ["May", "100"], [], ["May", "200"],
+                ]
+                text = "\n".join(delimiter.join(row) for row in rows)
+                doc = ingest.parse_document(text.encode(), f"sources/tables.{suffix}")
+                first, revenue, second, population, headerless = doc["chunks"]
+                self.assertEqual([row["location"] for row in doc["chunks"]],
+                                 ["lines 1-2", "line 3", "line 5", "line 6", "line 8"])
+                blocks = {row["chunk_id"]: row for row in doc["chunks"]}
+                index = validate.DelimitedUnitIndex(blocks.values())
+                for row, literal, unit, header in (
+                    (revenue, "10", "美元", first),
+                    (population, "100", "人", second),
+                    (headerless, "200", "unknown", None),
+                ):
+                    raw = raw_atom(row, row["text"], literal, unit="unknown", summary=f"五月记录为{literal}")
+                    atom, = passes_mod.attach_candidates([raw], doc, blocks, "统计表", unit_index=index).values()
+                    self.assertEqual(atom["unit"], unit)
+                    self.assertEqual(validate.atom_issues(doc, atom, row, blocks, unit_index=index), [])
+                    self.assertEqual([a["chunk_id"] for a in atom["relation_anchors"]],
+                                     [header["chunk_id"]] if header else [])
+                    if header is not first:
+                        foreign = dict(chunk_id=first["chunk_id"], quote="USD",
+                                       quote_start=first["text"].index("USD"))
+                        wrong = dict(atom, unit="USD", relation_anchors=[foreign])
+                        for cached in (False, True):
+                            self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                                doc, wrong, row, blocks, unit_index=index, allow_legacy_table_units=cached))
+
     def test_currency_header_preserves_exact_anchors_and_legacy_cached_atoms(self):
         with TemporaryDirectory() as temp:
             project = Path(temp)
