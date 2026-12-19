@@ -2256,8 +2256,8 @@ def paused_intake_review(folder, state, committed):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     issues = state.get("extraction_issues") or {}
     diagnostic = state.get("error_detail") or state.get("error") or ""
-    unit_failure = state.get("extraction_unit_issue") or validate.UNIT_CONTEXT_ERROR in diagnostic
-    st.warning("有资料未通过数值校验，其余已验收的资料可以先入库。未通过的资料会保留，不会丢失。")
+    recoverable = True
+    st.warning("有资料未通过验收，其余已验收的资料可以先入库。未通过的资料会保留。")
     try:
         plan, profiles, atoms, _ = library_ingest.pending_publication(folder, state)
         if not issues:
@@ -2273,6 +2273,17 @@ def paused_intake_review(folder, state, committed):
     except (ValueError, OSError):
         st.warning("暂时无法读取已验收的资料。请查看技术细节，保留原件和当前批次。")
     else:
+        failed = labels.keys() - profiles.keys()
+        if "extraction_unit_sources" in state:
+            unit_sources = failed.intersection(state["extraction_unit_sources"])
+        elif len(failed) == 1 and (state.get("extraction_unit_issue") or validate.UNIT_CONTEXT_ERROR in diagnostic):
+            unit_sources = failed
+        else:
+            # Older pauses only have source-prefixed diagnostic lines. A batch flag alone
+            # cannot identify a failed file when there is more than one.
+            unit_sources = {line.split(":", 1)[0] for line in diagnostic.splitlines()
+                            if validate.UNIT_CONTEXT_ERROR in line} & failed
+        recoverable = bool(failed - unit_sources)
         for source, label in labels.items():
             if source in profiles and source not in issues:
                 continue
@@ -2283,12 +2294,14 @@ def paused_intake_review(folder, state, committed):
                 lines.append(html.escape(page + excerpt[:140] + ("…" if len(excerpt) > 140 else "")))
             if len(issues.get(source, [])) > 4:
                 lines.append(f"还有 {len(issues[source]) - 4} 处待核对，可展开技术细节。")
-            st.html(f"<div><strong>{html.escape(label)}</strong>：需要核对以下原文中的数值和单位" +
+            reason = "需要核对以下原文中的数值和单位" if source in unit_sources else "以下原文未通过验收"
+            st.html(f"<div><strong>{html.escape(label)}</strong>：{reason}" +
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
-        if unit_failure:
-            st.caption("请在原文件中把单位明确写在对应数值旁，或补齐表头及单位。"
+        if unit_sources:
+            names = "、".join(label for source, label in labels.items() if source in unit_sources)
+            st.caption(f"请订正「{names}」，把单位明确写在对应数值旁，或补齐表头及单位。"
                        "确认已验收资料入库后，可放弃失败文件并上传订正版本。")
-        elif issues:
+        if recoverable and issues:
             st.caption("「重试待处理资料」只会重新处理未通过的文件。")
         if committed:
             st.caption(f"本批已入库 {len(committed)} 份资料。")
@@ -2320,10 +2333,10 @@ def paused_intake_review(folder, state, committed):
             st.caption("已验收资料全部入库后，即可只放弃失败文件。")
         if st.button("只放弃失败文件", disabled=bool(ready)):
             confirm_discard_batch(folder, failed_only=True)
-    if unit_failure:
-        blocked_details(state)
-    else:
+    if recoverable:
         resume_run(folder, state, label="重试待处理资料")
+    else:
+        blocked_details(state)
 
 
 def intake_batch_page(folder):

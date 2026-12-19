@@ -34,6 +34,19 @@ def raw_atom(chunk, quote, literal, **fields):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_saved_html_table_accepts_separately_quoted_unit(self):
+        document = ingest.parse_document(
+            b"<p>Units: %</p><table><tr><th>Year</th><th>Growth</th></tr>"
+            b"<tr><td>2025</td><td>7.1</td></tr></table>", "sources/table.html")
+        declaration, _, row = document["chunks"]
+        blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
+        raw = raw_atom(row, row["text"], "7.1", unit="%", relation_anchors=[
+            dict(chunk_id=declaration["chunk_id"], quote="%", quote_start=declaration["text"].index("%"))])
+        atom, = passes_mod.attach_candidates([raw], document, blocks, "HTML 表格").values()
+        self.assertEqual(validate.atom_issues(document, atom, row, blocks), [])
+        self.assertIn(validate.UNIT_CONTEXT_ERROR,
+                      validate.atom_issues(document, dict(atom, relation_anchors=[]), row, blocks))
+
     def test_bare_table_cells_inherit_only_their_explicit_unit(self):
         for kind, header, row, locations, literal, unit in (
             ("csv_row", '季度,"通胀率(%)",指数', "2025Q1,7.1,8.3", ("line 1", "line 2"), "7.1", "%"),

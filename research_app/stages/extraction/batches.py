@@ -323,12 +323,12 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     active, failure = 0, None
     batch_failures = []
     review_locations = defaultdict(list)
-    unit_failure = False
+    unit_failure_sources = set()
 
     def record_review_failure(work, task, exc):
-        nonlocal unit_failure
-        unit_failure |= exc.unit_failure
         source = work["job"].get("source", work["report_label"])
+        if exc.unit_failure:
+            unit_failure_sources.add(source)
         if task is not None:
             work["failed_batches"].add(task["number"])
         batch_failures.append(f"{source}: {exc}")
@@ -404,7 +404,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
         raise failure
     if batch_failures:
         raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可继续并复用：\n" + "\n".join(batch_failures),
-                                      documents=dict(review_locations), unit_failure=unit_failure)
+                                      documents=dict(review_locations),
+                                      unit_failure_sources=sorted(unit_failure_sources))
 
 
 def finish_catalog(folder, state, run):
@@ -417,6 +418,7 @@ def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
     state.pop("extraction_issues", None)
     state.pop("extraction_unit_issue", None)
+    state.pop("extraction_unit_sources", None)
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
@@ -482,7 +484,7 @@ def retrieve_job(folder, state, generate):
         extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     except passes.BatchReviewError as exc:
         state["extraction_issues"] = exc.documents
-        state["extraction_unit_issue"] = exc.unit_failure
+        state["extraction_unit_sources"] = list(exc.unit_failure_sources)
         raise
     state["progress"]["stage"] = "finish"
     projects.save(folder / "state.json", state)

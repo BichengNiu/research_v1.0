@@ -1363,7 +1363,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
-                    return {"issues": [{"sections": [0], "problem": "修正第一组"}] if calls["global"] <= 3 else []}
+                    return {"issues": [{"sections": [1, 0], "block": 0, "claim": 0,
+                                        "problem": "修正跨节重复陈述"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Check the supplied editable limitations"):
                     checked.extend(payload["limitations"].values())
                     self.assertIn("evidence", payload)
@@ -1379,12 +1380,17 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
             pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 3, "global": 1, "abstract": 1})
+            mapping = common.load_record(folder / "checkpoints/s/large/mapping.json")["paragraphs"]
+            paragraph, = [int(pid[1:]) for pid, row in mapping.items()
+                          if row == {"section": 1, "paragraph": "P001"}]
+            self.assertGreater(paragraph, 1)
             pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
             report = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
-            self.assertTrue(any(text.endswith("修正第一组") for text in report["limitations"]))
-            self.assertFalse(any("修正第一组" in text for text in checked))
+            finding, = [text for text in report["limitations"] if text.endswith("修正跨节重复陈述")]
+            self.assertIn(f"「第二组」（第2节第{paragraph}段第1句）、「第一组」（第1节）", finding)
+            self.assertFalse(any("修正跨节重复陈述" in text for text in checked))
 
     def test_open_abstract_finding_is_disclosed(self):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):

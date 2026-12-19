@@ -170,6 +170,7 @@ class SharedIntake(unittest.TestCase):
             details = [box for box in ui.expander if box.label == "技术细节"]
             self.assertEqual(len(details), 1)
             self.assertIn("partial numeric range", details[0].code[0].value)
+            state.pop("extraction_unit_sources")
             state["error_detail"] += "\nunit not supported by literal/quoted unit context"
             projects_mod.save(folder / "state.json", state)
             ui.run()
@@ -177,6 +178,40 @@ class SharedIntake(unittest.TestCase):
             discard = next(button for button in ui.button if button.label == "只放弃失败文件")
             self.assertTrue(discard.proto.disabled)
             self.assertTrue(any("上传订正版本" in caption.value for caption in ui.caption))
+
+    def test_mixed_unit_pause_keeps_retry_and_model_switch_for_other_files(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            folder, state = mixed_intake(Path(data) / "unified")
+            paths = {row["label"]: row["source"] for row in state["sources"]}
+
+            def model(prompt, payload, **options):
+                for row in payload.get("chunks", []):
+                    if row["location"].startswith("page "):
+                        raise host.InvalidModelOutput(validate.UNIT_CONTEXT_ERROR)
+                    if row["location"].startswith("HTML block"):
+                        raise host.InvalidModelOutput("模型响应缺少正文判断")
+                return intake_model(prompt, payload, **options)
+
+            with self.assertRaises(passes.BatchReviewError) as failure:
+                batches.retrieve_job(folder, state, model)
+            jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
+            projects_mod.save(folder / "state.json", state)
+            self.assertEqual(set(state["extraction_issues"]), {paths["estimates.pdf"], paths["public.html"]})
+            self.assertEqual(state["extraction_unit_sources"], [paths["estimates.pdf"]])
+
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            retry = next((button for button in ui.button if button.label == "重试待处理资料"), None)
+            self.assertIsNotNone(retry)
+            self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
+            guidance = [item.value for item in ui.caption if "上传订正版本" in item.value]
+            self.assertEqual(len(guidance), 1)
+            self.assertIn("estimates.pdf", guidance[0])
+            self.assertNotIn("public.html", guidance[0])
 
     def test_discard_only_deletes_the_target_batch(self):
         old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])

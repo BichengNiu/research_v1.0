@@ -17,11 +17,12 @@ def model_block(row):
 class BatchReviewError(ValueError):
     """Local semantic failure; other independent batches may still complete."""
 
-    def __init__(self, message, *, chunks=(), documents=None, unit_failure=False):
+    def __init__(self, message, *, chunks=(), documents=None, unit_failure=False, unit_failure_sources=()):
         super().__init__(message)
         self.chunks = chunks
         self.documents = documents or {}
         self.unit_failure = unit_failure or validate.UNIT_CONTEXT_ERROR in message
+        self.unit_failure_sources = tuple(unit_failure_sources)
 
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,

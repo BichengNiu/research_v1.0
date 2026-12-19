@@ -1142,8 +1142,10 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values())
                 unit = explicit[0] if explicit else None
+                scoped_unit = unit is not None or (ch['kind'] in ('csv_row','tsv_row')
+                                                  and doc.get('backend') != 'html-local')
                 check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
-                              table_unit=unit, scoped_unit=unit is not None or ch['kind'] in ('csv_row','tsv_row'))
+                              table_unit=unit, scoped_unit=scoped_unit)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')

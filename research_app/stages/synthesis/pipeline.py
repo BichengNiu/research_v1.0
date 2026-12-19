@@ -302,16 +302,20 @@ def save_sections(ctx, sections):
                 common.save_record(path, dict(record, result=section), overwrite=True)
 
 
-def reader_finding(issue, *, sections, task):
+def reader_finding(issue, *, sections, summaries, mapping, task):
     indices = issue["sections"]
-    section = sections[indices[0]]["draft"]
-    target = "、".join(f"「{sections[index]['draft']['title']}」" for index in indices)
-    paragraphs = [i for i, block in enumerate(document.paragraph_blocks(section, task), 1)
-                  if block == issue.get("block")]
+    primary = indices[0]
+    section = sections[primary]["draft"]
+    local_paragraphs = {f"P{i:03}" for i, block in enumerate(document.paragraph_blocks(section, task), 1)
+                        if block == issue.get("block")}
+    paragraphs = [str(int(pid[1:])) for pid, row in mapping.items()
+                  if row["section"] == primary and row["paragraph"] in local_paragraphs]
+    locations = {index: f"第{index + 1}节" for index in indices}
     if paragraphs:
-        target += "第" + "、".join(map(str, paragraphs)) + "段"
+        locations[primary] += "第" + "、".join(paragraphs) + "段"
         if len(paragraphs) == 1 and issue.get("claim") is not None:
-            target += f"第{issue['claim'] + 1}句"
+            locations[primary] += f"第{issue['claim'] + 1}句"
+    target = "、".join(f"「{summaries[index]['title']}」（{locations[index]}）" for index in indices)
     note = collaboration.open_note(dict(issue, target=target))
     ids = [eid for eid in issue.get("evidence_ids", []) if eid not in note]
     return note + ("。涉及证据：" + "、".join(ids) if ids else "")
@@ -569,10 +573,9 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown, _ = merged
-    global_notes = [reader_finding(issue, sections=sections, task=task)
-                    for number, issue in enumerate(issues) if number not in resolved]
-
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
+    global_notes = [reader_finding(issue, sections=sections, summaries=summaries, mapping=mapping, task=task)
+                    for number, issue in enumerate(issues) if number not in resolved]
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
     abstract_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries)
     abstract_repairs = [synthesis_contracts_mod.SYNTHESIS_ABSTRACT_REPAIRS]
