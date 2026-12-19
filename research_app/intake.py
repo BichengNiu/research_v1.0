@@ -173,6 +173,37 @@ def _initial_scan(path, *, include_images):
     return blocks, pictures
 
 
+_PAGE_CHROME = re.compile(r"cookie|consent|gdpr|banner|breadcrumb|navbar|(^|[-_ ])(nav|menu|footer|sidebar|popup|modal)([-_ ]|$)", re.I)
+
+
+def html_title_candidate(path):
+    """Return the one visible main-content <h1> of a saved page, or None when it is absent or ambiguous."""
+    from research_core.local_sources import local_html
+    soup = local_html(path.read_bytes())
+
+    def chrome(tag):
+        for node in [tag, *tag.parents]:
+            label = " ".join([node.get("id") or "", *(node.get("class") or [])])
+            if (node.name in {"nav", "footer", "aside", "dialog", "script", "style", "noscript", "template"}
+                    or node.has_attr("hidden") or node.get("aria-hidden") == "true"
+                    or node.get("role") in {"navigation", "banner", "contentinfo", "dialog", "complementary"}
+                    or _PAGE_CHROME.search(label)
+                    or node.name == "header" and not node.find_parent(["article", "main"])):
+                return True
+        return False
+
+    found = {}
+    for tag in soup.find_all("h1"):
+        text = " ".join(tag.get_text(" ", strip=True).split())
+        if text and len(text) <= 500 and not chrome(tag):
+            found.setdefault(text, bool(tag.find_parent(["article", "main"])))
+    for pool in (
+            [text for text, in_main in found.items() if in_main], list(found)):
+        if len(pool) == 1:
+            return pool[0]
+    return None
+
+
 def pending_visuals(state, source):
     completed = {row["location"]: row["media_hash"] for row in state["adapters"].get(source, {}).get("images", [])}
     return [row for row in state["books"].get(source, {}).get("images", [])
@@ -352,6 +383,10 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                     with stage(f"核对并合并资料 {source}"):
                         fields, source_type = metadata.pop(source)
                         confirmed = metadata_confirmed(fields, source_type)
+                        title = None if "title" in fields or not source.lower().endswith(".html")                             else html_title_candidate(folder / source)
+                        if title:  # A candidate stays unconfirmed until the researcher reviews it.
+                            fields = fields | dict(title=dict(value=title, status="网页正文一级标题（候选）",
+                                                              source="网页正文 <h1>", quote=title))
                         state["books"][source] = dict(fields=fields, candidates=[], note="", preview=blocks,
                             images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
                                     for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,

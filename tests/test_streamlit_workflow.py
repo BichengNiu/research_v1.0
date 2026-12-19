@@ -1891,6 +1891,17 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(saved[0]["text"], "Industry | GDP growth\nRetail | 6%")
             self.assertNotIn("text", saved[1])
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
+            self.assertEqual([tab.label for tab in ui.tabs if tab.label.startswith("图片")],
+                             ["图片 1 · 已核对", "图片 2 · 已核对"])
+            # Wide review hides the bibliography form and keeps the chart editor; switching back restores it.
+            self.assertTrue(ui.text_input)
+            ui.button(key="image-review-wide-switch").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(ui.text_input)
+            self.assertEqual(ui.button(key="image-review-wide-switch").label, "退出宽屏核对")
+            self.assertTrue(ui.text_area)
+            ui.button(key="image-review-wide-switch").click().run()
+            self.assertTrue(ui.text_input)
 
     def test_blocked_batch_renders_image_review_for_each_pending_docx(self):
         from zipfile import ZipFile
@@ -2046,7 +2057,7 @@ class StreamlitWorkflow(unittest.TestCase):
                              ["单位：%", "说明：初值", second])
             self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
             self.assertNotIn("GPT 转录草稿。请对照原图核对后保存。", [caption.value for caption in ui.caption])
-            image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1", "图片 2"}]
+            image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1 · 待核对", "图片 2 · 待核对"}]
             self.assertEqual([len(tab.divider) for tab in image_tabs], [1, 1])
             self.assertEqual([checkbox.label for tab in image_tabs for checkbox in tab.checkbox], ["该图无需录入"] * 2)
             self.assertEqual(projects_mod.read(state_path)["adapters"], {})
