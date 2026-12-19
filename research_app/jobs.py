@@ -255,7 +255,7 @@ def initialization_stage(project_id, label):
 
 
 def initialize_workspace(workspace, name, uploads, *, provider, api_key, credential_secret,
-                         ai_settings=None, scoped_sources=False):
+                         ai_settings=None, scoped_sources=False, progress=None):
     """Publish an intake workspace only after its bibliography job succeeds."""
     # Keep upload order in the ID because source paths are numbered in that order.
     project_id = (common.key(["intake-batch-1", [common.digest(raw) for _, raw in uploads]])[:32]
@@ -282,7 +282,8 @@ def initialize_workspace(workspace, name, uploads, *, provider, api_key, credent
             with stage(f"准备 AI 连接 ({state['provider']})"):
                 generate = job_generator(state, api_key)
             with stage("识别书目与图表"):
-                intake.bibliography(folder, state, generate, stage=stage)
+                intake.bibliography(folder, state, generate, stage=stage,
+                                    **({"progress": progress} if progress else {}))
             with stage("保存核对状态"):
                 state["revision"] += 1
                 projects.save(folder / "state.json", state)

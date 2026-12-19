@@ -302,9 +302,19 @@ def save_sections(ctx, sections):
                 common.save_record(path, dict(record, result=section), overwrite=True)
 
 
-def numbered(issue, *, outline):
-    return re.sub(r"第(\d+)节", lambda match: f"第{int(match[1]) + 1}节"
-                  if int(match[1]) < len(outline["sections"]) else match[0], collaboration.open_note(issue))
+def reader_finding(issue, *, sections, task):
+    indices = issue["sections"]
+    section = sections[indices[0]]["draft"]
+    target = "、".join(f"「{sections[index]['draft']['title']}」" for index in indices)
+    paragraphs = [i for i, block in enumerate(document.paragraph_blocks(section, task), 1)
+                  if block == issue.get("block")]
+    if paragraphs:
+        target += "第" + "、".join(map(str, paragraphs)) + "段"
+        if len(paragraphs) == 1 and issue.get("claim") is not None:
+            target += f"第{issue['claim'] + 1}句"
+    note = collaboration.open_note(dict(issue, target=target))
+    ids = [eid for eid in issue.get("evidence_ids", []) if eid not in note]
+    return note + ("。涉及证据：" + "、".join(ids) if ids else "")
 
 
 def semantic_defect(index, *, issues, located):
@@ -559,7 +569,8 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown, _ = merged
-    global_notes = [numbered(issue, outline=outline) for number, issue in enumerate(issues) if number not in resolved]
+    global_notes = [reader_finding(issue, sections=sections, task=task)
+                    for number, issue in enumerate(issues) if number not in resolved]
 
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}

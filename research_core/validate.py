@@ -210,7 +210,7 @@ PDF_CELL_NUMBER = rf'{NUM}(?:\s?[%％])?'
 PDF_DATA_CELL = re.compile(
     rf'{PDF_CELL_NUMBER}(?:(?:[ \t]*-[ \t]+|[ \t]*[–—][ \t]*|-){PDF_CELL_NUMBER})?'
 )
-PDF_YEAR_HEADER = re.compile(r'(?P<label>\D+?)\s+(?P<years>\d{4}[A-Za-z]?(?:[ \t]+\d{4}[A-Za-z]?){2,})')
+PDF_YEAR_HEADER = re.compile(r'(?:(?P<label>\D+?)\s+)?(?P<years>\d{4}[A-Za-z]?(?:[ \t]+\d{4}[A-Za-z]?){2,})')
 PDF_PERCENT = r'(?:(?:percentages?|percent)(?![ \t]+points?\b)|[%％])(?=\W|$)'
 PDF_PERCENT_NOTE = re.compile(
     rf'\b(?:all\s+)?(?:table\s+)?values\s+(?:are\s+)?(?:in\s+)?{PDF_PERCENT}'
@@ -253,6 +253,10 @@ def pdf_table_unit(chunk, start, end, chunks):
                 cells = pdf_row_cells(line)
                 if not any(offset+m.start() <= start < end <= offset+m.end() for m in cells):
                     return None
+                inline = re.search(r'[(（]\s*([%％])\s*[)）]\s*$', line[:cells[0].start()])
+                if inline:
+                    return dict(chunk_id=block['chunk_id'], quote=inline[1],
+                                quote_start=offset+inline.start(1))
                 while previous and not PDF_YEAR_HEADER.fullmatch(previous[-1][2].strip()) and len(pdf_row_cells(previous[-1][2])) == len(cells):
                     previous.pop()
                 for index in (-1, -2):
@@ -262,7 +266,7 @@ def pdf_table_unit(chunk, start, end, chunks):
                     header = PDF_YEAR_HEADER.fullmatch(heading.strip())
                     if not header or len(header['years'].split()) != len(cells):
                         continue
-                    inline = re.search(r'[(（]\s*([%％])\s*[)）]', header['label'])
+                    inline = re.search(r'[(（]\s*([%％])\s*[)）]', header['label'] or '')
                     if inline and index == -1:
                         return dict(chunk_id=block_id, quote=inline[1],
                                     quote_start=pos+heading.index(heading.strip())+inline.start(1))
@@ -318,6 +322,46 @@ def numeric_spans(chunk):
             if m and not found: found.append((m.start(1),m.end(1),m.group(1)))
         matches.extend((offset+a,offset+b,token) for a,b,token in found)
     return sorted(matches)
+
+
+def delimited_column_unit(chunk, start, end, chunks):
+    """Find an explicit unit in the matching column of a CSV or worksheet header."""
+    kind = chunk['kind']
+    if kind not in ('csv_row', 'tsv_row'):
+        return None
+    location = chunk['location']
+    sheet = re.fullmatch(r'(.+)!A(\d+):[A-Z]+\2', location)
+    table = re.fullmatch(r'(page \d+/table \d+)/row \d+', location)
+    if sheet:
+        header_location = re.compile(re.escape(sheet[1]) + r'!A1:[A-Z]+1')
+    elif table:
+        header_location = re.compile(re.escape(table[1]) + '/row 1')
+    elif re.fullmatch(r'lines? \d+(?:-\d+)?', location):
+        header_location = re.compile(r'line 1|lines 1-\d+')
+    else:
+        return None
+    header = next((source for source in chunks if source['kind'] == kind
+                   and header_location.fullmatch(source['location'])), None)
+    if header is None or header['chunk_id'] == chunk['chunk_id']:
+        return None
+    cells = numeric_cells(chunk['text'], kind)
+    headings = numeric_cells(header['text'], kind)
+    if len(cells) != len(headings):
+        return None
+    for column, ((pos, value), (head_pos, label)) in enumerate(zip(cells, headings)):
+        if not (pos <= start < end <= pos + len(value) and re.fullmatch(VALUE, value.strip())):
+            continue
+        contexts = [(header, head_pos, label)]
+        if table and column:
+            contexts.append((chunk, *cells[0]))
+        for source, offset, heading in contexts:
+            match = re.search(r'[(（]\s*([^()（）]+?)\s*[)）]\s*$', heading)
+            if match:
+                unit = unicodedata.normalize('NFKC', match[1])
+                if unit in (*UNITS, '万桶/日', '桶/日', '美元/桶', '迪拉姆/桶', '美元/升', '迪拉姆/升'):
+                    return unit, dict(chunk_id=source['chunk_id'], quote=match[1], quote_start=offset+match.start(1))
+        break
+    return None
 
 
 def visual_segments(text):
@@ -413,7 +457,10 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
                  if offset<=start and end<=offset+len(value)),None)
 
 
-def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,pdf_percent=False):
+UNIT_CONTEXT_ERROR = 'unit not supported by literal/quoted unit context'
+
+
+def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_unit=False):
     literal=e['value_literal']
     value=e['value']
     unit=e['unit']
@@ -479,17 +526,18 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,pdf_percent=False):
         if '每桶' in unit_context: permitted.add(base+'/桶')
         if '每升' in unit_context: permitted.add(base+'/升')
     # PDF percentage declarations must belong to this table, even if a model quotes another unit note.
-    if not base and pdf_percent: permitted.add('%')
-    if not base and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
+    if not literal_unit and table_unit:
+        permitted = {table_unit}
+    if not base and not scoped_unit and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
         permitted.add(unit)
-    if not base and not any(literal_unit.startswith(u) for u in UNITS):
+    if not base and not table_unit and not any(literal_unit.startswith(u) for u in UNITS):
         # Small explicit bilingual lexicon for units/counted entities in the same quoted clause or table row.
         # Semantic association of a count to its entity still belongs to the reviewer.
         english={'家':r'\b(?:firms|businesses|companies|enterprises)\b','份':r'\bapplications\b','次':r'\b(?:resubmissions|times)\b','个百分点':r'\bpercentage points?\b','%':r'\bpercent\b','美元':r'\bUSD\b','天':r'\bdays?\b'}
         for u,pattern in english.items():
             if re.search(pattern,context,re.I): permitted.add(u)
     unknown_unit = unit == 'unknown' and not literal_unit and not permitted
-    if unit not in permitted and not unknown_unit: bad('unit not supported by literal/quoted unit context')
+    if unit not in permitted and not unknown_unit: bad(UNIT_CONTEXT_ERROR)
     attached=PAT.match(text[lo:hi],number_start-lo)
     if attached and lo+attached.end()>start+len(literal):
         bad('partial numeric token or missing attached unit')
@@ -848,9 +896,10 @@ def host_context(e, chunk, chunks):
     e['relation_anchors'] = anchors
     start, literal = e.get('value_start'), e.get('value_literal')
     if e.get('value') is not None and type(start) is int and nonempty(literal) and not printed_value(literal)[1]:
-        unit_anchor = pdf_table_unit(chunk, start, start+len(literal), chunks)
-        if unit_anchor and e.get('unit') in (None, 'unknown', '%', '％'):
-            e['unit'] = '%'
+        explicit = source_table_unit(chunk, start, start+len(literal), chunks)
+        if explicit and (e.get('unit') in (None, 'unknown', explicit[0])
+                         or explicit[0] == '%' and e.get('unit') == '％'):
+            e['unit'], unit_anchor = explicit
             if unit_anchor not in anchors:
                 anchors.append(unit_anchor)
     heading = section_heading(chunks, chunk['chunk_id'])
@@ -1042,6 +1091,12 @@ def retained_field_issues(e):
     return problems
 
 
+def source_table_unit(chunk, start, end, chunks):
+    if anchor := pdf_table_unit(chunk, start, end, chunks):
+        return '%', anchor
+    return delimited_column_unit(chunk, start, end, chunks)
+
+
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""
     problems=[]
@@ -1085,9 +1140,10 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
                 v=e.get('value_literal')
                 st=e.get('value_start')
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
-                unit_anchor = pdf_table_unit(ch, st, st+len(v), anchor_chunks.values())
+                explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values())
+                unit = explicit[0] if explicit else None
                 check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells,
-                              pdf_percent=bool(unit_anchor and unit_anchor in e.get('relation_anchors', [])))
+                              table_unit=unit, scoped_unit=unit is not None or ch['kind'] in ('csv_row','tsv_row'))
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')

@@ -17,10 +17,11 @@ def model_block(row):
 class BatchReviewError(ValueError):
     """Local semantic failure; other independent batches may still complete."""
 
-    def __init__(self, message, *, chunks=(), documents=None):
+    def __init__(self, message, *, chunks=(), documents=None, unit_failure=False):
         super().__init__(message)
         self.chunks = chunks
         self.documents = documents or {}
+        self.unit_failure = unit_failure or validate.UNIT_CONTEXT_ERROR in message
 
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
@@ -83,7 +84,8 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     pending = [row for row in chunks if outstanding(row)]
     if pending:
         raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000],
-                               chunks=pending)
+                               chunks=pending, unit_failure=any(
+                                   validate.UNIT_CONTEXT_ERROR in errors.get(row["chunk_id"], "") for row in pending))
     return done
 
 
@@ -248,13 +250,20 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                     issues = []
                     validate.check_numeric(item, chunk["text"], a, b, issues.append,
                                            chunk["kind"], cells=cells_by_chunk[cid])
-                    if "unit not supported by literal/quoted unit context" in issues:
+                    if validate.UNIT_CONTEXT_ERROR in issues:
                         unknown_issues = []
                         validate.check_numeric(dict(item, unit="unknown"), chunk["text"], a, b,
                                                unknown_issues.append, chunk["kind"], cells=cells_by_chunk[cid])
                         if not unknown_issues:
                             item["unit"] = "unknown"
         attach_source_context(item, chunk, document["chunks"], visible)
+        if (chunk["kind"] in ("csv_row", "tsv_row") and item.get("value") is not None
+                and common.nonempty(literal) and type(start) is int and not validate.printed_value(literal)[1]):
+            explicit = validate.delimited_column_unit(chunk, start, start + len(literal), document["chunks"])
+            if explicit and explicit[0] == item["unit"] and item["unit"] not in item["summary"]:
+                number = re.compile(rf"(?<![\d.,]){re.escape(item['value'])}(?![\d.,])")
+                if len(number.findall(item["summary"])) == 1:
+                    item["summary"] = number.sub(lambda match: match[0] + item["unit"], item["summary"])
         item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
@@ -300,7 +309,8 @@ def attach_source_context(item, chunk, chunks, visible):
     """Host-owned, deterministic source context: table header, column period and
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
-    ordered = chunks if chunk["kind"] == "text_block" else [row for row in chunks if row["chunk_id"] in visible]
+    ordered = (chunks if chunk["kind"] in ("text_block", "csv_row", "tsv_row")
+               else [row for row in chunks if row["chunk_id"] in visible])
     # host_context returns the complete record; fields it removes must not survive.
     record = validate.host_context(item, chunk, ordered)
     item.clear()
@@ -616,7 +626,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = ({row["chunk_id"]: row for row in document["chunks"]}
-                     if pdf else
+                     if pdf or any(row["kind"] in ("csv_row", "tsv_row") for row in group) else
                      {row["chunk_id"]: row for row in adjacent} | by_chunk)
     related = batches.required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without

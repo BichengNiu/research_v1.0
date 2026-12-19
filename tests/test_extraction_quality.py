@@ -34,6 +34,61 @@ def raw_atom(chunk, quote, literal, **fields):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_bare_table_cells_inherit_only_their_explicit_unit(self):
+        for kind, header, row, locations, literal, unit in (
+            ("csv_row", '季度,"通胀率(%)",指数', "2025Q1,7.1,8.3", ("line 1", "line 2"), "7.1", "%"),
+            ("csv_row", "月份,阿联酋原油日产量（万桶/日）,指数", "5月,190,210",
+             ("产量!A1:C1", "产量!A2:C2"), "190", "万桶/日"),
+            ("text_block", "2023 2024 2025", "Non-oil export growth (%) 7.1 8.3 9.0",
+             ("page 1/block 1", "page 1/block 2"), "7.1", "%"),
+        ):
+            with self.subTest(row=row):
+                if unit == "万桶/日":
+                    from openpyxl import Workbook
+
+                    workbook = Workbook()
+                    sheet = workbook.active
+                    sheet.title = "产量"
+                    sheet.append(header.split(","))
+                    sheet.append(["5月", 190, 210])
+                    another = workbook.create_sheet("另一张表")
+                    another.append(["月份", "指数", "指数"])
+                    another.append(["5月", 400, 410])
+                    buffer = io.BytesIO()
+                    workbook.save(buffer)
+                    chunks = ingest.parse_document(buffer.getvalue(), "sources/output.xlsx")["chunks"]
+                    self.assertEqual([chunk["location"] for chunk in chunks[:2]], list(locations))
+                else:
+                    chunks = [dict(chunk_id=f"CH{i}", kind=kind, text=line, location=location, page=1)
+                              for i, (line, location) in enumerate(zip((header, row), locations))]
+                chunk = chunks[1]
+                visible = {c["chunk_id"]: c for c in chunks}
+                doc = dict(source="sources/test", source_hash="a" * 64, chunks=chunks)
+
+                def result(number, reported, anchors=()):
+                    raw = raw_atom(chunk, row, number, unit=reported, summary=f"原文数值为 {number}",
+                                   relation_anchors=list(anchors))
+                    atom, = passes_mod.attach_candidates([raw], doc, visible, "测试表").values()
+                    return atom, validate.atom_issues(doc, atom, chunk, visible)
+
+                atom, issues = result(literal, "unknown")
+                self.assertEqual(atom["unit"], unit)
+                self.assertEqual(issues, [])
+                self.assertIn("unit not supported by literal/quoted unit context", result(literal, "美元")[1])
+                if kind == "csv_row":
+                    self.assertEqual(atom["summary"], f"原文数值为 {literal}{unit}")
+                    other = row.rsplit(",", 1)[1]
+                    self.assertIn("unit not supported by literal/quoted unit context",
+                                  result(other, unit, atom["relation_anchors"])[1])
+                    self.assertEqual(result(other, "unknown")[1], [])
+                if unit == "万桶/日":
+                    foreign = chunks[-1]
+                    raw = raw_atom(foreign, foreign["text"], "400", unit=unit,
+                                   relation_anchors=atom["relation_anchors"])
+                    invalid, = passes_mod.attach_candidates([raw], doc, visible, "跨工作表").values()
+                    self.assertIn("unit not supported by literal/quoted unit context",
+                                  validate.atom_issues(doc, invalid, foreign, visible))
+
     def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
         import pymupdf
 

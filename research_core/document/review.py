@@ -93,6 +93,16 @@ def reconcile_review(limitations, review, covered, evidence):
 
 # Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
 READER_TERMS = (
+    (re.compile(r'(?i)section\s+(\d+)\s*[,，]\s*block\s+(\d+)(?:\s*[,，]\s*(?:claim|论断)\s*(\d+))?'),
+     lambda m: f'第{int(m[1]) + 1}节第{int(m[2]) + 1}段' + (f'第{int(m[3]) + 1}句' if m[3] else '')),
+    (re.compile(r'第\s*(\d+)\s*节\s*第\s*(\d+)\s*块(?:\s*第\s*(\d+)\s*条)?'),
+     lambda m: f'第{m[1]}节第{max(1, int(m[2]))}段' + (f'第{max(1, int(m[3]))}句' if m[3] else '')),
+    (re.compile(r'\bblock:(\d+):\s*'), lambda m: f'第{int(m[1]) + 1}段：'),
+    (re.compile(r'The revision removed important evidence that the accepted body included\.\s*'
+                r'Keep each item in the body with its attribution:\s*'),
+     '修订遗漏了原稿已引用的重要证据，请核对正文中的证据及其来源：'),
+    (re.compile(r'\bunknown claim evidence\b'), '论断引用了本次选证范围外的证据'),
+    (re.compile(r'\brepeated quantitative fact across sections\b'), '多个章节重复陈述同一数据'),
     (re.compile(r'peer_sections'), '同主题段落'),
     (re.compile(r'(?<![A-Za-z_])claims?(?![A-Za-z_])'), '论断'),
     (re.compile(r'(?<![A-Za-z_])notes?(?![A-Za-z_])'), '附注'),
@@ -147,6 +157,18 @@ def reader_terms(text):
     return ''.join(pieces)
 
 
+def review_notice(text):
+    """Localize saved program diagnostics before they reach a review or delivery page."""
+    text = reader_terms(text)
+    prefix, sep, detail = text.partition('保留原稿：')
+    if not sep:
+        prefix, sep, detail = text.partition('已保留复核前原稿：')
+    if sep and re.search(r'^[A-Za-z ]{8,}(?:\s|[:.])', detail):
+        evidence = list(dict.fromkeys(re.findall(EID, detail)))
+        return prefix + sep + '修订未通过正文或引用校验' + ('，涉及证据 ' + '、'.join(evidence) if evidence else '')
+    return text
+
+
 def finding_text(text):
     """The defect a review finding describes, without the reviewer's repair instructions."""
     sentences = [s for s in re.split(r'(?<=[。！？])', text) if s.strip()]
@@ -178,14 +200,15 @@ def limitation_groups(limitations, notices, locate, zh):
     language = 0 if zh else 1
     groups = {}
     for text in limitations:
+        is_review = text.startswith(REVIEW_PREFIX)
         if text.startswith(OMISSION_PREFIX[zh]):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
-        elif text.startswith(REVIEW_PREFIX):
+        elif is_review:
             topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
-            if zh:
-                text = reader_terms(text)
         else:
             topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
+        if zh and (is_review or '保留原稿：' in text or '已保留复核前原稿：' in text):
+            text = review_notice(text)
         text = located(text, locate)
         groups.setdefault(topic, []).append(text if text.endswith(('。', '！', '？', '.', '!', '?'))
                                             else text + ('。' if zh else '.'))

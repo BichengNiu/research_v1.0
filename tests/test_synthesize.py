@@ -1920,6 +1920,22 @@ class Readability(unittest.TestCase):
         groups = s.limitation_groups([english, s.REVIEW_PREFIX + english], [], lambda _: '', False)
         self.assertEqual([group['items'] for group in groups], [[english], [english]])
 
+    def test_publication_localizes_retained_review_diagnostics(self):
+        a = self.ids[0]
+        limitations = [
+            s.REVIEW_PREFIX + 'section 0, block 0, claim 0：The revision removed important evidence '
+            f'that the accepted body included. Keep each item in the body with its attribution: {a}',
+            '「经济增长」复核修订未通过程序校验，保留原稿：block:0: unknown claim evidence',
+        ]
+        blocks = [dict(kind='paragraph', claims=[dict(text=self.es[a]['quote'], evidence_ids=[a])])]
+        _, candidate, markdown = self.compile(blocks, limitations=limitations)
+        md, html, _ = render(candidate, markdown, self.es, TASK, self.snap)
+        for output in (md, html):
+            self.assertIn('第1节第1段第1句', output)
+            self.assertIn('论断引用了本次选证范围外的证据', output)
+            for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a):
+                self.assertNotIn(technical, output)
+
     def test_substantive_negative_conclusion_stays_in_body_and_abstract(self):
         a = self.ids[0]
         conclusion = '机构A认为油价回落不应视为财政风险上升'

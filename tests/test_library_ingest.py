@@ -127,10 +127,15 @@ class SharedIntake(unittest.TestCase):
         pause_mixed_intake(folder, state)
         word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word]), 1)
-        library_ingest.discard_batch(self.root, folder)
+        with self.assertRaisesRegex(ValueError, "请先确认所有已验收"):
+            library_ingest.discard_batch(self.root, folder, failed_only=True)
+        self.assertTrue(folder.exists())
+        html = next(row["source"] for row in state["sources"] if row["label"] == "public.html")
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[html]), 1)
+        library_ingest.discard_batch(self.root, folder, failed_only=True)
         self.assertFalse(folder.exists())
         with closing(storage.open_library(self.root / "research.db")) as db:
-            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word})
+            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word, html})
 
     def test_committed_batch_without_pending_review_still_cannot_be_discarded(self):
         folder, state = mixed_intake(self.root)
@@ -165,6 +170,13 @@ class SharedIntake(unittest.TestCase):
             details = [box for box in ui.expander if box.label == "技术细节"]
             self.assertEqual(len(details), 1)
             self.assertIn("partial numeric range", details[0].code[0].value)
+            state["error_detail"] += "\nunit not supported by literal/quoted unit context"
+            projects_mod.save(folder / "state.json", state)
+            ui.run()
+            self.assertNotIn("重试待处理资料", [button.label for button in ui.button])
+            discard = next(button for button in ui.button if button.label == "只放弃失败文件")
+            self.assertTrue(discard.proto.disabled)
+            self.assertTrue(any("上传订正版本" in caption.value for caption in ui.caption))
 
     def test_discard_only_deletes_the_target_batch(self):
         old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])
