@@ -883,12 +883,12 @@ def table_frame(table):
     import pandas as pd
 
     columns = [f"column_{n}" for n in range(len(table.header))]
-    config = {column: st.column_config.TextColumn(label or f"第 {n} 列")
+    config = {column: st.column_config.TextColumn(label or f"第 {n} 列", pinned=n == 1)
               for n, (column, label) in enumerate(zip(columns, table.header, strict=True), 1)}
     return pd.DataFrame(table.rows, columns=columns, dtype="string"), config
 
 
-def edit_transcription(text, key):
+def edit_transcription(text, key, height="auto"):
     parts = transcription.split_transcription(text)
     if not any(isinstance(part, transcription.Table) for part in parts):
         return st.text_area("转录（保留表头、行列及单位）", value=text, key=key).strip()
@@ -900,7 +900,7 @@ def edit_transcription(text, key):
             edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
             continue
         frame, config = table_frame(part)
-        result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch",
+        result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch", height=height,
                                 column_config=config, key=part_key)
         with st.expander("编辑表头"):
             header = tuple(st.text_input(f"第 {n} 列表头", value=label, key=f"{part_key}-header-{n}").strip()
@@ -973,7 +973,7 @@ def source_images(folder, state, source):
     return cached[1]
 
 
-def visuals(folder, state, source, *, inline=False, items=None):
+def visuals(folder, state, source, *, inline=False, items=None, wide=False):
     if not source.endswith(".docx"):
         return
     if items is None:
@@ -988,6 +988,7 @@ def visuals(folder, state, source, *, inline=False, items=None):
         [class*="st-key-image-review-"] [role="tablist"] {
             position: sticky; top: 3.75rem; z-index: 3; background: #fff;
         }
+        [class*="st-key-image-pane-"] { position: sticky; top: 6.5rem; }
         </style>""")
         key = f"{folder.name}-{source}-{state['revision']}"
         drafts = {row["location"]: row for row in state["books"][source]["images"]}
@@ -997,52 +998,61 @@ def visuals(folder, state, source, *, inline=False, items=None):
             if state["provider"] == "deepseek":
                 st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
             # A stable key keeps the selected image when a preview or save submit reruns the form.
-            pages = st.tabs([f"图片 {index + 1}" for index in range(len(items))], key="image-tabs-" + key)
+            def checked(meta):
+                return saved.get(meta["location"], {}).get("media_hash") == meta["media_hash"]
+            pages = st.tabs([f"图片 {index + 1} · {'已核对' if checked(meta) else '待核对'}"
+                             for index, (meta, _) in enumerate(items)], key="image-tabs-" + key)
             for index, (meta, raw) in enumerate(items):
                 with pages[index]:
                     earlier = saved.get(meta["location"], {})
-                    try:
-                        st.image(raw, width="stretch")
-                    except Exception:
-                        st.warning("浏览器无法预览此图，请从原件打开核对。")
-                    else:
-                        st.divider(gap="xxsmall")
-                    draft = drafts.get(meta["location"], {})
-                    draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
-                    # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
-                    written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
-                    version = st.session_state.get(version_key, 0)
-                    initial = st.session_state.get(written_key, earlier.get(
-                        "text", "" if state["provider"] == "deepseek" else draft_text))
-                    text = edit_transcription(initial, f"{key}-text-{index}-{version}")
-                    written = paste_table(text, f"{key}-{index}-{version}")
-                    if written is not None:
-                        st.session_state[written_key] = written
-                        st.session_state[version_key] = version + 1
-                        st.rerun()
-                    if state["provider"] == "deepseek":
-                        skipped = not text
-                    else:
-                        skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
-                                              value=earlier.get("status") == "no_research_text" and not draft_text)
-                        if skipped:
-                            text = ""
-                        elif not text:
+                    # Wide review puts the original beside the table; otherwise they stack as before.
+                    picture, editor = st.columns(2, gap="medium") if wide else (st.container(), st.container())
+                    with picture:
+                        with st.container(key=f"image-pane-{index}" if wide else None):
+                            try:
+                                st.image(raw, width="stretch")
+                            except Exception:
+                                st.warning("浏览器无法预览此图，请从原件打开核对。")
+                            else:
+                                if not wide:
+                                    st.divider(gap="xxsmall")
+                    with editor:
+                        draft = drafts.get(meta["location"], {})
+                        draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                        # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
+                        written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
+                        version = st.session_state.get(version_key, 0)
+                        initial = st.session_state.get(written_key, earlier.get(
+                            "text", "" if state["provider"] == "deepseek" else draft_text))
+                        text = edit_transcription(initial, f"{key}-text-{index}-{version}", 520 if wide else "auto")
+                        written = paste_table(text, f"{key}-{index}-{version}")
+                        if written is not None:
+                            st.session_state[written_key] = written
+                            st.session_state[version_key] = version + 1
+                            st.rerun()
+                        if state["provider"] == "deepseek":
+                            skipped = not text
+                        else:
+                            skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
+                                                  value=earlier.get("status") == "no_research_text" and not draft_text)
+                            if skipped:
+                                text = ""
+                            elif not text:
+                                continue
+                        if text:
+                            issues[index + 1] = transcription.problems(text)
+                        status = "no_research_text" if skipped else "transcribed"
+                        if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
+                                and earlier.get("text", "") == text):
+                            entries.append(earlier)
                             continue
-                    if text:
-                        issues[index + 1] = transcription.problems(text)
-                    status = "no_research_text" if skipped else "transcribed"
-                    if (earlier.get("media_hash") == meta["media_hash"] and earlier.get("status") == status
-                            and earlier.get("text", "") == text):
-                        entries.append(earlier)
-                        continue
-                    entry = {field: meta[field] for field in ("location", "media_hash")}
-                    note = ("用户选择本次不提取图片（DeepSeek 未识别）" if state["provider"] == "deepseek"
-                            else "用户已确认该图无需录入") if skipped else "用户已提交图片转录"
-                    entry.update(method="visual_transcription", review_note=note, status=status)
-                    if text:
-                        entry["text"] = text
-                    entries.append(entry)
+                        entry = {field: meta[field] for field in ("location", "media_hash")}
+                        note = ("用户选择本次不提取图片（DeepSeek 未识别）" if state["provider"] == "deepseek"
+                                else "用户已确认该图无需录入") if skipped else "用户已提交图片转录"
+                        entry.update(method="visual_transcription", review_note=note, status=status)
+                        if text:
+                            entry["text"] = text
+                        entries.append(entry)
             if st.form_submit_button("保存图片核对结果", width="stretch"):
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
@@ -1089,7 +1099,16 @@ def bibliography_page(folder, state):
             overflow: auto;
         }
         </style>""")
-        files, original, metadata = st.columns([1, 2, 2], gap="medium")
+        # Wide review gives the chart workspace the whole page, so it is decided before the columns exist.
+        wide_key = "wide-image-review"
+        chosen = (st.session_state.get(f"bibliography-source-{folder.name}-next")
+                  or st.session_state.get(f"bibliography-source-{folder.name}") or next(iter(source_names), None))
+        wide = bool(st.session_state.get(wide_key) and state["books"].get(chosen, {}).get("images"))
+        if wide:
+            files, original = st.columns([1, 5], gap="medium")
+            metadata = None
+        else:
+            files, original, metadata = st.columns([1, 2, 2], gap="medium")
         with files:
             source = project_materials(folder, state)
         if source is None:
@@ -1106,8 +1125,13 @@ def bibliography_page(folder, state):
             plain_text = PurePosixPath(source).suffix in {".txt", ".md", ".markdown", ".html", ".csv", ".json"}
             if pictures:
                 with st.container(border=True):
-                    st.markdown("#### 图表转录")
-                    visuals(folder, state, source, inline=True, items=pictures)
+                    title, switch = st.columns([3, 1], vertical_alignment="center")
+                    title.markdown("#### 图表转录")
+                    if switch.button("退出宽屏核对" if wide else "宽屏核对", key="image-review-wide-switch",
+                                     type="tertiary", help="原图与转录表并排显示，便于核对；再次点击恢复。"):
+                        st.session_state[wide_key] = not wide
+                        st.rerun()
+                    visuals(folder, state, source, inline=True, items=pictures, wide=wide)
                     completed = {entry["location"] for entry in state["adapters"].get(source, {}).get("images", [])}
                     if all(meta["location"] in completed for meta, _ in pictures):
                         st.caption("图片已全部核对")
@@ -1128,6 +1152,8 @@ def bibliography_page(folder, state):
                             st.text(block["text"])
                     st.download_button("下载原件", (folder / source).read_bytes, file_name=source_names[source],
                                        key="original-" + key)
+        if wide:
+            return
         with metadata, st.container(border=True, gap="small"):
             st.markdown("#### 资料信息")
             if not any(row.get("value") for row in book["fields"].values()):
@@ -2496,8 +2522,8 @@ def submit_selection(folder, state, scope):
         queue_shared(folder, key, library_projects.queue_selection, state, scope, "研究者确认范围")
 
 
-def add_material(pid):
-    if st.button("补充研究资料", key="project-add-material", type="tertiary"):
+def add_material(pid, label="补充研究资料", key="project-add-material", button_type="tertiary"):
+    if st.button(label, key=key, type=button_type):
         st.session_state.update(route="shared-intake", library_return_project=pid)
         st.rerun()
 
@@ -2513,6 +2539,8 @@ def project_selection(root, folder, state, step_key):
     if not total:
         st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
                 if not state.get("catalog_run") else "当前资料库没有有效信息，已选定的研究信息仍可使用。")
+        if not state.get("catalog_run"):
+            add_material(pid, "添加资料", "project-empty-add-material", "primary")
     selection_job = library_projects.SELECTION_JOB
     # Created before the pause block so its menu stays with the controls, not under the block's actions.
     controls = st.container(horizontal=True, vertical_alignment="center", gap="xsmall")

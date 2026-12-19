@@ -125,6 +125,25 @@ class SharedCatalogUI(unittest.TestCase):
             ui.run()
             self.assertIn("请点击上方「继续处理资料」", ui.info[0].value)
 
+    def test_empty_library_project_offers_add_material_in_the_prompt(self):
+        from research_app import library_projects
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            root = Path(scratch) / "unified"
+            root.mkdir(parents=True)
+            pid = library_projects.create(root, "空库项目", "研究问题", provider="deepseek")
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"))
+            ui.session_state["route"] = "shared-project/" + pid
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("请先添加资料", ui.info[0].value)
+            add = ui.button(key="project-empty-add-material")
+            self.assertEqual((add.label, add.proto.type), ("添加资料", "primary"))
+            add.click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(ui.session_state["route"], "shared-intake")
+            self.assertEqual(ui.session_state["library_return_project"], pid)
+
     def test_search_pages_show_total_and_reset_after_filter_change(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
