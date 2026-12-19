@@ -383,7 +383,9 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                     with stage(f"核对并合并资料 {source}"):
                         fields, source_type = metadata.pop(source)
                         confirmed = metadata_confirmed(fields, source_type)
-                        title = None if "title" in fields or not source.lower().endswith(".html")                             else html_title_candidate(folder / source)
+                        title = None
+                        if "title" not in fields and source.lower().endswith(".html"):
+                            title = html_title_candidate(folder / source)
                         if title:  # A candidate stays unconfirmed until the researcher reviews it.
                             fields = fields | dict(title=dict(value=title, status="网页正文一级标题（候选）",
                                                               source="网页正文 <h1>", quote=title))
