@@ -347,7 +347,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
             work["failed_batches"].add(task["number"])
         batch_failures.append(f"{source}: {exc}")
         review_locations[source].extend(
-            {"page": chunk.get("page"), "text": chunk["text"]} for chunk in exc.chunks
+            {"page": chunk.get("page"), "row": validate.row_location(chunk), "text": chunk["text"]}
+            for chunk in exc.chunks
         )
 
     def finish_review(work):

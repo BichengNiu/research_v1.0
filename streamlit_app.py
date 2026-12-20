@@ -151,6 +151,10 @@ SIDEBAR_STYLE = """
 [data-testid="stMainBlockContainer"]:has(:is(.st-key-intake-review-actions, .st-key-intake-submit)) {
     padding-top: 2.5rem;
 }
+/* Scrolling a control into view (focus, click, keyboard) stops above the pinned bar instead of under it. */
+[data-testid="stMain"]:has(:is(.st-key-intake-review-actions, .st-key-intake-submit)) {
+    scroll-padding-bottom: 6rem;
+}
 [data-testid="stLayoutWrapper"]:has(> :is(.st-key-intake-review-actions, .st-key-intake-submit)) {
     position: sticky;
     bottom: 0;
@@ -611,15 +615,18 @@ def localize_uploader(key, limit_bytes):
     # Localize the built-in controls until the uploader exposes a locale option.
     script = r"""
     <style>
-    @media (min-width: 1200px) {
-        .st-key-__KEY__ [data-testid="stFileChipName"][title] {
-            font-size: 0;
-            min-width: 0;
-        }
-        .st-key-__KEY__ [data-testid="stFileChipName"][title]::after {
-            content: attr(title);
-            font-size: .875rem;
-        }
+    .st-key-__KEY__ [data-testid="stFileChipName"][title] {
+        font-size: 0;
+        min-width: 0;
+        max-width: 100%;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    .st-key-__KEY__ [data-testid="stFileChipName"][title]::after {
+        content: attr(title);
+        font-size: .875rem;
     }
     </style>
     <script>
@@ -924,7 +931,7 @@ def table_frame(table):
     import pandas as pd
 
     columns = [f"column_{n}" for n in range(len(table.header))]
-    config = {column: st.column_config.TextColumn(label or f"第 {n} 列", pinned=n == 1)
+    config = {column: st.column_config.TextColumn(label or f"第 {n} 列", pinned=n == 1, width=150 if n == 1 else 72)
               for n, (column, label) in enumerate(zip(columns, table.header, strict=True), 1)}
     return pd.DataFrame(table.rows, columns=columns, dtype="string"), config
 
@@ -941,6 +948,8 @@ def edit_transcription(text, key, height="auto"):
             edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
             continue
         frame, config = table_frame(part)
+        if len(part.header) > 5:
+            st.caption(f"表格共 {len(part.header)} 列，较宽时可在表内左右滚动查看。")
         result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch", height=height,
                                 column_config=config, key=part_key)
         with st.expander("编辑表头"):
@@ -1047,7 +1056,7 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                 with pages[index]:
                     earlier = saved.get(meta["location"], {})
                     # Wide review puts the original beside the table; otherwise they stack as before.
-                    picture, editor = st.columns(2, gap="medium") if wide else (st.container(), st.container())
+                    picture, editor = st.columns([2, 3], gap="medium") if wide else (st.container(), st.container())
                     with picture:
                         with st.container(key=f"image-pane-{index}" if wide else None):
                             try:
@@ -1544,10 +1553,11 @@ def draft_view(folder, state, *, current=None):
         source_notice("候选稿 · ")
         text = (work / "candidate.md").read_text(encoding="utf-8")
         repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
-        open_notes = [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]
-        discarded = [x for x in view["limitations"] if x not in open_notes
+        current = document.without_resolved_losses(view["limitations"], view["dispositions"])
+        open_notes = [x for x in current if x.startswith(collaboration_mod.OPEN_PREFIX)]
+        discarded = [x for x in current if x not in open_notes
                      and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
-        repeated = [x for x in view["limitations"] if x.startswith(repeat_prefix)]
+        repeated = [x for x in current if x.startswith(repeat_prefix)]
         checkpoint = folder / "checkpoints" / run / "large"
         positions = {}
         if (open_notes or discarded) and (checkpoint / "mapping.json").is_file():
@@ -2318,8 +2328,7 @@ def publication_progress(folder, sources):
             retain = temporary_workspace().retain if shared_online() else None
             library_publish.start(shared_root(), folder, state, key, record["sources"], background_worker(), retain,
                                   record.get("closing", False))
-    st.info(f"正在入库{library_label()}：" + ("正在提交到资料库。" if record and record["stage"] == "commit"
-            else "正在对照已有资料并判断关系。"))
+    st.info(f"正在入库{library_label()}：" + library_publish.stage_text(record))
     if record:
         if record["total"]:
             st.progress(min(record["done"] / record["total"], 1.0),
@@ -2343,7 +2352,8 @@ def paused_intake_review(folder, state, committed):
                 source = job["source"]
                 if documents.get(source, {}).get("failed_batches"):
                     doc = retrieve.read_parse(folder / "library", job)
-                    issues[source] = [dict(page=chunk.get("page"), text=chunk["text"]) for chunk in doc["chunks"]
+                    issues[source] = [dict(page=chunk.get("page"), row=validate.row_location(chunk), text=chunk["text"])
+                                      for chunk in doc["chunks"]
                                       if chunk["chunk_id"] in ids]
     except (ValueError, OSError):
         st.warning("暂时无法读取已验收的资料。请查看技术细节，保留原件和当前批次。")
@@ -2363,12 +2373,12 @@ def paused_intake_review(folder, state, committed):
                 continue
             lines = []
             for row in issues.get(source, [])[:4]:
-                page = f"第 {row['page']} 页 · " if row.get("page") else ""
+                page = f"第 {row['page']} 页 · " if row.get("page") else f"{row['row']} · " if row.get("row") else ""
                 excerpt = " ".join(row["text"].split())
                 lines.append(html.escape(page + excerpt[:140] + ("…" if len(excerpt) > 140 else "")))
             if len(issues.get(source, [])) > 4:
                 lines.append(f"还有 {len(issues[source]) - 4} 处待核对，可展开技术细节。")
-            reason = "需要核对以下原文中的数值和单位" if source in unit_sources else "以下原文未通过验收"
+            reason = "单位待核对：需要核对以下原文中的数值和单位" if source in unit_sources else "以下原文未通过验收"
             st.html(f"<div><strong>{html.escape(label)}</strong>：{reason}" +
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
         if unit_sources:
@@ -2594,6 +2604,7 @@ def shared_project_page(pid):
             if len(history) > 1:
                 index = st.selectbox("已交付综合", range(len(history)), index=index,
                                      format_func=partial(run_label, history))
+            st.caption(jobs_mod.calls_total_text(state))
             draft_view(folder, dict(state, **history[index]), current=state)
         elif state.get("catalog_run") and phase in {"evidence_review", "published", "analysis_published"}:
             synthesis_setup_form(folder, state)

@@ -32,6 +32,19 @@ UNAVAILABLE = re.compile(r'未公布|尚未(?:公布|发布|披露)|未披露|�
 MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
 
 
+# A rejected revision names the evidence it would have dropped; once the kept body cites all of it, the notice is stale.
+REVISION_LOST_EVIDENCE = 'The revision removed important evidence that the accepted body included'
+
+
+def without_resolved_losses(limitations, dispositions):
+    """Reader-facing limitations minus lost-evidence notices whose evidence the body now includes (storage is unchanged)."""
+    def resolved(text):
+        refs = set(re.findall(EID, text))
+        return (REVISION_LOST_EVIDENCE in text and bool(refs)
+                and all(dispositions.get(eid, {}).get('status') == 'included' for eid in refs))
+    return [text for text in limitations if not resolved(text)]
+
+
 def without_internal(text):
     """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
     if text.startswith(REVIEW_PREFIX + TRACKED_FINDING) or not INTERNAL_PROSE.search(text):
@@ -96,6 +109,9 @@ REVIEW_TARGETS = (
     (re.compile(r'(?i)section\s+(\d+)\s*[,，]\s*block\s+(\d+)(?:\s*[,，]\s*(?:claim|论断)\s*(\d+))?'), 0),
     (re.compile(r'第\s*(\d+)\s*节\s*第\s*(\d+)\s*块(?:\s*第\s*(\d+)\s*条)?'), 1),
 )
+# Reviewer free text counts sections from 0 (the contract's section indices); researchers count from 1.
+# A parenthesized 第N节 is already numbered for readers (program-written notes).
+ZERO_BASED_SECTION = re.compile(r'(?<!（)第(\d+)节(?!\s*第\s*\d+\s*块)')
 DIAGNOSTIC_BLOCK = re.compile(r'\bblock:(\d+)(?:/(P\d+(?:,P\d+)*))?(?:@(\d+))?:\s*')
 DIAGNOSTIC_PARAGRAPH = re.compile(r'\b(P\d+)@(\d+)/B(\d+|\?)')
 PARAGRAPH_REFERENCE = re.compile(r'(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])')
@@ -221,6 +237,7 @@ def reader_terms(text, positions=None, *, rejected_section=False):
         return f'正文块 {int(match[1]) + 1}：'
 
     for index in range(0, len(pieces), 2):
+        pieces[index] = ZERO_BASED_SECTION.sub(lambda match: f'第{int(match[1]) + 1}节', pieces[index])
         for pattern, base in REVIEW_TARGETS:
             pieces[index] = pattern.sub(lambda match: target(match, base), pieces[index])
         pieces[index] = DIAGNOSTIC_BLOCK.sub(block_target, pieces[index])

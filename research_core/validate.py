@@ -424,6 +424,18 @@ def xlsx_segment(chunk):
     return None
 
 
+def row_location(chunk):
+    """Researcher-facing row position of a CSV/TSV/xlsx block, or '' (PDF pages and other kinds have their own)."""
+    if chunk.get('kind') not in ('csv_row', 'tsv_row'):
+        return ''
+    location = chunk.get('location', '')
+    if match := TEXT_ROW.fullmatch(location):
+        return f'第 {match[1]} 行' if not match[2] else f'第 {match[1]}–{match[2]} 行'
+    if match := XLSX_ROW.fullmatch(location):
+        return f'工作表「{match[1]}」第 {match[2]} 行'
+    return ''
+
+
 TABLE_SEGMENTERS = (pdf_segment, text_segment)
 # xlsx-local-3 prints cells as displayed; earlier parses printed stored values, whose units a header cannot vouch for.
 XLSX_SEGMENTERS = (*TABLE_SEGMENTERS, xlsx_segment)
@@ -1041,6 +1053,14 @@ NAMED_INDICATORS = re.compile(
     r'非石油(?:贸易额|出口额|经济)|(?:原油|石油)?日产量|非石油PMI|基准利率')
 
 
+def pdf_row_label(line):
+    """Printed row label of a PDF grid row (a label followed by numeric columns), or None."""
+    if not pdf_row_cells(line):
+        return None
+    label = re.match(r'\s*(\D+?)(?=[ \t]+[+\-−]?\d)', line)[1].strip()
+    return label if label and len(label) <= 80 and re.search(r'[^\W\d_]', label) else None
+
+
 def printed_indicator(quote, summary):
     """Only copy a uniquely named metric that appears in both source and claim."""
     names = {m for m in NAMED_INDICATORS.findall(summary) if m in quote}
@@ -1230,6 +1250,8 @@ def host_context(e, chunk, chunks, *, unit_index=None):
         if e.get('indicator') in (None, 'unknown'):
             if indicator := printed_indicator(e.get('quote') or '', e.get('summary') or ''):
                 e['indicator'] = indicator
+            elif chunk['kind'] == 'text_block' and (label := pdf_row_label(e.get('quote') or '')):
+                e['indicator'] = label
     elif e.get('information_type') == '预测/估计数据' and re.search(
             r'判断.{0,35}(?:悲观|谨慎)|较.{0,30}(?:悲观|谨慎)|更为?(?:悲观|谨慎)', e.get('quote') or ''):
         e.update(information_type='观点判断', information_subtype='评价判断',

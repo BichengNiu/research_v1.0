@@ -676,6 +676,19 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(atom["attribution"], "ISPI")
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
 
+    def test_pdf_year_grid_row_label_names_unknown_indicator(self):
+        line = "Non-oil exports growth 3.5 4.1 5.2 4.8"
+        grid = dict(chunk_id="CHg", kind="text_block", text=line)
+        atom = dict(quote=line, quote_start=0, value="4.1", value_literal="4.1", value_start=line.index("4.1"),
+                    indicator="unknown", summary="Non-oil exports growth")
+        self.assertEqual(validate.host_context(atom, grid, [grid])["indicator"], "Non-oil exports growth")
+        named = dict(atom, indicator="出口增速")
+        self.assertEqual(validate.host_context(named, grid, [grid])["indicator"], "出口增速")
+        prose = "Exports grew 3.5 percent in 2024."
+        text = dict(chunk_id="CHt", kind="text_block", text=prose)
+        sentence = dict(atom, quote=prose, value="3.5", value_literal="3.5", value_start=prose.index("3.5"))
+        self.assertEqual(validate.host_context(sentence, text, [text])["indicator"], "unknown")
+
     def test_latin_indicator_and_layout_labels_are_not_issuers(self):
         heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
         text = "PMI：8月非石油PMI为55.2"

@@ -10,7 +10,7 @@ from research_core.document.values import fact_text, known, md_literal, release_
 from research_core.document.attribution import credit_labels, relay, relay_label, value_position
 from research_core.document.claims import render_logic_tree
 from research_core.document.compose import PARAGRAPH_LIMIT, prose_parts
-from research_core.document.review import limitation_groups, located, without_internal
+from research_core.document.review import limitation_groups, located, without_internal, without_resolved_losses
 
 
 def reference_entry(r, esc, italic):
@@ -237,7 +237,7 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
     if not candidate['units']:
         notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
     notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
-    limitations = limitation_groups(candidate['limitations'], list(dict.fromkeys(notices)), locate, zh, review_positions)
+    limitations = limitation_groups(without_resolved_losses(candidate['limitations'], candidate['dispositions']), list(dict.fromkeys(notices)), locate, zh, review_positions)
     opening, closing = ('（', '）') if zh else ('(', ')')
     part_join, place_join = ('；', '、') if zh else ('; ', ', ')
     def note_label(i): return ('注' if zh else 'n') + str(i)

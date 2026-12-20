@@ -24,6 +24,26 @@ from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
 
 
+class CumulativeCalls(unittest.TestCase):
+    def test_total_survives_a_new_run_and_old_projects_say_not_recorded(self):
+        with TemporaryDirectory() as temp:
+            pid = projects.create(Path(temp), "测试", "目标")
+            with closing(storage.open_library(Path(temp) / "research.db")) as db:
+                state = projects.read_state(db, pid)
+            self.assertEqual(state["calls_total"], 0)
+        jobs_mod.add_calls(state, 42)
+        state.update(phase="draft_review")
+        jobs_mod.reset_execution(state, "synthesis_queued", {"synth_run": "r2"})
+        self.assertNotIn("model_calls", state)
+        jobs_mod.add_calls(state, 19)
+        self.assertEqual((state["model_calls"], state["calls_total"]), (19, 61))
+        self.assertEqual(jobs_mod.calls_total_text(state), "累计 61 次 AI 调用")
+        legacy = dict(model_calls=19)
+        jobs_mod.add_calls(legacy, 2)
+        self.assertNotIn("calls_total", legacy)
+        self.assertEqual(jobs_mod.calls_total_text(legacy), "累计 AI 调用次数：未记录")
+
+
 class SharedProjects(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()

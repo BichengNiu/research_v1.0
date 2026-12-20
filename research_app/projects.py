@@ -136,7 +136,7 @@ def stage_project(folder, name, uploads, online, *, provider, api_key, credentia
         with stage("加密保存项目凭据"):
             save_project_key(folder, api_key, credential_secret)
     return dict(name=name.strip(), sources=inventory, online=online, phase="bibliography_queued",
-                revision=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
+                revision=0, calls_total=0, books={}, adapters={}, history=[], feedback=[], provider=provider,
                 ai_settings=settings)
 
 
