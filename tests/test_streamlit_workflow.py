@@ -1633,7 +1633,8 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(button("开始提取").proto.type, "primary")
             self.assertEqual(button("确认并下一份").proto.type, "secondary")
             self.assertNotIn("确认并下一份", [widget.label for widget in actions.button])
-            self.assertEqual([widget.value for widget in actions.caption], ["还有 2 份待确认"])
+            self.assertEqual([widget.value for widget in actions.caption],
+                             ["待确认的资料需要逐份核对。", "还有 2 份待确认"])
             self.assertIn("还有 2 份待确认", [caption.value for caption in ui.caption])
             self.assertNotIn("待确认的资料信息", [expander.label for expander in ui.expander])
             self.assertNotIn("原文", [tab.label for tab in ui.tabs])
@@ -1893,15 +1894,18 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn("图片已全部核对", [caption.value for caption in ui.caption])
             self.assertEqual([tab.label for tab in ui.tabs if tab.label.startswith("图片")],
                              ["图片 1 · 已核对", "图片 2 · 已核对"])
-            # Wide review hides the bibliography form and keeps the chart editor; switching back restores it.
+            # Wide and stacked chart review both keep the bibliography and confirmation controls.
             self.assertTrue(ui.text_input)
+            self.assertEqual(ui.button(key="image-review-wide-switch").label, "退出宽屏核对")
+            self.assertIn("确认并下一份", [button.label for button in ui.button])
             ui.button(key="image-review-wide-switch").click().run()
             self.assertFalse(ui.exception)
-            self.assertFalse(ui.text_input)
-            self.assertEqual(ui.button(key="image-review-wide-switch").label, "退出宽屏核对")
+            self.assertTrue(ui.text_input)
+            self.assertEqual(ui.button(key="image-review-wide-switch").label, "宽屏核对")
             self.assertTrue(ui.text_area)
             ui.button(key="image-review-wide-switch").click().run()
             self.assertTrue(ui.text_input)
+            self.assertIn("确认并下一份", [button.label for button in ui.button])
 
     def test_blocked_batch_renders_image_review_for_each_pending_docx(self):
         from zipfile import ZipFile
@@ -2058,7 +2062,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("用 GPT 识别图片", [button.label for button in ui.button])
             self.assertNotIn("GPT 转录草稿。请对照原图核对后保存。", [caption.value for caption in ui.caption])
             image_tabs = [tab for tab in ui.tabs if tab.label in {"图片 1 · 待核对", "图片 2 · 待核对"}]
-            self.assertEqual([len(tab.divider) for tab in image_tabs], [1, 1])
+            self.assertEqual([len(tab.divider) for tab in image_tabs], [0, 0])
             self.assertEqual([checkbox.label for tab in image_tabs for checkbox in tab.checkbox], ["该图无需录入"] * 2)
             self.assertEqual(projects_mod.read(state_path)["adapters"], {})
 

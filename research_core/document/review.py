@@ -1,7 +1,7 @@
 """Document review: reconciliation of review findings with the draft and reader-facing finding text."""
 import re
 
-from research_core.common import nonempty
+from research_core.common import key, load_record, nonempty
 from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, strings
 from research_core.document.values import known, period_conflict
 from research_core.document.attribution import INTERNAL_PROSE, clause_around
@@ -92,13 +92,28 @@ def reconcile_review(limitations, review, covered, evidence):
 
 
 # Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
+REVIEW_TARGETS = (
+    (re.compile(r'(?i)section\s+(\d+)\s*[,，]\s*block\s+(\d+)(?:\s*[,，]\s*(?:claim|论断)\s*(\d+))?'), 0),
+    (re.compile(r'第\s*(\d+)\s*节\s*第\s*(\d+)\s*块(?:\s*第\s*(\d+)\s*条)?'), 1),
+)
+DIAGNOSTIC_BLOCK = re.compile(r'\bblock:(\d+)(?:/(P\d+(?:,P\d+)*))?(?:@(\d+))?:\s*')
+DIAGNOSTIC_PARAGRAPH = re.compile(r'\b(P\d+)@(\d+)/B(\d+|\?)')
+PARAGRAPH_REFERENCE = re.compile(r'(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])')
 READER_TERMS = (
+    (re.compile(r'The revision removed important evidence that the accepted body included\.\s*'
+                r'Keep each item in the body with its attribution:\s*'),
+     '修订遗漏了原稿已引用的重要证据，请核对正文中的证据及其来源：'),
+    (re.compile(r'\bunknown claim evidence\b'), '论断引用了本次选证范围外的证据'),
+    (re.compile(r'\bunsupported numbers in cited sentence\b'), '引用的原文未支持句中的数值'),
+    (re.compile(r'\bvalue direction contradicts cited evidence\b'), '句中的数值变化方向与引用原文不一致'),
+    (re.compile(r'\bcited material institution does not match cited evidence\b'), '引用资料的机构与原文证据不一致'),
+    (re.compile(r'\binvalid ID:\s*claim evidence\b'), '论断的证据引用编号格式有误'),
+    (re.compile(r'\brepeated quantitative fact across sections\b'), '多个章节重复陈述同一数据'),
     (re.compile(r'peer_sections'), '同主题段落'),
     (re.compile(r'(?<![A-Za-z_])claims?(?![A-Za-z_])'), '论断'),
     (re.compile(r'(?<![A-Za-z_])notes?(?![A-Za-z_])'), '附注'),
     (re.compile(r'(?<![A-Za-z0-9_])A(\d+)(?![A-Za-z0-9_])'), r'原文核对意见\1'),
     (re.compile(r'(?<![A-Za-z0-9_])B(\d+)(?![A-Za-z0-9_])'), r'推理审查意见\1'),
-    (re.compile(r'(?<![A-Za-z0-9_])P0*(\d+)(?![A-Za-z0-9_])'), r'第\1段'),
 )
 
 
@@ -138,13 +153,137 @@ REVIEW_TOPIC = ('AI 复核未决意见（研究者确认交付时已知）', 'Op
 PROCESS_TOPIC = ('综合过程说明', 'Synthesis process')
 
 
-def reader_terms(text):
+def review_positions(checkpoint, parsed, task):
+    """Resolve saved partition and block indices through the assembled draft receipt."""
+    from research_core.document.compose import paragraph_blocks
+
+    path = checkpoint / 'mapping.json'
+    if not path.is_file():
+        return {}
+    try:
+        receipt = load_record(path)
+        mapping = receipt['paragraphs']
+        hashes = receipt['section_hashes']
+        indices = {row['section'] for row in mapping.values()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    blocks_by_section = {}
+    for index in indices:
+        if type(index) is not int or not 0 <= index < len(hashes):
+            continue
+        # A section whose saved blocks no longer match the receipt cannot establish a position.
+        try:
+            record = load_record(checkpoint / f'section-{index}.json')
+            section = record['result']
+            if key(section) == hashes[index]:
+                blocks_by_section[index] = {
+                    row['id']: block for row, block in zip(section['candidate']['paragraphs'],
+                                                           paragraph_blocks(section['draft'], task), strict=True)
+                }
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            continue
+    positions = {}
+    heading = 0
+    for kind, row in parsed['order']:
+        if kind == 'heading' and row['level'] == 2:
+            heading += 1
+        elif kind == 'block' and (mapped := mapping.get(row)):
+            section = mapped['section']
+            block = blocks_by_section.get(section, {}).get(mapped['paragraph'])
+            if block is not None:
+                positions.setdefault((section, block), (heading, []))[1].append(int(row[1:]))
+    return positions
+
+
+def review_target(section, block, positions, claim=None):
+    if position := positions.get((section, block)):
+        heading, paragraphs = position
+        return ((f'第{heading}节' if heading else '') + '第' + '、'.join(map(str, paragraphs)) + '段'
+                + (f'第{claim}句' if claim and len(paragraphs) == 1 else ''))
+    return f'分区 {section + 1} 正文块 {block + 1}' + (f' 第{claim}条论断' if claim else '')
+
+
+def reader_terms(text, positions=None, *, rejected_section=False):
     """Replace contract and reviewer terms outside quoted source text."""
     pieces = QUOTED.split(text)
+    positions = positions or {}
+
+    def target(match, base):
+        section, block = (max(0, int(index) - base) for index in match.groups()[:2])
+        claim = max(0, int(match[3]) - base) + 1 if match[3] else None
+        return review_target(section, block, positions, claim)
+
+    def block_target(match):
+        if match[3] is not None:
+            return review_target(int(match[3]), int(match[1]), positions) + '：'
+        if match[2]:
+            return '第' + '、'.join(str(int(pid[1:])) for pid in match[2].split(',')) + '段：'
+        return f'正文块 {int(match[1]) + 1}：'
+
     for index in range(0, len(pieces), 2):
+        for pattern, base in REVIEW_TARGETS:
+            pieces[index] = pattern.sub(lambda match: target(match, base), pieces[index])
+        pieces[index] = DIAGNOSTIC_BLOCK.sub(block_target, pieces[index])
+        pieces[index] = DIAGNOSTIC_PARAGRAPH.sub(
+            lambda match: review_target(int(match[2]), int(match[3]), positions)
+            if match[3] != '?' else f'分区 {int(match[2]) + 1} 修订位置待核对', pieces[index])
         for pattern, replacement in READER_TERMS:
             pieces[index] = pattern.sub(replacement, pieces[index])
+        pieces[index] = PARAGRAPH_REFERENCE.sub('修订位置待核对' if rejected_section else r'第\1段', pieces[index])
     return ''.join(pieces)
+
+
+def locate_review_blocks(text, paragraph_blocks, *, section=None):
+    """Record block locations and retain the original diagnostic for technical details."""
+    by_block = {}
+    for index, block in enumerate(paragraph_blocks, 1):
+        by_block.setdefault(block, []).append(f'P{index:03}')
+
+    def mapped(match):
+        if match[1] is None:
+            if section is None:
+                return match[0]
+            index = int(match[2]) - 1
+            block = paragraph_blocks[index] if 0 <= index < len(paragraph_blocks) else '?'
+            return f'{match[0]}@{section}/B{block}'
+        paragraphs = by_block.get(int(match[1]), [])
+        local = '/' + ','.join(paragraphs) if paragraphs else ''
+        partition = f'@{section}' if section is not None else ''
+        return f'block:{match[1]}{local}{partition}:'
+
+    return re.sub(r'\bblock:(\d+):|\bP(\d{3,})\b', mapped, text)
+
+
+def without_review_partition(text):
+    """Reconstruct a diagnostic as written by older mapping receipts."""
+    text = re.sub(r'(\bblock:\d+(?:/P\d+(?:,P\d+)*)?)@\d+:', r'\1:', text)
+    return DIAGNOSTIC_PARAGRAPH.sub(r'\1', text)
+
+
+def without_review_locations(text):
+    """Recover the original diagnostic, including for older synthesis receipts."""
+    return re.sub(r'(\bblock:\d+)/(?:P\d+)(?:,P\d+)*:', r'\1:', without_review_partition(text))
+
+
+def review_notice(text, positions=None):
+    """Localize saved program diagnostics before they reach a review or delivery page."""
+    prefix, sep, detail = text.partition('保留原稿：')
+    rejected_section = bool(sep) and prefix.endswith(
+        ('复核修订未通过程序校验，', 'AI 语义审查意见的定向修改未通过程序校验，'))
+    if rejected_section:
+        # Old local diagnostics contain paragraph numbers from the discarded revision.
+        parts = QUOTED.split(detail)
+        for index in range(0, len(parts), 2):
+            parts[index] = DIAGNOSTIC_BLOCK.sub(lambda m: f'block:{m[1]}: ' if m[3] is None else m[0], parts[index])
+        text = prefix + sep + ''.join(parts)
+    text = reader_terms(text, positions, rejected_section=rejected_section)
+    prefix, sep, detail = text.partition('保留原稿：')
+    if not sep:
+        prefix, sep, detail = text.partition('已保留复核前原稿：')
+    if sep and re.search(r'^[A-Za-z ]{8,}(?:\s|[:.])', detail):
+        evidence = list(dict.fromkeys(re.findall(EID, detail)))
+        return prefix + sep + '修订未通过正文或引用校验' + ('，涉及证据 ' + '、'.join(evidence) if evidence else '')
+    return text
 
 
 def finding_text(text):
@@ -173,19 +312,20 @@ def located(text, locate):
     return ID_RUN.sub(positions, text)
 
 
-def limitation_groups(limitations, notices, locate, zh):
+def limitation_groups(limitations, notices, locate, zh, positions=None):
     """Group limitations by topic for the reader; evidence IDs become source positions."""
     language = 0 if zh else 1
     groups = {}
     for text in limitations:
+        is_review = text.startswith(REVIEW_PREFIX)
         if text.startswith(OMISSION_PREFIX[zh]):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
-        elif text.startswith(REVIEW_PREFIX):
+        elif is_review:
             topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
-            if zh:
-                text = reader_terms(text)
         else:
             topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
+        if zh and (is_review or '保留原稿：' in text or '已保留复核前原稿：' in text):
+            text = review_notice(text, positions)
         text = located(text, locate)
         groups.setdefault(topic, []).append(text if text.endswith(('。', '！', '？', '.', '!', '?'))
                                             else text + ('。' if zh else '.'))

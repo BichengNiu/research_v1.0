@@ -6,6 +6,7 @@ from pathlib import Path
 
 from research_core import common
 from research_core import document
+from research_core.document.review import locate_review_blocks
 from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
@@ -14,13 +15,18 @@ from research_app.stages.synthesis import repair as repair_mod
 class SynthesisDefect(ValueError):
     """A program validation failure located to draft blocks or missing evidence for bounded repair."""
 
-    def __init__(self, message, *, blocks=None, missing=(), suggested=(), documents=(), sentences=None):
+    def __init__(self, message, *, blocks=None, missing=(), suggested=(), documents=(), sentences=None,
+                 paragraph_blocks=()):
         super().__init__(message)
         self.blocks = dict(blocks or {})
         self.missing = list(missing)  # hard: program-required evidence the body does not state
         self.suggested = list(suggested)  # the model's own important_evidence the body does not state
         self.documents = list(documents)
         self.sentences = dict(sentences or {})
+        self.paragraph_blocks = tuple(paragraph_blocks)
+
+    def diagnostic(self, limit, *, section=None):
+        return locate_review_blocks(str(self)[:limit], self.paragraph_blocks, section=section)
 
 
 class EmptySectionDraft(SynthesisDefect):
@@ -104,7 +110,8 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
     documents = ["abstract"] if abstract else []
     if not blocks and not documents:
         documents = ["document"]
-    return SynthesisDefect(message, blocks=blocks, documents=documents, sentences=sentences)
+    return SynthesisDefect(message, blocks=blocks, documents=documents, sentences=sentences,
+                           paragraph_blocks=paragraph_blocks)
 
 
 def validate_draft(draft, evidence, task, books, *, section_title=None, section_number=None, retained=None,

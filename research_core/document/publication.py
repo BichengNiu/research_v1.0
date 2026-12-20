@@ -202,7 +202,7 @@ def validate_paragraph_lengths(candidate, document, evidence, zh):
         prose_parts(CITE.sub('', paragraph), zh, length=measure)
 
 
-def render_publication(candidate, document, evidence, task, snapshot):
+def render_publication(candidate, document, evidence, task, snapshot, *, review_positions=None):
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
     published, by_eid = publication_references(candidate['references'])
@@ -237,7 +237,7 @@ def render_publication(candidate, document, evidence, task, snapshot):
     if not candidate['units']:
         notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
     notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
-    limitations = limitation_groups(candidate['limitations'], list(dict.fromkeys(notices)), locate, zh)
+    limitations = limitation_groups(candidate['limitations'], list(dict.fromkeys(notices)), locate, zh, review_positions)
     opening, closing = ('（', '）') if zh else ('(', ')')
     part_join, place_join = ('；', '、') if zh else ('; ', ', ')
     def note_label(i): return ('注' if zh else 'n') + str(i)

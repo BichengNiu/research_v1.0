@@ -127,10 +127,15 @@ class SharedIntake(unittest.TestCase):
         pause_mixed_intake(folder, state)
         word = next(row["source"] for row in state["sources"] if row["label"] == "report.docx")
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[word]), 1)
-        library_ingest.discard_batch(self.root, folder)
+        with self.assertRaisesRegex(ValueError, "请先确认所有已验收"):
+            library_ingest.discard_batch(self.root, folder, failed_only=True)
+        self.assertTrue(folder.exists())
+        html = next(row["source"] for row in state["sources"] if row["label"] == "public.html")
+        self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare, sources=[html]), 1)
+        library_ingest.discard_batch(self.root, folder, failed_only=True)
         self.assertFalse(folder.exists())
         with closing(storage.open_library(self.root / "research.db")) as db:
-            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word})
+            self.assertEqual({row["source"] for row in storage.current_atoms(db)}, {word, html})
 
     def test_committed_batch_without_pending_review_still_cannot_be_discarded(self):
         folder, state = mixed_intake(self.root)
@@ -165,6 +170,79 @@ class SharedIntake(unittest.TestCase):
             details = [box for box in ui.expander if box.label == "技术细节"]
             self.assertEqual(len(details), 1)
             self.assertIn("partial numeric range", details[0].code[0].value)
+            state.pop("extraction_unit_sources")
+            state["error_detail"] += "\nunit not supported by literal/quoted unit context"
+            projects_mod.save(folder / "state.json", state)
+            ui.run()
+            self.assertIn("重试待处理资料", [button.label for button in ui.button])
+            discard = next(button for button in ui.button if button.label == "只放弃失败文件")
+            self.assertTrue(discard.proto.disabled)
+            self.assertTrue(any("上传订正版本" in caption.value for caption in ui.caption))
+
+    def test_single_model_unit_failure_can_be_retried(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            folder, state = mixed_intake(Path(data) / "unified")
+            pdf, = [row["source"] for row in state["sources"] if row["label"] == "estimates.pdf"]
+
+            def model(prompt, payload, **options):
+                if any(row["location"].startswith("page ") for row in payload.get("chunks", [])):
+                    raise host.InvalidModelOutput(validate.UNIT_CONTEXT_ERROR)
+                return intake_model(prompt, payload, **options)
+
+            with self.assertRaises(passes.BatchReviewError) as failure:
+                batches.retrieve_job(folder, state, model)
+            jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
+            projects_mod.save(folder / "state.json", state)
+            self.assertEqual(set(state["extraction_issues"]), {pdf})
+            self.assertEqual(state["extraction_unit_sources"], [pdf])
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertIn("重试待处理资料", [button.label for button in ui.button])
+            self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
+            self.assertTrue(any("若原文件缺少明确的单位" in caption.value for caption in ui.caption))
+            state["phase"] = "retrieve_queued"
+            with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
+                batches.retrieve_job(folder, state, intake_model)
+            self.assertEqual([call.args[1]["source"] for call in work.call_args_list], [pdf])
+            self.assertEqual(state["phase"], "evidence_review")
+
+    def test_mixed_unit_pause_keeps_retry_and_model_switch_for_other_files(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            folder, state = mixed_intake(Path(data) / "unified")
+            paths = {row["label"]: row["source"] for row in state["sources"]}
+
+            def model(prompt, payload, **options):
+                for row in payload.get("chunks", []):
+                    if row["location"].startswith("page "):
+                        raise host.InvalidModelOutput(validate.UNIT_CONTEXT_ERROR)
+                    if row["location"].startswith("HTML block"):
+                        raise host.InvalidModelOutput("模型响应缺少正文判断")
+                return intake_model(prompt, payload, **options)
+
+            with self.assertRaises(passes.BatchReviewError) as failure:
+                batches.retrieve_job(folder, state, model)
+            jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
+            projects_mod.save(folder / "state.json", state)
+            self.assertEqual(set(state["extraction_issues"]), {paths["estimates.pdf"], paths["public.html"]})
+            self.assertEqual(state["extraction_unit_sources"], [paths["estimates.pdf"]])
+
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            retry = next((button for button in ui.button if button.label == "重试待处理资料"), None)
+            self.assertIsNotNone(retry)
+            self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
+            guidance = [item.value for item in ui.caption if "上传订正版本" in item.value]
+            self.assertEqual(len(guidance), 1)
+            self.assertIn("estimates.pdf", guidance[0])
+            self.assertNotIn("public.html", guidance[0])
 
     def test_discard_only_deletes_the_target_batch(self):
         old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])

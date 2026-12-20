@@ -267,7 +267,7 @@ def metadata_confirmed(fields, source_type):
     return True
 
 
-def bibliography(folder, state, generate, *, stage=nullcontext):
+def bibliography(folder, state, generate, *, stage=nullcontext, progress=None):
     pending = [item for item in state["sources"] if item["source"] not in state["books"]]
     if not pending:
         state["phase"] = "bibliography_review"
@@ -393,6 +393,11 @@ def bibliography(folder, state, generate, *, stage=nullcontext):
                             images=[dict(meta, **({"draft": drafts[meta["media_hash"]]} if meta["media_hash"] in drafts else {}))
                                     for meta in inventory], confirmed=confirmed, auto_confirmed=confirmed,
                             source_type=source_type or "other")
+                if progress:
+                    progress(len(state["books"]), len(state["sources"]),
+                             sum(sum(meta["media_hash"] in drafts for meta in inventory)
+                                 for _, inventory in scans.values()),
+                             sum(len(inventory) for _, inventory in scans.values()))
     except BaseException:
         stopped.set()
         pool.shutdown(wait=False, cancel_futures=True)

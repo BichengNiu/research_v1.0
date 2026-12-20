@@ -17,10 +17,12 @@ def model_block(row):
 class BatchReviewError(ValueError):
     """Local semantic failure; other independent batches may still complete."""
 
-    def __init__(self, message, *, chunks=(), documents=None):
+    def __init__(self, message, *, chunks=(), documents=None, unit_failure=False, unit_failure_sources=()):
         super().__init__(message)
         self.chunks = chunks
         self.documents = documents or {}
+        self.unit_failure = unit_failure or validate.UNIT_CONTEXT_ERROR in message
+        self.unit_failure_sources = tuple(unit_failure_sources)
 
 
 def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_partial=None, *,
@@ -83,15 +85,18 @@ def complete_blocks(chunks, evaluate, on_attempt, failure, accepted=None, save_p
     pending = [row for row in chunks if outstanding(row)]
     if pending:
         raise BatchReviewError(f"{failure} {len(pending)} 个待解决原文块：" + json.dumps(errors, ensure_ascii=False)[:3000],
-                               chunks=pending)
+                               chunks=pending, unit_failure=any(
+                                   validate.UNIT_CONTEXT_ERROR in errors.get(row["chunk_id"], "") for row in pending))
     return done
 
 
 def candidate_pass(document, chunks, context, feedback, generate, *, report_label, on_missing=None,
-                   accepted=None, save_partial=None, on_timeout_split=None, spans=None):
+                   accepted=None, save_partial=None, on_timeout_split=None, spans=None, unit_index=None):
     instructions = contracts.EXTRACT_PROMPT
     related = batches.required_context(chunks)
     compact = protocol.uses_compact_atom_protocol(generate)
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
 
     def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
@@ -138,7 +143,8 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
                     first_error = None
                     for row in by_target[cid]:
                         try:
-                            candidates.update(attach_candidates([row], document, request_visible, report_label))
+                            candidates.update(attach_candidates([row], document, request_visible, report_label,
+                                                                unit_index=unit_index))
                         except (KeyError, TypeError, ValueError) as exc:
                             first_error = first_error or str(exc)
                             rejected += 1
@@ -149,7 +155,8 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
                     if warning:
                         reason += f"；首轮待复查：{warning}"
                 else:
-                    candidates = attach_candidates(by_target[cid], document, request_visible, report_label)
+                    candidates = attach_candidates(by_target[cid], document, request_visible, report_label,
+                                                   unit_index=unit_index)
             except (KeyError, TypeError, ValueError) as exc:
                 errors[cid] = str(exc)
             else:
@@ -167,10 +174,12 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             {chunk["chunk_id"]: result[chunk["chunk_id"]][1] for chunk in chunks})
 
 
-def attach_candidates(raw_candidates, document, visible, report_label):
+def attach_candidates(raw_candidates, document, visible, report_label, *, unit_index=None):
     candidates = {}
     cells_by_chunk = {}
-    document_blocks = {row["chunk_id"]: row for row in document["chunks"]}
+    document_blocks = None
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
     for raw in raw_candidates:
         item = dict(raw)
         if not common.nonempty(item.get("summary")):
@@ -210,8 +219,11 @@ def attach_candidates(raw_candidates, document, visible, report_label):
         start = item.get("value_start")
         if item.get("value") is not None and isinstance(literal, str) and type(start) is int:
             value, printed_unit = validate.printed_value(literal)
-            column = validate.visual_column_unit(chunk, start, start + len(literal),
-                                                  document_blocks) if not printed_unit else None
+            column = None
+            if not printed_unit and chunk["kind"] == "visual_transcription":
+                if document_blocks is None:
+                    document_blocks = {row["chunk_id"]: row for row in document["chunks"]}
+                column = validate.visual_column_unit(chunk, start, start + len(literal), document_blocks)
             if column and item.get("unit") in (None, "unknown", column[0]) and column[1]["chunk_id"] in visible:
                 item["unit"], anchor = column
                 if anchor not in item["relation_anchors"]:
@@ -248,13 +260,13 @@ def attach_candidates(raw_candidates, document, visible, report_label):
                     issues = []
                     validate.check_numeric(item, chunk["text"], a, b, issues.append,
                                            chunk["kind"], cells=cells_by_chunk[cid])
-                    if "unit not supported by literal/quoted unit context" in issues:
+                    if validate.UNIT_CONTEXT_ERROR in issues:
                         unknown_issues = []
                         validate.check_numeric(dict(item, unit="unknown"), chunk["text"], a, b,
                                                unknown_issues.append, chunk["kind"], cells=cells_by_chunk[cid])
                         if not unknown_issues:
                             item["unit"] = "unknown"
-        attach_source_context(item, chunk, document["chunks"], visible)
+        attach_source_context(item, chunk, document["chunks"], visible, unit_index=unit_index)
         item["id"] = validate.evidence_id(item)
         if item["id"] in candidates:
             raise ValueError("AI 返回重复证据")
@@ -267,7 +279,6 @@ SOURCE_DATE = re.compile(r"\d{4}(?:[—–-]\d{4})?年(?:第[一二三四]季度
 LIST_MARKER = re.compile(r"\s*\d+[.、](?!\d)\s*")
 REPORT_MONTH = re.compile(r"\d{4}年\d{1,2}月(?:\d{1,2}日)?")
 YEAR_COLUMN = re.compile(r"\d{4}年?[A-Za-z]?")
-
 
 def row_label(quote):
     return quote.strip().strip("|").split("|")[0].strip()
@@ -296,13 +307,14 @@ def clause_period(item):
     return dates[0] if len(dates) == 1 else None
 
 
-def attach_source_context(item, chunk, chunks, visible):
+def attach_source_context(item, chunk, chunks, visible, *, unit_index=None):
     """Host-owned, deterministic source context: table header, column period and
     indicator, clause period, section-heading provenance and numeric bounds.
     Fills only fields the model left unknown; never invents source text."""
-    ordered = chunks if chunk["kind"] == "text_block" else [row for row in chunks if row["chunk_id"] in visible]
+    ordered = (chunks if chunk["kind"] == "text_block"
+               else [row for row in chunks if row["chunk_id"] in visible])
     # host_context returns the complete record; fields it removes must not survive.
-    record = validate.host_context(item, chunk, ordered)
+    record = validate.host_context(item, chunk, ordered, unit_index=unit_index)
     item.clear()
     item.update(record)
     header = validate.table_header(chunk, item["quote_start"], ordered)
@@ -414,7 +426,7 @@ def review_stage(attempt, pending, *, show_stage):
 
 def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, bundle, candidate_issues, compact, document, feedback,
              first_by_chunk, first_reasons, generate, group, instructions, numeric_repairs, related, report_label,
-             show_stage, tokens_by_chunk, **request_options):
+             show_stage, tokens_by_chunk, unit_index, **request_options):
     ids = {row["chunk_id"] for row in pending}
     candidates = [row for chunk in pending if chunk["chunk_id"] not in numeric_repairs
                   for row in first_by_chunk[chunk["chunk_id"]].values()]
@@ -422,6 +434,8 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                                   for atom in numeric_repairs[cid][0].values()]
     linked = {anchor["chunk_id"] for row in visible_atoms for anchor in row["relation_anchors"]}
     nearby = adjacent + batches.pending_context(group, related, ids, linked)
+    visible = ids | {row["chunk_id"] for row in nearby}
+    nearby += [anchor_chunks[cid] for cid in sorted(linked - visible) if cid in anchor_chunks]
     request_visible = {row["chunk_id"]: row for row in nearby + pending}
     number_ids = {}
     for chunk in pending:
@@ -433,9 +447,11 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
     response = generate(instructions, {
         "chunks": [model_block(row) for row in pending],
         "adjacent": [model_block(row) for row in nearby],
-        "first": [{key: value for key, value in row.items() if key not in
+        "first": [dict({key: value for key, value in row.items() if key not in
                    {"source", "source_hash", "status", "taxonomy_version", "web_source", "report_label", "location"}
-                   and value is not None}
+                   and value is not None},
+                   relation_anchors=[anchor for anchor in row["relation_anchors"]
+                                     if anchor["chunk_id"] in request_visible])
                   for row in candidates],
         "numeric_tokens": {index: (dict(tokens_by_chunk[cid][index], evidence_ids=[])
                                     if cid in numeric_repairs else tokens_by_chunk[cid][index])
@@ -499,9 +515,9 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                         continue
                     try:
                         atoms = attach_candidates([dict(item, chunk_id=cid)], document,
-                                                  request_visible, report_label)
+                                                  request_visible, report_label, unit_index=unit_index)
                         atom, = atoms.values()
-                        defects = validate.atom_issues(document, atom, chunk, anchor_chunks)
+                        defects = validate.atom_issues(document, atom, chunk, anchor_chunks, unit_index=unit_index)
                         if defects:
                             raise ValueError("; ".join(defects))
                         if atom["id"] not in retained:
@@ -510,7 +526,7 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                         numeric_errors.append({"token": tokens_by_chunk[cid][index]["token"], "error": str(exc)})
             else:
                 added = attach_candidates([dict(item, chunk_id=cid) for item in additions], document,
-                                          request_visible, report_label)
+                                          request_visible, report_label, unit_index=unit_index)
             overlap = retained.keys() & added.keys()
             if overlap and not compact:
                 raise ValueError("mark the existing candidate in reject when correcting its fields")
@@ -560,7 +576,7 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
             row["review_receipt"] = validate.review_record_hash(row, result["evidence"])
             audit = validate.validate(dict(document, chunks=[chunk]), dict(bundle, **result),
                                       parsed_checksum=bundle["parse_checksum"], anchor_chunks=anchor_chunks,
-                                      checked_numbers=numbers)
+                                      checked_numbers=numbers, unit_index=unit_index)
             if audit["status"] == "blocked":
                 omitted = [token for token in numbers if not token["evidence_ids"]]
                 missing = [index for index, token in tokens_by_chunk[cid].items()
@@ -600,14 +616,16 @@ def review_timeout_split(count, part, *, show_stage):
 
 
 def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedback, generate,
-                 *, report_label, show_stage, accepted=None, save_accepted=None, spans=None):
+                 *, report_label, show_stage, accepted=None, save_accepted=None, spans=None, unit_index=None):
     instructions = contracts.REVIEW_PROMPT
     compact = protocol.uses_compact_atom_protocol(generate)
     pdf = document.get("backend") == "pdf-local"
+    if unit_index is None and document.get("backend") == "pdf-local":
+        unit_index = validate.PdfGridUnitIndex(document["chunks"])
     if pdf:
         # A paused run may have saved candidates before the host could attach the table unit.
         blocks = {row["chunk_id"]: row for row in group}
-        first = {eid: validate.host_context(item, blocks[item["chunk_id"]], document["chunks"])
+        first = {eid: validate.host_context(item, blocks[item["chunk_id"]], document["chunks"], unit_index=unit_index)
                  for eid, item in first.items()}
     first_by_chunk, tokens_by_chunk = defaultdict(dict), defaultdict(dict)
     for eid, row in first.items():
@@ -632,7 +650,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         if item.get("value") is not None and cid not in cells_by_chunk:
             cells_by_chunk[cid] = validate.numeric_cells(chunk["text"], chunk["kind"])
         try:
-            issues = validate.atom_issues(document, item, chunk, anchor_chunks, cells=cells_by_chunk.get(cid))
+            issues = validate.atom_issues(document, item, chunk, anchor_chunks,
+                                          cells=cells_by_chunk.get(cid), unit_index=unit_index)
         except (KeyError, TypeError, ValueError) as exc:
             issues = [str(exc)]
         if issues:
@@ -645,7 +664,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
 
     # Semantic review and numeric adjudication are separate tasks. A validated
     # semantic draft may enter numeric adjudication even on its last attempt.
-    review = partial(review_evaluate, adjacent=adjacent, anchor_chunks=anchor_chunks, bundle=bundle, candidate_issues=candidate_issues, compact=compact, document=document, feedback=feedback, first_by_chunk=first_by_chunk, first_reasons=first_reasons, generate=generate, group=group, instructions=instructions, numeric_repairs=numeric_repairs, related=related, report_label=report_label, show_stage=show_stage, tokens_by_chunk=tokens_by_chunk)
+    review = partial(review_evaluate, adjacent=adjacent, anchor_chunks=anchor_chunks, bundle=bundle, candidate_issues=candidate_issues, compact=compact, document=document, feedback=feedback, first_by_chunk=first_by_chunk, first_reasons=first_reasons, generate=generate, group=group, instructions=instructions, numeric_repairs=numeric_repairs, related=related, report_label=report_label, show_stage=show_stage, tokens_by_chunk=tokens_by_chunk, unit_index=unit_index)
     verified = complete_blocks(group, review, partial(review_stage, show_stage=show_stage), "原子信息复核仍有", accepted, save_accepted,
                                handoff=numeric_repairs, on_timeout_split=partial(review_timeout_split, show_stage=show_stage))
     if not numeric_repairs:

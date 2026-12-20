@@ -8,7 +8,7 @@ from research_core.common import VERSION as RETRIEVE_SKILL_VERSION, canonical, d
 from research_core.retrieve import read_publication
 from research_core.document.syntax import METHODS, SCHEMA, VERSION, parse_document, require, strings
 from research_core.document.claims import validate_review
-from research_core.document.review import REVIEW_DISCLOSURE, REVIEW_PREFIX
+from research_core.document.review import REVIEW_DISCLOSURE, REVIEW_PREFIX, review_positions
 from research_core.document.publication import render_publication
 from research_core.document.validate import validate_candidate
 
@@ -103,7 +103,8 @@ def finish(project, run):
     stats = validate_candidate(candidate, document, evidence, task, finalizing=True)
     synthesis_status = 'passed' if candidate['review']['method'] == 'independent_context' else 'provisional'
     status = min((snapshot['retrieval_status'], synthesis_status), key=('blocked', 'provisional', 'passed').index)
-    md, page, publication = render_publication(candidate, document, evidence, task, snapshot)
+    positions = review_positions(Path(project) / 'checkpoints' / run / 'large', document, task)
+    md, page, publication = render_publication(candidate, document, evidence, task, snapshot, review_positions=positions)
     output = md.encode('utf-8')
     page = page.encode('utf-8')
     usage_path = work / 'usage.json'

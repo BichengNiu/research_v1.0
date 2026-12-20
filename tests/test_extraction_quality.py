@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from research_core import retrieve
+from research_core import common, information, retrieve
 from research_core import validate
-from research_app.stages.extraction import batches as batches_mod, passes as passes_mod
+from research_app.stages.extraction import batches as batches_mod, contracts, passes as passes_mod, protocol
 
 from research_core import ingest
 
@@ -33,7 +34,224 @@ def raw_atom(chunk, quote, literal, **fields):
                      unit="%", value_literal=literal, value_start=start + quote.index(literal)), **fields)
 
 
+def review_record(chunk, evidence):
+    ids = [atom["id"] for atom in evidence]
+    decision = dict(decision="include" if ids else "exclude", candidates=ids, reason="原表")
+    return dict(chunk_id=chunk["chunk_id"], final_ids=ids, unresolved=[], numeric_dispositions=[],
+                first_pass=decision, second_pass=decision)
+
+
 class ExtractionQuality(unittest.TestCase):
+    def test_compact_pdf_review_includes_unit_source_outside_the_batch(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        cid = row["chunk_id"]
+        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%",
+                       reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
+        self.assertEqual(atom["unit"], "%")
+        self.assertEqual(atom["relation_anchors"][0]["chunk_id"], note["chunk_id"])
+
+        def generate(prompt, payload, **options):
+            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
+                                              reasoning_effort="low", **options)
+
+        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
+
+        def respond(_prompt, request, **_options):
+            self.assertEqual(set(request["target"]), {"1"})
+            self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
+            self.assertEqual(request["first"][0]["relation_anchors"], [{"chunk_id": "c1", "quote": "%"}])
+            return {"reviews": {"1": {"reason": "原表及单位核对通过", "edits": []}}}
+
+        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
+                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
+        for candidate in (atom, dict(atom, unit="unknown", relation_anchors=[])):
+            with self.subTest(saved=candidate is not atom), patch.object(protocol.chatgpt, "generate", side_effect=respond):
+                accepted = passes_mod.review_atoms(doc, [row], [], {atom["id"]: candidate}, {cid: "原表"},
+                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
+                self.assertEqual(accepted[cid]["evidence"][0]["unit"], "%")
+
+    def test_legacy_unknown_unit_in_a_declared_pdf_table_stays_valid(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%", reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
+        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
+        for anchors in ([], [source]):
+            legacy = dict(atom, unit="unknown", relation_anchors=anchors)
+            legacy["id"] = validate.evidence_id(legacy)
+            self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
+        wrong = dict(atom, unit="美元", relation_anchors=[source])
+        wrong["id"] = validate.evidence_id(wrong)
+        self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, wrong, row, blocks))
+
+    def test_review_request_carries_the_table_unit_text_when_the_first_unit_conflicts(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        cid = row["chunk_id"]
+        raw = raw_atom(row, row["text"], "7.1", unit="美元", summary="五月增长率为7.1美元", reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
+        self.assertEqual(atom["unit"], "美元")
+        self.assertIn(note["chunk_id"], [a["chunk_id"] for a in atom["relation_anchors"]])
+
+        def generate(prompt, payload, **options):
+            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
+                                              reasoning_effort="low", **options)
+
+        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
+        seen = []
+
+        def respond(_prompt, request, **_options):
+            seen.append(request)
+            return {"reviews": {"1": {"reason": "单位与表注冲突，已核对", "edits": []}}}
+
+        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
+                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
+        with patch.object(protocol.chatgpt, "generate", side_effect=respond):
+            try:
+                passes_mod.review_atoms(doc, [row], [], {atom["id"]: atom}, {cid: "原表"},
+                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
+            except Exception:
+                pass
+        request = seen[0]
+        self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
+        self.assertEqual(request["first"][0]["relation_anchors"][-1], {"chunk_id": "c1", "quote": "%"})
+
+    def test_percent_with_denominator_note_keeps_its_exact_percent_anchor(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: % of GDP"),
+                ("page 1/table 1/row 1", "csv_row", "Year,Public debt"),
+                ("page 1/table 1/row 2", "csv_row", "2025,71.2"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
+        raw = raw_atom(row, row["text"], "71.2", unit="unknown", summary="2025年公共债务为71.2%",
+                       reference_period="2025")
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
+        self.assertEqual(atom["unit"], "%")
+        self.assertIn(source, atom["relation_anchors"])
+        self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
+        legacy = dict(atom, relation_anchors=[source])
+        legacy["id"] = validate.evidence_id(legacy)
+        self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
+
+    def test_grid_pdf_units_are_scoped_to_the_adjacent_table_and_keep_legacy_cache(self):
+        import pymupdf
+
+        with TemporaryDirectory() as temp, pymupdf.open() as pdf:
+            project = Path(temp)
+            (project / "sources").mkdir()
+            page = pdf.new_page()
+            page.insert_text((60, 53), "Units: %")
+            for y, value in ((60, "7.1"), (160, "100")):
+                for x in (60, 150, 240):
+                    page.draw_line((x, y), (x, y+40))
+                for edge in (y, y+20, y+40):
+                    page.draw_line((60, edge), (240, edge))
+                for x, row_y, content in ((64, y+14, "Month"), (154, y+14, "Value"),
+                                          (64, y+34, "May"), (154, y+34, value)):
+                    page.insert_text((x, row_y), content)
+            (project / "sources" / "grid.pdf").write_bytes(pdf.tobytes())
+            job, = retrieve.plan(project, "initial")["jobs"]
+            doc = retrieve.read_parse(project / "library", job)
+            self.assertEqual(doc["parse_status"], "parsed", doc["issues"])
+            note, first_header, first, second_header, second = doc["chunks"]
+            self.assertEqual([first["kind"], second["kind"]], ["csv_row", "csv_row"])
+            blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+            source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
+            atoms = []
+            for chunk, literal, unit in ((first, "7.1", "%"), (second, "100", "unknown")):
+                raw = raw_atom(chunk, chunk["text"], literal, unit="unknown", reference_period="May",
+                               summary=f"五月结果为{literal}")
+                atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
+                self.assertEqual(atom["unit"], unit)
+                self.assertEqual(validate.atom_issues(doc, atom, chunk, blocks), [])
+                if chunk is first:
+                    self.assertIn(source, atom["relation_anchors"])
+                    legacy = dict(atom, summary="五月结果为7.1%", relation_anchors=[source])
+                    legacy["id"] = validate.evidence_id(legacy)
+                    atom = legacy
+                else:
+                    self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
+                        doc, dict(atom, unit="%", relation_anchors=[source]), chunk, blocks))
+                atoms.append(atom)
+            reviews = [review_record(chunk, [atom for atom in atoms if atom["chunk_id"] == chunk["chunk_id"]])
+                       for chunk in (note, first_header, first, second_header, second)]
+            bundle = information.identify(dict(atom_version=validate.ATOM_VERSION,
+                parse_checksum=job["parse_checksum"], retrieval_version=retrieve.RETRIEVE_VERSION,
+                review_method="same_context", review_provenance=dict(origin="已验收 PDF"),
+                evidence=atoms, reviews=reviews))
+            cache = retrieve.evidence_path(project / "library", job)
+            common.save_record(cache, bundle)
+            before = cache.read_bytes()
+            plan = retrieve.plan(project, "cached")
+            self.assertEqual(plan["jobs"][0]["action"], "reuse")
+            self.assertEqual(plan["metrics"]["quarantined"], 0)
+            self.assertEqual(cache.read_bytes(), before)
+            # A table-wide unit applies to the first data column, but not to its year heading.
+            years = dict(first_header, text="2025,2026")
+            values = dict(first, text="7.1,8.3")
+            index = validate.PdfGridUnitIndex([note, years, values])
+            self.assertIsNone(index.unit(years, 0, 4, [source]))
+            self.assertEqual(index.unit(values, 0, 3, [source]), ("%", source))
+            periods = dict(first_header, text="Year,Growth")
+            yearly = dict(first, text="2025,7.1")
+            index = validate.PdfGridUnitIndex([note, periods, yearly])
+            self.assertIsNone(index.unit(yearly, 0, 4, [source]))
+            self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
+            old_note = {k: v for k, v in note.items() if k not in ("bbox", "page")}
+            index = validate.PdfGridUnitIndex([old_note, periods, yearly])
+            self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
+            other_page = dict(old_note, location="page 2/block 1")
+            index = validate.PdfGridUnitIndex([other_page, periods, yearly])
+            self.assertIsNone(index.unit(yearly, 5, 8, [source]))
+
+    def test_saved_html_table_accepts_separately_quoted_unit(self):
+        document = ingest.parse_document(
+            b"<p>Units: %</p><table><tr><th>Year</th><th>Growth</th></tr>"
+            b"<tr><td>2025</td><td>7.1</td></tr></table>", "sources/table.html")
+        declaration, _, row = document["chunks"]
+        blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
+        raw = raw_atom(row, row["text"], "7.1", unit="%", relation_anchors=[
+            dict(chunk_id=declaration["chunk_id"], quote="%", quote_start=declaration["text"].index("%"))])
+        atom, = passes_mod.attach_candidates([raw], document, blocks, "HTML 表格").values()
+        self.assertEqual(validate.atom_issues(document, atom, row, blocks), [])
+        self.assertIn(validate.UNIT_CONTEXT_ERROR,
+                      validate.atom_issues(document, dict(atom, relation_anchors=[]), row, blocks))
+
     def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
         import pymupdf
 

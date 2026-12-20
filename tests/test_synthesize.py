@@ -1549,6 +1549,26 @@ class OmissionAndAttribution(unittest.TestCase):
 
 
 class Readability(unittest.TestCase):
+    def test_discarded_diagnostic_locates_a_split_prose_block_after_a_heading(self):
+        from research_app.stages.synthesis import draft
+        from research_core.document.review import reader_terms, without_review_locations
+
+        source = dict(title="综合", blocks=[
+            dict(kind="heading", level=2, text="经济增长"),
+            dict(kind="paragraph", claims=[
+                dict(text="原文讨论增长变化" * 28, evidence_ids=[]),
+                dict(text="研究说明了经济前景" * 28, evidence_ids=["E" + "a" * 24]),
+            ]),
+        ])
+        self.assertEqual(s.paragraph_blocks(source, TASK), [1, 1])
+        with self.assertRaisesRegex(ValueError, r"block:1: unknown claim evidence") as caught:
+            s.compile_body(source, {}, TASK)
+        detail = str(caught.exception)[:300]
+        located = draft.locate_defect(caught.exception, source, TASK).diagnostic(300)
+        self.assertEqual(without_review_locations(located), detail)
+        self.assertIn("第1、2段：论断引用了本次选证范围外的证据", reader_terms(located))
+        self.assertIn("正文块 2：论断引用了本次选证范围外的证据", reader_terms(detail))
+
     """Regressions for batch C: reader-facing structure, attribution placement and clean exports."""
     @classmethod
     def setUpClass(cls):
@@ -1919,6 +1939,84 @@ class Readability(unittest.TestCase):
         english = 'The section notes that the claims differ.'
         groups = s.limitation_groups([english, s.REVIEW_PREFIX + english], [], lambda _: '', False)
         self.assertEqual([group['items'] for group in groups], [[english], [english]])
+
+    def test_publication_localizes_retained_review_diagnostics(self):
+        a = self.ids[0]
+        limitations = [
+            s.REVIEW_PREFIX + 'section 0, block 0, claim 0：The revision removed important evidence '
+            f'that the accepted body included. Keep each item in the body with its attribution: {a}',
+            '「经济增长」复核修订未通过程序校验，保留原稿：block:0: unknown claim evidence',
+        ]
+        blocks = [dict(kind='paragraph', claims=[dict(text=self.es[a]['quote'], evidence_ids=[a])])]
+        _, candidate, markdown = self.compile(blocks, limitations=limitations)
+        md, html, _ = render(candidate, markdown, self.es, TASK, self.snap)
+        for output in (md, html):
+            self.assertIn('分区 1 正文块 1 第1条论断', output)
+            self.assertIn('论断引用了本次选证范围外的证据', output)
+            for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a):
+                self.assertNotIn(technical, output)
+
+    def test_saved_review_targets_follow_compiled_paragraphs_in_merged_sections(self):
+        from research_app.stages.synthesis import collaboration, context, draft, review
+        from research_core.document.review import review_notice, review_positions, without_review_locations, without_review_partition
+
+        title = "共同主题"
+        heading = dict(kind="heading", level=2, text=title)
+        paragraphs = [dict(kind="paragraph", claims=[dict(text=self.es[eid]["quote"], evidence_ids=[eid])])
+                      for eid in (self.ids[0], self.ids[2])]
+        first = "section 0, block 1, claim 0：首段待核对"
+        second = "第2节第2块第1条：后续分区待核对"
+        unknown = "section 3, block 0, claim 0：位置待核对"
+        sections = [dict(draft=dict(title=title, abstract=[], blocks=[heading, paragraph]),
+                         candidate=dict(paragraphs=[dict(id="P001")], dispositions={
+                             paragraph["claims"][0]["evidence_ids"][0]: dict(status="included", important=True)
+                         })) for paragraph in paragraphs]
+        revised = copy.deepcopy(sections[1]["draft"]["blocks"])
+        revised[1]["claims"][0]["evidence_ids"] = ["E" + "a" * 24]
+        books = {row["source"]: {"fields": {}} for row in self.es.values()}
+        ctx = context.SynthesisContext(task=TASK, evidence=self.es, books=books, instructions="", payload={"scope": {}},
+                                       generate=lambda *_args, **_kwargs: {}, root=self.root)
+        with patch.object(review, "review_unit_groups", return_value=[[1]]), patch.object(
+                collaboration, "run", return_value={"sections": [dict(index=1, title=title, blocks=revised)]}):
+            retained, [rejected], _, _ = review.review_sections(ctx, sections)
+        self.assertEqual(retained, sections)
+        _, candidate, markdown = self.compile(
+            [heading, *paragraphs], limitations=[s.REVIEW_PREFIX + note for note in (first, second, unknown)] + [rejected])
+        run = "mapped-review"
+        s.prepare(self.root, "R", run, TASK)
+        final, work = core.run_paths(self.root, run, "synthesize")
+        core.write_json(work / "candidate.json", candidate)
+        (work / "candidate.md").write_text(markdown, encoding="utf-8")
+        checkpoint = self.root / "checkpoints" / run / "large"
+        checkpoint.mkdir(parents=True)
+        for i, section in enumerate(sections):
+            core.save_record(checkpoint / f"section-{i}.json", dict(result=section))
+        core.save_record(checkpoint / "mapping.json", dict(
+            section_paths=["section-0.json", "section-1.json"], section_hashes=[core.key(row) for row in sections],
+            paragraphs={f"P{i+1:03}": dict(section=i, paragraph="P001") for i in range(2)},
+            draft_hash=core.key(dict(candidate=candidate, markdown=markdown))))
+        positions = review_positions(checkpoint, s.parse_document(markdown, zh=True), TASK)
+        self.assertIn("第1节第1段第1句", review_notice(first, positions))
+        self.assertIn("第1节第2段第1句", review_notice(second, positions))
+        self.assertIn("分区 4 正文块 1", review_notice(unknown, positions))
+        self.assertIn("分区 1 正文块 1", review_notice("section 0, block 0", positions))
+        diagnosis = "论断引用了本次选证范围外的证据"
+        self.assertIn(f"保留原稿：第1节第2段：{diagnosis}", review_notice(rejected, positions))
+        self.assertIn(f"保留原稿：分区 2 正文块 2：{diagnosis}", review_notice(rejected))
+        self.assertIn("block:1: unknown claim evidence", without_review_locations(rejected))
+        self.assertIn(f"保留原稿：正文块 2：{diagnosis}", review_notice(without_review_partition(rejected), positions))
+        prefix = rejected.partition("保留原稿：")[0] + "保留原稿："
+        paragraph_error = draft.SynthesisDefect("unsupported numbers in cited sentence P001", paragraph_blocks=[1])
+        self.assertIn("第1节第2段", review_notice(prefix + paragraph_error.diagnostic(200, section=1), positions))
+        self.assertIn("修订位置待核对", review_notice(prefix + str(paragraph_error), positions))
+        s.finish(self.root, run)
+        for file in ("synthesis.md", "synthesis.html"):
+            output = (final / file).read_text(encoding="utf-8")
+            self.assertIn("第1节第1段第1句", output)
+            self.assertIn("第1节第2段第1句", output)
+            self.assertIn("分区 4 正文块 1", output)
+            self.assertIn(f"保留原稿：第1节第2段：{diagnosis}", output)
+            self.assertNotIn("section 0, block 1", output)
 
     def test_substantive_negative_conclusion_stays_in_body_and_abstract(self):
         a = self.ids[0]

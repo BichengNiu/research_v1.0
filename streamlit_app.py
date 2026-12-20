@@ -3,7 +3,7 @@ from base64 import b64encode
 from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import PurePosixPath
-from time import monotonic
+from time import monotonic, time
 import json
 import html
 import os
@@ -24,6 +24,7 @@ from research_core import analyze
 from research_core import increments
 from research_core import ingest
 from research_core import document
+from research_core.document.review import review_positions, without_review_locations
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -609,6 +610,18 @@ def intake_header(title, step, *, batch=None, running=False, partial=False):
 def localize_uploader(key, limit_bytes):
     # Localize the built-in controls until the uploader exposes a locale option.
     script = r"""
+    <style>
+    @media (min-width: 1200px) {
+        .st-key-__KEY__ [data-testid="stFileChipName"][title] {
+            font-size: 0;
+            min-width: 0;
+        }
+        .st-key-__KEY__ [data-testid="stFileChipName"][title]::after {
+            content: attr(title);
+            font-size: .875rem;
+        }
+    }
+    </style>
     <script>
     requestAnimationFrame(() => {
         const root = document.querySelector(".st-key-__KEY__");
@@ -820,13 +833,41 @@ def new_intake():
             key = project_key or None
             try:
                 secret = credential_secret() if key else None
-                with st.spinner("正在初始化入库批次并提取资料信息……"):
+                started = int(time() * 1000)
+                with st.status("正在识别书目和图表", expanded=True) as status:
+                    counts = st.empty()
+
+                    def show_progress(files_done, files_total, images_done, images_total):
+                        counts.caption(f"已处理资料 {files_done}/{files_total} 份 · "
+                                       f"已处理图表 {images_done}/{images_total} 张")
+
+                    show_progress(0, 1 if url else len(files), 0, 0)
+                    elapsed = st.empty()
+                    elapsed.html(f"""
+                    <small>已用时 <span data-intake-start="{started}">0</span> 秒</small>
+                    <script>
+                    requestAnimationFrame(() => {{
+                        const value = document.querySelector('[data-intake-start="{started}"]');
+                        if (!value) return;
+                        const update = () => {{
+                            value.textContent = Math.max(0, Math.floor((Date.now() - {started}) / 1000));
+                        }};
+                        update();
+                        const timer = setInterval(() => {{
+                            if (value.isConnected) update();
+                            else clearInterval(timer);
+                        }}, 1000);
+                    }});
+                    </script>""", unsafe_allow_javascript=True)
                     uploads = [(file.name, file.getvalue()) for file in files]
                     initializer = library_ingest.initialize_web_batch if url else library_ingest.initialize_batch
                     folder, duplicates = initializer(shared_root(), url or uploads,
-                        provider=provider, api_key=key, credential_secret=secret, ai_settings=settings)
+                        provider=provider, api_key=key, credential_secret=secret, ai_settings=settings,
+                        progress=show_progress)
                     if duplicates:
                         problems.warning("已跳过重复资料：" + "、".join(duplicates))
+                    elapsed.caption(f"已用时 {max(0, int(time() - started / 1000))} 秒")
+                    status.update(label="书目和图表识别完成", state="complete")
                     if folder is None:
                         return
             except Exception as exc:
@@ -1098,15 +1139,24 @@ def bibliography_page(folder, state):
             max-height: 10rem;
             overflow: auto;
         }
+        @media (max-width: 1199px) {
+            .st-key-bibliography-workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-image-pane-"]) {
+                flex-wrap: wrap;
+            }
+            .st-key-bibliography-workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-image-pane-"]) > [data-testid="stColumn"] {
+                flex: 1 1 100%;
+                min-width: 0;
+            }
+        }
         </style>""")
         # Wide review gives the chart workspace the whole page, so it is decided before the columns exist.
         wide_key = "wide-image-review"
         chosen = (st.session_state.get(f"bibliography-source-{folder.name}-next")
                   or st.session_state.get(f"bibliography-source-{folder.name}") or next(iter(source_names), None))
-        wide = bool(st.session_state.get(wide_key) and state["books"].get(chosen, {}).get("images"))
+        wide = bool(st.session_state.get(wide_key, True) and state["books"].get(chosen, {}).get("images"))
         if wide:
             files, original = st.columns([1, 5], gap="medium")
-            metadata = None
+            metadata = st.container()
         else:
             files, original, metadata = st.columns([1, 2, 2], gap="medium")
         with files:
@@ -1152,8 +1202,6 @@ def bibliography_page(folder, state):
                             st.text(block["text"])
                     st.download_button("下载原件", (folder / source).read_bytes, file_name=source_names[source],
                                        key="original-" + key)
-        if wide:
-            return
         with metadata, st.container(border=True, gap="small"):
             st.markdown("#### 资料信息")
             if not any(row.get("value") for row in book["fields"].values()):
@@ -1285,8 +1333,11 @@ def extraction_form(folder, state, *, intake=False):
         auto = {source: dict(book, auto_confirmed=False)
                 for source, book in state["books"].items()
                 if book.get("auto_confirmed") and intake_mod.bibliography_ready(book)}
-        if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
-            transition(folder, state, state["phase"], books=state["books"] | auto)
+        with st.container(horizontal=True, vertical_alignment="center", width="content", gap="small"):
+            if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
+                transition(folder, state, state["phase"], books=state["books"] | auto)
+            if not auto:
+                st.caption("待确认的资料需要逐份核对。" if pending_books else "资料信息已全部确认。")
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right",
                           width="content", gap="small"):
             if pending_books:
@@ -1409,11 +1460,10 @@ def readable_text(text, numbers, by_id):
     return EVIDENCE_ID.sub(lambda match: evidence_label(match[0], numbers, by_id), text)
 
 
-def readable_review(text, numbers, by_id, language):
-    text = readable_text(text, numbers, by_id)
-    if not language.lower().startswith("zh"):
-        return text
-    return document.reader_terms(text)
+def readable_review(text, numbers, by_id, language, positions=None):
+    if language.lower().startswith("zh"):
+        text = document.review_notice(text, positions)
+    return readable_text(text, numbers, by_id)
 
 
 def paragraph_label(pid):
@@ -1495,15 +1545,29 @@ def draft_view(folder, state, *, current=None):
         text = (work / "candidate.md").read_text(encoding="utf-8")
         repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
         open_notes = [x for x in view["limitations"] if x.startswith(collaboration_mod.OPEN_PREFIX)]
+        discarded = [x for x in view["limitations"] if x not in open_notes
+                     and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
         repeated = [x for x in view["limitations"] if x.startswith(repeat_prefix)]
+        checkpoint = folder / "checkpoints" / run / "large"
+        positions = {}
+        if (open_notes or discarded) and (checkpoint / "mapping.json").is_file():
+            parsed = document.parse_document(text, zh=language.lower().startswith("zh"))
+            positions = review_positions(checkpoint, parsed, state["task"])
         pending = []
         if open_notes:
             pending.append(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
                            + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
-                                                              numbers, by_id, language) for x in open_notes))
+                                                              numbers, by_id, language, positions) for x in open_notes))
         pending.extend(repeated)
+        if discarded:
+            pending.append("**修订校验结果**\n\n" + "\n".join(
+                "- " + readable_review(note, numbers, by_id, language, positions) for note in discarded))
         if pending:
             st.warning("**待复核事项**\n\n" + "\n\n".join(pending))
+        diagnostics = [note for note in open_notes if document.review_notice(note) != note] + discarded
+        if diagnostics:
+            with st.expander("复核技术细节"):
+                st.code("\n".join(map(without_review_locations, diagnostics)), language=None)
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
@@ -2179,16 +2243,17 @@ def import_research_data():
             st.rerun()
 
 
-@st.dialog("放弃本批资料？")
-def confirm_discard_batch(folder, *, partial=False):
-    st.warning("已入库的资料不受影响，仅放弃未通过的文件及中间结果。" if partial
+@st.dialog("确认放弃资料？")
+def confirm_discard_batch(folder, *, partial=False, failed_only=False):
+    st.warning("已入库的资料会保留，失败文件及其中间结果将永久删除。" if failed_only else
+               "已入库的资料会保留，本批剩余文件及其中间结果将永久删除。" if partial
                else "本批上传文件和中间结果将永久删除。")
     cancel, confirm = st.columns(2)
     if cancel.button("取消"):
         st.rerun()
-    if confirm.button("确认放弃本批"):
+    if confirm.button("确认放弃失败文件" if failed_only else "确认放弃本批"):
         try:
-            library_ingest.discard_batch(shared_root(), folder)
+            library_ingest.discard_batch(shared_root(), folder, failed_only=failed_only)
         except Timeout:
             st.warning("本批仍在处理，请稍后重试。")
         except (ValueError, OSError) as exc:
@@ -2201,14 +2266,14 @@ def confirm_discard_batch(folder, *, partial=False):
 def paused_intake_review(folder, state, committed):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     issues = state.get("extraction_issues") or {}
-    st.warning("有资料未通过数值校验，其余已验收的资料可以先入库。未通过的资料会保留，不会丢失。")
+    diagnostic = state.get("error_detail") or state.get("error") or ""
+    st.warning("有资料未通过验收，其余已验收的资料可以先入库。未通过的资料会保留。")
     try:
         plan, profiles, atoms, _ = library_ingest.pending_publication(folder, state)
         if not issues:
             # Earlier runs stored failed block IDs only inside the diagnostic.
             documents = (state.get("progress") or {}).get("documents", {})
-            raw = state.get("error_detail") or state.get("error") or ""
-            ids = set(re.findall(r'"(CH[a-f0-9]{24})"\s*:', raw))
+            ids = set(re.findall(r'"(CH[a-f0-9]{24})"\s*:', diagnostic))
             for job in plan["jobs"]:
                 source = job["source"]
                 if documents.get(source, {}).get("failed_batches"):
@@ -2216,8 +2281,18 @@ def paused_intake_review(folder, state, committed):
                     issues[source] = [dict(page=chunk.get("page"), text=chunk["text"]) for chunk in doc["chunks"]
                                       if chunk["chunk_id"] in ids]
     except (ValueError, OSError):
-        st.warning("暂时无法读取已验收的资料，请重试提取。")
+        st.warning("暂时无法读取已验收的资料。请查看技术细节，保留原件和当前批次。")
     else:
+        failed = labels.keys() - profiles.keys()
+        if "extraction_unit_sources" in state:
+            unit_sources = failed.intersection(state["extraction_unit_sources"])
+        elif len(failed) == 1 and (state.get("extraction_unit_issue") or validate.UNIT_CONTEXT_ERROR in diagnostic):
+            unit_sources = failed
+        else:
+            # Older pauses only have source-prefixed diagnostic lines. A batch flag alone
+            # cannot identify a failed file when there is more than one.
+            unit_sources = {line.split(":", 1)[0] for line in diagnostic.splitlines()
+                            if validate.UNIT_CONTEXT_ERROR in line} & failed
         for source, label in labels.items():
             if source in profiles and source not in issues:
                 continue
@@ -2228,10 +2303,15 @@ def paused_intake_review(folder, state, committed):
                 lines.append(html.escape(page + excerpt[:140] + ("…" if len(excerpt) > 140 else "")))
             if len(issues.get(source, [])) > 4:
                 lines.append(f"还有 {len(issues[source]) - 4} 处待核对，可展开技术细节。")
-            st.html(f"<div><strong>{html.escape(label)}</strong>：需要核对以下原文中的数值和单位" +
+            reason = "需要核对以下原文中的数值和单位" if source in unit_sources else "以下原文未通过验收"
+            st.html(f"<div><strong>{html.escape(label)}</strong>：{reason}" +
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
+        if unit_sources:
+            names = "、".join(label for source, label in labels.items() if source in unit_sources)
+            st.caption(f"请核对「{names}」的原文单位。若原文件缺少明确的单位，"
+                       "可补齐数值旁或表头的单位。确认已验收资料入库后，可放弃失败文件并上传订正版本。")
         if issues:
-            st.caption("下一步：点击「重试待处理资料」，只会重新处理未通过的文件；若仍未通过，请对照原文核对上述数值。")
+            st.caption("「重试待处理资料」只会重新处理未通过的文件。")
         if committed:
             st.caption(f"本批已入库 {len(committed)} 份资料。")
         ready = [source for source in labels if source in profiles and source not in committed]
@@ -2258,6 +2338,10 @@ def paused_intake_review(folder, state, committed):
                             st.code(str(exc).replace(key, "[密钥已隐藏]") if key else str(exc), language=None)
                     else:
                         save_and_rerun()
+        if ready:
+            st.caption("已验收资料全部入库后，即可只放弃失败文件。")
+        if st.button("只放弃失败文件", disabled=bool(ready)):
+            confirm_discard_batch(folder, failed_only=True)
     resume_run(folder, state, label="重试待处理资料")
 
 

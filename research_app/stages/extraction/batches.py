@@ -185,8 +185,8 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 retained[cid] = dict(evidence=evidence[cid], reviews=[row])
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
-    spans = {row["chunk_id"]: validate.numeric_spans(row)
-             for row in document["chunks"]}
+    unit_index = (validate.PdfGridUnitIndex(document["chunks"]) if document.get("backend") == "pdf-local" else None)
+    spans = {row["chunk_id"]: validate.numeric_spans(row) for row in document["chunks"]}
     compact = protocol.uses_compact_atom_protocol(generate)
     output_limit = contracts.COMPACT_ATOM_OUTPUT_LIMIT if compact else None
     for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans,
@@ -210,6 +210,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
         tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path,
                           record=record, spans={cid: spans[cid] for cid in ids}))
     return dict(document=document, job=job, feedback=feedback, report_label=report_label,
+                unit_index=unit_index,
                 bundle=bundle, tasks=tasks, retained=retained, active={}, failed_batches=set(),
                 completed_batches=sum(len(t["record"]["accepted"]) == len(t["group"]) for t in tasks))
 
@@ -267,18 +268,20 @@ def run_batch(work, task, *, call, events, stopped):
                 report_label=work["report_label"], on_missing=partial(stage, "first_missing"),
                 on_timeout_split=lambda count, part: stage(
                     "extract_timeout_split", split_blocks=count, split_part=part),
-                accepted=record.get("first_partial"), spans=task["spans"],
+                accepted=record.get("first_partial"), spans=task["spans"], unit_index=work["unit_index"],
                 save_partial=lambda partial_first: checkpoint(dict(first_partial=partial_first, accepted=record["accepted"])))
             first = dict(candidates=candidates, reasons=reasons)
             checkpoint(dict(first=first, accepted=record["accepted"]))
         return {"accepted": passes.review_atoms(work["document"], group, adjacent, first["candidates"],
             first["reasons"], work["bundle"], work["feedback"], call,
             report_label=work["report_label"], show_stage=stage, accepted=record["accepted"],
-            save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)), spans=task["spans"])}
+            save_accepted=lambda accepted: checkpoint(dict(first=first, accepted=accepted)),
+            spans=task["spans"], unit_index=work["unit_index"])}
     except DispatchStopped:
         raise
     except passes.BatchReviewError as exc:
-        raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}", chunks=exc.chunks) from exc
+        raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}", chunks=exc.chunks,
+                                      unit_failure=exc.unit_failure) from exc
     except ValueError as exc:
         stopped.set()
         raise ValueError(f"第 {task['number']} 批：{exc}") from exc
@@ -322,9 +325,12 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
     active, failure = 0, None
     batch_failures = []
     review_locations = defaultdict(list)
+    unit_failure_sources = set()
 
     def record_review_failure(work, task, exc):
         source = work["job"].get("source", work["report_label"])
+        if exc.unit_failure:
+            unit_failure_sources.add(source)
         if task is not None:
             work["failed_batches"].add(task["number"])
         batch_failures.append(f"{source}: {exc}")
@@ -400,7 +406,8 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
         raise failure
     if batch_failures:
         raise passes.BatchReviewError("以下批次未通过验收；其余已完成批次可继续并复用：\n" + "\n".join(batch_failures),
-                                      documents=dict(review_locations))
+                                      documents=dict(review_locations),
+                                      unit_failure_sources=sorted(unit_failure_sources))
 
 
 def finish_catalog(folder, state, run):
@@ -412,6 +419,8 @@ def finish_catalog(folder, state, run):
 def retrieve_job(folder, state, generate):
     run = state["retrieve_run"]
     state.pop("extraction_issues", None)
+    state.pop("extraction_unit_issue", None)
+    state.pop("extraction_unit_sources", None)
     _, lib, final, work = retrieve.roots(folder, run)
     if final.exists():
         plan, audit, _, _ = retrieve.read_publication(folder, run, allow_selection=False)
@@ -477,6 +486,7 @@ def retrieve_job(folder, state, generate):
         extract_documents(requests, generate, progress, submit, flush_progress=flush_progress)
     except passes.BatchReviewError as exc:
         state["extraction_issues"] = exc.documents
+        state["extraction_unit_sources"] = list(exc.unit_failure_sources)
         raise
     state["progress"]["stage"] = "finish"
     projects.save(folder / "state.json", state)

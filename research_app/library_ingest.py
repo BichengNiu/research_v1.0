@@ -19,7 +19,7 @@ from research_core import retrieve
 from research_core import information
 
 
-def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_settings=None):
+def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_settings=None, progress=None):
     """Reject already accepted bytes before bibliography/AI work; one active batch."""
     root = Path(root).resolve()
     intake = root / ".intake"
@@ -45,11 +45,11 @@ def initialize_batch(root, uploads, *, provider, api_key, credential_secret, ai_
                 raise ValueError("请先完成当前资料入库批次")
         folder = jobs_mod.initialize_workspace(intake, "资料入库", accepted, provider=provider,
                     api_key=api_key, credential_secret=credential_secret, ai_settings=ai_settings,
-                    scoped_sources=True)
+                    scoped_sources=True, **({"progress": progress} if progress else {}))
         return folder, duplicates
 
 
-def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_settings=None):
+def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_settings=None, progress=None):
     """Capture a confirmed public page through the existing verified importer."""
     root = Path(root).resolve()
     intake = root / ".intake"
@@ -69,6 +69,8 @@ def initialize_web_batch(root, url, *, provider, api_key, credential_secret, ai_
             state["analysis_web_url"] = url
             jobs_mod.JOBS["analysis_web_queued"](folder, state, None, path_prefix=destination.name + "/web")
             source = state["sources"][0]
+            if progress:
+                progress(1, 1, 0, 0)
             with closing(storage.open_library(root / "research.db")) as db:
                 if db.execute("SELECT 1 FROM source_versions WHERE hash=?", (source["hash"],)).fetchone():
                     return None, [source["label"]]
@@ -199,7 +201,7 @@ def publish_batch(root, folder, generate, *, sources=None):
         return inserted
 
 
-def discard_batch(root, folder):
+def discard_batch(root, folder, *, failed_only=False):
     """Remove an unpublished, idle intake without writing to the shared library."""
     intake = Path(root).resolve() / ".intake"
     folder = Path(folder).absolute()
@@ -216,13 +218,18 @@ def discard_batch(root, folder):
         database = (intake.parent / "research.db").as_uri() + "?mode=ro"
         try:
             with closing(sqlite3.connect(database, uri=True)) as db:
-                committed = any(db.execute("SELECT 1 FROM source_versions WHERE hash=? AND path=?",
-                                           (row["hash"], row["source"])).fetchone() for row in state["sources"])
+                committed = {row["source"] for row in state["sources"]
+                             if db.execute("SELECT 1 FROM source_versions WHERE hash=? AND path=?",
+                                           (row["hash"], row["source"])).fetchone()}
         except sqlite3.Error as exc:
             raise ValueError("无法核实本批是否已经入库，请稍后重试。") from exc
         # Subsets already confirmed are durable in research.db; only the pending files are dropped.
         if committed and not has_pending_review(state):
             raise ValueError("只可放弃未入库且未运行的批次。")
+        if failed_only:
+            _, profiles, _, _ = pending_publication(folder, state)
+            if profiles.keys() - committed:
+                raise ValueError("请先确认所有已验收的资料入库。")
         shutil.rmtree(folder)
 
 
