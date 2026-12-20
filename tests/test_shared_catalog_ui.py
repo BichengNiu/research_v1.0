@@ -397,7 +397,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(set(ui.dataframe[0].value["来源"]), {"石油预测笔记"})
             with patch.object(jobs_mod, "job_generator", return_value=lambda p,x: {
                 eid: dict(relation="pending", related_ids=[], increment="", reason="模拟")
-                for eid in x["targets"]}):
+                for eid in x["targets"]}), patch.object(jobs_mod.BackgroundWorker, "submit", run_inline):
                 next(b for b in ui.button if b.label == "确认入库").click().run()
             self.assertFalse(ui.exception)
             with closing(storage.open_library(root/"research.db")) as db:
@@ -422,6 +422,71 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse((root / "sources").exists())
             self.assertFalse(any(b.label == "下载原件" for b in ui.button))
 
+
+    def test_confirm_import_shows_job_progress_and_blocks_repeated_submission(self):
+        from research_app import library_ingest, library_publish
+        from test_synthesize import retrieval
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            root = Path(scratch) / "unified"
+            with patch.object(host, "model", return_value={"fields": {}}):
+                folder, _ = library_ingest.initialize_batch(root, [
+                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                    provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
+            retrieval(folder, "fixture")
+            state = projects_mod.read_project(folder)
+            state.update(phase="evidence_review", catalog_run="fixture-catalog")
+            projects_mod.save(folder / "state.json", state)
+            library_publish._save(folder, dict(
+                identity=library_publish.identity(folder, state, None), sources=None, status="busy",
+                stage="assess", done=120, total=618, requests=31, error=None,
+                started=library_publish.time() - 95, updated=library_publish.time()))
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"))
+            with patch.object(jobs_mod.BackgroundWorker, "submit", lambda *_: None):
+                ui.session_state["route"] = "intake/" + folder.name
+                ui.run(timeout=30)
+            self.assertFalse(ui.exception)
+            # A conflicting writer or an interrupted job reads as in progress, never as a failure box.
+            self.assertFalse(ui.error)
+            self.assertTrue(any("正在入库" in row.value for row in ui.info))
+            bar = ui.get("progress")[0].proto
+            self.assertEqual((bar.value, bar.text), (19, "已判断 120 / 618 条信息 · 已发出 31 次 AI 请求"))
+            self.assertTrue(any("已运行 1 分" in row.value for row in ui.caption))
+            self.assertTrue(next(b for b in ui.button if b.label == "确认入库").disabled)
+
+    def test_interrupted_job_without_deepseek_key_offers_key_entry_and_retry(self):
+        from research_app import library_ingest, library_publish
+        from test_synthesize import retrieval
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            root = Path(scratch) / "unified"
+            with patch.object(host, "model", return_value={"fields": {}}):
+                folder, _ = library_ingest.initialize_batch(root, [
+                    ("first.txt", "机构A预计2026年石油GDP增长6.5%。".encode())],
+                    provider="deepseek", api_key="fixture-key", credential_secret=UI_SECRET)
+            retrieval(folder, "fixture")
+            state = projects_mod.read_project(folder)
+            state.update(phase="evidence_review", catalog_run="fixture-catalog")
+            projects_mod.save(folder / "state.json", state)
+            library_publish._save(folder, dict(
+                identity=library_publish.identity(folder, state, None), sources=None, status="running",
+                stage="assess", done=5, total=9, requests=2, error=None,
+                started=library_publish.time() - 60, updated=library_publish.time() - 50))
+            ui = AppTest.from_file(str(jobs_mod.ROOT/"streamlit_app.py"))
+            submitted = []
+            with patch.object(jobs_mod.BackgroundWorker, "submit", lambda *args: submitted.append(args)),                     patch.object(projects_mod, "read_project_key", return_value=None):
+                ui.session_state["route"] = "intake/" + folder.name
+                ui.run(timeout=30)
+                self.assertFalse(ui.exception)
+                self.assertEqual(submitted, [])
+                self.assertFalse(ui.get("progress"))
+                self.assertTrue(any("被中断" in row.value and "DeepSeek API Key" in row.value for row in ui.warning))
+                self.assertFalse(any("正在入库" in row.value for row in ui.info))
+                self.assertEqual({b.label for b in ui.button} >= {"输入 DeepSeek API Key", "重试入库"}, True)
+                self.assertNotIn("fixture-key", json.dumps(library_publish.read(folder)))
+                next(b for b in ui.button if b.label == "重试入库").click().run(timeout=30)
+                self.assertFalse(ui.exception)
+                self.assertEqual(submitted, [])  # still no key: the retry opens the key dialog instead of starting
 
     def test_shared_project_creation_and_selection_need_no_project_upload(self):
         from research_app import library_ingest
