@@ -6,6 +6,11 @@ import unittest
 from unittest.mock import patch
 
 from openpyxl import Workbook
+from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, FormulaRule
+from openpyxl.styles import Color, Font
+from openpyxl.styles.differential import DifferentialStyle
+from openpyxl.formatting.rule import Rule
+from openpyxl.styles.numbers import NumberFormat
 
 from research_core import common, information, ingest, local_sources, retrieve, validate
 from research_app.stages.extraction import passes as passes_mod
@@ -32,8 +37,21 @@ def workbook(*sheets):
     return stream.getvalue()
 
 
-def parse(*sheets, name="sources/table.xlsx"):
-    return ingest.parse_document(workbook(*sheets), name)
+def parse(*sheets, name="sources/table.xlsx", rules=()):
+    """rules: (sheet title, range, openpyxl rule) applied before saving."""
+    if not rules:
+        return ingest.parse_document(workbook(*sheets), name)
+    from openpyxl import load_workbook
+    book = load_workbook(BytesIO(workbook(*sheets)))
+    for title, area, rule in rules:
+        book[title].conditional_formatting.add(area, rule)
+    stream = BytesIO()
+    book.save(stream)
+    return ingest.parse_document(stream.getvalue(), name)
+
+
+def number_format_rule(fmt, formula="TRUE"):
+    return Rule(type="expression", formula=[formula], dxf=DifferentialStyle(numFmt=NumberFormat(numFmtId=164, formatCode=fmt)))
 
 
 def unit_index(document):
@@ -90,6 +108,37 @@ class DisplayedCellText(unittest.TestCase):
         self.assertEqual(document["parse_version"], "xlsx-local-3")
         self.assertEqual([c["text"] for c in document["chunks"]],
                          ["Country,Share (%)", "Brazil,7.1%", "Chile,-7.1%", 'Peru,"-1,234"', "Note,0.071", "Plain,7.5"])
+
+    def test_conditional_number_format_sections_are_refused(self):
+        # Excel picks the section by comparing the value, not by position.
+        for value, fmt in ((200, "0.0;[>100]0"), (5, "[>=1000]#,##0;[<0]-0.0;0.00"), (-5, "[Red][<0]0.0;0"),
+                           (50, "[=50]0.00;0")):
+            with self.subTest(fmt=fmt), self.assertRaises(ValueError):
+                local_sources.xlsx_number_text(value, fmt)
+        self.assertEqual(local_sources.xlsx_number_text(-5, "0.0;[Red]-0.0"), "-5.0")
+
+    def test_a_conditional_rule_that_changes_the_number_format_makes_the_cell_unreadable(self):
+        rows = [["Item", "Value", "Other"], ["Oil", 1234.5, 7.5]]
+        document = parse(("Data", rows), rules=[("Data", "B2", number_format_rule("0.0%"))])
+        self.assertEqual(document["parse_status"], "partial")
+        self.assertTrue(any("Data!B2 的显示格式无法可靠读取" in i for i in document["issues"]))
+        self.assertFalse(any("Data!C2" in i for i in document["issues"]))
+        self.assertEqual(document["chunks"][1]["text"], "Oil,,7.5")
+
+    def test_a_conditional_rule_range_may_hold_several_areas(self):
+        document = parse(("Data", [["Item", "A", "B", "C"], ["Oil", 1, 2, 3]]),
+                         rules=[("Data", "A2 C2:D2", number_format_rule('0.00"x"'))])
+        cells = [i.split(" ")[0] for i in document["issues"] if "显示格式无法可靠读取" in i]
+        self.assertEqual(cells, ["Data!C2", "Data!D2"])
+
+    def test_color_only_conditional_rules_do_not_reject_cells(self):
+        colored = Rule(type="expression", formula=["TRUE"], dxf=DifferentialStyle(font=Font(color=Color(rgb="FFFF0000"))))
+        for rule in (colored, ColorScaleRule(start_type="min", start_color="FFFFFFFF", end_type="max", end_color="FFFF0000"),
+                     CellIsRule(operator="greaterThan", formula=["1"], font=Font(bold=True))):
+            with self.subTest(rule=type(rule).__name__):
+                document = parse(("Data", [["Item", "Value"], ["Oil", 7.5]]), rules=[("Data", "B2", rule)])
+                self.assertEqual(document["parse_status"], "parsed")
+                self.assertEqual(document["chunks"][1]["text"], "Oil,7.5")
 
     def test_unreliable_cells_are_reported_not_guessed(self):
         for fmt in ("$#,##0.00", "0.00E+00", "#,##0,"):

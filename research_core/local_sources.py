@@ -81,6 +81,7 @@ def html_units(raw):
 
 _XLSX_LAYOUT = re.compile(r'[_*].')
 _XLSX_COLOR = re.compile(r'^\[(?:Black|Blue|Cyan|Green|Magenta|Red|White|Yellow|Color\d+)\]', re.I)
+_XLSX_CONDITION = re.compile(r'\[\s*(?:[<>=]|!=)')
 _XLSX_SECTION_SPLIT = re.compile(r';(?=(?:[^"]*"[^"]*")*[^"]*$)')
 # The only number patterns whose displayed text can be reproduced exactly.
 _XLSX_PATTERN = re.compile(r'(?P<sign>-?)(?P<open>\(?)(?P<integer>#,##0|0+)(?:\.(?P<fraction>0+))?(?P<percent>%?)(?P<close>\)?)')
@@ -95,6 +96,9 @@ def xlsx_number_text(value, number_format):
     if number_format.casefold() == "general":
         return value
     sections = _XLSX_SECTION_SPLIT.split(number_format)
+    if any(_XLSX_CONDITION.match(_XLSX_COLOR.sub("", section)) for section in sections):
+        # With a comparison in any section Excel selects by value, not by position.
+        raise ValueError("unsupported conditional XLSX number format")
     index = 1 if value < 0 and len(sections) > 1 else 2 if not value and len(sections) > 2 else 0
     pattern = _XLSX_COLOR.sub("", sections[index])
     pattern = _XLSX_LAYOUT.sub("", pattern).strip()
@@ -119,6 +123,40 @@ def xlsx_number_text(value, number_format):
     return "-" + shown if value < 0 and (index == 0 or match["sign"] or match["open"]) else shown
 
 
+def _local_name(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def xlsx_number_format_rules(archive):
+    """Cell areas per sheet title that a conditional-format rule may print with another number format."""
+    from posixpath import normpath
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.xml.functions import fromstring
+
+    def read(name):
+        return fromstring(archive.read(name))
+
+    names = set(archive.namelist())
+    if "xl/styles.xml" not in names:
+        return {}
+    styles = read("xl/styles.xml")
+    dxfs = next((node for node in styles if _local_name(node.tag) == "dxfs"), [])
+    numeric = {index for index, dxf in enumerate(dxfs) if any(_local_name(c.tag) == "numFmt" for c in dxf)}
+    if not numeric:
+        return {}
+    relations = {node.get("Id"): node.get("Target") for node in read("xl/_rels/workbook.xml.rels")}
+    areas = {}
+    for sheet in next(node for node in read("xl/workbook.xml") if _local_name(node.tag) == "sheets"):
+        target = relations[sheet.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")]
+        path = normpath("xl/" + target) if not target.startswith("/") else target.lstrip("/")
+        for block in (node for node in read(path) if _local_name(node.tag) == "conditionalFormatting"):
+            if any(_local_name(rule.tag) == "cfRule" and rule.get("dxfId", "").isdigit() and int(rule.get("dxfId")) in numeric
+                   for rule in block):
+                areas.setdefault(sheet.get("name"), []).extend(
+                    range_boundaries(part) for part in block.get("sqref", "").split())
+    return areas
+
+
 def xlsx_units(raw):
     from io import BytesIO
     from zipfile import ZipFile
@@ -130,6 +168,8 @@ def xlsx_units(raw):
         if sum(entry.file_size for entry in entries) > 64 * 1024 * 1024:
             raise ValueError("XLSX expanded size exceeds 64 MiB")
         has_drawings = any(entry.filename.startswith("xl/drawings/") for entry in entries)
+        # A rule's own number format overrides the cell's, which this reader cannot evaluate.
+        overridden = xlsx_number_format_rules(archive)
     formulas = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
     values = None
     units, issues = [], []
@@ -160,6 +200,9 @@ def xlsx_units(raw):
                         issues.append(f"{sheet.title}!{cell.coordinate} 包含电子表格错误值")
                     if type(display) in (int, float):
                         try:
+                            if any(left <= cell.column <= right and top <= row_number <= bottom
+                                   for left, top, right, bottom in overridden.get(sheet.title, ())):
+                                raise ValueError("conditional number format")
                             display = xlsx_number_text(display, cell.number_format)
                         except (ValueError, ArithmeticError):
                             issues.append(f"{sheet.title}!{cell.coordinate} 的显示格式无法可靠读取，请核对或另存为显示值。")
