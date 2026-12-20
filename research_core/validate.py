@@ -475,17 +475,39 @@ class TableUnitIndex:
                 elif self.notes[key] and self.notes[key][0] != note[0]:
                     self.notes[key] = None
 
-    def local_anchors(self, chunk, anchors):
-        """Anchors that can speak for this block: not those pointing into another table,
-        nor at a unit declaration printed beside another table."""
+    def local_anchors(self, chunk, anchors, start=None):
+        """Anchors that can speak for the value at start: not those pointing into another table,
+        at another column of this table, nor at a unit declaration printed beside another table."""
         row = self.rows.get(chunk['chunk_id'])
         if row is None:
             return list(anchors)
-        table = row[0]
-        return [anchor for anchor in anchors
-                if not isinstance(anchor, dict) or not isinstance(anchor.get('chunk_id'), str)
-                or (self.rows[anchor['chunk_id']][0] == table if anchor['chunk_id'] in self.rows
-                    else table in self.declarations.get(anchor['chunk_id'], {table}))]
+        table, _, offsets, cells = row
+        column = None if start is None else bisect_right(offsets, start) - 1
+        kept = []
+        for anchor in anchors:
+            source = anchor.get('chunk_id') if isinstance(anchor, dict) else None
+            if not isinstance(source, str):
+                kept.append(anchor)
+            elif source in self.rows:
+                other = self.rows[source]
+                if other[0] == table and (column is None or self.anchor_column(other, anchor) in (None, column)):
+                    kept.append(anchor)
+            elif table in self.declarations.get(source, {table}):
+                kept.append(anchor)
+        return kept
+
+    def anchor_column(self, row, anchor):
+        """The column holding a quote that lies inside one cell of a row; None if it spans cells."""
+        _, _, offsets, cells = row
+        begin = anchor.get('quote_start')
+        quote = anchor.get('quote')
+        if type(begin) is not int or not isinstance(quote, str):
+            return None
+        column = bisect_right(offsets, begin) - 1
+        if column < 0:
+            return None
+        pos, value = cells[column]
+        return column if begin + len(quote) <= pos + len(value) else None
 
     def unit(self, chunk, start, end, anchors):
         cid = chunk['chunk_id']
@@ -1333,7 +1355,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                                              anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
                 check_numeric(e,ch['text'],a,b,bad,ch['kind'],cells=cells, table_unit=unit,
-                              local_anchors=unit_index.local_anchors(ch, anchors) if unit_index else None)
+                              local_anchors=unit_index.local_anchors(ch, anchors, st) if unit_index else None)
             elif e.get('value_literal') is not None or e.get('value_start') is not None:
                 # Non-numeric table cells (e.g. 小幅增长) can have a literal anchor, not an invented number.
                 v=e.get('value_literal')

@@ -180,6 +180,36 @@ class TableUnitValidation(unittest.TestCase):
         candidate, = passes_mod.attach_candidates([raw], document, blocks, "表格").values()
         self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(document, candidate, chunk, blocks))
 
+    def test_a_unit_anchor_from_another_column_cannot_vouch_for_this_column(self):
+        csv = table("Country,Growth (%),Output\nBrazil,7.1,10\n")
+        tsv = table("Country\tGrowth (%)\tOutput\nBrazil\t7.1\t10\n", "sources/table.tsv")
+        pdf_rows = [dict(chunk_id=f"CH{i:024x}", location=f"page 1/table 1/row {i + 1}", kind="csv_row", text=text, page=1)
+                    for i, text in enumerate(("Country,Growth (%),Output", "Brazil,7.1,10"))]
+        pdf = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64, backend="pdf-local",
+                   parse_status="parsed", chunks=pdf_rows)
+        for name, document in (("csv", csv), ("tsv", tsv), ("pdf", pdf)):
+            with self.subTest(name):
+                header, row = document["chunks"]
+                blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
+                percent = dict(chunk_id=header["chunk_id"], quote="%", quote_start=header["text"].index("%"))
+                index = validate.TableUnitIndex(document["chunks"])
+                self.assertEqual(unit_at(index, row, "7.1")[0], "%")
+                self.assertIsNone(unit_at(index, row, "10"))
+                raw = raw_atom(row, row["text"], "10", unit="%", summary="产出为10", reference_period="May",
+                               relation_anchors=[percent])
+                atom, = passes_mod.attach_candidates([raw], document, blocks, "表格").values()
+                self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(document, atom, row, blocks))
+                unknown = dict(atom, unit="unknown")
+                unknown["id"] = validate.evidence_id(unknown)
+                self.assertEqual(validate.atom_issues(document, unknown, row, blocks), [])
+
+    def test_a_column_without_a_header_unit_falls_back_to_its_row_label_unit(self):
+        document = table("Item,Growth (%),Output\nOutput value (USD),7.1,10\n")
+        index = validate.TableUnitIndex(document["chunks"])
+        # Growth has a column unit and a row-label unit that disagree; Output only has the row label.
+        self.assertIsNone(unit_at(index, document["chunks"][1], "7.1"))
+        self.assertEqual(unit_at(index, document["chunks"][1], "10")[0], "美元")
+
     def test_html_tables_keep_separately_quoted_units(self):
         document = ingest.parse_document(
             b"<p>Units: %</p><table><tr><th>Year</th><th>Growth (USD)</th></tr>"
