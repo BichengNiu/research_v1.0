@@ -101,6 +101,11 @@ def start(root, folder, state, key, sources, worker, retain=None, closing=False)
         return True
 
 
+def can_resume(state, key):
+    """Resuming needs model credentials: a DeepSeek key, or the local ChatGPT login checked by the job."""
+    return state["provider"] != "deepseek" or bool(key)
+
+
 def needs_closing(state, sources, job):
     """All sources are saved but the batch is still open: close it once, never again after a failure."""
     return sources is None and job["kind"] == "done" and state["phase"] != "library_committed"
@@ -116,14 +121,17 @@ def status(root, folder, state, sources, active):
     record = read(folder)
     mine = record is not None and record["identity"] == identity(folder, state, sources)
     if active:
-        return dict(kind="running", record=record, committed=committed, own=mine)
+        return dict(kind="running", record=record, committed=committed, own=mine, interrupted=False)
     if mine and record["status"] in {"running", "busy"}:
-        return dict(kind="running", record=record, committed=committed, own=True)
+        # No executing job: the process ended or restarted, or a competing writer held the lock.
+        return dict(kind="running", record=record, committed=committed, own=True, interrupted=True)
     if wanted and committed == wanted:
         # Everything is saved; only an attempt to close the batch can still have failed.
         failed = mine and record["status"] == "failed" and record.get("closing")
         return dict(kind="close_failed" if failed else "done", record=record if mine else None,
-                    committed=committed, own=mine)
+                    committed=committed, own=mine, interrupted=False)
     if mine and record["status"] == "failed":
-        return dict(kind="partial" if committed else "failed", record=record, committed=committed, own=True)
-    return dict(kind="partial" if committed else "idle", record=None, committed=committed, own=False)
+        return dict(kind="partial" if committed else "failed", record=record, committed=committed, own=True,
+                    interrupted=False)
+    return dict(kind="partial" if committed else "idle", record=None, committed=committed, own=False,
+                interrupted=False)

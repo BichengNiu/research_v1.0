@@ -302,6 +302,34 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.refresh(folder)["kind"], "done")
         self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
 
+    def interrupted(self, folder, state):
+        library_publish._save(folder, dict(identity=library_publish.identity(folder, state, None), sources=None,
+                                           status="running", stage="assess", done=1, total=2, requests=1,
+                                           error=None, started=1.0, updated=1.0))
+
+    def test_interrupted_job_without_credential_is_actionable_not_running(self):
+        folder, state = self.batch()
+        self.interrupted(folder, state)
+        job = self.status(folder, state)
+        self.assertTrue(job["interrupted"])
+        self.assertFalse(library_publish.can_resume(state, None))
+        self.assertTrue(library_publish.can_resume(state, "fixture-key"))
+        self.assertTrue(library_publish.can_resume(dict(state, provider="chatgpt"), None))
+        # An executing job is not interrupted.
+        self.assertFalse(library_publish.status(self.root, folder, state, None, True)["interrupted"])
+
+    def test_interrupted_chatgpt_job_ends_in_failure_instead_of_running_forever(self):
+        folder, state = self.batch()
+        state = dict(state, provider="chatgpt")
+        self.interrupted(folder, state)
+        with patch.object(jobs_mod.chatgpt, "local_mode", return_value=False):
+            self.assertTrue(self.start(folder, state))
+            self.wait(folder)
+        job = self.status(folder, state)
+        self.assertEqual(job["kind"], "failed")
+        self.assertIn("不可用", job["record"]["error"])
+        self.assertFalse(job["interrupted"])
+
     def test_stale_running_record_is_resumable_after_restart(self):
         folder, state = self.batch()
         library_publish._save(folder, dict(identity=library_publish.identity(folder, state, None), sources=None,

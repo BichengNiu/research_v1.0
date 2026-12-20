@@ -2302,10 +2302,19 @@ def publication_progress(folder, sources):
     if job["kind"] != "running":
         st.rerun()
     record = job["record"]
-    if not active and record and record["status"] in {"running", "busy"}:
+    if job["interrupted"]:
         # An app restart or a competing writer left the job unfinished; the saved checkpoints resume it.
         key = credential(state["provider"], folder)
-        if state["provider"] != "deepseek" or key:
+        if not library_publish.can_resume(state, key):
+            st.warning("上次入库被中断（应用重启或页面已关闭），且缺少 DeepSeek API Key，无法继续。"
+                       "已完成的判断已保存，补充密钥后点击「重试入库」从中断处继续。")
+            with st.container(horizontal=True, gap="small"):
+                if st.button("输入 DeepSeek API Key"):
+                    project_key_dialog(folder)
+                if st.button("重试入库"):
+                    start_publication(folder, state, record["sources"], closing=record.get("closing", False))
+            return
+        else:
             retain = temporary_workspace().retain if shared_online() else None
             library_publish.start(shared_root(), folder, state, key, record["sources"], background_worker(), retain,
                                   record.get("closing", False))
