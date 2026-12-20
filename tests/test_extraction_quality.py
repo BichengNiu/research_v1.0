@@ -145,6 +145,29 @@ class ExtractionQuality(unittest.TestCase):
         self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
         self.assertEqual(request["first"][0]["relation_anchors"][-1], {"chunk_id": "c1", "quote": "%"})
 
+    def test_percent_with_denominator_note_keeps_its_exact_percent_anchor(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: % of GDP"),
+                ("page 1/table 1/row 1", "csv_row", "Year,Public debt"),
+                ("page 1/table 1/row 2", "csv_row", "2025,71.2"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
+        raw = raw_atom(row, row["text"], "71.2", unit="unknown", summary="2025年公共债务为71.2%",
+                       reference_period="2025")
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
+        self.assertEqual(atom["unit"], "%")
+        self.assertIn(source, atom["relation_anchors"])
+        self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
+        legacy = dict(atom, relation_anchors=[source])
+        legacy["id"] = validate.evidence_id(legacy)
+        self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
+
     def test_grid_pdf_units_are_scoped_to_the_adjacent_table_and_keep_legacy_cache(self):
         import pymupdf
 

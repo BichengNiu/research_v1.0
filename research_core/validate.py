@@ -369,6 +369,9 @@ def header_unit(source, offset, cell):
     return None
 
 
+PERCENT_WITH_DENOMINATOR = re.compile(r'([%％]|percent)\s+(?:of|per)\s+\S.*', re.I)
+
+
 def pdf_grid_note(note, edge, *, before):
     """An explicit, adjacent unit declaration aligned with a detected PDF table."""
     if note['kind'] != 'text_block' or note['location'].split('/', 1)[0] != edge['location'].split('/', 1)[0]:
@@ -383,6 +386,9 @@ def pdf_grid_note(note, edge, *, before):
     offset = sum(map(len, raw_lines[:-1])) if before else 0
     match = re.fullmatch(r'\s*(?:units?|单位)\s*[:：]\s*(.+?)\s*', line, re.I)
     if match:
+        # A percent with a denominator (% of GDP) keeps the exact percent sign as its anchor.
+        if denominated := PERCENT_WITH_DENOMINATOR.fullmatch(match[1]):
+            return '%', dict(chunk_id=note['chunk_id'], quote=denominated[1], quote_start=offset + match.start(1))
         return header_unit(note['chunk_id'], offset + match.start(1), match[1])
     if match := PDF_PERCENT_NOTE.fullmatch(line.strip()):
         return '%', dict(chunk_id=note['chunk_id'], quote=match[0], quote_start=offset + line.index(match[0]))
