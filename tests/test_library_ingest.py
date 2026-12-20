@@ -246,7 +246,8 @@ class SharedIntake(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertIn("重试待处理资料", [button.label for button in ui.button])
             self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
-            self.assertTrue(any("若原文件缺少明确的单位" in caption.value for caption in ui.caption))
+            self.assertTrue(any("若原文件缺少明确的单位" in caption.value and "通常可以直接点「重试待处理资料」" in caption.value
+                                for caption in ui.caption))
             state["phase"] = "retrieve_queued"
             with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
                 batches.retrieve_job(folder, state, intake_model)
