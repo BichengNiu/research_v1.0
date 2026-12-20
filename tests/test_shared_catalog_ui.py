@@ -413,8 +413,10 @@ class SharedCatalogUI(unittest.TestCase):
                 db.execute("UPDATE increments SET payload=json_set(payload,'$.relation','pending')")
             ui.run()
             banner = ui.get_by_key("completed-intake-banner")
-            self.assertEqual([row.value for row in banner.caption],
-                             ["新增 0 条 · 补充 0 条 · 重复 0 条 · 待判断 1 条"])
+            captions = [row.value for row in banner.caption]
+            self.assertEqual(captions[0], "新增 0 条 · 补充 0 条 · 重复 0 条 · 待判断 1 条")
+            self.assertEqual(len(captions), 2)
+            self.assertIn("不阻塞", captions[1])
             ui.button(key="close-intake-result").click().run()
             self.assertNotIn("completed_intake", ui.session_state)
             self.assertEqual(ui.session_state["library-view"], "信息检索")

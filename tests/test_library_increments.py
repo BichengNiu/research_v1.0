@@ -504,6 +504,78 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(row["relation"],"pending")
         self.assertEqual(row["coverage"],"partial")
 
+    # Same-document duplicates are recognised from the asserted content, not model wording.
+    def batch(self, *rows):
+        atoms = {}
+        for i, (key, summary, extra) in enumerate(rows):
+            atom, _ = self.atom(key, summary)
+            atom.update({"id": f"E{i}", "claim_id": f"C{i}", "quote": "石油GDP增速增长6.5%", "value_literal": "6.5%", "unit": "%", "basis": "同比",
+                         "relation_anchors": [{"quote": "上下文" + str(i)}], **extra})
+            atoms[atom["id"]] = atom
+        return atoms
+
+    def run_batch(self, atoms, calls=None):
+        def generate(prompt, payload):
+            if calls is not None:
+                calls.append(payload)
+            return {t: {"relation": "pending", "related_ids": [], "increment": "", "reason": "无同指标"}
+                    for t in payload["targets"]}
+        entries = {a["source_id"]: {"versions": {a["source_hash"]: {"body_hash": a["source_id"]}}}
+                   for a in atoms.values()}
+        return library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
+
+    def test_same_sentence_in_same_document_is_duplicate_despite_wording(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油产出速度为六点五", {}))
+        results, metrics = self.run_batch(atoms)
+        (first, second) = [results[storage.atom_version(a["source_hash"], a)] for a in atoms.values()]
+        self.assertEqual((first["relation"], second["relation"]), ("new", "duplicate"))
+        self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
+        self.assertEqual(metrics["model_calls"], 0)
+
+    def test_same_sentence_in_different_documents_is_not_merged(self):
+        atoms = self.batch(("a", "石油GDP增速6.5%", {}), ("b", "石油GDP增长六点五", {}))
+        results, _ = self.run_batch(atoms)
+        self.assertNotIn("duplicate", {row["relation"] for row in results.values()})
+
+    def test_unknown_indicator_or_period_is_not_merged(self):
+        for field, value in (("indicator", "unknown"), ("reference_period", "unknown")):
+            atoms = self.batch(("doc", "石油GDP增速6.5%", {field: value}),
+                               ("doc", "石油GDP增长六点五", {field: value}))
+            results, _ = self.run_batch(atoms)
+            self.assertNotIn("duplicate", {row["relation"] for row in results.values()}, field)
+
+    def test_different_condition_is_not_merged(self):
+        for field, value in (("value", "7.0"), ("unit", "万"), ("basis", "环比"),
+                             ("qualifier", "预测"), ("reference_period", "2027")):
+            atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油GDP增长六点五", {field: value}))
+            results, _ = self.run_batch(atoms)
+            self.assertNotIn("duplicate", {row["relation"] for row in results.values()}, field)
+
+    def test_one_quotation_with_several_assertions_is_not_merged(self):
+        cases = (
+            # the literal occurs twice: its position in the quotation cannot be confirmed
+            ("A行业增长3%", "B行业下降3%", {"quote": "A行业增长3%，B行业下降3%", "value": "3", "value_literal": "3%"}),
+            # same number and quotation but the stated direction differs
+            ("产值增长3%", "产值下降3%", {"quote": "产值3%", "value": "3", "value_literal": "3%"}),
+        )
+        for first, second, extra in cases:
+            atoms = self.batch(("doc", first, extra), ("doc", second, extra))
+            results, _ = self.run_batch(atoms)
+            self.assertNotIn("duplicate", {row["relation"] for row in results.values()}, first)
+
+    def test_same_literal_at_different_positions_is_not_merged(self):
+        first = {"quote": "2025年增长3.5%，2026年预计增长3.5%", "value": "3.5", "value_literal": "3.5%"}
+        atoms = self.batch(("doc", "石油GDP增速6.5%", first), ("doc", "石油GDP增长六点五", first))
+        results, _ = self.run_batch(atoms)
+        self.assertNotIn("duplicate", {row["relation"] for row in results.values()})
+
+    def test_exact_signature_rule_still_applies_when_fields_unknown(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {"indicator": "unknown"}),
+                           ("doc", "石油GDP增速6.5%", {"indicator": "unknown"}))
+        atoms["E1"]["relation_anchors"] = atoms["E0"]["relation_anchors"]
+        results, _ = self.run_batch(atoms)
+        self.assertEqual(sorted(r["relation"] for r in results.values()), ["duplicate", "new"])
+
 
 if __name__ == "__main__":
     unittest.main()
