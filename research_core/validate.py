@@ -6,7 +6,7 @@ from collections import defaultdict
 from decimal import Decimal
 from datetime import date
 from pathlib import Path
-from research_core.common import (RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
+from research_core.common import (PARSE_VERSIONS, RETRIEVE_VERSION, TAXONOMY_VERSION, WEB_TEXT_CAPTURE_KINDS,
                     canonical, digest, key, nonempty, parser_backend, fields, sequence, distinct_contexts, validate_web_metadata, visual_location, supported_parse_version)
 
 # The same normative table supplies both the model's rules and the allowed classes.
@@ -413,7 +413,20 @@ def text_segment(chunk):
     return None
 
 
+XLSX_ROW = re.compile(r'(.+)!A\d+:[A-Z]+(\d+)')
+
+
+def xlsx_segment(chunk):
+    """Worksheet rows of one sheet; consecutive row numbers form a table."""
+    if chunk['kind'] == 'csv_row' and (match := XLSX_ROW.fullmatch(chunk['location'])):
+        row = int(match[2])
+        return ('sheet', match[1]), (row, row)
+    return None
+
+
 TABLE_SEGMENTERS = (pdf_segment, text_segment)
+# xlsx-local-3 prints cells as displayed; earlier parses printed stored values, whose units a header cannot vouch for.
+XLSX_SEGMENTERS = (*TABLE_SEGMENTERS, xlsx_segment)
 
 
 def is_number_cell(value):
@@ -427,7 +440,8 @@ class TableUnitIndex:
     to (container, line span); blocks no segmenter recognizes are never indexed, so every
     other backend keeps its own behavior."""
 
-    def __init__(self, chunks):
+    def __init__(self, chunks, *, xlsx=False):
+        segmenters = XLSX_SEGMENTERS if xlsx else TABLE_SEGMENTERS
         self.rows = {}
         self.tables = {}
         self.notes = {}
@@ -436,7 +450,7 @@ class TableUnitIndex:
         chunks = list(chunks)
         positions = defaultdict(list)
         for position, chunk in enumerate(chunks):
-            segment = next(filter(None, (segmenter(chunk) for segmenter in TABLE_SEGMENTERS)), None)
+            segment = next(filter(None, (segmenter(chunk) for segmenter in segmenters)), None)
             if segment is None:
                 continue
             container, span = segment
@@ -560,6 +574,12 @@ class TableUnitIndex:
             if unit in TABLE_HEADER_UNITS or unit and column and re.fullmatch(r'单位|units?', source_cells[0][1].strip(), re.I):
                 units.setdefault(unit, anchor)
         return next(iter(units.items())) if len(units) == 1 else None
+
+
+def document_unit_index(doc, chunks=None):
+    """The table unit index under the parse contract the document was read with."""
+    return TableUnitIndex(doc['chunks'] if chunks is None else chunks,
+                          xlsx=doc.get('parse_version') == PARSE_VERSIONS['xlsx-local'])
 
 
 def visual_segments(text):
@@ -1352,7 +1372,7 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                 if not nonempty(v) or type(st) is not int or not a<=st<st+len(v)<=b or ch['text'][st:st+len(v)]!=v: bad('value span mismatch')
                 anchors = e.get('relation_anchors', [])
                 if unit_index is None and ch['kind'] in ('csv_row', 'tsv_row'):
-                    unit_index = TableUnitIndex(anchor_chunks.values())
+                    unit_index = document_unit_index(doc, anchor_chunks.values())
                 explicit = source_table_unit(ch, st, st+len(v), anchor_chunks.values(),
                                              anchors=anchors, unit_index=unit_index)
                 unit = explicit[0] if explicit else None
@@ -1400,7 +1420,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     chunks={c['chunk_id']:c for c in doc.get('chunks',[])}
     anchor_chunks = chunks if anchor_chunks is None else anchor_chunks
     if unit_index is None:
-        unit_index = TableUnitIndex(anchor_chunks.values())
+        unit_index = document_unit_index(doc, anchor_chunks.values())
     if doc.get('parse_status')!='parsed': add('incomplete source: '+str(doc.get('issues')))
     if bundle.get('atom_version')!=ATOM_VERSION or bundle.get('parse_checksum')!=parsed_checksum or bundle.get('retrieval_version')!=RETRIEVE_VERSION: add('bundle identity/version mismatch')
     method=bundle.get('review_method')

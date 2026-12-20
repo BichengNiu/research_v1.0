@@ -96,7 +96,7 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
     related = batches.required_context(chunks)
     compact = protocol.uses_compact_atom_protocol(generate)
     if unit_index is None:
-        unit_index = validate.TableUnitIndex(document["chunks"])
+        unit_index = validate.document_unit_index(document)
 
     def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
@@ -179,7 +179,7 @@ def attach_candidates(raw_candidates, document, visible, report_label, *, unit_i
     cells_by_chunk = {}
     document_blocks = None
     if unit_index is None:
-        unit_index = validate.TableUnitIndex(document["chunks"])
+        unit_index = validate.document_unit_index(document)
     for raw in raw_candidates:
         item = dict(raw)
         if not common.nonempty(item.get("summary")):
@@ -620,7 +620,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
     instructions = contracts.REVIEW_PROMPT
     compact = protocol.uses_compact_atom_protocol(generate)
     if unit_index is None:
-        unit_index = validate.TableUnitIndex(document["chunks"])
+        unit_index = validate.document_unit_index(document)
     tables = document.get("backend") == "pdf-local" or bool(unit_index.rows)
     if tables:
         # A paused run may have saved candidates before the host could attach the table unit.
