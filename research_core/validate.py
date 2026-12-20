@@ -631,7 +631,8 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,scoped_u
         if '每桶' in unit_context: permitted.add(base+'/桶')
         if '每升' in unit_context: permitted.add(base+'/升')
     # PDF percentage declarations must belong to this table, even if a model quotes another unit note.
-    if not literal_unit and table_unit:
+    # Legacy cached atoms may report 'unknown' for a declared table; the unknown_unit rule below keeps them valid.
+    if not literal_unit and table_unit and unit != 'unknown':
         permitted = {unit} if table_unit_name(unit) == table_unit else {table_unit}
     if not base and not scoped_unit and (kind != 'text_block' or unit not in ('%', '％')) and any(x.strip()==unit for x in anchors):
         permitted.add(unit)
@@ -1004,11 +1005,12 @@ def host_context(e, chunk, chunks, *, unit_index=None):
         explicit = source_table_unit(chunk, start, start+len(literal), chunks, anchors=anchors,
                                      unit_index=unit_index)
         reported = e.get('unit')
-        if explicit and (reported in (None, 'unknown')
-                         or isinstance(reported, str) and table_unit_name(reported) == explicit[0]):
+        if explicit:
             canonical_unit, unit_anchor = explicit
-            if reported in (None, 'unknown') or reported == '％':
-                e['unit'] = canonical_unit
+            # A conflicting reported unit keeps its value but still carries the table's printed unit for review.
+            if reported in (None, 'unknown') or isinstance(reported, str) and table_unit_name(reported) == canonical_unit:
+                if reported in (None, 'unknown') or reported == '％':
+                    e['unit'] = canonical_unit
             if unit_anchor not in anchors:
                 anchors.append(unit_anchor)
     heading = section_heading(chunks, chunk['chunk_id'])

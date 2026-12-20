@@ -81,6 +81,70 @@ class ExtractionQuality(unittest.TestCase):
                     bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
                 self.assertEqual(accepted[cid]["evidence"][0]["unit"], "%")
 
+    def test_legacy_unknown_unit_in_a_declared_pdf_table_stays_valid(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
+        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%", reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
+        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
+        for anchors in ([], [source]):
+            legacy = dict(atom, unit="unknown", relation_anchors=anchors)
+            legacy["id"] = validate.evidence_id(legacy)
+            self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
+        wrong = dict(atom, unit="美元", relation_anchors=[source])
+        wrong["id"] = validate.evidence_id(wrong)
+        self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, wrong, row, blocks))
+
+    def test_review_request_carries_the_table_unit_text_when_the_first_unit_conflicts(self):
+        note, header, row = [
+            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
+            for i, (location, kind, text) in enumerate((
+                ("page 1/block 1", "text_block", "Units: %"),
+                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
+                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
+            ))
+        ]
+        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
+                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
+        cid = row["chunk_id"]
+        raw = raw_atom(row, row["text"], "7.1", unit="美元", summary="五月增长率为7.1美元", reference_period="May")
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
+        self.assertEqual(atom["unit"], "美元")
+        self.assertIn(note["chunk_id"], [a["chunk_id"] for a in atom["relation_anchors"]])
+
+        def generate(prompt, payload, **options):
+            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
+                                              reasoning_effort="low", **options)
+
+        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
+        seen = []
+
+        def respond(_prompt, request, **_options):
+            seen.append(request)
+            return {"reviews": {"1": {"reason": "单位与表注冲突，已核对", "edits": []}}}
+
+        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
+                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
+                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
+        with patch.object(protocol.chatgpt, "generate", side_effect=respond):
+            try:
+                passes_mod.review_atoms(doc, [row], [], {atom["id"]: atom}, {cid: "原表"},
+                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
+            except Exception:
+                pass
+        request = seen[0]
+        self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
+        self.assertEqual(request["first"][0]["relation_anchors"][-1], {"chunk_id": "c1", "quote": "%"})
+
     def test_grid_pdf_units_are_scoped_to_the_adjacent_table_and_keep_legacy_cache(self):
         import pymupdf
 
