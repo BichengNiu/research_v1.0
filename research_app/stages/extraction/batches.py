@@ -186,7 +186,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
     chunks = {row["chunk_id"]: row for row in document["chunks"]}
-    unit_index = validate.TableUnitIndex(chunks.values())
+    unit_index = validate.document_unit_index(document, chunks.values())
     spans = {cid: validate.numeric_spans(row) for cid, row in chunks.items()}
     compact = protocol.uses_compact_atom_protocol(generate)
     output_limit = contracts.COMPACT_ATOM_OUTPUT_LIMIT if compact else None

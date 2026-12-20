@@ -1,5 +1,7 @@
 from io import StringIO
 import csv
+import re
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 
 def csv_line(values):
@@ -77,6 +79,84 @@ def html_units(raw):
     return units, list(dict.fromkeys(issues))
 
 
+_XLSX_LAYOUT = re.compile(r'[_*].')
+_XLSX_COLOR = re.compile(r'^\[(?:Black|Blue|Cyan|Green|Magenta|Red|White|Yellow|Color\d+)\]', re.I)
+_XLSX_CONDITION = re.compile(r'\[\s*(?:[<>=]|!=)')
+_XLSX_SECTION_SPLIT = re.compile(r';(?=(?:[^"]*"[^"]*")*[^"]*$)')
+# The only number patterns whose displayed text can be reproduced exactly.
+_XLSX_PATTERN = re.compile(r'(?P<sign>-?)(?P<open>\(?)(?P<integer>#,##0|0+)(?:\.(?P<fraction>0+))?(?P<percent>%?)(?P<close>\)?)')
+
+
+def xlsx_number_text(value, number_format):
+    """Render a number the way its whitelisted display format shows it.
+
+    Parenthesized (accounting) negatives become a leading minus sign. Formats whose display
+    cannot be reproduced exactly (currency, scientific notation, scaling commas, conditions,
+    literal text) raise ValueError."""
+    if number_format.casefold() == "general":
+        return value
+    sections = _XLSX_SECTION_SPLIT.split(number_format)
+    if any(_XLSX_CONDITION.match(_XLSX_COLOR.sub("", section)) for section in sections):
+        # With a comparison in any section Excel selects by value, not by position.
+        raise ValueError("unsupported conditional XLSX number format")
+    index = 1 if value < 0 and len(sections) > 1 else 2 if not value and len(sections) > 2 else 0
+    pattern = _XLSX_COLOR.sub("", sections[index])
+    pattern = _XLSX_LAYOUT.sub("", pattern).strip()
+    if index == 2 and pattern in ('"-"', "-"):
+        return "-"
+    match = _XLSX_PATTERN.fullmatch(pattern)
+    if not match or bool(match["open"]) != bool(match["close"]) or match["sign"] and match["open"]:
+        raise ValueError("unsupported XLSX number format")
+    places = len(match["fraction"] or "")
+    with localcontext() as context:
+        number = abs(Decimal(str(value)))
+        context.prec = max(32, number.adjusted() + places + 5)
+        if match["percent"]:
+            number *= 100
+        number = number.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    whole, _, decimals = format(number, "f").partition(".")
+    whole = whole.zfill(len(match["integer"]) if "," not in match["integer"] else 1)
+    if "," in match["integer"]:
+        whole = format(int(whole), ",")
+    shown = whole + ("." + decimals if decimals else "") + match["percent"]
+    # Excel prints the minus itself only when the format has no section of its own for negatives.
+    return "-" + shown if value < 0 and (index == 0 or match["sign"] or match["open"]) else shown
+
+
+def _local_name(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def xlsx_number_format_rules(archive):
+    """Cell areas per sheet title that a conditional-format rule may print with another number format."""
+    from posixpath import normpath
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.xml.functions import fromstring
+
+    def read(name):
+        return fromstring(archive.read(name))
+
+    names = set(archive.namelist())
+    if "xl/styles.xml" not in names:
+        return {}
+    styles = read("xl/styles.xml")
+    dxfs = next((node for node in styles if _local_name(node.tag) == "dxfs"), [])
+    numeric = {index for index, dxf in enumerate(dxfs) if any(_local_name(c.tag) == "numFmt" for c in dxf)}
+    if not numeric:
+        return {}
+    relations = {node.get("Id"): node.get("Target") for node in read("xl/_rels/workbook.xml.rels")}
+    areas = {}
+    for sheet in next(node for node in read("xl/workbook.xml") if _local_name(node.tag) == "sheets"):
+        target = relations[sheet.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")]
+        path = normpath("xl/" + target) if not target.startswith("/") else target.lstrip("/")
+        for block in (node for node in read(path) if _local_name(node.tag) == "conditionalFormatting"):
+            if any(_local_name(rule.tag) == "cfRule" and rule.get("dxfId", "").isdigit() and int(rule.get("dxfId")) in numeric
+                   for rule in block):
+                areas.setdefault(sheet.get("name"), []).extend(
+                    range_boundaries(part) for part in block.get("sqref", "").split())
+    return areas
+
+
 def xlsx_units(raw):
     from io import BytesIO
     from zipfile import ZipFile
@@ -88,6 +168,8 @@ def xlsx_units(raw):
         if sum(entry.file_size for entry in entries) > 64 * 1024 * 1024:
             raise ValueError("XLSX expanded size exceeds 64 MiB")
         has_drawings = any(entry.filename.startswith("xl/drawings/") for entry in entries)
+        # A rule's own number format overrides the cell's, which this reader cannot evaluate.
+        overridden = xlsx_number_format_rules(archive)
     formulas = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
     values = None
     units, issues = [], []
@@ -111,11 +193,21 @@ def xlsx_units(raw):
                     raise ValueError("XLSX exceeds 250,000 worksheet cells")
                 row = []
                 for cell, value in zip(cells, cached, strict=True):
+                    display = value.value
                     if cell.data_type == "f" and value.value is None:
                         issues.append(f"{sheet.title}!{cell.coordinate} 的公式缺少缓存值，请重新计算并保存原件")
                     if cell.data_type == "e" or value.data_type == "e":
                         issues.append(f"{sheet.title}!{cell.coordinate} 包含电子表格错误值")
-                    row.append(value.value)
+                    if type(display) in (int, float):
+                        try:
+                            if any(left <= cell.column <= right and top <= row_number <= bottom
+                                   for left, top, right, bottom in overridden.get(sheet.title, ())):
+                                raise ValueError("conditional number format")
+                            display = xlsx_number_text(display, cell.number_format)
+                        except (ValueError, ArithmeticError):
+                            issues.append(f"{sheet.title}!{cell.coordinate} 的显示格式无法可靠读取，请核对或另存为显示值。")
+                            display = None
+                    row.append(display)
                 if any(value is not None for value in row):
                     row.extend([None] * (width - len(row)))
                     end = get_column_letter(width)

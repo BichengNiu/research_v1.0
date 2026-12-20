@@ -9,7 +9,7 @@ from research_core.common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAX
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, fields, record_payload, read_bytes)
 from research_core import ingest
 from research_core import information
-from research_core.validate import ATOM_VERSION,TableUnitIndex,validate,validate_parse,host_context,review_record_hash
+from research_core.validate import ATOM_VERSION,document_unit_index,validate,validate_parse,host_context,review_record_hash
 
 
 class SubmissionReviewError(ValueError):
@@ -222,7 +222,7 @@ def host_bundle(bundle,doc):
     because the submitter may have seen only part of the document."""
     if not isinstance(bundle,dict) or not isinstance(bundle.get('evidence'),list): return bundle
     chunks={c['chunk_id']:c for c in doc['chunks']}
-    unit_index=TableUnitIndex(chunks.values())
+    unit_index=document_unit_index(doc,chunks.values())
     submitted=bundle['evidence']
     evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'],unit_index=unit_index)
               if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in submitted]

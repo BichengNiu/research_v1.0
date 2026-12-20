@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 # Test modules cover a feature; exact cases cover dependent interfaces.
 COLLAB = ("test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow", "test_synthesis_call_budget", "test_synthesis_repair", "test_synthesis_scheduling", "test_synthesis_quality_metrics")
 UI = ("test_streamlit_workflow",)
-ATOM = ("test_atom_workflow", "test_extraction_quality", "test_checkpoint_identity", "test_table_units")
+ATOM = ("test_atom_workflow", "test_extraction_quality", "test_checkpoint_identity", "test_table_units", "test_xlsx_units")
 UPSTREAM = (
     "test_synthesize.Tests.test_changed_upstream_after_prepare",
     "test_synthesize.Tests.test_reuse_missing_disposition_rejected",
