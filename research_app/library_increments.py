@@ -71,7 +71,7 @@ def recall(db, atom, body_hash):
     return candidate_rows(rows), complete
 
 
-def assess(db, atoms, entries, generate, checkpoint):
+def assess(db, atoms, entries, generate, checkpoint, progress=None):
     """Only the new batch is evaluated; earlier atoms remain immutable."""
     count = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
     ordered = increments.changed({}, atoms)
@@ -121,7 +121,7 @@ def assess(db, atoms, entries, generate, checkpoint):
 
     results, metrics = increments.compare_candidates(candidates(), generate, search.related_candidates,
                                      entries, origins, checkpoint, reference=reference,
-                                     invalid_output=(host.InvalidModelOutput,))
+                                     invalid_output=(host.InvalidModelOutput,), progress=progress)
     return {storage.atom_version(ordered[eid]["source_hash"], ordered[eid]): row
             for eid, row in results.items()}, metrics
 

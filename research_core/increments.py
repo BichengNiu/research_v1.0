@@ -12,8 +12,10 @@ LABELS = {"new": "全新信息", "supplement": "补充信息", "update": "更新
           "duplicate": "重复信息", "pending": "待判断"}
 RULE = "increment-1"
 MAX_CANDIDATES = 24
-MAX_BYTES = 48000
-MAX_TARGETS = 12
+TARGET_BYTES = 24000   # one target's atom plus its own candidates
+MAX_BYTES = 128000     # one request, counted on the serialized candidate pool (shared candidates once)
+MAX_TARGETS = 8
+TARGET_OVERHEAD = 1000
 # Temporal semantic decisions are deliberately distinct from the stored business labels.
 MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "update"}} | {
     "revises_same_observation": "correction", "later_observation_or_event": "update",
@@ -359,10 +361,15 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
     return row
 
 
-def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, reference=ref, invalid_output=()):
-    """Shared assessment engine: each row supplies eligible candidates and total coverage."""
+def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, reference=ref, invalid_output=(),
+                       progress=None):
+    """Shared assessment engine: each row supplies eligible candidates and total coverage.
+
+    progress(done, requests) reports the targets decided and the model requests made so far."""
     results = {}
     pending = []
+    pack = dict(keys=set(), bytes=0)
+    sizes = {}
     candidate_aliases = {}
     calls = 0
     input_bytes = 0
@@ -376,6 +383,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                             related_ids=[reference(*candidates[k]) for k in row["related_ids"]],
                             increment=row["increment"], reason=reason, compared=compared,
                             eligible=eligible, method=method, coverage=coverage)
+        notify()
+
+    def notify():
+        if progress is not None:
+            progress(len(results), calls)
 
     def flush():
         nonlocal calls, input_bytes, output_bytes
@@ -477,6 +489,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 data["rejected_response"] = rejected
             calls += 1
             input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+            notify()
             response = generate(PROMPT, data)
             output_bytes += len(canonical(response))
             return response
@@ -546,6 +559,8 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
         for eid, atom, candidates, count, coverage in pending:
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)
         pending.clear()
+        pack["keys"].clear()
+        pack["bytes"] = 0
 
     rank_cache = {}
     for eid, atom, eligible, count, exact, scope in rows:
@@ -565,11 +580,16 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                                   reason="原始机构、发布日及实质主张字段一致"),
                   eligible, 1, count, "exact", "exact")
             continue
+        def width(version, row):
+            if version not in sizes:
+                sizes[version] = len(canonical(compact(row, entries)))
+            return sizes[version]
+
         candidates = {}
         size = len(canonical(compact(atom, entries)))
         for k in ordered[:MAX_CANDIDATES]:
-            length = len(canonical(compact(eligible[k][1], entries)))
-            if size + length > MAX_BYTES // 2:
+            length = width(k, eligible[k][1])
+            if size + length > TARGET_BYTES:
                 break
             candidates[k] = eligible[k]
             size += length
@@ -583,12 +603,14 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 store(eid, atom, dict(relation="pending", related_ids=[], increment="",
                                       reason="未召回足够候选或超出安全比对容量"), {}, 0, count, "capacity", coverage)
             continue
-        # Budget each target and its own candidate context.
-        cost = size + 1000
-        used = sum(len(canonical(compact(a, entries))) + sum(len(canonical(compact(v[1], entries))) for v in c.values()) + 1000
-                   for _, a, c, _, _ in pending)
-        if pending and (len(pending) >= MAX_TARGETS or used + cost > MAX_BYTES):
+        # Budget the real request: a candidate shared by several targets is serialized once.
+        def cost():
+            return (len(canonical(compact(atom, entries))) + TARGET_OVERHEAD
+                    + sum(width(k, v[1]) for k, v in candidates.items() if k not in pack["keys"]))
+        if pending and (len(pending) >= MAX_TARGETS or pack["bytes"] + cost() > MAX_BYTES):
             flush()
+        pack["bytes"] += cost()
+        pack["keys"].update(candidates)
         pending.append((eid, atom, candidates, count, coverage))
     flush()
     return results, dict(model_calls=calls, input_bytes=input_bytes, output_bytes=output_bytes,

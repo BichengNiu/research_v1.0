@@ -15,7 +15,7 @@ from uuid import uuid4
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_transfer, search, storage
+from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_publish, library_transfer, search, storage
 
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
@@ -2263,6 +2263,59 @@ def confirm_discard_batch(folder, *, partial=False, failed_only=False):
             st.rerun()
 
 
+def start_publication(folder, state, sources):
+    key = credential(state["provider"], folder)
+    if state["provider"] == "deepseek" and not key:
+        project_key_dialog(folder)
+        return
+    retain = temporary_workspace().retain if shared_online() else None
+    library_publish.start(shared_root(), folder, state, key, sources, background_worker(), retain)
+    st.rerun()
+
+
+def publication_feedback(folder, state, sources, job, clicked):
+    """Shared by both confirm-intake entrances: one background job per batch and source snapshot."""
+    kind, record = job["kind"], job["record"]
+    if clicked and kind != "running":
+        start_publication(folder, state, sources)
+    if kind == "running":
+        publication_progress(folder, sources)
+    elif kind == "done" and sources is None and state["phase"] != "library_committed":
+        # The library already holds every source; the earlier request ended before the batch was closed.
+        start_publication(folder, state, sources)
+    elif kind == "partial":
+        total = len(library_publish.selection(state, sources))
+        st.warning(f"已保存 {len(job['committed'])} 份资料，其余 {total - len(job['committed'])} 份尚未入库。可再次确认入库。")
+    if record and record["status"] == "failed" and kind in {"failed", "partial"}:
+        st.error("这次未能确认入库，请稍后重试。")
+        with st.expander("入库技术细节"):
+            st.code(record["error"], language=None)
+
+
+@st.fragment(run_every=3)
+def publication_progress(folder, sources):
+    state = active_project(folder)
+    active = background_worker().progress(folder) is not None
+    job = library_publish.status(shared_root(), folder, state, sources, active)
+    if job["kind"] != "running":
+        st.rerun()
+    record = job["record"]
+    if not active and record and record["status"] in {"running", "busy"}:
+        # An app restart or a competing writer left the job unfinished; the saved checkpoints resume it.
+        key = credential(state["provider"], folder)
+        if state["provider"] != "deepseek" or key:
+            retain = temporary_workspace().retain if shared_online() else None
+            library_publish.start(shared_root(), folder, state, key, record["sources"], background_worker(), retain)
+    st.info(f"正在入库{library_label()}：" + ("正在提交到资料库。" if record and record["stage"] == "commit"
+            else "正在对照已有资料并判断关系。"))
+    if record:
+        if record["total"]:
+            st.progress(min(record["done"] / record["total"], 1.0),
+                        text=f"已判断 {record['done']} / {record['total']} 条信息 · 已发出 {record['requests']} 次 AI 请求")
+        minutes, seconds = divmod(int(time() - record["started"]), 60)
+        st.caption(f"已运行 {minutes} 分 {seconds:02} 秒 · 关闭或刷新页面不会中断，完成后状态自动更新")
+
+
 def paused_intake_review(folder, state, committed):
     labels = {row["source"]: row["label"] for row in state["sources"]}
     issues = state.get("extraction_issues") or {}
@@ -2318,26 +2371,14 @@ def paused_intake_review(folder, state, committed):
         if ready:
             picked = st.multiselect("已验收，可确认入库的资料", ready, default=ready, format_func=labels.__getitem__,
                                     key=f"intake-accepted-{folder.name}-{len(committed)}")
+            job = library_publish.status(shared_root(), folder, state, picked,
+                                         background_worker().progress(folder) is not None)
             with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-                publish = st.button("确认已验收资料入库", disabled=not picked)
+                publish = st.button("确认已验收资料入库", disabled=not picked or job["kind"] == "running")
                 if picked:
                     count = sum(atom["source"] in picked for atom in atoms.values())
                     st.caption(f"已选 {len(picked)} 份 · {count} 条信息")
-            if publish:
-                key = credential(state["provider"], folder)
-                if state["provider"] == "deepseek" and not key:
-                    project_key_dialog(folder)
-                else:
-                    try:
-                        with st.spinner(f"正在对照{library_label()}并提交…"):
-                            library_ingest.publish_batch(shared_root(), folder,
-                                jobs_mod.job_generator(state, key, compact=False), sources=picked)
-                    except (ValueError, OSError, sqlite3.Error, Timeout) as exc:
-                        st.error("这次未能确认入库，请稍后重试。")
-                        with st.expander("入库技术细节"):
-                            st.code(str(exc).replace(key, "[密钥已隐藏]") if key else str(exc), language=None)
-                    else:
-                        save_and_rerun()
+            publication_feedback(folder, state, picked, job, publish)
         if ready:
             st.caption("已验收资料全部入库后，即可只放弃失败文件。")
         if st.button("只放弃失败文件", disabled=bool(ready)):
@@ -2376,19 +2417,10 @@ def intake_batch_page(folder):
                 page = partial(report.evidence_report, list(atoms.values()), titles, audit["status"])
                 report_downloads(page, "retrieval", key="retrieval-" + folder.name)
                 st.caption("确认入库后可下载可导入的数据包。")
-            publish = st.button("确认入库", type="primary")
-        if publish:
-            key = credential(state["provider"], folder)
-            if state["provider"] == "deepseek" and not key:
-                project_key_dialog(folder)
-                return
-            try:
-                with st.spinner(f"正在对照{library_label()}并提交……"):
-                    library_ingest.publish_batch(shared_root(), folder, jobs_mod.job_generator(state, key, compact=False))
-            except (ValueError, OSError, Timeout) as exc:
-                st.error(str(exc).replace(key or "\\0", "[密钥已隐藏]"))
-                return
-            save_and_rerun()
+            job = library_publish.status(shared_root(), folder, state, None,
+                                         background_worker().progress(folder) is not None)
+            publish = st.button("确认入库", type="primary", disabled=job["kind"] == "running")
+        publication_feedback(folder, state, None, job, publish)
         return
     project_job_status(folder, state)
     if phase == "bibliography_review":

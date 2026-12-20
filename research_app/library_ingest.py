@@ -115,8 +115,11 @@ def committed_sources(root, state):
             "SELECT 1 FROM source_versions WHERE hash=? AND path=?", (row["hash"], row["source"])).fetchone()}
 
 
-def publish_batch(root, folder, generate, *, sources=None):
-    """Import accepted sources once, including a selected subset of a paused intake."""
+def publish_batch(root, folder, generate, *, sources=None, progress=None):
+    """Import accepted sources once, including a selected subset of a paused intake.
+
+    progress(stage, done, total, requests) reports "assess" then "commit"."""
+    note = progress or (lambda *_: None)
     root, folder = Path(root).resolve(), Path(folder).resolve()
     intake = root / ".intake"
     if folder.parent != intake or not projects_mod.UUID.fullmatch(folder.name):
@@ -184,8 +187,12 @@ def publish_batch(root, folder, generate, *, sources=None):
             if prepared:
                 identity = common.key([head, audit_hash, library_increments.increments.RULE,
                                        library_increments.increments.PROMPT, getattr(generate, "execution_identity", None)])
-                assessments, _ = library_increments.assess(db, new_atoms, entries, generate,
-                                     folder / "checkpoints" / run / "shared-increments" / identity)
+                total = len(new_atoms)
+                note("assess", 0, total, 0)
+                assessments, metrics = library_increments.assess(
+                    db, new_atoms, entries, generate, folder / "checkpoints" / run / "shared-increments" / identity,
+                    progress=lambda done, requests: note("assess", done, total, requests))
+                note("commit", total, total, metrics["model_calls"])
                 with storage.transaction(db):
                     if library_changes.head(db) != head:
                         raise ValueError("library changed during assessment; retry intake")
