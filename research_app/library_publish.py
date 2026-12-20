@@ -101,6 +101,13 @@ def start(root, folder, state, key, sources, worker, retain=None, closing=False)
         return True
 
 
+STAGE_TEXT = {"commit": "正在提交到资料库。", "busy": "等待其他写入完成。"}
+
+
+def stage_text(record):
+    return STAGE_TEXT.get(record["stage"] if record else None, "正在对照已有资料并判断关系。")
+
+
 def can_resume(state, key):
     """Resuming needs model credentials: a DeepSeek key, or the local ChatGPT login checked by the job."""
     return state["provider"] != "deepseek" or bool(key)

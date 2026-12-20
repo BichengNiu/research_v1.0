@@ -153,6 +153,25 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertIn(opened + bar + " {" + chr(10) + "    position: static;", source)
         self.assertIn(opened + bar + "::before {" + chr(10) + "    display: none;", source)
 
+    def test_uploader_file_names_show_in_full_at_every_width(self):
+        # Streamlit middle-truncates chip text in JS; the title attribute carries the full name (Playwright 420/1000/1280).
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        script = source[source.index("def localize_uploader"):source.index("def intake_upload")]
+        self.assertNotIn("@media", script)
+        self.assertIn('[data-testid="stFileChipName"][title]::after', script)
+        self.assertIn("content: attr(title);", script)
+        self.assertIn("overflow-wrap: anywhere;", script)
+        self.assertIn("white-space: normal;", script)
+
+    def test_pinned_bar_leaves_scrolled_controls_clear_and_wide_tables_fit_or_scroll_visibly(self):
+        # Playwright 1280x720: scrollIntoView left the save button's bottom at 720 under a bar starting at 658; now 624.
+        source = (jobs_mod.ROOT / "streamlit_app.py").read_text(encoding="utf-8")
+        bars = ":is(.st-key-intake-review-actions, .st-key-intake-submit)"
+        self.assertIn('[data-testid="stMain"]:has(' + bars + ') {' + chr(10) + "    scroll-padding-bottom: 6rem;", source)
+        self.assertIn('st.columns([2, 3], gap="medium") if wide', source)
+        self.assertIn("pinned=n == 1, width=150 if n == 1 else 72)", source)
+        self.assertIn("可在表内左右滚动查看", source)
+
     def test_web_capture_timeout_has_its_own_message_and_other_failures_keep_theirs(self):
         from filelock import Timeout
         from streamlit.testing.v1 import AppTest

@@ -1940,11 +1940,22 @@ class Readability(unittest.TestCase):
         groups = s.limitation_groups([english, s.REVIEW_PREFIX + english], [], lambda _: '', False)
         self.assertEqual([group['items'] for group in groups], [[english], [english]])
 
+    def test_lost_evidence_notice_is_hidden_once_the_body_includes_that_evidence(self):
+        a, b = self.ids[0], self.ids[1]
+        lost = ('The revision removed important evidence that the accepted body included. '
+                f'Keep each item in the body with its attribution: {a}: 摘要; {b}: 摘要')
+        notices = [s.REVIEW_PREFIX + 'section 0, block 0, claim 0：' + lost, '「经济增长」复核修订未通过程序校验，保留原稿：' + lost,
+                   '其他说明']
+        both = {a: dict(status="included"), b: dict(status="included")}
+        self.assertEqual(s.without_resolved_losses(notices, both), ['其他说明'])
+        partly = {a: dict(status="included"), b: dict(status="omitted")}
+        self.assertEqual(s.without_resolved_losses(notices, partly), notices)
+
     def test_publication_localizes_retained_review_diagnostics(self):
-        a = self.ids[0]
+        a, lost = self.ids[0], self.ids[1]  # the body cites `a`; `lost` is still missing, so its notice stays
         limitations = [
             s.REVIEW_PREFIX + 'section 0, block 0, claim 0：The revision removed important evidence '
-            f'that the accepted body included. Keep each item in the body with its attribution: {a}',
+            f'that the accepted body included. Keep each item in the body with its attribution: {lost}',
             '「经济增长」复核修订未通过程序校验，保留原稿：block:0: unknown claim evidence',
         ]
         blocks = [dict(kind='paragraph', claims=[dict(text=self.es[a]['quote'], evidence_ids=[a])])]
@@ -1953,8 +1964,24 @@ class Readability(unittest.TestCase):
         for output in (md, html):
             self.assertIn('分区 1 正文块 1 第1条论断', output)
             self.assertIn('论断引用了本次选证范围外的证据', output)
-            for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a):
+            for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a, lost):
                 self.assertNotIn(technical, output)
+
+
+    def test_reviewer_section_numbers_read_from_one_on_every_display_surface(self):
+        from research_core.document.review import limitation_groups, review_notice
+
+        mixed = (s.REVIEW_PREFIX + "第0节标题重复；第0节第1段第1句与「第二组」（第1节第2段第1句）冲突；第3节第2段另有数据。")
+        shown = review_notice(mixed)
+        self.assertIn("第1节标题重复；第1节第1段第1句", shown)
+        self.assertIn("「第二组」（第1节第2段第1句）", shown)  # program-written, already reader-numbered
+        self.assertIn("第4节第2段", shown)
+        self.assertNotIn("第0节", shown)
+        self.assertIn("分区 2 正文块 2", review_notice("第2节第2块第1条：后续待核对"))  # explicit 1-based block form is untouched
+        [group] = limitation_groups([mixed], [], lambda eid: eid, True)
+        text = " ".join(group["items"])
+        self.assertNotIn("第0节", text)
+        self.assertIn("第1节第1段第1句", text)
 
     def test_saved_review_targets_follow_compiled_paragraphs_in_merged_sections(self):
         from research_app.stages.synthesis import collaboration, context, draft, review

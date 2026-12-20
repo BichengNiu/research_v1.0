@@ -325,6 +325,17 @@ def reset_execution(state, phase, updates):
         state.pop(field, None)
 
 
+def add_calls(state, calls):
+    """Count calls of the current run; `calls_total` spans every run and exists only for projects that tracked it from the start."""
+    state["model_calls"] = state.get("model_calls", 0) + calls
+    if "calls_total" in state:
+        state["calls_total"] += calls
+
+
+def calls_total_text(state):
+    return f"累计 {state['calls_total']} 次 AI 调用" if "calls_total" in state else "累计 AI 调用次数：未记录"
+
+
 def work_once(folder, api_key, expected_revision=None, progress=None):
     try:
         with projects.project_lock(folder):
@@ -351,7 +362,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
             except Exception as exc:
                 block_job(state, phase, exc, api_key)
             if progress:
-                state["model_calls"] = state.get("model_calls", 0) + progress.calls
+                add_calls(state, progress.calls)
                 state["model_call_counts"] = dict(Counter(state.get("model_call_counts", {})) + progress.counts)
                 state["empty_repair_responses"] = state.get("empty_repair_responses", 0) + progress.empty_repairs
                 state["skipped_repairs"] = dict(Counter(state.get("skipped_repairs", {})) + progress.skipped_repairs)

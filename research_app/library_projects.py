@@ -22,7 +22,7 @@ def create(root, name, objective, *, provider="deepseek", ai_settings=None):
     project_id = uuid4().hex
     with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
         db.execute("INSERT INTO projects VALUES (?,?,?)", (project_id, name.strip(), objective.strip()))
-        save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,
+        save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,calls_total=0,
             provider=provider,ai_settings=projects_mod.resolve_ai_settings(provider,ai_settings),online=False,
             sources=[],books={},frozen_books={},history=[],analysis_history=[],feedback=[],shared_library=True))
     return project_id
@@ -191,7 +191,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                                       for source,book in books.items()])
             state.pop("selection_request",None)
             if progress:
-                state["model_calls"] = state.get("model_calls", 0) + progress.calls
+                jobs_mod.add_calls(state, progress.calls)
                 state["reused_steps"] = progress.reused
             state["selection_execution"] = dict(run=run, service_changes=state.get("service_changes", []),
                                                 model_calls=state.get("model_calls", 0))
@@ -372,7 +372,7 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
         except Exception as exc:
             jobs_mod.block_job(state,phase,exc,api_key)
         if progress:
-            state["model_calls"] = state.get("model_calls", 0) + progress.calls
+            jobs_mod.add_calls(state, progress.calls)
             state["reused_steps"] = progress.reused
         state["revision"] = revision+1
         with library_artifacts.transaction(db, root) as touched:

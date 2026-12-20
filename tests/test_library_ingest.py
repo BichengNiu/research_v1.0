@@ -179,6 +179,49 @@ class SharedIntake(unittest.TestCase):
             self.assertTrue(discard.proto.disabled)
             self.assertTrue(any("上传订正版本" in caption.value for caption in ui.caption))
 
+    def test_busy_write_lock_is_not_described_as_comparing_materials(self):
+        from research_app import library_publish
+        self.assertEqual(library_publish.stage_text(dict(stage="busy")), "等待其他写入完成。")
+        self.assertEqual(library_publish.stage_text(dict(stage="commit")), "正在提交到资料库。")
+        self.assertEqual(library_publish.stage_text(dict(stage="assess")), "正在对照已有资料并判断关系。")
+        self.assertEqual(library_publish.stage_text(None), "正在对照已有资料并判断关系。")
+
+    def test_row_location_names_csv_and_xlsx_rows_but_leaves_pdf_pages_alone(self):
+        row = validate.row_location
+        self.assertEqual(row(dict(kind="csv_row", location="line 7")), "第 7 行")
+        self.assertEqual(row(dict(kind="tsv_row", location="lines 3-5")), "第 3–5 行")
+        self.assertEqual(row(dict(kind="csv_row", location="经济!A12:D12")), "工作表「经济」第 12 行")
+        self.assertEqual(row(dict(kind="csv_row", location="page 2/table 1/row 4", page=2)), "")
+        self.assertEqual(row(dict(kind="paragraph", location="line 7")), "")
+
+    def test_unit_pause_says_unit_to_verify_and_locates_rows(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            folder, state = mixed_intake(Path(data) / "unified")
+            pause_mixed_intake(folder, state)
+            pdf, = [row["source"] for row in state["sources"] if row["label"] == "estimates.pdf"]
+            state["extraction_issues"][pdf] = [dict(page=None, row="工作表「经济」第 12 行", text="GDP 增长 5"),
+                                               dict(page=None, row="第 7 行", text="出口 3"),
+                                               dict(page=3, row="", text="进口 2")]
+            state["extraction_unit_sources"] = [pdf]
+            projects_mod.save(folder / "state.json", state)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            visible = " ".join(item.proto.body for item in ui.get("html"))
+            for expected in ("单位待核对", "工作表「经济」第 12 行 · GDP 增长 5", "第 7 行 · 出口 3", "第 3 页 · 进口 2"):
+                self.assertIn(expected, visible)
+
+    def test_failed_csv_and_xlsx_blocks_record_their_row(self):
+        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
+            folder, state = mixed_intake(Path(data) / "unified")
+            pause_mixed_intake(folder, state)
+            rows = [row for rows in state["extraction_issues"].values() for row in rows]
+            self.assertTrue(rows)
+            self.assertTrue(all("row" in row for row in rows))
+
     def test_single_model_unit_failure_can_be_retried(self):
         from streamlit.testing.v1 import AppTest
 
