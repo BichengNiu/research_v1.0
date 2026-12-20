@@ -2263,13 +2263,13 @@ def confirm_discard_batch(folder, *, partial=False, failed_only=False):
             st.rerun()
 
 
-def start_publication(folder, state, sources):
+def start_publication(folder, state, sources, closing=False):
     key = credential(state["provider"], folder)
     if state["provider"] == "deepseek" and not key:
         project_key_dialog(folder)
         return
     retain = temporary_workspace().retain if shared_online() else None
-    library_publish.start(shared_root(), folder, state, key, sources, background_worker(), retain)
+    library_publish.start(shared_root(), folder, state, key, sources, background_worker(), retain, closing)
     st.rerun()
 
 
@@ -2277,16 +2277,18 @@ def publication_feedback(folder, state, sources, job, clicked):
     """Shared by both confirm-intake entrances: one background job per batch and source snapshot."""
     kind, record = job["kind"], job["record"]
     if clicked and kind != "running":
-        start_publication(folder, state, sources)
+        start_publication(folder, state, sources, closing=kind == "close_failed")
     if kind == "running":
         publication_progress(folder, sources)
-    elif kind == "done" and sources is None and state["phase"] != "library_committed":
+    elif library_publish.needs_closing(state, sources, job):
         # The library already holds every source; the earlier request ended before the batch was closed.
-        start_publication(folder, state, sources)
+        start_publication(folder, state, sources, closing=True)
+    elif kind == "close_failed":
+        st.warning("资料已全部保存到资料库，但本批收尾未完成。可再次点击确认入库重试收尾，不会重复写入。")
     elif kind == "partial":
         total = len(library_publish.selection(state, sources))
         st.warning(f"已保存 {len(job['committed'])} 份资料，其余 {total - len(job['committed'])} 份尚未入库。可再次确认入库。")
-    if record and record["status"] == "failed" and kind in {"failed", "partial"}:
+    if record and record["status"] == "failed" and kind in {"failed", "partial", "close_failed"}:
         st.error("这次未能确认入库，请稍后重试。")
         with st.expander("入库技术细节"):
             st.code(record["error"], language=None)
@@ -2305,7 +2307,8 @@ def publication_progress(folder, sources):
         key = credential(state["provider"], folder)
         if state["provider"] != "deepseek" or key:
             retain = temporary_workspace().retain if shared_online() else None
-            library_publish.start(shared_root(), folder, state, key, record["sources"], background_worker(), retain)
+            library_publish.start(shared_root(), folder, state, key, record["sources"], background_worker(), retain,
+                                  record.get("closing", False))
     st.info(f"正在入库{library_label()}：" + ("正在提交到资料库。" if record and record["stage"] == "commit"
             else "正在对照已有资料并判断关系。"))
     if record:

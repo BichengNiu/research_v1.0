@@ -177,8 +177,8 @@ class Publication(unittest.TestCase):
         projects_mod.save(folder / "state.json", state)
         return folder, state
 
-    def start(self, folder, state, sources=None):
-        return library_publish.start(self.root, folder, state, "fixture-key", sources, self.worker)
+    def start(self, folder, state, sources=None, closing=False):
+        return library_publish.start(self.root, folder, state, "fixture-key", sources, self.worker, closing=closing)
 
     def wait(self, folder, limit=30):
         deadline = monotonic() + limit
@@ -259,6 +259,48 @@ class Publication(unittest.TestCase):
         self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
         with closing(storage.open_library(self.root / "research.db")) as db:
             self.assertEqual(len(storage.current_atoms(db)), 2)
+
+    def refresh(self, folder, sources=None):
+        """What one page render does: reconcile, and start the closing job when the UI would."""
+        state = projects_mod.read_project(folder)
+        job = self.status(folder, state, sources)
+        if library_publish.needs_closing(state, sources, job):
+            self.start(folder, state, sources, closing=True)
+            self.wait(folder)
+        return job
+
+    def committed_but_open(self, folder, state):
+        with patch.object(library_ingest.projects_mod, "save", side_effect=OSError("closing the batch failed")):
+            with self.assertRaises(OSError):
+                library_ingest.publish_batch(self.root, folder, judge, sources=None)
+
+    def test_persistent_close_failure_is_shown_and_not_restarted_on_every_refresh(self):
+        folder, state = self.batch()
+        self.committed_but_open(folder, state)
+        real = library_ingest.publish_batch
+        with patch.object(library_ingest, "publish_batch",
+                          side_effect=OSError("磁盘只读")) as closing_call:
+            kinds = [self.refresh(folder)["kind"] for _ in range(6)]
+            self.assertEqual(closing_call.call_count, 1)
+        self.assertEqual(kinds[0], "done")
+        self.assertEqual(set(kinds[1:]), {"close_failed"})
+        job = self.status(folder, projects_mod.read_project(folder))
+        self.assertEqual(job["kind"], "close_failed")
+        self.assertIn("磁盘只读", job["record"]["error"])
+        self.assertFalse(library_publish.needs_closing(projects_mod.read_project(folder), None, job))
+        # The researcher retries explicitly; a transient failure then recovers.
+        with patch.object(library_ingest, "publish_batch", wraps=real) as retry:
+            self.assertTrue(self.start(folder, projects_mod.read_project(folder), None, closing=True))
+            self.wait(folder)
+            self.assertEqual(retry.call_count, 1)
+        self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
+        self.assertEqual(self.status(folder, projects_mod.read_project(folder))["kind"], "done")
+
+    def test_transient_close_failure_recovers_on_first_refresh(self):
+        folder, state = self.batch()
+        self.committed_but_open(folder, state)
+        self.assertEqual(self.refresh(folder)["kind"], "done")
+        self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
 
     def test_stale_running_record_is_resumable_after_restart(self):
         folder, state = self.batch()
