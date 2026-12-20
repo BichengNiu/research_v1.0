@@ -2241,6 +2241,8 @@ def import_research_data():
             relation = row["relation"]
             relations[relation] = relations.get(relation, 0) + 1
         st.write(" · ".join(f"{LIBRARY_RELATIONS[relation]} {count:,} 条" for relation, count in relations.items()))
+        if "pending" in relations:
+            st.caption(PENDING_NOTE)
     confirmed = st.checkbox("确认仅追加数据，不覆盖本地已有记录", key="transfer-confirm-" + identity)
     if st.button("确认导入", type="primary", disabled=not confirmed, key="transfer-commit"):
         try:
@@ -2753,6 +2755,8 @@ def project_selection(root, folder, state, step_key):
 
 
 LIBRARY_RELATIONS = increments.LABELS | {"new": "新增", "supplement": "补充", "duplicate": "重复"}
+PENDING_NOTE = ("「待判断」表示系统没能确认这条信息与已有资料的关系（例如候选范围不足以断定是否全新，或缺少可比对的同指标信息）。"
+                "信息已入库，可检索、可选证、可进综合，仅作参考上下文，不阻塞后续步骤，无需逐条处理。")
 
 
 def completed_intake_result(db, batch):
@@ -2770,6 +2774,8 @@ def completed_intake_result(db, batch):
         with st.container(gap="xxsmall"):
             st.markdown(f"**资料已成功入库**　{count:,} 份资料 · {sum(groups.values()):,} 条信息")
             st.caption(totals)
+            if groups.get("pending"):
+                st.caption(PENDING_NOTE)
         with st.popover("下载研究成果"):
             rows = db.execute(
                 "SELECT v.payload,s.metadata FROM atom_versions v JOIN source_versions s "
@@ -2853,6 +2859,8 @@ def library_search_page(db, sources, atom_count, intake_label):
     category = category_col.selectbox("信息分类", categories, placeholder="信息分类", **optional_filter)
     relation = relation_col.selectbox("信息关系", list(LIBRARY_RELATIONS), format_func=LIBRARY_RELATIONS.get,
                                       placeholder="信息关系", **optional_filter)
+    if relation == "pending":
+        st.caption(PENDING_NOTE)
     filters = dict(query=query, source=source, category=category or "全部", relation=relation)
     total = search.count_library(db, **filters)
     if not total:

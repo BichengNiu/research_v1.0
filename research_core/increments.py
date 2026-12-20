@@ -137,6 +137,19 @@ def comparable_signature(atom):
                 {"source", "report_label", "web_source", "publication_date"}})
 
 
+def batch_signature(atom):
+    """Identity of one assertion inside a single document, or None when it is not certain.
+
+    Wording (summary) and location (relation_anchors) are ignored; period and indicator must be known."""
+    known = lambda v: nonempty(v) and v != "unknown"
+    quote = "".join(str(atom.get("quote") or "").split())
+    if not quote or not known(atom.get("indicator")) or not known(atom.get("reference_period")):
+        return None
+    return key([atom["source_hash"], quote] + [atom.get(k) for k in (
+        "value", "value_literal", "unit", "reference_period", "indicator", "basis", "qualifier",
+        "geography", "original_institution", "subjects")])
+
+
 def source_details(project):
     path = safe_path(project_root(project) / "library/sources.json")
     return load_record(path)["sources"] if path.exists() else {}

@@ -107,14 +107,17 @@ def assess(db, atoms, entries, generate, checkpoint, progress=None):
                           if (increments.same_origin(atom, other, origins)
                               or increments.same_body(entries, atom, other))
                           and signature == increments.comparable_signature(other)), None)
-            if exact is None and signature in same_document:
-                exact, prior = same_document[signature]
+            batch = increments.batch_signature(atom)
+            if exact is None and (signature in same_document or batch in same_document):
+                exact, prior = same_document[signature if signature in same_document else batch]
                 eligible[exact] = (exact, prior)
                 total += 1
             yield eid, atom, eligible, total, exact, scope
             version = storage.atom_version(digest, atom)
             earlier.setdefault(digest, {})[version] = (version, atom)
             same_document.setdefault(signature, (version, atom))
+            if batch is not None:
+                same_document.setdefault(batch, (version, atom))
 
     def reference(version, atom):
         return {"version_hash": version, "evidence_id": atom["id"]}
