@@ -185,8 +185,9 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
                 retained[cid] = dict(evidence=evidence[cid], reviews=[row])
         bundle["review_provenance"]["origin"] = "保留未受影响的原验收记录；局部直接复查修订"
     tasks = []
-    unit_index = (validate.PdfGridUnitIndex(document["chunks"]) if document.get("backend") == "pdf-local" else None)
-    spans = {row["chunk_id"]: validate.numeric_spans(row) for row in document["chunks"]}
+    chunks = {row["chunk_id"]: row for row in document["chunks"]}
+    unit_index = validate.TableUnitIndex(chunks.values())
+    spans = {cid: validate.numeric_spans(row) for cid, row in chunks.items()}
     compact = protocol.uses_compact_atom_protocol(generate)
     output_limit = contracts.COMPACT_ATOM_OUTPUT_LIMIT if compact else None
     for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans,
@@ -207,6 +208,17 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
         ids = {row["chunk_id"] for row in group}
         if not (set(record["accepted"]) | set(record.get("first_partial", {}))) <= ids:
             raise ValueError("提取检查点的原文块不匹配")
+        # Accepted blocks are judged again by the current table rules; only failures return to the queue.
+        accepted = {}
+        for cid, result in record["accepted"].items():
+            audit = validate.validate(dict(document, chunks=[chunks[cid]]), dict(bundle, **result),
+                                      parsed_checksum=job["parse_checksum"], anchor_chunks=chunks,
+                                      unit_index=unit_index)
+            if audit["status"] != "blocked":
+                accepted[cid] = result
+        if accepted != record["accepted"]:
+            record = dict(record, accepted=accepted)
+            common.save_record(path, record, overwrite=True)
         tasks.append(dict(offset=offset, end=end, group=group, adjacent=adjacent, path=path,
                           record=record, spans={cid: spans[cid] for cid in ids}))
     return dict(document=document, job=job, feedback=feedback, report_label=report_label,
