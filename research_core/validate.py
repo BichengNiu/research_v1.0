@@ -769,7 +769,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,local_an
         for u,pattern in english.items():
             if re.search(pattern,context,re.I): permitted.add(u)
     unknown_unit = unit == 'unknown' and not literal_unit and not permitted
-    if unit not in permitted and not unknown_unit: bad(UNIT_CONTEXT_ERROR)
+    if unit not in permitted and not unknown_unit:
+        bad(UNIT_CONTEXT_ERROR)
+        if literal_unit: bad(f'printed unit in source is "{literal_unit}"; unit must repeat it verbatim')
     attached=PAT.match(text[lo:hi],number_start-lo)
     if attached and lo+attached.end()>start+len(literal):
         bad('partial numeric token or missing attached unit')

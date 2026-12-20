@@ -2383,7 +2383,8 @@ def paused_intake_review(folder, state, committed):
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
         if unit_sources:
             names = "、".join(label for source, label in labels.items() if source in unit_sources)
-            st.caption(f"请核对「{names}」的原文单位。若原文件缺少明确的单位，"
+            st.caption(f"「{names}」中 AI 写的单位与原文印刷的单位不一致，通常可以直接点「重试待处理资料」（不保证每次通过）。"
+                       "若重试仍失败，请核对原文单位：若原文件缺少明确的单位，"
                        "可补齐数值旁或表头的单位。确认已验收资料入库后，可放弃失败文件并上传订正版本。")
         if issues:
             st.caption("「重试待处理资料」只会重新处理未通过的文件。")

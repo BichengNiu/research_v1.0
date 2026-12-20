@@ -104,6 +104,43 @@ class ExtractionQuality(unittest.TestCase):
         wrong["id"] = validate.evidence_id(wrong)
         self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, wrong, row, blocks))
 
+    def test_english_printed_unit_still_rejects_translation_and_error_names_the_printed_unit(self):
+        text = "GDP reached 1.9 trillion dirhams in 2025."
+        doc = ingest.parse_document(f"<p>{text}</p>".encode(), "sources/gdp.html")
+        chunk, = doc["chunks"]
+        blocks = {chunk["chunk_id"]: chunk}
+        copied = raw_atom(chunk, text, "1.9 trillion dirhams", value="1.9", unit="trillion dirhams",
+                          summary="GDP reached 1.9 trillion dirhams", reference_period="2025")
+        atom, = passes_mod.attach_candidates([copied], doc, blocks, "HTML").values()
+        self.assertEqual(validate.atom_issues(doc, atom, chunk, blocks), [])
+        translated = dict(atom, unit="万亿迪拉姆")
+        translated["id"] = validate.evidence_id(translated)
+        issues = validate.atom_issues(doc, translated, chunk, blocks)
+        self.assertIn(validate.UNIT_CONTEXT_ERROR, issues)
+        self.assertTrue(any("trillion dirhams" in issue and "verbatim" in issue for issue in issues), issues)
+
+    def test_extraction_prompt_requires_printed_unit_without_teaching_normalization(self):
+        fields = contracts.COMPACT_ATOM_FIELDS
+        self.assertIn("exactly as printed", fields)
+        self.assertIn("never translate, normalize or convert", fields)
+        self.assertNotIn('literal "0.2 percent", unit %', fields)
+
+    def test_retry_request_asks_for_source_language_and_first_request_does_not_change(self):
+        chunk = dict(chunk_id="CH" + "1" * 24, location="p1", kind="paragraph", text="GDP reached 1.9 trillion dirhams.")
+        seen = []
+
+        def respond(prompt, request, **_options):
+            seen.append(prompt)
+            return dict(reasons={"1": "x"}, evidence=[])
+
+        for feedback in ({}, {chunk["chunk_id"]: "unit not supported by literal/quoted unit context"}):
+            payload = dict(target=[chunk], adjacent=[], human_feedback=[], validation_feedback=feedback)
+            with patch.object(protocol.host, "model", side_effect=respond):
+                protocol.compact_atom_call(contracts.EXTRACT_PROMPT, payload, api_key="test-key",
+                                           model_name="deepseek-flash", reasoning_effort="none")
+        self.assertNotIn("source language", seen[0])
+        self.assertIn("Write claim in the source language", seen[1])
+
     def test_review_request_carries_the_table_unit_text_when_the_first_unit_conflicts(self):
         note, header, row = [
             dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
