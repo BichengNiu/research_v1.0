@@ -477,7 +477,7 @@ class TableUnitIndex:
 
     def local_anchors(self, chunk, anchors, start=None):
         """Anchors that can speak for the value at start: not those pointing into another table,
-        at another column of this table, nor at a unit declaration printed beside another table."""
+        at another column of this table (its own row label excepted), nor at a unit declaration printed beside another table."""
         row = self.rows.get(chunk['chunk_id'])
         if row is None:
             return list(anchors)
@@ -490,7 +490,9 @@ class TableUnitIndex:
                 kept.append(anchor)
             elif source in self.rows:
                 other = self.rows[source]
-                if other[0] == table and (column is None or self.anchor_column(other, anchor) in (None, column)):
+                if other[0] == table and (column is None or self.anchor_column(other, anchor) in (None, column)
+                                          # The row's own label may complete a compound unit.
+                                          or source == chunk['chunk_id'] and self.anchor_column(other, anchor) == 0):
                     kept.append(anchor)
             elif table in self.declarations.get(source, {table}):
                 kept.append(anchor)

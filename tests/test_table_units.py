@@ -203,6 +203,24 @@ class TableUnitValidation(unittest.TestCase):
                 unknown["id"] = validate.evidence_id(unknown)
                 self.assertEqual(validate.atom_issues(document, unknown, row, blocks), [])
 
+    def test_a_row_label_anchor_still_supports_a_compound_unit_in_its_row(self):
+        label = "油价 (美元/吨)"
+        csv = table(f"Item,Value\n{label},100\n")
+        tsv = table(f"Item\tValue\n{label}\t100\n", "sources/table.tsv")
+        pdf_rows = [dict(chunk_id=f"CH{i:024x}", location=f"page 1/table 1/row {i + 1}", kind="csv_row", text=text, page=1)
+                    for i, text in enumerate(("Item,Value", f"{label},100"))]
+        pdf = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64, backend="pdf-local",
+                   parse_status="parsed", chunks=pdf_rows)
+        for name, document in (("csv", csv), ("tsv", tsv), ("pdf", pdf)):
+            with self.subTest(name):
+                header, row = document["chunks"]
+                blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
+                anchor = dict(chunk_id=row["chunk_id"], quote="美元/吨", quote_start=row["text"].index("美元/吨"))
+                raw = raw_atom(row, row["text"], "100", unit="美元/吨", summary="油价为100", reference_period="May",
+                               relation_anchors=[anchor])
+                atom, = passes_mod.attach_candidates([raw], document, blocks, "表格").values()
+                self.assertEqual(validate.atom_issues(document, atom, row, blocks), [])
+
     def test_a_column_without_a_header_unit_falls_back_to_its_row_label_unit(self):
         document = table("Item,Growth (%),Output\nOutput value (USD),7.1,10\n")
         index = validate.TableUnitIndex(document["chunks"])
@@ -269,6 +287,23 @@ class TableUnitCache(unittest.TestCase):
             self.assertEqual(plan["jobs"][0]["action"], "reuse")
             self.assertEqual(plan["metrics"]["quarantined"], 0)
             self.assertEqual(cache.read_bytes(), before)
+
+    def test_an_older_record_with_a_row_label_compound_unit_is_reused(self):
+        text = "Item,Value\n油价 (美元/吨),100\n"
+
+        def old_atom(document):
+            row = document["chunks"][1]
+            anchor = dict(chunk_id=row["chunk_id"], quote="美元/吨", quote_start=row["text"].index("美元/吨"))
+            atom = accepted(document, row, "100", unit="美元/吨", anchors=[anchor], summary="油价为{}")
+            old = dict(atom, relation_anchors=[*atom["relation_anchors"]])
+            old["id"] = validate.evidence_id(old)
+            return old
+
+        with TemporaryDirectory() as temp:
+            project, _ = self.cached_project(temp, text, old_atom)
+            plan = retrieve.plan(project, "again")
+            self.assertEqual(plan["jobs"][0]["action"], "reuse")
+            self.assertEqual(plan["metrics"]["quarantined"], 0)
 
     def test_an_older_record_contradicting_the_header_unit_is_rescanned(self):
         text = "Country,Growth (%)\nBrazil,7.1\n"
