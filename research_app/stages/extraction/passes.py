@@ -95,8 +95,8 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
     instructions = contracts.EXTRACT_PROMPT
     related = batches.required_context(chunks)
     compact = protocol.uses_compact_atom_protocol(generate)
-    if unit_index is None and document.get("backend") == "pdf-local":
-        unit_index = validate.PdfGridUnitIndex(document["chunks"])
+    if unit_index is None:
+        unit_index = validate.TableUnitIndex(document["chunks"])
 
     def evaluate(pending, done, errors, attempt, **request_options):
         ids = {row["chunk_id"] for row in pending}
@@ -178,8 +178,8 @@ def attach_candidates(raw_candidates, document, visible, report_label, *, unit_i
     candidates = {}
     cells_by_chunk = {}
     document_blocks = None
-    if unit_index is None and document.get("backend") == "pdf-local":
-        unit_index = validate.PdfGridUnitIndex(document["chunks"])
+    if unit_index is None:
+        unit_index = validate.TableUnitIndex(document["chunks"])
     for raw in raw_candidates:
         item = dict(raw)
         if not common.nonempty(item.get("summary")):
@@ -619,10 +619,10 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                  *, report_label, show_stage, accepted=None, save_accepted=None, spans=None, unit_index=None):
     instructions = contracts.REVIEW_PROMPT
     compact = protocol.uses_compact_atom_protocol(generate)
-    pdf = document.get("backend") == "pdf-local"
-    if unit_index is None and document.get("backend") == "pdf-local":
-        unit_index = validate.PdfGridUnitIndex(document["chunks"])
-    if pdf:
+    if unit_index is None:
+        unit_index = validate.TableUnitIndex(document["chunks"])
+    tables = document.get("backend") == "pdf-local" or bool(unit_index.rows)
+    if tables:
         # A paused run may have saved candidates before the host could attach the table unit.
         blocks = {row["chunk_id"]: row for row in group}
         first = {eid: validate.host_context(item, blocks[item["chunk_id"]], document["chunks"], unit_index=unit_index)
@@ -634,7 +634,7 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
         tokens_by_chunk[token["chunk_id"]][str(index)] = token
     by_chunk = {row["chunk_id"]: row for row in group}
     anchor_chunks = ({row["chunk_id"]: row for row in document["chunks"]}
-                     if pdf else
+                     if tables else
                      {row["chunk_id"]: row for row in adjacent} | by_chunk)
     related = batches.required_context(group)
     # Flag machine-detectable problems before the reviewer responds, without

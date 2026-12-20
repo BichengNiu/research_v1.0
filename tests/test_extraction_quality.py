@@ -224,19 +224,19 @@ class ExtractionQuality(unittest.TestCase):
             # A table-wide unit applies to the first data column, but not to its year heading.
             years = dict(first_header, text="2025,2026")
             values = dict(first, text="7.1,8.3")
-            index = validate.PdfGridUnitIndex([note, years, values])
+            index = validate.TableUnitIndex([note, years, values])
             self.assertIsNone(index.unit(years, 0, 4, [source]))
             self.assertEqual(index.unit(values, 0, 3, [source]), ("%", source))
             periods = dict(first_header, text="Year,Growth")
             yearly = dict(first, text="2025,7.1")
-            index = validate.PdfGridUnitIndex([note, periods, yearly])
+            index = validate.TableUnitIndex([note, periods, yearly])
             self.assertIsNone(index.unit(yearly, 0, 4, [source]))
             self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
             old_note = {k: v for k, v in note.items() if k not in ("bbox", "page")}
-            index = validate.PdfGridUnitIndex([old_note, periods, yearly])
+            index = validate.TableUnitIndex([old_note, periods, yearly])
             self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
             other_page = dict(old_note, location="page 2/block 1")
-            index = validate.PdfGridUnitIndex([other_page, periods, yearly])
+            index = validate.TableUnitIndex([other_page, periods, yearly])
             self.assertIsNone(index.unit(yearly, 5, 8, [source]))
 
     def test_saved_html_table_accepts_separately_quoted_unit(self):
