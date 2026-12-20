@@ -12,7 +12,6 @@ from filelock import Timeout
 from research_app import host, library_ingest, library_publish, storage
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
-from research_app.search import related_candidates
 from research_core import increments
 from test_library_ingest import mixed_intake, pause_mixed_intake
 from test_synthesize import retrieval
