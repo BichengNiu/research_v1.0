@@ -70,6 +70,23 @@ class Packing(unittest.TestCase):
             self.assertEqual(set(payload["candidate_pool"]),
                              {c for row in payload["targets"].values() for c in row["candidates"]})
 
+    def test_large_shared_pool_is_serialized_once_and_packs_eight(self):
+        self.priors = {f"p{i}": atom(f"prior{i}", size=65) for i in range(57)}
+        for n in (8, 9, 16, 19):
+            with self.subTest(targets=n):
+                self.targets = [atom(f"t{i:02}", size=10) for i in range(n)]
+                payloads = []
+                def model(prompt, payload):
+                    payloads.append(payload)
+                    return answer(prompt, payload)
+                _, metrics = self.run_compare(f"pool-{n}", model)
+                self.assertEqual(metrics["model_calls"], (n + 7) // 8)
+                for payload in payloads:
+                    self.assertLessEqual(len(increments.canonical(payload)), increments.MAX_BYTES)
+                    self.assertEqual(len(payload["candidate_pool"]), 57)
+                    self.assertTrue(all(len(t["candidates"]) == 57 and t["coverage"] == "all"
+                                        for t in payload["targets"].values()))
+
     def test_distinct_large_candidates_split_by_serialized_size(self):
         """Distinct candidates sum in the request; a pack never exceeds the measured byte budget."""
         def own(target):
