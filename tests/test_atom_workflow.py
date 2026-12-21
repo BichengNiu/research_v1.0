@@ -19,6 +19,7 @@ from research_core import retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
 from research_app import projects as projects_mod
+from research_app import jobs as jobs_mod
 
 
 def stage_fixture(folder, name, uploads, online, *, provider="deepseek", api_key=None,
@@ -76,6 +77,45 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
 class AtomWorkflow(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
+
+    def test_forecast_clue_reaches_review_request(self):
+        text = '预计 2027 年该行业贡献约 5 个百分点。'
+        doc = ingest.parse_document(text.encode('utf-8'), 'sources/report.txt')
+        chunk, = doc['chunks']
+        cid = chunk['chunk_id']
+        raw = dict(chunk_id=cid, quote=text, summary='该行业贡献约 5 个百分点',
+                   information_type='事实数据', information_subtype='变化数据', classification_reason='数值',
+                   subjects=['行业'], value='5', unit='个百分点', reference_period='2027年',
+                   value_literal='5 个百分点', value_start=text.index('5'))
+        atom, = passes_mod.attach_candidates([raw], doc, {cid: chunk}, 'Report').values()
+        self.assertEqual(atom['information_type'], '事实数据')
+        self.assertEqual(validate.atom_issues(doc, atom, chunk, {cid: chunk}), [])
+        seen = []
+
+        def generate(_prompt, payload, **_options):
+            seen.append(payload)
+            raise RuntimeError('request captured offline')
+
+        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum='fixture',
+                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method='same_context',
+                      review_provenance=dict(origin='离线测试', protocol='direct-review'), evidence=[], reviews=[])
+        with self.assertRaisesRegex(RuntimeError, 'request captured offline'):
+            passes_mod.review_atoms(doc, [chunk], [], {atom['id']: atom}, {cid: '原文'}, bundle, [],
+                                   generate, report_label='Report', show_stage=lambda *_a, **_k: None)
+        self.assertIn('预计', seen[0]['candidate_issues'][atom['id']][0])
+
+    def test_forecast_prompt_changes_compact_checkpoint_identity(self):
+        fields = contracts_mod.COMPACT_ATOM_FIELDS
+        self.assertIn('预计/预测/预期/有望/将', fields)
+        self.assertIn('expected/forecast/projected/will', fields)
+        self.assertIn('preserve the marker and target period in the claim', fields)
+        state = dict(provider='deepseek', ai_settings={'model_name': 'offline'}, phase='retrieve_queued')
+        current = jobs_mod.job_generator(state, 'offline')
+        with patch.object(contracts_mod, 'COMPACT_ATOM_FIELDS', fields + ' previous'):
+            previous = jobs_mod.job_generator(state, 'offline')
+        job = dict(parse_checksum='fixture')
+        self.assertNotEqual(batches_mod.atom_checkpoint(Path('checkpoints'), job, [], current, 'Report'),
+                            batches_mod.atom_checkpoint(Path('checkpoints'), job, [], previous, 'Report'))
 
     def test_unit_unknown_is_allowed_when_original_number_has_no_unit(self):
         for text, literal, kind, allowed in (
