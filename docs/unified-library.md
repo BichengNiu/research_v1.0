@@ -35,10 +35,9 @@ implicit migration or deletion of historical projects is performed.
 
 Increment requests pack up to 8 targets. The request budget (`MAX_BYTES` = 128000 bytes
 of serialized request, shared candidates counted once) rests on offline measurement, not on
-a live model run: one target with its up to 24 candidates is bounded by `TARGET_BYTES` (24000),
-so a request holds roughly 4-8 targets, and replaying about 540-580 real atoms across nine
-documents gave a largest request of about 108 KB (about 87 KB on the smaller library) and
-7.9 targets per request on average, against 1.7-2.2 under the former 48 KB budget. Output is
+a live model run: one target and its ranked candidates are bounded by `TARGET_BYTES` (96000).
+The retrieval pool remains limited to 96 results; a larger batch can still have partial
+coverage when earlier entries from other documents exceed the byte budget. Output is
 one short decision per target, far below the model output limit. Every target is validated
 alone and a missing, truncated or confused target is re-judged by itself, a bounded repair.
 The budget has not been verified against a live model; a small real probe must confirm

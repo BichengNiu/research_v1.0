@@ -504,6 +504,62 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(row["relation"],"pending")
         self.assertEqual(row["coverage"],"partial")
 
+    def test_57_library_candidates_allow_new_with_complete_coverage(self):
+        with storage.transaction(self.db):
+            for i in range(57):
+                atom, meta = self.atom(str(i), f"先前信息 {i}", period=str(1900 + i))
+                self.add(atom, meta)
+        target, meta = self.atom("target", "不同的新信息", period="2100")
+        def generate(_, payload):
+            row = payload["targets"]["T1"]
+            self.assertEqual(len(row["candidates"]), 57)
+            self.assertEqual(row["coverage"], "all")
+            return {"T1": dict(relation="new", related_ids=[], increment="", reason="独立信息")}
+        decisions, _ = self.assess(target, meta, generate)
+        row, = decisions.values()
+        self.assertEqual((row["relation"], row["coverage"], row["compared"]), ("new", "all", 57))
+
+    def test_byte_limit_keeps_highest_ranked_and_downgrades_new(self):
+        from research_app import search
+        with storage.transaction(self.db):
+            for i in range(40):
+                atom, meta = self.atom(str(i), f"先前信息 {i}" + "说明" * 300, period=str(1900 + i))
+                self.add(atom, meta)
+        target, meta = self.atom("target", "不同的新信息", period="2100")
+        originals = library_increments.candidate_rows(self.db.execute(library_increments.PROJECTION + " ORDER BY a.claim_id"))
+        ordered = search.related_candidates(target, {k: a for k, (a, _) in originals.items()})
+        def generate(_, payload):
+            row = payload["targets"]["T1"]
+            actual = [payload["candidate_pool"][c]["summary"] for c in row["candidates"]]
+            self.assertGreater(len(actual), 0)
+            self.assertLess(len(actual), len(ordered))
+            self.assertEqual(actual, [originals[k][0]["summary"] for k in ordered[:len(actual)]])
+            self.assertEqual(row["coverage"], "partial")
+            return {"T1": dict(relation="new", related_ids=[], increment="", reason="独立信息")}
+        with patch("research_core.increments.TARGET_BYTES", 8000):
+            decisions, _ = self.assess(target, meta, generate)
+        row, = decisions.values()
+        self.assertEqual(row["relation"], "pending")
+        self.assertTrue(row["reason"].startswith("候选范围不完整，不能确认全新信息："))
+
+    def test_complete_recall_within_pool_is_retrieved(self):
+        with storage.transaction(self.db):
+            for i in range(100):
+                atom, meta = self.atom(str(i), "无关天气消息", period=str(1900 + i))
+                atom.update(subjects=["气象"], indicator="降雨", geography="加拿大", original_institution="其他")
+                self.add(atom, meta)
+            for i in range(10):
+                atom, meta = self.atom("match" + str(i), "石油GDP增长", period=str(2000 + i))
+                self.add(atom, meta)
+        target, meta = self.atom("target", "石油GDP新情况", period="2100")
+        def generate(_, payload):
+            row = payload["targets"]["T1"]
+            self.assertEqual(row["coverage"], "retrieved")
+            self.assertEqual(len(row["candidates"]), 10)
+            return {"T1": dict(relation="new", related_ids=[], increment="", reason="独立信息")}
+        decisions, _ = self.assess(target, meta, generate)
+        self.assertEqual(next(iter(decisions.values()))["coverage"], "retrieved")
+
     # Same-document duplicates are recognised from the asserted content, not model wording.
     def batch(self, *rows):
         atoms = {}

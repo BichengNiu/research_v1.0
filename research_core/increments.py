@@ -11,8 +11,7 @@ LABELS = {"new": "全新信息", "supplement": "补充信息", "update": "更新
           "correction": "修正信息", "conflict": "矛盾或差异信息", "corroboration": "独立佐证（待核实）",
           "duplicate": "重复信息", "pending": "待判断"}
 RULE = "increment-1"
-MAX_CANDIDATES = 24
-TARGET_BYTES = 24000   # one target's atom plus its own candidates
+TARGET_BYTES = 96000   # one target's atom plus its own candidates
 MAX_BYTES = 128000     # one request, counted on the serialized candidate pool (shared candidates once)
 MAX_TARGETS = 8
 TARGET_OVERHEAD = 1000
@@ -607,7 +606,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
 
         candidates = {}
         size = len(canonical(compact(atom, entries)))
-        for k in ordered[:MAX_CANDIDATES]:
+        for k in ordered:
             length = width(k, eligible[k][1])
             if size + length > TARGET_BYTES:
                 break
@@ -625,7 +624,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             continue
         # Budget the real request: a candidate shared by several targets is serialized once.
         def cost():
-            return (len(canonical(compact(atom, entries))) + TARGET_OVERHEAD
+            # Three candidate ID lists can each contain every candidate. Reserve
+            # enough bytes for quoted IDs and separators, including future aliases.
+            alias_digits = len(str(len(candidate_aliases) + len(pack["keys"] | candidates.keys())))
+            id_bytes = 3 * len(candidates) * (alias_digits + 4)
+            return (len(canonical(compact(atom, entries))) + TARGET_OVERHEAD + id_bytes
                     + sum(width(k, v[1]) for k, v in candidates.items() if k not in pack["keys"]))
         if pending and (len(pending) >= MAX_TARGETS or pack["bytes"] + cost() > MAX_BYTES):
             flush()
