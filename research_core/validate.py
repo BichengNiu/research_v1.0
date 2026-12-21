@@ -1350,6 +1350,31 @@ def source_table_unit(chunk, start, end, chunks, *, anchors=(), unit_index=None)
     return unit_index.unit(chunk, start, end, anchors)
 
 
+def forecast_candidate_issue(atom):
+    """Offer the reviewer a literal clue, without deciding its meaning."""
+    quote, literal = atom.get('quote'), atom.get('value_literal')
+    start, quote_start = atom.get('value_start'), atom.get('quote_start')
+    if not isinstance(quote, str) or not nonempty(literal):
+        return None
+    if type(start) is int and type(quote_start) is int:
+        offset = start - quote_start
+        if offset < 0 or not quote.startswith(literal, offset):
+            return None
+    elif quote.count(literal) == 1:
+        offset = quote.index(literal)
+    else:
+        return None
+    prefix = re.split(r'[，,。.!！?？；;：:\n]', quote[:offset])[-1].lower()
+    summary = str(atom.get('summary') or '').lower()
+    markers = ('预计', '预测', '预期', '有望', '将', 'expected', 'forecast', 'projected', 'will')
+    for marker in markers:
+        if marker in prefix and (atom.get('information_type') == '事实数据' or marker not in summary):
+            return (f"Source has forecast marker '{marker}' before the value, but the category is factual "
+                    "or the summary omits the marker; review the classification and preserve the marker "
+                    "and target period in the summary, or explain why not.")
+    return None
+
+
 def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True,
                 unit_index=None):
     """Check one atom without imposing review coverage or corpus-wide uniqueness."""

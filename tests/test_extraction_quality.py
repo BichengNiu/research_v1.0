@@ -42,6 +42,22 @@ def review_record(chunk, evidence):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
+        quote = '预计 2027 年该行业贡献约 5 个百分点。'
+        base = dict(quote=quote, value_literal='5 个百分点', quote_start=0,
+                    value_start=quote.index('5'), information_type='事实数据',
+                    summary='该行业贡献约 5 个百分点')
+        self.assertIn('预计', validate.forecast_candidate_issue(base))
+        forecast = dict(base, information_type='预测/估计数据', summary='预计 2027 年贡献约 5 个百分点')
+        self.assertIsNone(validate.forecast_candidate_issue(forecast))
+        self.assertIn('预计', validate.forecast_candidate_issue(dict(forecast, summary='2027 年贡献约 5 个百分点')))
+        other = '预计会议召开，GDP 增长 3%。'
+        self.assertIsNone(validate.forecast_candidate_issue(dict(base, quote=other, value_literal='3%',
+            value_start=other.index('3%'), summary='GDP 增长 3%')))
+        english = 'Output WILL reach 5% in 2027.'
+        self.assertIn('will', validate.forecast_candidate_issue(dict(base, quote=english, value_literal='5%',
+            value_start=english.index('5%'), summary='Output reaches 5%')))
+
     def test_compact_pdf_review_includes_unit_source_outside_the_batch(self):
         note, header, row = [
             dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)

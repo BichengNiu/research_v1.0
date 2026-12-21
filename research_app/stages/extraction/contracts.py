@@ -74,7 +74,9 @@ COMPACT_ATOM_FIELDS = (
     'institution (报告引用摩根大通预测), original_institution is the cited institution and attribution is the citing report. '
     'publication_date is the report date printed in the excerpt or section heading (e.g. 2026年10月); never infer it. '
     'Copy both exactly as printed; never translate them. A table or chart value that the context states as 预计/预测 '
-    'is a forecast or estimate, not a fact. Give each atom its own distinct claim; for 从A到B state what each value is.'
+    'is a forecast or estimate, not a fact. In prose, a value for a future period marked 预计/预测/预期/有望/将 '
+    'or expected/forecast/projected/will is forecast or estimate data; preserve the marker and target period in the claim. '
+    'Give each atom its own distinct claim; for 从A到B state what each value is.'
 )
 
 

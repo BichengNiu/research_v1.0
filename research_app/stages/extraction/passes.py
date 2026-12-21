@@ -654,6 +654,8 @@ def review_atoms(document, group, adjacent, first, first_reasons, bundle, feedba
                                           cells=cells_by_chunk.get(cid), unit_index=unit_index)
         except (KeyError, TypeError, ValueError) as exc:
             issues = [str(exc)]
+        if issue := validate.forecast_candidate_issue(item):
+            issues.append(issue)
         if issues:
             candidate_issues[eid] = issues
     for eid in validate.duplicate_summaries(first.values()):
