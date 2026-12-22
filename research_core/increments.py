@@ -46,6 +46,14 @@ def diagnostic_category(error):
 
 def diagnostic(event):
     DIAGNOSTIC_LOG.warning("increment_diagnostic %s", canonical(event).decode("utf-8"))
+
+
+def reference_diagnostics(raw, allowed, pool):
+    """Count invalid references without retaining identifiers or their content."""
+    ids = raw.get("related_ids", []) if isinstance(raw, dict) else []
+    invalid = [value for value in ids if isinstance(value, str) and value not in allowed] if isinstance(ids, list) else []
+    return {"in_pool_other_target": sum(value in pool for value in invalid),
+            "not_in_pool": sum(value not in pool for value in invalid)}
 # Temporal semantic decisions are deliberately distinct from the stored business labels.
 MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "update"}} | {
     "revises_same_observation": "correction", "later_observation_or_event": "update",
@@ -594,6 +602,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     envelope_category = "format_error"
             invalid = []
             failures = []
+            request_pool = {candidate for target in missing.values() for candidate in target["candidates"]}
             # Persist every independently valid decision before attempting repairs.
             for item in pending:
                 eid = item[0]
@@ -606,7 +615,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     accept(item, raw[alias])
                 except ValueError as exc:
                     invalid.append((item, str(exc)))
-                    failures.append(dict(target=alias, category=envelope_category or diagnostic_category(exc)))
+                    category = envelope_category or diagnostic_category(exc)
+                    failure = dict(target=alias, category=category)
+                    if category == "invalid_reference":
+                        failure.update(reference_diagnostics(raw.get(alias), targets[alias]["candidates"], request_pool))
+                    failures.append(failure)
             diagnostic(dict(event="base_validation", pack=pack_number, targets=len(missing),
                             success=len(missing) - len(failures), failed=len(failures), failures=failures))
             errors = []
@@ -624,8 +637,13 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     repaired = response_rows(response, isolated["targets"])
                     accept(item, repaired[alias])
                 except (ValueError, KeyError, TypeError) as exc:
-                    diagnostic(dict(event="repair_validation", pack=pack_number, round=1,
-                                    target=alias, category=diagnostic_category(exc)))
+                    category = diagnostic_category(exc)
+                    event = dict(event="repair_validation", pack=pack_number, round=1,
+                                 target=alias, category=category)
+                    if category == "invalid_reference":
+                        event.update(reference_diagnostics(repaired.get(alias) if isinstance(repaired, dict) else None,
+                                                           targets[alias]["candidates"], targets[alias]["candidates"]))
+                    diagnostic(event)
                     errors.append(str(exc))
             if errors:
                 raise ValueError("增量评估响应未通过校验：" + "; ".join(errors))

@@ -189,7 +189,46 @@ class Packing(unittest.TestCase):
         validation = next(e for e in events if e["event"] == "base_validation")
         self.assertEqual((validation["targets"], validation["success"], validation["failed"]), (3, 1, 2))
         self.assertEqual(validation["failures"], [dict(target="T2", category="missing_target"),
-                                                  dict(target="T3", category="invalid_reference")])
+                                                  dict(target="T3", category="invalid_reference",
+                                                       in_pool_other_target=0, not_in_pool=1)])
+
+    def test_reference_diagnostics_count_pool_membership_without_identifiers(self):
+        self.targets = [atom("t0"), atom("t1")]
+        own = lambda t: {f"{t['id']}-{i}": atom(f"{t['id']}c{i}") for i in range(2)}
+        def model(prompt, payload):
+            out = answer(prompt, payload)
+            if len(payload["targets"]) > 1:
+                one = payload["targets"]["T1"]["candidates"][0]
+                other = payload["targets"]["T2"]["candidates"][0]
+                out["T1"]["related_ids"] = [one, other, "SENSITIVE_UNKNOWN_ID"]
+            return out
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            rows, metrics = self.run_compare("reference-categories", model, own)
+        self.assertEqual((len(rows), metrics["model_calls"]), (2, 2))
+        self.assertNotIn("SENSITIVE_UNKNOWN_ID", " ".join(logs.output))
+        events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
+        validation = next(e for e in events if e["event"] == "base_validation")
+        self.assertEqual(validation["failures"], [dict(target="T1", category="invalid_reference",
+                                                       in_pool_other_target=1, not_in_pool=1)])
+
+    def test_repair_reference_is_classified_against_its_isolated_pool(self):
+        self.targets = [atom("t0"), atom("t1")]
+        own = lambda t: {f"{t['id']}-{i}": atom(f"{t['id']}c{i}") for i in range(2)}
+        other_id = []
+        def model(prompt, payload):
+            out = answer(prompt, payload)
+            if len(payload["targets"]) > 1:
+                other_id.append(payload["targets"]["T2"]["candidates"][0])
+                out["T1"]["related_ids"] = other_id
+            else:
+                out["T1"]["related_ids"] = other_id
+            return out
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            with self.assertRaises(ValueError):
+                self.run_compare("repair-reference", model, own)
+        events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
+        repair = next(e for e in events if e["event"] == "repair_validation")
+        self.assertEqual((repair["in_pool_other_target"], repair["not_in_pool"]), (0, 1))
 
     def test_diagnostic_category_is_a_fixed_enum(self):
         cases = {
