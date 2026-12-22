@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
+import json
 import unittest
 
 from filelock import Timeout
@@ -164,6 +165,44 @@ class Packing(unittest.TestCase):
         self.run_compare("progress", answer, progress=lambda done, requests: seen.append((done, requests)))
         self.assertEqual(seen[-1], (len(self.targets), 3))
         self.assertEqual([done for done, _ in seen], sorted(done for done, _ in seen))
+
+    def test_diagnostics_classify_errors_without_sensitive_content(self):
+        self.targets = [atom(f"t{i}", size=10) for i in range(3)]
+        self.targets[0]["summary"] = "SENSITIVE_SOURCE_CONTENT"
+        def model(_, payload):
+            if len(payload["targets"]) > 1:
+                result = answer(_, payload)
+                result.pop("T2")
+                result["T3"]["related_ids"] = ["SENSITIVE_MODEL_REPLY"]
+                return result
+            return answer(_, payload)
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            rows, metrics = self.run_compare("diagnostics", model)
+        self.assertEqual((len(rows), metrics["model_calls"]), (3, 3))
+        self.assertNotIn("SENSITIVE_SOURCE_CONTENT", " ".join(logs.output))
+        self.assertNotIn("SENSITIVE_MODEL_REPLY", " ".join(logs.output))
+        events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
+        requests = [e for e in events if e["event"] == "request"]
+        self.assertEqual([e["kind"] for e in requests], ["base", "repair", "repair"])
+        self.assertEqual([e["round"] for e in requests], [0, 1, 1])
+        self.assertTrue(all(e["input_bytes"] > 0 and e["elapsed_ms"] >= 0 for e in requests))
+        validation = next(e for e in events if e["event"] == "base_validation")
+        self.assertEqual((validation["targets"], validation["success"], validation["failed"]), (3, 1, 2))
+        self.assertEqual(validation["failures"], [dict(target="T2", category="missing_target"),
+                                                  dict(target="T3", category="invalid_reference")])
+
+    def test_diagnostic_category_is_a_fixed_enum(self):
+        cases = {
+            "T1: missing decision: T1": "missing_target",
+            "invalid top-level decision target IDs; return only: T1": "format_error",
+            "T3: related_ids contains IDs outside this target's candidates; allowed: C1": "invalid_reference",
+            "T1: reason must be a nonempty string": "relation_reason",
+            "T2: existing numeric series cannot be new; compare observation periods and releases: C1": "numeric_series",
+            "SECRET UNRECOGNIZED ERROR": "other",
+        }
+        for message, category in cases.items():
+            with self.subTest(category=category):
+                self.assertEqual(increments.diagnostic_category(message), category)
 
 
 def judge(prompt, payload, **_):
