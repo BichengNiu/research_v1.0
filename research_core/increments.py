@@ -1,7 +1,9 @@
 """Version-bound, advisory incremental information assessment; no atom mutation."""
 from datetime import datetime, timezone
 from collections import Counter
+import logging
 import re
+from time import perf_counter
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from research_core.common import canonical, key, load_record, save_record, safe_path, run_paths, project_root, nonempty, fields
 from research_core.information import evidence_version, verification_context, source_id
@@ -15,6 +17,43 @@ TARGET_BYTES = 96000   # one target's atom plus its own candidates
 MAX_BYTES = 128000     # one request, counted on the serialized candidate pool (shared candidates once)
 MAX_TARGETS = 8
 TARGET_OVERHEAD = 1000
+DIAGNOSTIC_LOG = logging.getLogger(__name__)
+
+
+def diagnostic_category(error):
+    """Map validator messages to fixed labels without exposing their contents."""
+    message = re.sub(r"^T\d+: ", "", str(error))
+    if message.startswith("missing decision:"):
+        return "missing_target"
+    if message.startswith(("invalid top-level", "increment response must contain", "invalid increment decision",
+                           "increment decision: missing fields", "related_ids must be an array",
+                           "increment must be a string")):
+        return "format_error"
+    if message.startswith("related_ids contains IDs outside"):
+        return "invalid_reference"
+    if message.startswith(("existing numeric series", "duplicate requires equivalent numeric",
+                           "duplicate contains a different comparable numeric", "numeric correction",
+                           "correction must", "same observation period", "update must",
+                           "Use the supplied annualized basis")):
+        return "numeric_series"
+    if message.startswith(("choose a semantic relation", "relation must", "related_ids contains duplicate",
+                           "reason must", "current assertion already", "new information requires",
+                           "increment relation needs", "missing substantive increment", "duplicate cannot",
+                           "correction requires", "same release", "independent corroboration")):
+        return "relation_reason"
+    return "other"
+
+
+def diagnostic(event):
+    DIAGNOSTIC_LOG.warning("increment_diagnostic %s", canonical(event).decode("utf-8"))
+
+
+def reference_diagnostics(raw, allowed, pool):
+    """Count invalid references without retaining identifiers or their content."""
+    ids = raw.get("related_ids", []) if isinstance(raw, dict) else []
+    invalid = [value for value in ids if isinstance(value, str) and value not in allowed] if isinstance(ids, list) else []
+    return {"in_pool_other_target": sum(value in pool for value in invalid),
+            "not_in_pool": sum(value not in pool for value in invalid)}
 # Temporal semantic decisions are deliberately distinct from the stored business labels.
 MODEL_RELATIONS = {name: name for name in LABELS if name not in {"correction", "update"}} | {
     "revises_same_observation": "correction", "later_observation_or_event": "update",
@@ -393,6 +432,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
     calls = 0
     input_bytes = 0
     output_bytes = 0
+    pack_number = 0
 
     def store(eid, target, row, candidates, compared, eligible, method, coverage):
         reason = row["reason"]
@@ -409,9 +449,10 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             progress(len(results), calls)
 
     def flush():
-        nonlocal calls, input_bytes, output_bytes
+        nonlocal calls, input_bytes, output_bytes, pack_number
         if not pending:
             return
+        pack_number += 1
         targets, local_ids = {}, {}
         target_ids = {eid: f"T{i}" for i, (eid, _, _, _, _) in enumerate(pending, 1)}
         for eid, atom, candidates, _, coverage in pending:
@@ -496,7 +537,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 raise ValueError(f"{alias}: {exc}") from exc
             return dict(row, related_ids=[originals[k] for k in row["related_ids"]])
 
-        def request(data, error="", rejected=None):
+        def request(data, error="", rejected=None, *, repair=False):
             nonlocal calls, input_bytes, output_bytes
             # Each candidate has a single address in both the pool and the target list.
             pool, packed = {}, {}
@@ -507,9 +548,19 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             if rejected is not None:
                 data["rejected_response"] = rejected
             calls += 1
-            input_bytes += len(canonical(data)) + len(PROMPT.encode("utf-8"))
+            request_bytes = len(canonical(data)) + len(PROMPT.encode("utf-8"))
+            input_bytes += request_bytes
             notify()
-            response = generate(PROMPT, data)
+            started = perf_counter()
+            status = "failed"
+            try:
+                response = generate(PROMPT, data)
+                status = "returned"
+            finally:
+                diagnostic(dict(event="request", pack=pack_number, kind="repair" if repair else "base",
+                                round=1 if repair else 0, targets=len(data["targets"]),
+                                input_bytes=request_bytes, elapsed_ms=round((perf_counter() - started) * 1000, 2),
+                                status=status))
             output_bytes += len(canonical(response))
             return response
 
@@ -535,10 +586,12 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             save_record(paths[eid], raw)
 
         if missing:
+            envelope_category = None
             try:
                 response = request({"targets": missing})
             except invalid_output as exc:
                 raw, envelope_error = {}, str(exc)
+                envelope_category = "format_error"
             else:
                 try:
                     if not isinstance(response, dict) or not response.keys() <= missing.keys():
@@ -546,7 +599,10 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     raw, envelope_error = response, ""
                 except (ValueError, KeyError, TypeError) as exc:
                     raw, envelope_error = {}, str(exc)
+                    envelope_category = "format_error"
             invalid = []
+            failures = []
+            request_pool = {candidate for target in missing.values() for candidate in target["candidates"]}
             # Persist every independently valid decision before attempting repairs.
             for item in pending:
                 eid = item[0]
@@ -559,19 +615,35 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     accept(item, raw[alias])
                 except ValueError as exc:
                     invalid.append((item, str(exc)))
+                    category = envelope_category or diagnostic_category(exc)
+                    failure = dict(target=alias, category=category)
+                    if category == "invalid_reference":
+                        failure.update(reference_diagnostics(raw.get(alias), targets[alias]["candidates"], request_pool))
+                    failures.append(failure)
+            diagnostic(dict(event="base_validation", pack=pack_number, targets=len(missing),
+                            success=len(missing) - len(failures), failed=len(failures), failures=failures))
             errors = []
             for item, error in invalid:
                 alias = target_ids[item[0]]
                 isolated = {"targets": {alias: targets[alias]}}
                 try:
-                    response = request(isolated, error, raw.get(alias))
+                    response = request(isolated, error, raw.get(alias), repair=True)
                 except invalid_output as exc:
+                    diagnostic(dict(event="repair_validation", pack=pack_number, round=1,
+                                    target=alias, category="format_error"))
                     errors.append(str(exc))
                     continue
                 try:
                     repaired = response_rows(response, isolated["targets"])
                     accept(item, repaired[alias])
                 except (ValueError, KeyError, TypeError) as exc:
+                    category = diagnostic_category(exc)
+                    event = dict(event="repair_validation", pack=pack_number, round=1,
+                                 target=alias, category=category)
+                    if category == "invalid_reference":
+                        event.update(reference_diagnostics(repaired.get(alias) if isinstance(repaired, dict) else None,
+                                                           targets[alias]["candidates"], targets[alias]["candidates"]))
+                    diagnostic(event)
                     errors.append(str(exc))
             if errors:
                 raise ValueError("增量评估响应未通过校验：" + "; ".join(errors))
@@ -584,17 +656,20 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
     rank_cache = {}
     for eid, atom, eligible, count, exact, scope in rows:
         if exact is not None:
+            flush()
             row = dict(relation="duplicate", related_ids=[exact], increment="",
                        reason="实质字段一致且正文、来源或已确认起源相同")
             store(eid, atom, row, eligible, 1, count, "exact", "exact")
             continue
         if count == 0:
+            flush()
             store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
         same_release = next((k for k in ordered if same_statement(atom, eligible[k][1])), None)
         if same_release is not None:
+            flush()
             store(eid, atom, dict(relation="duplicate", related_ids=[same_release], increment="",
                                   reason="原始机构、发布日及实质主张字段一致"),
                   eligible, 1, count, "exact", "exact")
@@ -615,6 +690,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
         coverage = ("all" if len(candidates) == count else
                     "retrieved" if scope == "retrieved" and len(candidates) == len(eligible) else "partial")
         if not candidates:
+            flush()
             if coverage == "retrieved":
                 store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                       reason="完整检索未召回候选"), {}, 0, count, "retrieval", coverage)
@@ -630,7 +706,8 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             id_bytes = 3 * len(candidates) * (alias_digits + 4)
             return (len(canonical(compact(atom, entries))) + TARGET_OVERHEAD + id_bytes
                     + sum(width(k, v[1]) for k, v in candidates.items() if k not in pack["keys"]))
-        if pending and (len(pending) >= MAX_TARGETS or pack["bytes"] + cost() > MAX_BYTES):
+        if pending and (pack["keys"] != candidates.keys() or len(pending) >= MAX_TARGETS
+                        or pack["bytes"] + cost() > MAX_BYTES):
             flush()
         pack["bytes"] += cost()
         pack["keys"].update(candidates)

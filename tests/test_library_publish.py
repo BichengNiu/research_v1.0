@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
+import json
 import unittest
 
 from filelock import Timeout
@@ -140,18 +141,64 @@ class Packing(unittest.TestCase):
         self.assertEqual(metrics["model_calls"], 3 + 8)
         self.assertTrue(all(row["relation"] == "supplement" for row in results.values()))
 
-    def test_crosstalk_rejects_only_the_confused_target_and_keeps_provenance(self):
+    def test_distinct_candidate_sets_cannot_share_a_request(self):
         own = lambda t: {f"{t['id']}-{i}": atom(f"{t['id']}c{i}") for i in range(2)}
-        def confused(prompt, payload):
-            out = answer(prompt, payload)
-            if len(payload["targets"]) > 1:
-                # T2 cites a candidate that belongs to T1.
-                out["T2"]["related_ids"] = [payload["targets"]["T1"]["candidates"][0]]
-            return out
-        results, metrics = self.run_compare("crosstalk", confused, own)
-        self.assertEqual(metrics["model_calls"], 3 + 3)
+        def model(prompt, payload):
+            self.assertEqual(len(payload["targets"]), 1)
+            self.assertEqual(set(payload["candidate_pool"]), set(payload["targets"]["T1"]["candidates"]))
+            return answer(prompt, payload)
+        results, metrics = self.run_compare("distinct", model, own)
+        self.assertEqual(metrics["model_calls"], len(self.targets))
         for target in self.targets:
             self.assertEqual(results[target["id"]]["related_ids"][0]["evidence_id"], f"E{target['id']}c0")
+
+    def test_consecutive_equal_sets_share_pool_and_keep_individual_ranking(self):
+        self.targets = [atom(f"t{i}") for i in range(4)]
+        pools = [dict(list(self.priors.items())[:3]), dict(list(self.priors.items())[:3]),
+                 dict(list(self.priors.items())[:2]), dict(list(self.priors.items())[:3])]
+        def candidates(target):
+            return pools[int(target["id"][-1])]
+        def varying_rank(target, rows, *, cache=None):
+            order = list(rows)
+            return order[::-1] if target["id"] == "Et1" else order
+        payloads = []
+        def model(prompt, payload):
+            payloads.append(payload)
+            for row in payload["targets"].values():
+                self.assertEqual(set(row["candidates"]), set(payload["candidate_pool"]))
+            return answer(prompt, payload)
+        results, metrics = increments.compare_candidates(rows_for(self.targets, candidates), model, varying_rank,
+                                                          {}, {}, self.root / "sets")
+        self.assertEqual(metrics["model_calls"], 3)
+        self.assertEqual([len(p["targets"]) for p in payloads], [2, 1, 1])
+        first = payloads[0]["targets"]
+        self.assertEqual(first["T1"]["candidates"], first["T2"]["candidates"][::-1])
+        self.assertEqual(results["Et0"]["related_ids"][0]["evidence_id"], "Eprior0")
+        self.assertEqual(results["Et1"]["related_ids"][0]["evidence_id"], "Eprior2")
+
+    def test_nonmodel_target_breaks_consecutive_pack(self):
+        a, middle, b = [atom(f"t{i}") for i in range(3)]
+        pool = {k: ("old", v) for k, v in list(self.priors.items())[:3]}
+        rows = [(a["id"], a, pool, 3, None, "all"),
+                (middle["id"], middle, {}, 0, None, "all"),
+                (b["id"], b, pool, 3, None, "all")]
+        calls = []
+        def model(prompt, payload):
+            calls.append(len(payload["targets"]))
+            return answer(prompt, payload)
+        _, metrics = increments.compare_candidates(rows, model, rank, {}, {}, self.root / "intervening")
+        self.assertEqual(calls, [1, 1])
+        self.assertEqual(metrics["model_calls"], 2)
+
+    def test_grouped_and_single_target_results_match_for_changing_sets(self):
+        self.targets = [atom(f"t{i}") for i in range(4)]
+        def candidates(target):
+            count = 2 if target["id"] == "Et2" else 3
+            return dict(list(self.priors.items())[:count])
+        grouped, _ = self.run_compare("varying-grouped", answer, candidates)
+        with patch.object(increments, "MAX_TARGETS", 1):
+            single, _ = self.run_compare("varying-single", answer, candidates)
+        self.assertEqual(grouped, single)
 
     def test_checkpoint_survives_repacking(self):
         self.run_compare("same", answer)
@@ -164,6 +211,65 @@ class Packing(unittest.TestCase):
         self.run_compare("progress", answer, progress=lambda done, requests: seen.append((done, requests)))
         self.assertEqual(seen[-1], (len(self.targets), 3))
         self.assertEqual([done for done, _ in seen], sorted(done for done, _ in seen))
+
+    def test_diagnostics_classify_errors_without_sensitive_content(self):
+        self.targets = [atom(f"t{i}", size=10) for i in range(3)]
+        self.targets[0]["summary"] = "SENSITIVE_SOURCE_CONTENT"
+        def model(_, payload):
+            if len(payload["targets"]) > 1:
+                result = answer(_, payload)
+                result.pop("T2")
+                result["T3"]["related_ids"] = ["SENSITIVE_MODEL_REPLY"]
+                return result
+            return answer(_, payload)
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            rows, metrics = self.run_compare("diagnostics", model)
+        self.assertEqual((len(rows), metrics["model_calls"]), (3, 3))
+        self.assertNotIn("SENSITIVE_SOURCE_CONTENT", " ".join(logs.output))
+        self.assertNotIn("SENSITIVE_MODEL_REPLY", " ".join(logs.output))
+        events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
+        requests = [e for e in events if e["event"] == "request"]
+        self.assertEqual([e["kind"] for e in requests], ["base", "repair", "repair"])
+        self.assertEqual([e["round"] for e in requests], [0, 1, 1])
+        self.assertTrue(all(e["input_bytes"] > 0 and e["elapsed_ms"] >= 0 for e in requests))
+        validation = next(e for e in events if e["event"] == "base_validation")
+        self.assertEqual((validation["targets"], validation["success"], validation["failed"]), (3, 1, 2))
+        self.assertEqual(validation["failures"], [dict(target="T2", category="missing_target"),
+                                                  dict(target="T3", category="invalid_reference",
+                                                       in_pool_other_target=0, not_in_pool=1)])
+
+    def test_reference_diagnostics_count_pool_membership_without_identifiers(self):
+        result = increments.reference_diagnostics(
+            {"related_ids": ["own", "other", "SENSITIVE_UNKNOWN_ID"]}, {"own"}, {"own", "other"})
+        self.assertEqual(result, dict(in_pool_other_target=1, not_in_pool=1))
+        self.assertNotIn("SENSITIVE_UNKNOWN_ID", json.dumps(result))
+
+    def test_repair_reference_is_classified_against_its_isolated_pool(self):
+        self.targets = [atom("t0"), atom("t1")]
+        def model(prompt, payload):
+            out = answer(prompt, payload)
+            out["T1"]["related_ids"] = ["SENSITIVE_UNKNOWN_ID"]
+            return out
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            with self.assertRaises(ValueError):
+                self.run_compare("repair-reference", model)
+        self.assertNotIn("SENSITIVE_UNKNOWN_ID", " ".join(logs.output))
+        events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
+        repair = next(e for e in events if e["event"] == "repair_validation")
+        self.assertEqual((repair["in_pool_other_target"], repair["not_in_pool"]), (0, 1))
+
+    def test_diagnostic_category_is_a_fixed_enum(self):
+        cases = {
+            "T1: missing decision: T1": "missing_target",
+            "invalid top-level decision target IDs; return only: T1": "format_error",
+            "T3: related_ids contains IDs outside this target's candidates; allowed: C1": "invalid_reference",
+            "T1: reason must be a nonempty string": "relation_reason",
+            "T2: existing numeric series cannot be new; compare observation periods and releases: C1": "numeric_series",
+            "SECRET UNRECOGNIZED ERROR": "other",
+        }
+        for message, category in cases.items():
+            with self.subTest(category=category):
+                self.assertEqual(increments.diagnostic_category(message), category)
 
 
 def judge(prompt, payload, **_):

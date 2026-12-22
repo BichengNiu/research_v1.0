@@ -33,15 +33,17 @@ implicit migration or deletion of historical projects is performed.
    Deleting a project removes its references and project results, not the
    shared sources or evidence.
 
-Increment requests pack up to 8 targets. The request budget (`MAX_BYTES` = 128000 bytes
+Increment requests pack up to 8 consecutive targets with the same candidate set. Each
+target retains its own ranked candidate order, and no target is reordered across documents.
+The request budget (`MAX_BYTES` = 128000 bytes
 of serialized request, shared candidates counted once) rests on offline measurement, not on
 a live model run: one target and its ranked candidates are bounded by `TARGET_BYTES` (96000).
 The retrieval pool remains limited to 96 results; a larger batch can still have partial
 coverage when earlier entries from other documents exceed the byte budget. Output is
 one short decision per target, far below the model output limit. Every target is validated
 alone and a missing, truncated or confused target is re-judged by itself, a bounded repair.
-The budget has not been verified against a live model; a small real probe must confirm
-decision quality on full-size requests before the budget is relied on. Confirming a batch
+Repacking can change candidate aliases and therefore invalidate affected per-target
+checkpoints; unchanged checkpoint identities are reused. Confirming a batch
 runs as a background job whose progress is stored beside the batch, so a refresh follows the
 same job; a persistent failure to close an already saved batch is shown and retried only on
 request.
