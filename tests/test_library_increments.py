@@ -256,7 +256,7 @@ class SharedIncrements(unittest.TestCase):
         self.assertFalse(library_increments.increments.same_statement(copy, dict(current, original_institution="Other")))
         self.assertFalse(library_increments.increments.same_statement(copy, dict(current, publication_date="2025-06-27")))
 
-    def test_cross_target_reference_repairs_only_invalid_target(self):
+    def test_different_candidate_sets_split_and_keep_checkpoint_provenance(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):
             old = self.add(first, meta)
@@ -270,24 +270,12 @@ class SharedIncrements(unittest.TestCase):
         calls = []
         def generate(prompt, payload):
             calls.append(payload)
-            if len(calls) == 1:
-                first_target, second_target = payload["targets"].values()
-                refs = [pid for target in (first_target, second_target) for pid in target["candidates"]]
-                self.assertEqual(len(refs), 3)
-                self.assertEqual(len(payload["candidate_pool"]), 2)
-                self.assertEqual(set(refs), set(payload["candidate_pool"]))
-                self.assertEqual(sum(atom["summary"] == first["summary"]
-                                     for atom in payload["candidate_pool"].values()), 1)
-                foreign, = set(second_target["candidates"]) - set(first_target["candidates"])
-                valid = next(iter(second_target["candidates"]))
-                return {
-                    "T1": dict(relation="later_observation_or_event", related_ids=[foreign], increment="新增观测", reason="期间更新"),
-                    "T2": dict(relation="later_observation_or_event", related_ids=[valid], increment="新增观测", reason="期间更新")}
             self.assertEqual(list(payload["targets"]), ["T1"])
-            self.assertEqual(list(payload["targets"]["T1"]["candidates"]), ["C1"])
-            self.assertEqual(len(payload["candidate_pool"]), 1)
-            self.assertIn("T1: related_ids contains IDs outside", payload["validation_feedback"])
-            return {"T1": dict(relation="later_observation_or_event", related_ids=["C1"],
+            ids = payload["targets"]["T1"]["candidates"]
+            self.assertEqual(set(ids), set(payload["candidate_pool"]))
+            self.assertEqual(len(ids), len(calls))
+            prior = next(k for k in ids if payload["candidate_pool"][k]["summary"] == first["summary"])
+            return {"T1": dict(relation="later_observation_or_event", related_ids=[prior],
                                             increment="新增观测", reason="期间更新")}
         decisions, metrics = library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
         self.assertEqual(metrics["model_calls"], 2)
@@ -304,6 +292,7 @@ class SharedIncrements(unittest.TestCase):
             self.add(first, meta)
         second, meta2 = self.atom("two", "2027年石油GDP增速7.2%", period="2027", value="7.2")
         third, meta3 = self.atom("three", "2028年石油GDP增速7.8%", period="2028", value="7.8")
+        third.update(source=second["source"], source_id=second["source_id"], source_hash=second["source_hash"])
         second["publication_date"], third["publication_date"] = "2027-01-01", "2028-01-01"
         atoms = {a["id"]: a for a in (second, third)}
         entries = {a["source_id"]: {"versions": {a["source_hash"]: m}}

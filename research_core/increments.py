@@ -656,17 +656,20 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
     rank_cache = {}
     for eid, atom, eligible, count, exact, scope in rows:
         if exact is not None:
+            flush()
             row = dict(relation="duplicate", related_ids=[exact], increment="",
                        reason="实质字段一致且正文、来源或已确认起源相同")
             store(eid, atom, row, eligible, 1, count, "exact", "exact")
             continue
         if count == 0:
+            flush()
             store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                   reason="基准与此前新增信息均为空"), {}, 0, 0, "exact", "all")
             continue
         ordered = rank(atom, {k: other for k, (_, other) in eligible.items()}, cache=rank_cache)
         same_release = next((k for k in ordered if same_statement(atom, eligible[k][1])), None)
         if same_release is not None:
+            flush()
             store(eid, atom, dict(relation="duplicate", related_ids=[same_release], increment="",
                                   reason="原始机构、发布日及实质主张字段一致"),
                   eligible, 1, count, "exact", "exact")
@@ -687,6 +690,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
         coverage = ("all" if len(candidates) == count else
                     "retrieved" if scope == "retrieved" and len(candidates) == len(eligible) else "partial")
         if not candidates:
+            flush()
             if coverage == "retrieved":
                 store(eid, atom, dict(relation="new", related_ids=[], increment=atom["summary"],
                                       reason="完整检索未召回候选"), {}, 0, count, "retrieval", coverage)
@@ -702,7 +706,8 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             id_bytes = 3 * len(candidates) * (alias_digits + 4)
             return (len(canonical(compact(atom, entries))) + TARGET_OVERHEAD + id_bytes
                     + sum(width(k, v[1]) for k, v in candidates.items() if k not in pack["keys"]))
-        if pending and (len(pending) >= MAX_TARGETS or pack["bytes"] + cost() > MAX_BYTES):
+        if pending and (pack["keys"] != candidates.keys() or len(pending) >= MAX_TARGETS
+                        or pack["bytes"] + cost() > MAX_BYTES):
             flush()
         pack["bytes"] += cost()
         pack["keys"].update(candidates)
