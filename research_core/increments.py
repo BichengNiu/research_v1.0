@@ -80,6 +80,8 @@ The same source or release is not the same assertion:
 a numerical fact is not a duplicate of a publication date, title or other metadata.
 A numerical correction must refer to an actual earlier numerical estimate.
 Unknown common origin requires pending, not independence.
+Same indicator, geography, period and value, but the issuers differ or either one is
+missing and the sources do not show one release: choose pending.
 2. corroboration: only IDs in independent_candidates are eligible; an empty list prohibits this relation.
 Require an equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
@@ -91,16 +93,32 @@ same issuer, indicator, definition and observation period. Include exactly one I
 the latest preceding estimate. A second or third estimate supersedes the earlier
 estimate even if not called an error. Check source_context and source quotes.
 4. later_observation_or_event: a different, later observation period of an existing
-series, or a substantive subsequent event development. A later publication date
+series, whoever issued either figure, or a substantive subsequent event development. A later publication date
 alone is NOT a later observation. Compare observation periods before selecting
 between 3 and 4. Use the latest valid estimate of the prior observation.
 5. conflict: incompatible comparable assertions or differing estimates without
-explicit supersession; retain sources and qualifications.
+explicit supersession; retain sources and qualifications. Same indicator, geography
+and period with different values is a conflict even when the issuers differ or one
+is unknown.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
-already present; mere attribution or rewording is not a supplement.
-7. new: no related claim, event or series in the complete comparison scope;
-requires complete=true. With complete=false and no identified related assertion, use pending instead. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
-8. pending: uncertain relationship, independence or coverage; never force an increment.
+already present; mere attribution or rewording is not a supplement. An observation
+period of a series that is earlier than the periods in the candidates is a supplement.
+A candidate is RELATED to the target when at least one holds:
+(a) same numeric series: same indicator definition, geography and measurement basis;
+issuer and period may differ or be unknown;
+(b) the same specific event, policy, project or mechanism;
+(c) the target quote explicitly cites or contrasts the candidate's claim.
+NOT related: only a broad theme in common (economy, recovery, oil, conflict, risk);
+a different geography (UAE, Dubai, Saudi Arabia, GCC) without an explicit comparison;
+a component versus the total or a different basis (food vs headline inflation, per
+capita vs total, primary vs overall balance, level vs growth vs share); numbers that
+merely happen to be equal. Treat 石油GDP and 油气GDP as one indicator only when the
+same source uses them interchangeably.
+A different issuer or period never by itself makes a candidate unrelated, and a
+related candidate forbids new.
+7. new: if complete=true and no candidate is related, you MUST choose new. With complete=false and no identified related assertion, use pending instead. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
+8. pending: use for a related claim whose relationship, independence or origin is genuinely uncertain,
+or when another rule above explicitly requires pending; also use for incomplete coverage as stated above.
 Compare units, direction, period, basis, qualifiers, issuer and release dates.
 Preserve the actual measurement basis: quarterly annualized rates (年化率) are not
 year-on-year rates (同比). Do not introduce a basis absent from the source.

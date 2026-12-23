@@ -44,7 +44,9 @@ one short decision per target, far below the model output limit. An unparseable 
 batch envelope is retried once as a whole before individual repairs; individual validation
 failures are still repaired separately. Every target is validated alone.
 Repacking can change candidate aliases and therefore invalidate affected per-target
-checkpoints; unchanged checkpoint identities are reused. Confirming a batch
+checkpoints; changing the comparison prompt also invalidates prior comparison
+checkpoints because the prompt is part of their identity. Unchanged identities are reused.
+Confirming a batch
 runs as a background job whose progress is stored beside the batch, so a refresh follows the
 same job; a persistent failure to close an already saved batch is shown and retried only on
 request.

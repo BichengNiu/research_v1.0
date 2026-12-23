@@ -240,6 +240,18 @@ class Packing(unittest.TestCase):
             _, metrics = self.run_compare("same", lambda *_: self.fail("every decision is saved per target"))
         self.assertEqual(metrics["model_calls"], 0)
 
+    def test_relevance_prompt_is_sent_and_changes_checkpoint_identity(self):
+        seen = []
+        def model(prompt, payload):
+            seen.append(prompt)
+            return answer(prompt, payload)
+        self.run_compare("prompt-identity", model)
+        self.assertTrue(all("A candidate is RELATED to the target" in prompt for prompt in seen))
+        self.assertTrue(all("Unknown common origin requires pending" in prompt for prompt in seen))
+        with patch.object(increments, "PROMPT", increments.PROMPT + "\nchanged"):
+            _, metrics = self.run_compare("prompt-identity", model)
+        self.assertEqual(metrics["model_calls"], 3)
+
     def test_progress_reports_decided_targets_and_requests(self):
         seen = []
         self.run_compare("progress", answer, progress=lambda done, requests: seen.append((done, requests)))
