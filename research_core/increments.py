@@ -98,11 +98,9 @@ between 3 and 4. Use the latest valid estimate of the prior observation.
 explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
 already present; mere attribution or rewording is not a supplement.
-7. new: if complete=true and there is no related claim, event or series in the comparison scope,
-you MUST choose new. With complete=false and no identified related assertion, use pending instead.
-Retrieved scope is lexical/structured, not exhaustive semantic coverage.
-8. pending: use for a related claim whose relationship, independence or origin is genuinely uncertain,
-or when another rule above explicitly requires pending; also use for incomplete coverage as stated above.
+7. new: no related claim, event or series in the complete comparison scope;
+requires complete=true. With complete=false and no identified related assertion, use pending instead. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
+8. pending: uncertain relationship, independence or coverage; never force an increment.
 Compare units, direction, period, basis, qualifiers, issuer and release dates.
 Preserve the actual measurement basis: quarterly annualized rates (年化率) are not
 year-on-year rates (同比). Do not introduce a basis absent from the source.

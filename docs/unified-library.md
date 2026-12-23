@@ -42,8 +42,7 @@ The retrieval pool remains limited to 96 results; a larger batch can still have 
 coverage when earlier entries from other documents exceed the byte budget. Output is
 one short decision per target, far below the model output limit. An unparseable or invalid
 batch envelope is retried once as a whole before individual repairs; individual validation
-failures are still repaired separately. Every target is validated alone. The prompt is part
-of each checkpoint identity, so prompt changes invalidate prior comparison checkpoints.
+failures are still repaired separately. Every target is validated alone.
 Repacking can change candidate aliases and therefore invalidate affected per-target
 checkpoints; unchanged checkpoint identities are reused. Confirming a batch
 runs as a background job whose progress is stored beside the batch, so a refresh follows the

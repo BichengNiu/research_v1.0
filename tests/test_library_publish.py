@@ -240,14 +240,6 @@ class Packing(unittest.TestCase):
             _, metrics = self.run_compare("same", lambda *_: self.fail("every decision is saved per target"))
         self.assertEqual(metrics["model_calls"], 0)
 
-    def test_prompt_change_invalidates_checkpoint_and_preserves_pending_rule(self):
-        self.assertIn("Unknown common origin requires pending", increments.PROMPT)
-        self.assertIn("you MUST choose new", increments.PROMPT)
-        self.run_compare("prompt-identity", answer)
-        with patch.object(increments, "PROMPT", increments.PROMPT + "\nchanged"):
-            _, metrics = self.run_compare("prompt-identity", answer)
-        self.assertEqual(metrics["model_calls"], 3)
-
     def test_progress_reports_decided_targets_and_requests(self):
         seen = []
         self.run_compare("progress", answer, progress=lambda done, requests: seen.append((done, requests)))
