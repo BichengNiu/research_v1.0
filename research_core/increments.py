@@ -98,9 +98,11 @@ between 3 and 4. Use the latest valid estimate of the prior observation.
 explicit supersession; retain sources and qualifications.
 6. supplement: substantive detail, condition, mechanism, scope or evidence not
 already present; mere attribution or rewording is not a supplement.
-7. new: no related claim, event or series in the complete comparison scope;
-requires complete=true. With complete=false and no identified related assertion, use pending instead. Retrieved scope is lexical/structured, not exhaustive semantic coverage.
-8. pending: uncertain relationship, independence or coverage; never force an increment.
+7. new: if complete=true and there is no related claim, event or series in the comparison scope,
+you MUST choose new. With complete=false and no identified related assertion, use pending instead.
+Retrieved scope is lexical/structured, not exhaustive semantic coverage.
+8. pending: use for a related claim whose relationship, independence or origin is genuinely uncertain,
+or when another rule above explicitly requires pending; also use for incomplete coverage as stated above.
 Compare units, direction, period, basis, qualifiers, issuer and release dates.
 Preserve the actual measurement basis: quarterly annualized rates (年化率) are not
 year-on-year rates (同比). Do not introduce a basis absent from the source.
@@ -537,7 +539,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 raise ValueError(f"{alias}: {exc}") from exc
             return dict(row, related_ids=[originals[k] for k in row["related_ids"]])
 
-        def request(data, error="", rejected=None, *, repair=False):
+        def request(data, error="", rejected=None, *, repair=False, batch_retry=False):
             nonlocal calls, input_bytes, output_bytes
             # Each candidate has a single address in both the pool and the target list.
             pool, packed = {}, {}
@@ -557,8 +559,9 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                 response = generate(PROMPT, data)
                 status = "returned"
             finally:
-                diagnostic(dict(event="request", pack=pack_number, kind="repair" if repair else "base",
-                                round=1 if repair else 0, targets=len(data["targets"]),
+                diagnostic(dict(event="request", pack=pack_number,
+                                kind="repair" if repair else "batch_retry" if batch_retry else "base",
+                                round=1 if repair or batch_retry else 0, targets=len(data["targets"]),
                                 input_bytes=request_bytes, elapsed_ms=round((perf_counter() - started) * 1000, 2),
                                 status=status))
             output_bytes += len(canonical(response))
@@ -587,19 +590,25 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
 
         if missing:
             envelope_category = None
-            try:
-                response = request({"targets": missing})
-            except invalid_output as exc:
-                raw, envelope_error = {}, str(exc)
-                envelope_category = "format_error"
-            else:
+            for attempt in range(2):
                 try:
-                    if not isinstance(response, dict) or not response.keys() <= missing.keys():
-                        raise ValueError("invalid top-level decision target IDs; return only: " + ", ".join(missing))
-                    raw, envelope_error = response, ""
-                except (ValueError, KeyError, TypeError) as exc:
+                    response = request({"targets": missing}, batch_retry=bool(attempt))
+                except invalid_output as exc:
                     raw, envelope_error = {}, str(exc)
                     envelope_category = "format_error"
+                    diagnostic(dict(event="batch_format_failure", pack=pack_number, round=attempt))
+                else:
+                    try:
+                        if not isinstance(response, dict) or not response.keys() <= missing.keys():
+                            raise ValueError("invalid top-level decision target IDs; return only: " + ", ".join(missing))
+                        raw, envelope_error = response, ""
+                    except (ValueError, KeyError, TypeError) as exc:
+                        raw, envelope_error = {}, str(exc)
+                        envelope_category = "format_error"
+                        diagnostic(dict(event="batch_format_failure", pack=pack_number, round=attempt))
+                    else:
+                        envelope_category = None
+                        break
             invalid = []
             failures = []
             request_pool = {candidate for target in missing.values() for candidate in target["candidates"]}
