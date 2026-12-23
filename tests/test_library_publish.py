@@ -246,8 +246,12 @@ class Packing(unittest.TestCase):
             seen.append(prompt)
             return answer(prompt, payload)
         self.run_compare("prompt-identity", model)
+        self.assertTrue(seen)
         self.assertTrue(all("A candidate is RELATED to the target" in prompt for prompt in seen))
         self.assertTrue(all("Unknown common origin requires pending" in prompt for prompt in seen))
+        self.assertTrue(all("choose pending only when independence\nand common origin cannot be determined. "
+                            "If source words document independent collection,\nfollow rule 2 for corroboration."
+                            in prompt for prompt in seen))
         with patch.object(increments, "PROMPT", increments.PROMPT + "\nchanged"):
             _, metrics = self.run_compare("prompt-identity", model)
         self.assertEqual(metrics["model_calls"], 3)

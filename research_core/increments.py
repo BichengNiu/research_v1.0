@@ -81,7 +81,9 @@ a numerical fact is not a duplicate of a publication date, title or other metada
 A numerical correction must refer to an actual earlier numerical estimate.
 Unknown common origin requires pending, not independence.
 Same indicator, geography, period and value, but the issuers differ or either one is
-missing and the sources do not show one release: choose pending.
+missing and the sources do not show one release: choose pending only when independence
+and common origin cannot be determined. If source words document independent collection,
+follow rule 2 for corroboration.
 2. corroboration: only IDs in independent_candidates are eligible; an empty list prohibits this relation.
 Require an equivalent assertion with documented independent collection;
 quote exact source words from the target quote or relation anchors in double quotes
