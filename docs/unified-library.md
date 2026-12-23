@@ -40,8 +40,9 @@ of serialized request, shared candidates counted once) rests on offline measurem
 a live model run: one target and its ranked candidates are bounded by `TARGET_BYTES` (96000).
 The retrieval pool remains limited to 96 results; a larger batch can still have partial
 coverage when earlier entries from other documents exceed the byte budget. Output is
-one short decision per target, far below the model output limit. Every target is validated
-alone and a missing, truncated or confused target is re-judged by itself, a bounded repair.
+one short decision per target, far below the model output limit. An unparseable or invalid
+batch envelope is retried once as a whole before individual repairs; individual validation
+failures are still repaired separately. Every target is validated alone.
 Repacking can change candidate aliases and therefore invalidate affected per-target
 checkpoints; unchanged checkpoint identities are reused. Confirming a batch
 runs as a background job whose progress is stored beside the batch, so a refresh follows the

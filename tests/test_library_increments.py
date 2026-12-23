@@ -351,7 +351,7 @@ class SharedIncrements(unittest.TestCase):
             calls.append(payload)
             if len(calls) == 1:
                 raise host.InvalidModelOutput("malformed JSON")
-            self.assertIn("malformed JSON", payload["validation_feedback"])
+            self.assertEqual(payload["validation_feedback"], "")
             return {"T1": dict(relation="later_observation_or_event", related_ids=["C1"],
                 increment="2027年新增观测7.2%", reason="期间更新")}
         result, metrics = self.assess(second, meta, generate)

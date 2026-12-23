@@ -127,19 +127,53 @@ class Packing(unittest.TestCase):
         self.assertEqual(metrics["model_calls"], 3 + 2 * 3)
         self.assertEqual([c for c in calls if len(c) == 1], [{"T3"}, {"T5"}] * 3)
 
-    def test_unparseable_pack_falls_back_to_one_request_per_target_only(self):
+    def test_unparseable_pack_retries_once_before_individual_repairs(self):
         class Truncated(Exception):
             pass
-        state = {"broke": False}
+        state = {"failures": 0}
+        calls = []
         def model(prompt, payload):
-            if len(payload["targets"]) > 1 and not state["broke"]:
-                state["broke"] = True
+            calls.append(payload)
+            if len(payload["targets"]) > 1 and state["failures"] < 2:
+                state["failures"] += 1
                 raise Truncated("输出被截断")
             return answer(prompt, payload)
         results, metrics = self.run_compare("trunc", model, invalid_output=(Truncated,))
         self.assertEqual(len(results), len(self.targets))
-        self.assertEqual(metrics["model_calls"], 3 + 8)
+        self.assertEqual(metrics["model_calls"], 3 + 1 + 8)
+        self.assertEqual(calls[0], calls[1])
         self.assertTrue(all(row["relation"] == "supplement" for row in results.values()))
+
+    def test_unparseable_pack_recovers_on_whole_batch_retry(self):
+        class Broken(Exception):
+            pass
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise Broken("SECRET")
+            return answer(prompt, payload)
+        with self.assertLogs("research_core.increments", level="WARNING") as logs:
+            results, metrics = self.run_compare("batch-retry", model, invalid_output=(Broken,))
+        self.assertEqual(len(results), len(self.targets))
+        self.assertEqual(metrics["model_calls"], 4)
+        self.assertEqual(calls[0], calls[1])
+        self.assertNotIn("SECRET", " ".join(logs.output))
+        events = [json.loads(r.getMessage().split(" ", 1)[1]) for r in logs.records]
+        self.assertEqual([e["kind"] for e in events if e["event"] == "request"],
+                         ["base", "batch_retry", "base", "base"])
+        self.assertEqual(sum(e["event"] == "batch_format_failure" for e in events), 1)
+
+    def test_invalid_envelope_retries_batch_and_partial_response_does_not(self):
+        calls = []
+        def model(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {"invalid-target": {}}
+            return answer(prompt, payload)
+        _, metrics = self.run_compare("envelope", model)
+        self.assertEqual(metrics["model_calls"], 4)
+        self.assertEqual(calls[0], calls[1])
 
     def test_distinct_candidate_sets_cannot_share_a_request(self):
         own = lambda t: {f"{t['id']}-{i}": atom(f"{t['id']}c{i}") for i in range(2)}
