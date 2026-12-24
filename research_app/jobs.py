@@ -179,15 +179,16 @@ def model_step(phase, instructions, payload):
 
 def job_generator(state, api_key, *, compact=True, progress=None):
     provider, settings = state["provider"], state["ai_settings"]
-    if provider == "chatgpt" and chatgpt.local_mode():
-        chatgpt.check_login()
+    if provider in projects.SUBSCRIPTIONS and chatgpt.local_mode():
+        service = projects.AI_PROVIDERS[provider]
+        service.check_login()
         options = {}
-        transport = chatgpt.generate
+        transport = service.generate
     elif provider == "deepseek" and api_key:
         options = {"api_key": api_key}
         transport = host.model
     else:
-        raise ValueError("当前 AI 服务不可用，请检查本地 ChatGPT 登录或填写 DeepSeek API Key。")
+        raise ValueError("当前 AI 服务不可用，请检查本地订阅登录或填写 DeepSeek API Key。")
     progress = progress or JobProgress()
     phase = state.get("phase")
     if phase:
@@ -199,7 +200,10 @@ def job_generator(state, api_key, *, compact=True, progress=None):
     checkpoint = state.get("checkpoint_service") or state
     identity = [checkpoint["provider"], checkpoint["ai_settings"]]
     if compact and phase == "retrieve_queued":
-        generate = partial(progress.counted(protocol_mod.compact_atom_call, phase=phase), **options, **settings)
+        # ChatGPT is the protocol's default, so its saved response keys stay unchanged.
+        service_option = {"service": provider} if provider == "claude" else {}
+        generate = partial(progress.counted(protocol_mod.compact_atom_call, phase=phase),
+                           **options, **service_option, **settings)
         identity += [contracts_mod.COMPACT_ATOM_FIELDS, contracts_mod.COMPACT_ATOM_OUTPUT_LIMIT, contracts_mod.COMPACT_ATOM_PROTOCOL]
     else:
         generate = partial(progress.counted(transport, phase=phase), **options, **settings)

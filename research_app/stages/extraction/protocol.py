@@ -4,7 +4,7 @@ import re
 
 from research_core import common
 from research_core import validate
-from research_app import chatgpt, host
+from research_app import chatgpt, claude, host
 from research_app.stages.extraction import contracts
 
 
@@ -167,7 +167,7 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
 
 
 def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, api_key=None, progress=None,
-                      **options):
+                      service="chatgpt", **options):
     extracting = instructions == contracts.EXTRACT_PROMPT
     numeric_only = bool(payload.get("numeric_only"))
     target_key = "target" if extracting else "chunks"
@@ -322,8 +322,9 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         options["output_schema"] = contracts.compact_extraction_schema(compact["target"], numeric_tokens,
                                                              excerpts=excerpts, review_keys=review_keys,
                                                              numeric_only=compact.get("numeric_only", ()))
-        response = chatgpt.generate(prompt, compact,
-                                   model_name=model_name, reasoning_effort=reasoning_effort, **options)
+        subscription = claude if service == "claude" else chatgpt
+        response = subscription.generate(prompt, compact,
+                                         model_name=model_name, reasoning_effort=reasoning_effort, **options)
     if progress is not None:
         progress.record()
 

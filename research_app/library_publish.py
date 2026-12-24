@@ -109,7 +109,7 @@ def stage_text(record):
 
 
 def can_resume(state, key):
-    """Resuming needs model credentials: a DeepSeek key, or the local ChatGPT login checked by the job."""
+    """Resuming needs model credentials: a DeepSeek key, or the local subscription login checked by the job."""
     return state["provider"] != "deepseek" or bool(key)
 
 

@@ -1,33 +1,23 @@
 """Use the logged-in local Codex CLI for ChatGPT subscription access."""
-from io import BytesIO
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
-import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
 
-from PIL import Image, ImageOps
+from research_app import subscription
 from research_app.host import (
     InvalidModelOutput, ModelNetworkError, ModelQuotaError, ModelTimeoutError, ModelTransportError,
-    _cassette_record, _cassette_replay,
 )
+from research_app.subscription import local_mode
 
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
 MODEL = "gpt-6.1-terra"
 MODELS = (MODEL, "gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_REASONING_EFFORT = "medium"
-_login_lock = Lock()
-_login_process = None
-
-
-def local_mode():
-    return os.environ.get("RESEARCH_LOCAL_DEV") == "1"
 
 
 def codex_process():
@@ -67,90 +57,35 @@ def quota_available():
     """Check the Codex subscription windows without spending a model call."""
     try:
         executable, env = codex_process()
-        with TemporaryDirectory() as directory, subprocess.Popen(
-            [executable, "app-server", "--listen", "stdio://"], cwd=directory, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace",
-        ) as process:
-            replies = Queue()
-
-            def read_reply():
-                for line in process.stdout:
-                    try:
-                        reply = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(reply, dict) and reply.get("id") == 1:
-                        replies.put(reply)
-                        return
-                replies.put({})
-
-            reader = Thread(target=read_reply, daemon=True)
-            reader.start()
-            try:
-                messages = [
-                    dict(id=0, method="initialize", params={"clientInfo": {"name": "research_app", "version": "1"}}),
-                    dict(method="initialized"),
-                    dict(id=1, method="account/rateLimits/read"),
-                ]
-                process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
-                process.stdin.flush()
-                limits = replies.get(timeout=10)["result"]["rateLimits"]
-            finally:
-                process.terminate()
-                reader.join(timeout=1)
-    except (OSError, ValueError, TypeError, KeyError, Empty):
+        with TemporaryDirectory() as directory:
+            limits = subscription.first_reply(
+                [executable, "app-server", "--listen", "stdio://"], env, directory,
+                [dict(id=0, method="initialize", params={"clientInfo": {"name": "research_app", "version": "1"}}),
+                 dict(method="initialized"),
+                 dict(id=1, method="account/rateLimits/read")],
+                lambda reply: reply.get("id") == 1,
+            )["result"]["rateLimits"]
+    except subscription.PROBE_ERRORS:
         return None
     if not isinstance(limits, dict):
         return None
     if limits.get("rateLimitReachedType"):
         return False
     windows = [limits.get(name) for name in ("primary", "secondary")]
-    usage = [window.get("usedPercent") for window in windows if isinstance(window, dict)]
-    if usage and all(type(value) in (int, float) for value in usage):
-        return all(value < 100 for value in usage)
-    return None
+    return subscription.all_below_limit([window.get("usedPercent") for window in windows if isinstance(window, dict)])
 
 
 def start_browser_login():
-    global _login_process
     executable, env = codex_process()
-    with _login_lock:
-        if _login_process is not None and _login_process.poll() is None:
-            return
-        try:
-            _login_process = subprocess.Popen(
-                [executable, "login"], env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except OSError:
-            raise ValueError("无法打开登录流程，请重试。") from None
+    subscription.open_login("chatgpt", [executable, "login"], env)
 
 
 def generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
              reasoning_effort=DEFAULT_REASONING_EFFORT, public_search=False, timeout=300, output_schema=None):
-    """One Codex call; RESEARCH_MODEL_CASSETTE record/replay shares the host cassette (text-only calls)."""
-    mode, _, path = os.environ.get("RESEARCH_MODEL_CASSETTE", "").partition(":")
-    if mode not in ("record", "replay"):
-        return _codex_generate(instructions, payload, image=image, images=images, model_name=model_name,
-                               reasoning_effort=reasoning_effort, public_search=public_search, timeout=timeout,
-                               output_schema=output_schema)
-    if image is not None or images or public_search:
-        raise ValueError("模型录音只支持纯文本调用")
-    request = {"model": model_name, "reasoning_effort": reasoning_effort, "output_schema": output_schema,
-               "messages": [{"role": "system", "content": instructions},
-                            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]}
-    if mode == "replay":
-        return _cassette_replay(path, request)
-    try:
-        result = _codex_generate(instructions, payload, model_name=model_name, reasoning_effort=reasoning_effort,
-                                 timeout=timeout, output_schema=output_schema)
-    except (ModelTransportError, InvalidModelOutput) as exc:
-        _cassette_record(path, request, error=[type(exc).__name__, str(exc)])
-        raise
-    _cassette_record(path, request, result=result)
-    return result
+    """One Codex call."""
+    return subscription.generate(_codex_generate, instructions, payload, image=image, images=images,
+                                 model_name=model_name, reasoning_effort=reasoning_effort,
+                                 public_search=public_search, timeout=timeout, output_schema=output_schema)
 
 
 def _codex_generate(instructions, payload, *, image=None, images=(), model_name=MODEL,
@@ -184,11 +119,7 @@ def _codex_generate(instructions, payload, *, image=None, images=(), model_name=
             for index, raw in enumerate(images, 1):
                 filename = "image.png" if len(images) == 1 else f"image-{index}.png"
                 attachment = Path(directory) / filename
-                try:
-                    with Image.open(BytesIO(raw)) as original:
-                        ImageOps.exif_transpose(original).convert("RGB").save(attachment)
-                except (OSError, ValueError, Image.DecompressionBombError):
-                    raise ValueError("无法读取这张图片，请手动转录。") from None
+                attachment.write_bytes(subscription.png_bytes(raw))
                 args += ["--image", attachment.name]
             result = subprocess.run(
                 [*args, "--json", "--color", "never", "-"],
@@ -240,51 +171,19 @@ def _codex_generate(instructions, payload, *, image=None, images=(), model_name=
                     searched = True
         if not completed or not answer:
             raise ValueError()
-        answer = answer.strip()
-        fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", answer, re.IGNORECASE | re.DOTALL)
-        parsed = json.loads(fenced.group(1) if fenced else answer)
-        if not isinstance(parsed, dict):
-            raise ValueError()
     except (ValueError, KeyError, AttributeError, TypeError):
         raise InvalidModelOutput("ChatGPT 未返回有效的 JSON 对象。") from None
+    parsed = subscription.parse_object(answer, "ChatGPT")
     if public_search and not searched:
         raise ValueError("未检测到公开搜索工具调用。")
     return parsed
 
 
-IMAGE_TRANSCRIPTION_RULES = (
-    "Transcribe only visible research text in its original language. Preserve titles, notes, units, dates, signs and digits. "
-    "Represent data in every table and statistical chart as a Markdown table, including bar, line, pie, "
-    "and scatter charts. Include a header row, a Markdown separator row (such as | --- | --- |), "
-    "and one row per category, date, or plotted observation in the original order. "
-    "Use visible axis names, series names and units for column headers, and separate series into columns "
-    "or identify each observation's series in its own column when appropriate. "
-    "Preserve exact printed values, leave unlabelled values blank, and never estimate from chart geometry. "
-    "Keep chart titles, source credits and notes outside the table. "
-    "Mark unreadable text as [无法辨认]. Return an empty string if no research content is legible."
-)
-
-
 def transcribe_image(image, *, model_name=MODEL, reasoning_effort=DEFAULT_REASONING_EFFORT):
-    result = generate(
-        'Return {"text":"..."} for the attached image. ' + IMAGE_TRANSCRIPTION_RULES,
-        {}, image=image, model_name=model_name, reasoning_effort=reasoning_effort,
-    )
-    text = result.get("text")
-    if not isinstance(text, str):
-        raise InvalidModelOutput("GPT 返回的图片转录格式有误，请重试。")
-    if not text.strip():
-        raise ValueError("GPT 未识别出可转录文字。请查看原图并手动核对。")
-    return text.strip()
+    return subscription.transcribe_image(generate, image, name="GPT", model_name=model_name,
+                                         reasoning_effort=reasoning_effort)
 
 
 def transcribe_image_pair(first, second, *, model_name=MODEL, reasoning_effort=DEFAULT_REASONING_EFFORT):
-    result = generate(
-        'Return {"first":"...","second":"..."} for the two attached images in attachment order. '
-        'Keep each transcription independent and put the text from each image only under its own key. '
-        + IMAGE_TRANSCRIPTION_RULES,
-        {}, images=(first, second), model_name=model_name, reasoning_effort=reasoning_effort,
-    )
-    if set(result) != {"first", "second"} or not all(isinstance(text, str) and text.strip() for text in result.values()):
-        raise InvalidModelOutput("GPT 返回的双图转录不完整。")
-    return result["first"].strip(), result["second"].strip()
+    return subscription.transcribe_image_pair(generate, first, second, name="GPT", model_name=model_name,
+                                              reasoning_effort=reasoning_effort)

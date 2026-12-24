@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from research_core import common
 from research_core import ingest
 from research_core import retrieve
-from research_app import calls, chatgpt, host, transcription
+from research_app import calls, chatgpt, host, projects, transcription
 
 SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "other")
 
@@ -272,7 +272,8 @@ def bibliography(folder, state, generate, *, stage=nullcontext, progress=None):
     if not pending:
         state["phase"] = "bibliography_review"
         return
-    local_vision = state["provider"] == "chatgpt" and chatgpt.local_mode()
+    local_vision = state["provider"] in projects.SUBSCRIPTIONS and chatgpt.local_mode()
+    vision = projects.AI_PROVIDERS[state["provider"]]
     scans = {}
     drafts = {row["media_hash"]: row["draft"] for book in state["books"].values()
               for row in book.get("images", []) if "draft" in row}
@@ -297,8 +298,8 @@ def bibliography(folder, state, generate, *, stage=nullcontext, progress=None):
             raise
 
     generate = calls.bounded(generate, before_call=check_stop)
-    transcribe = calls.bounded(chatgpt.transcribe_image, before_call=check_stop) if local_vision else None
-    transcribe_pair = calls.bounded(chatgpt.transcribe_image_pair, before_call=check_stop) if local_vision else None
+    transcribe = calls.bounded(vision.transcribe_image, before_call=check_stop) if local_vision else None
+    transcribe_pair = calls.bounded(vision.transcribe_image_pair, before_call=check_stop) if local_vision else None
 
     def retried(label, function, *args, **kwargs):
         """Retry one malformed model result once; truncation would repeat on the same input."""
