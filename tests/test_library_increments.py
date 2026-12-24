@@ -330,7 +330,7 @@ class SharedIncrements(unittest.TestCase):
         calls = []
         def generate(prompt, payload):
             calls.append(payload)
-            self.assertIn('Return {"T1":', prompt)
+            self.assertIn('每个目标 T 键对应 {"relation":', prompt)
             row = dict(relation="later_observation_or_event", related_ids=["C1"], increment="新增观测", reason="期间更新")
             if len(calls) == 1:
                 return {"T1": dict(row, related_ids=["C999"])}
@@ -398,7 +398,7 @@ class SharedIncrements(unittest.TestCase):
         invalid = dict(relation="later_observation_or_event", related_ids=["C1"], increment="", reason="期间更新")
         def generate(prompt, payload):
             calls.append(payload)
-            self.assertIn("increment MUST", prompt)
+            self.assertIn("的 related_ids 和 increment 均非空", prompt)
             if len(calls) == 1:
                 return {"T1": invalid}
             self.assertIn("missing substantive increment", payload["validation_feedback"])

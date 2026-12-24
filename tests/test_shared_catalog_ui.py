@@ -253,8 +253,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-new").click().run()
             self.assertIn("新建研究项目", [heading.value for heading in ui.header])
             self.assertEqual(ui.selectbox(key="shared-project-provider").value, "chatgpt")
-            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6-luna")
-            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").value, "low")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6.1-terra")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").value, "medium")
             self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").options,
                              ["低", "中", "高", "很高", "最高"])
             ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
@@ -265,8 +265,8 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
             self.assertEqual(ui.selectbox(key="new-ai-provider").value, "chatgpt")
-            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6-luna")
-            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "low")
+            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6.1-terra")
+            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "medium")
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-model").value, "deepseek-flash")
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-effort").value, "none")
@@ -292,7 +292,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(any("ChatGPT 登录" in button.label for button in ui.button))
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             # A connected project hides its connection row entirely.
-            self.assertFalse(any("gpt-6-luna" in row.value for row in ui.markdown))
+            self.assertFalse(any("gpt-6.1-terra" in row.value for row in ui.markdown))
 
     def test_project_page_probes_chatgpt_login_once_within_ttl(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -856,7 +856,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertNotIn("重新查询 ChatGPT 额度", labels)
             switch = next(panel for panel in ui.expander if panel.key == "resume-ai-settings")
             self.assertFalse(switch.proto.expanded)
-            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6-luna · 推理强度 低　更改", switch.label)
+            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.1-terra · 推理强度 中　更改", switch.label)
             self.assertNotIn("切换 AI 服务或模型", [panel.label for panel in ui.expander])
         with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(chatgpt, "check_login", return_value=("fixture", {})):
