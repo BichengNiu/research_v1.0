@@ -216,7 +216,8 @@ class Process(unittest.TestCase):
             self.assertEqual(command, [str(executable)])
             self.assertFalse(set(redirecting) & {name.upper() for name in env})
             self.assertEqual(env["CLAUDE_CONFIG_DIR"], scratch)
-            for name in ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            # Without it the CLI replaces @path text in source material with that local file.
+            for name in ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
                          "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"):
                 self.assertEqual(env[name], "1")
 

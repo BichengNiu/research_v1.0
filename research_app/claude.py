@@ -23,7 +23,8 @@ DEFAULT_REASONING_EFFORT = "medium"
 ISOLATION = ("--safe-mode", "--setting-sources", "", "--strict-mcp-config", "--tools", "",
              "--disable-slash-commands", "--no-session-persistence", "--name", "research")
 STREAM = ("--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
-ISOLATION_ENV = ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+# DISABLE_ATTACHMENTS keeps @path text in source material from being replaced with that local file.
+ISOLATION_ENV = ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
                  "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK",
                  "DISABLE_AUTOUPDATER")
 LOGIN_HINT = "请点击「打开 Claude 登录」，并在浏览器中完成登录。"
