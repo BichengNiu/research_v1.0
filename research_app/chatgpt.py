@@ -18,10 +18,10 @@ from research_app.host import (
 )
 
 BUNDLED_CODEX = Path(__file__).resolve().parents[1] / "runtime" / "codex" / "bin" / "codex.exe"
-MODEL = "gpt-6-luna"
-MODELS = (MODEL, "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
+MODEL = "gpt-6.1-terra"
+MODELS = (MODEL, "gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra")
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_REASONING_EFFORT = "low"
+DEFAULT_REASONING_EFFORT = "medium"
 _login_lock = Lock()
 _login_process = None
 

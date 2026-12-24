@@ -2043,7 +2043,7 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual(chatgpt.transcribe_image(raw), expected)
             self.assertEqual(chatgpt.transcribe_image(raw, model_name="gpt-6.1-terra",
                                                          reasoning_effort="high"), expected)
-        self.assertEqual(requests, [("gpt-6-luna", 'model_reasoning_effort="low"'),
+        self.assertEqual(requests, [("gpt-6.1-terra", 'model_reasoning_effort="medium"'),
                                     ("gpt-6.1-terra", 'model_reasoning_effort="high"')])
 
     def test_chatgpt_image_drafts_are_prefilled_and_editable_before_saving(self):
@@ -2587,7 +2587,7 @@ class ModelTransportRobustness(unittest.TestCase):
                 patch.object(chatgpt, "generate", return_value={"ok": True}) as transport:
             generate = jobs_mod.job_generator(resumed, None)
             self.assertEqual(generate("continue", {}), {"ok": True})
-            self.assertEqual(transport.call_args.kwargs["model_name"], "gpt-6-luna")
+            self.assertEqual(transport.call_args.kwargs["model_name"], "gpt-6.1-terra")
         self.assertEqual(generate.execution_identity, old.execution_identity)
         self.assertEqual((resumed["synth_run"], resumed["model_calls"]), ("saved", 12))
         self.assertEqual(resumed["service_changes"][0]["previous"]["provider"], "deepseek")
