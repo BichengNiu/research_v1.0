@@ -10,7 +10,7 @@ from zipfile import BadZipFile, ZipFile
 from filelock import FileLock
 
 from research_core import common
-from research_app import chatgpt, credentials, host
+from research_app import chatgpt, claude, credentials, host
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +22,9 @@ MAX_PROJECT_BYTES = 60 * 1024 * 1024
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 
 
-AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt}
+AI_PROVIDERS = {"deepseek": host, "chatgpt": chatgpt, "claude": claude}
+# Services billed to a subscription through a locally logged-in CLI; local mode only, no API key.
+SUBSCRIPTIONS = ("chatgpt", "claude")
 
 
 def data_root():

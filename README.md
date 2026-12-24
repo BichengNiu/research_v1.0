@@ -1,6 +1,6 @@
 # Jinxuan Research Skills — v0.1.6（开发候选）
 
-Windows x64 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。项目已内置 Python、应用依赖和 Codex CLI，可以离线启动。AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
+Windows x64 下双击项目根目录的 `Start-Jinxuan.bat` 启动金轩写作。项目已内置 Python、应用依赖和 Codex CLI，可以离线启动。使用 Claude 订阅需另行安装 Claude Code CLI。AI 连接方式见 [金轩写作启动指南](docs/streamlit.md)。
 
 Master 0.1.6 / Retrieve 0.9.1 / Synthesize 0.5.2。Analyze 0.1.0 为情报分析开发候选，Write、Verify 尚未实现。Retrieve 支持原始 HTML 和 XLSX 资料，Synthesize 直接使用同包 Retrieve 的基础契约和正式发布验收入口。
 

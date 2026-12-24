@@ -234,7 +234,10 @@ RUNNING = jobs_mod.JOBS.keys() | {library_projects.SELECTION_JOB}
 AI_RUNNING = jobs_mod.AI_JOBS | {library_projects.SELECTION_JOB}
 METHODS = {"thematic": "按主题", "chronological": "按时间", "comparative": "比较",
            "viewpoint": "观点", "mechanism": "机制", "theoretical": "理论"}
-AI_LABELS = {"chatgpt": "OpenAI · ChatGPT 订阅", "deepseek": "DeepSeek API"}
+AI_LABELS = {"chatgpt": "OpenAI · ChatGPT 订阅", "claude": "Anthropic · Claude 订阅", "deepseek": "DeepSeek API"}
+# Product name, CLI and subscription account of each subscription service.
+SUBSCRIPTION_NAMES = {"chatgpt": ("ChatGPT", "Codex CLI", "Codex 所登录 ChatGPT 账号", "Codex"),
+                      "claude": ("Claude", "Claude Code CLI", "Claude Code 所登录 Claude 账号", "Claude")}
 EFFORT_LABELS = {"none": "关闭", "low": "低", "medium": "中", "high": "高", "xhigh": "很高", "max": "最高"}
 
 
@@ -254,7 +257,7 @@ def background_worker():
 
 def project_provider(state):
     provider = state["provider"]
-    if provider not in projects_mod.AI_PROVIDERS or (provider == "chatgpt" and not chatgpt.local_mode()):
+    if provider not in projects_mod.AI_PROVIDERS or (provider in projects_mod.SUBSCRIPTIONS and not chatgpt.local_mode()):
         raise ValueError("当前环境不支持项目保存的 AI 服务，不会自动切换。")
     return provider
 
@@ -309,49 +312,54 @@ def credential(provider, folder):
             return None
 
 
-CHATGPT_QUOTA_HELP = ("每次 AI 调用都会消耗这台电脑上 Codex 所登录 ChatGPT 账号的订阅额度，与该账号的其他 Codex 用量共用。"
-                      "资料越多调用越多。额度用完时可等待恢复后继续，或切换 AI 服务。")
+def subscription_quota_help(provider):
+    name, _, account, usage = SUBSCRIPTION_NAMES[provider]
+    return (f"每次 AI 调用都会消耗这台电脑上 {account}的订阅额度，与该账号的其他 {usage} 用量共用。"
+            "资料越多调用越多。额度用完时可等待恢复后继续，或切换 AI 服务。")
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def chatgpt_login_error():
+def subscription_login_error(provider):
     try:
-        chatgpt.check_login()
+        projects_mod.AI_PROVIDERS[provider].check_login()
     except ValueError as exc:
         return str(exc)
     return None
 
 
-def chatgpt_connection(location):
+def subscription_connection(provider, location):
     """Show the login warning when login is needed, otherwise the quota note; never both."""
-    st.caption("通过 Codex CLI 使用 ChatGPT 订阅。")
-    if error := chatgpt_login_error():
+    name, cli = SUBSCRIPTION_NAMES[provider][:2]
+    st.caption(f"通过 {cli} 使用 {name} 订阅。")
+    if error := subscription_login_error(provider):
         st.warning(error)
     else:
-        st.info(CHATGPT_QUOTA_HELP)
-    chatgpt_login_actions(location)
+        st.info(subscription_quota_help(provider))
+    subscription_login_actions(provider, location)
 
 
-def chatgpt_login_actions(location):
-    """Open and check the ChatGPT login; the caller decides which single box states why."""
+def subscription_login_actions(provider, location):
+    """Open and check the subscription login; the caller decides which single box states why."""
+    name = SUBSCRIPTION_NAMES[provider][0]
+    service = projects_mod.AI_PROVIDERS[provider]
     with st.container(horizontal=True, gap="small"):
-        login = st.button("打开 ChatGPT 登录", key=f"chatgpt-login-{location}")
-        check = st.button("检查 ChatGPT 登录", key=f"chatgpt-check-{location}")
+        login = st.button(f"打开 {name} 登录", key=f"{provider}-login-{location}")
+        check = st.button(f"检查 {name} 登录", key=f"{provider}-check-{location}")
     if login:
         try:
-            chatgpt.start_browser_login()
+            service.start_browser_login()
         except ValueError as exc:
             st.warning(str(exc))
         else:
-            st.caption("请在浏览器完成登录，再点击「检查 ChatGPT 登录」。")
+            st.caption(f"请在浏览器完成登录，再点击「检查 {name} 登录」。")
     if check:
         try:
-            with st.spinner("正在检查 ChatGPT 登录……", show_time=True):
-                chatgpt.check_login()
+            with st.spinner(f"正在检查 {name} 登录……", show_time=True):
+                service.check_login()
         except ValueError as exc:
             st.warning(str(exc))
         else:
-            chatgpt_login_error.clear()
+            subscription_login_error.clear()
             st.rerun()
 
 
@@ -751,8 +759,8 @@ def ai_settings_fields(scope, providers, *, current=None):
 
 
 def ai_attention(provider, has_key):
-    """Whether the connection needs the researcher: DeepSeek without a key, ChatGPT not logged in."""
-    return not has_key if provider == "deepseek" else bool(chatgpt_login_error())
+    """Whether the connection needs the researcher: DeepSeek without a key, a subscription not logged in."""
+    return not has_key if provider == "deepseek" else bool(subscription_login_error(provider))
 
 
 def available_providers():
@@ -764,7 +772,7 @@ def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attent
     """One-line summary with 「更改」; opens by itself only when the connection needs attention.
 
     A paused run passes its own `current` settings and `connection=False`: its pause notice and login entry
-    already say what is wrong, so the panel neither opens by itself nor repeats the ChatGPT connection block."""
+    already say what is wrong, so the panel neither opens by itself nor repeats the subscription connection block."""
     providers = available_providers()
     provider, settings = selected_ai_settings(scope, providers, current)
     summary = service_summary(provider, settings["model_name"], settings["reasoning_effort"])
@@ -772,8 +780,8 @@ def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attent
         attention = ai_attention(provider, has_deepseek_key)
     with st.expander(f"{summary}　更改", expanded=attention, key=key):
         provider, settings = ai_settings_fields(scope, providers, current=current)
-        if provider == "chatgpt" and connection:
-            chatgpt_connection(scope)
+        if provider in projects_mod.SUBSCRIPTIONS and connection:
+            subscription_connection(provider, scope)
         yield provider, settings
 
 
@@ -1732,14 +1740,19 @@ def resume_label(retry):
 
 
 def blocked_login(folder, state, provider, *, notice=True):
-    """The ChatGPT login entry of a paused run, directly under its pause notice.
+    """The subscription login entry of a paused run, directly under its pause notice.
 
     The notice already says the login is needed; the warning is repeated only when it does not
-    (no notice shown, or the researcher picked ChatGPT in place of the run's service)."""
-    if provider == "chatgpt" and (error := chatgpt_login_error()):
+    (no notice shown, or the researcher picked this service in place of the run's). A call the service
+    rejected offers the entry even though the CLI still reports a login."""
+    if provider not in projects_mod.SUBSCRIPTIONS:
+        return
+    if error := subscription_login_error(provider):
         if not notice or provider != state["provider"]:
             st.warning(error)
-        chatgpt_login_actions("retry-" + folder.name)
+    elif provider != state["provider"] or state.get("error_type") != "ModelAuthError":
+        return
+    subscription_login_actions(provider, "retry-" + folder.name)
 
 
 def update_key_action(folder, state, provider, key):
@@ -1759,8 +1772,9 @@ def recheck_gate(scope, provider, *, balance_block, quota_block):
     if quota_block and st.session_state.get(quota_marker) is not True:
         if quota_marker not in st.session_state:
             return True, ""
-        return True, ("暂时无法确认 ChatGPT 额度已恢复。" if st.session_state[quota_marker] is None
-                      else "重新查询后，ChatGPT 额度仍未恢复。")
+        name = SUBSCRIPTION_NAMES[provider][0]
+        return True, (f"暂时无法确认 {name} 额度已恢复。" if st.session_state[quota_marker] is None
+                      else f"重新查询后，{name} 额度仍未恢复。")
     return False, ""
 
 
@@ -1772,9 +1786,9 @@ def recheck_actions(scope, provider, key, *, balance_block, quota_block):
         with st.spinner("正在查询 DeepSeek 余额……"):
             st.session_state[scope + "-balance"] = host.balance_available(key)
         st.rerun()
-    if quota_block and st.button("重新查询 ChatGPT 额度", key=scope + "-quota-check"):
-        with st.spinner("正在查询 Codex 共用额度……"):
-            st.session_state[scope + "-quota"] = chatgpt.quota_available()
+    if quota_block and st.button(f"重新查询 {SUBSCRIPTION_NAMES[provider][0]} 额度", key=scope + "-quota-check"):
+        with st.spinner(f"正在查询 {SUBSCRIPTION_NAMES[provider][3]} 共用额度……"):
+            st.session_state[scope + "-quota"] = projects_mod.AI_PROVIDERS[provider].quota_available()
         st.rerun()
 
 
@@ -1801,7 +1815,7 @@ def resume_run(folder, state, *, label=None, back=None):
     balance_block = provider == state["provider"] == "deepseek" and (
         state.get("error_type") == "ModelBalanceError" or "余额不足" in (state.get("error") or ""))
     marker = scope + "-balance"
-    quota_block = provider == state["provider"] == "chatgpt" and (
+    quota_block = provider == state["provider"] and provider in projects_mod.SUBSCRIPTIONS and (
         state.get("error_type") == "ModelQuotaError" or "订阅额度已用完" in (state.get("error") or ""))
     need_key = retry in AI_RUNNING and provider == "deepseek" and not key
     # The pause notice above already gives the cause; only what the notice cannot know is added here.
@@ -2626,10 +2640,10 @@ def project_connection(folder, state):
         show_service_changes(state.get("service_changes", []))
     blocked = state["phase"] == "blocked"
     # A paused run states its cause once, in its own notice, and keeps the login and key actions beside its resume button.
-    if provider == "chatgpt":
-        if not blocked and chatgpt_login_error():
+    if provider in projects_mod.SUBSCRIPTIONS:
+        if not blocked and subscription_login_error(provider):
             service_caption(state, status="待登录")
-            chatgpt_connection("shared-" + folder.name)
+            subscription_connection(provider, "shared-" + folder.name)
         return
 
     active_provider = project_provider(state)

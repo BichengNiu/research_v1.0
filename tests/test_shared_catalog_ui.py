@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from research_app import library_projects, storage
 from research_app import jobs as jobs_mod
-from research_app import chatgpt
+from research_app import chatgpt, claude
 from research_core import analyze, common, document
 from research_app import host, library_ingest
 from research_app.stages.synthesis import pipeline as pipeline_mod
@@ -835,6 +835,54 @@ class SharedCatalogUI(unittest.TestCase):
                 self.assertFalse(ui.exception)
                 self.assertEqual(
                     next(button for button in ui.button if button.label == "继续信息综合").proto.disabled, not available)
+
+    def test_claude_pause_offers_login_quota_recheck_and_service_switch(self):
+        base = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture", provider="claude",
+                    ai_settings=projects_mod.resolve_ai_settings("claude"))
+        env = {"RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}
+        login = "请点击「打开 Claude 登录」，并在浏览器中完成登录。"
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(claude, "check_login", side_effect=ValueError(login)):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **base | dict(error=login, error_type="ModelTransportError"))
+            self.assertFalse(ui.exception)
+            self.assertEqual(len(ui.warning), 1)
+            labels = [row.label for row in ui.button]
+            self.assertEqual(labels[labels.index("打开 Claude 登录"):][:3],
+                             ["打开 Claude 登录", "检查 Claude 登录", "继续信息综合"])
+            switch = next(panel for panel in ui.expander if panel.key == "resume-ai-settings")
+            self.assertIn("Anthropic · Claude 订阅 · claude-sonnet-5-6 · 推理强度 中　更改", switch.label)
+            service = next(box for box in ui.selectbox if box.label == "AI 服务")
+            self.assertEqual(service.options,
+                             ["OpenAI · ChatGPT 订阅", "Anthropic · Claude 订阅", "DeepSeek API"])
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(claude, "check_login", return_value=(["fixture"], {})), \
+                patch.object(claude, "quota_available", return_value=True):
+            st.cache_data.clear()
+            # An expired login passes the status check, so the rejected call itself offers the login entry.
+            ui, _ = self.shared_project(scratch, **base | dict(
+                error="Claude 登录已失效", error_type="ModelAuthError"))
+            self.assertIn("打开 Claude 登录", [row.label for row in ui.button])
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
+                patch.object(claude, "check_login", return_value=(["fixture"], {})), \
+                patch.object(claude, "quota_available", return_value=True):
+            st.cache_data.clear()
+            ui, _ = self.shared_project(scratch, **base | dict(
+                error="Claude 订阅额度已用完", error_type="ModelQuotaError"))
+            primary = next(row for row in ui.button if row.label == "继续信息综合")
+            self.assertTrue(primary.proto.disabled)
+            next(row for row in ui.button if row.label == "重新查询 Claude 额度").click().run()
+            self.assertFalse(ui.exception)
+            self.assertFalse(next(row for row in ui.button if row.label == "继续信息综合").proto.disabled)
+
+    def test_online_deployment_still_offers_only_deepseek(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "0"}):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "new"
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(next(box for box in ui.selectbox if box.label == "AI 服务").options, ["DeepSeek API"])
 
     def test_blocked_page_states_each_cause_once_and_keeps_actions_by_the_primary_button(self):
         base = dict(phase="blocked", retry="synthesis_queued", catalog_run="fixture", provider="chatgpt",
