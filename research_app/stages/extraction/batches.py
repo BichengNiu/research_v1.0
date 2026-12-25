@@ -11,7 +11,7 @@ from time import monotonic
 from research_core import common
 from research_core import retrieve
 from research_core import validate
-from research_app import calls, projects
+from research_app import calls, host, projects
 from research_app.stages.extraction import contracts, protocol, passes
 
 
@@ -294,6 +294,10 @@ def run_batch(work, task, *, call, events, stopped):
     except passes.BatchReviewError as exc:
         raise passes.BatchReviewError(f"第 {task['number']} 批：{exc}", chunks=exc.chunks,
                                       unit_failure=exc.unit_failure) from exc
+    except host.ModelTransportError:
+        # The type tells the pause page why the run stopped; a ValueError wrapper would hide it.
+        stopped.set()
+        raise
     except ValueError as exc:
         stopped.set()
         raise ValueError(f"第 {task['number']} 批：{exc}") from exc
@@ -403,7 +407,9 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                 except passes.BatchReviewError as exc:
                     record_review_failure(work, task, exc)
                 except Exception as exc:
-                    work["failed_batches"].add(task["number"])
+                    # A batch the provider never answered was not judged; it stays pending.
+                    if not isinstance(exc, host.ModelTransportError):
+                        work["failed_batches"].add(task["number"])
                     stopped.set()
                     if failure is None:
                         failure = exc
