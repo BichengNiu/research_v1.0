@@ -71,10 +71,10 @@ def skip_repair(generate, checkpoint, identity, reason):
 
 
 def patch_key(row):
-    """What a patch writes into a sentence: its text and the evidence it cites."""
+    """What a sentence holds after a patch: its text, the evidence it cites and its note."""
     text = row["cells"] if "cells" in row else row.get("text")
     return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
-            frozenset(row.get("evidence_ids") or ()))
+            frozenset(row.get("evidence_ids") or ()), row.get("note"))
 
 
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,
@@ -175,13 +175,13 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "Each failing block has a mode. For mode sentences, change only sentences: return one patch for every "
         "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
         "text and its evidence_ids, with an optional note. A claim shown with cells is a table row: its patch "
-        "gives cells, a list of one string per header, instead of text. A patch "
+        "gives cells, a list of one string per header, instead of text. " + patch_mod.NOTE_RULE + " A patch "
         "must name a claim listed in patchable_claims; the host replaces only that sentence and keeps every other "
         "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
         "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
         "one replacement for that block (the block itself is malformed). Do not replace a mode sentences block "
         "and do not patch a mode block block. A failing sentence marked previous_patch_failed was already rewritten "
-        "once and failed the same program check: do not write it again with the same text and citations. supporting_evidence "
+        "once and failed the same program check: do not write it again with the same text, citations and note. supporting_evidence "
         "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
         "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
         "sentence must cite supplied evidence IDs. Use additions only to "
@@ -236,11 +236,12 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 raise ValueError("patch must name a supplied failing sentence exactly once")
             named.add((row["block"], row["claim"]))
             group, position = patch_mod.claim_slots(draft["blocks"][row["block"]])[row["claim"]]
-            patch_mod.patched_claim(group[position], row)  # a wrong shape is reported before a repeat
-            if patch_key(row) in tried:
+            claim = patch_mod.patched_claim(group[position], row)  # a wrong shape is reported before a repeat
+            if patch_key(claim) in tried:
                 raise ValueError(f"patch {row['block']}:{row['claim']} repeats a sentence that an earlier repair "
-                                 "wrote and the program check rejected again; remove each unsupported number or cite "
-                                 "a supplied supporting_evidence ID that contains it")
+                                 "wrote and the program check rejected again; remove each unsupported number, cite "
+                                 'a supplied supporting_evidence ID that contains it, or fix or delete ("note": "") '
+                                 "a faulty note")
         for index, claims in required.items():
             if unpatched := sorted(claim for claim in claims if (index, claim) not in named):
                 raise ValueError("repair must patch every failing sentence: "
@@ -331,7 +332,9 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 common.save_record(refused, {"error": message})
             raise ValueError(message)
     repaired = patch_mod.apply_patches(draft, patches, sentence_targets)
-    tried.update(patch_key(row) for row in patches)
+    for row in patches:
+        group, position = patch_mod.claim_slots(repaired["blocks"][row["block"]])[row["claim"]]
+        tried.add(patch_key(group[position]))
     replaced = {row["index"]: row["block"] for row in replacements}
     blocks = [replaced.get(index, block) for index, block in enumerate(repaired["blocks"])]
     # Insert from the end so earlier insertions never shift later positions; equal positions keep model order.

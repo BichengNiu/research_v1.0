@@ -95,6 +95,6 @@ class CheckpointIdentity(unittest.TestCase):
         hashes = {
             "68a1e9bb5972fdd86d5998bb83cdd44c59c0f45b4839648c00a7fcbaa84c39be": "c7bf727e2cacbd49dc13c4b04ac2a7801cf46107d3be8004cdb6b264382da88a",
             "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59": "c89131c42a8540b5da6acb1d663a03cdb56dcd3c7be188e30f17a53317b53df6",
-            "9306487b65995f5a8daed255baabd3ffea8013865a297bde4250d014ccc2954f": "309658e0e7c05342cf48a813566353a137748633e1f0129e2b6fd9241ed389f9",
+            "9306487b65995f5a8daed255baabd3ffea8013865a297bde4250d014ccc2954f": "904c985f4e2e4ad1cf94480878c45a71ff6dfd067d605f84bb59c2835a78a090",
         }
         self.assertEqual(digest, hashes[collaboration_mod._PROTOCOL])

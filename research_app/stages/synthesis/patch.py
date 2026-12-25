@@ -7,6 +7,10 @@ from research_core.document.validate import unit_statement
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 
+NOTE_RULE = ('A patch note replaces the sentence\'s note and "note": "" deletes it; an omitted note is kept only when '
+             "the sentence's text and citations stay the same.")
+
+
 def claim_slots(block):
     """(container, position) of every claim of a claim-bearing block in reading order, else None.
 
@@ -86,8 +90,10 @@ def patched_claim(old, patch):
              and isinstance(claim.get("note", ""), str))
     if not valid:
         raise ValueError("patch field types are invalid")
-    # A patch that omits the note of a sentence it leaves as it was keeps that note.
-    if ("note" not in claim and old.get("note") and claim[shape[0]] == old.get(shape[0])
+    # Only "note": "" deletes a note; omitting it keeps the note of a sentence left as it was.
+    if claim.get("note") == "":
+        del claim["note"]
+    elif ("note" not in claim and old.get("note") and claim[shape[0]] == old.get(shape[0])
             and set(claim["evidence_ids"]) == set(old.get("evidence_ids") or ())):
         claim["note"] = old["note"]
     return claim
@@ -132,7 +138,8 @@ class ReviewPatch:
         "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
         "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
         "same block only when the issue requires it), with the new text, its evidence_ids and an optional note. A claim "
-        "shown with cells is a table row: its patch gives cells, a list of one string per header, instead of text. The host replaces only the named sentences and keeps everything else exactly as it is, so "
+        "shown with cells is a table row: its patch gives cells, a list of one string per header, instead of text. "
+        + NOTE_RULE + " The host replaces only the named sentences and keeps everything else exactly as it is, so "
         "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
         "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
         "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized. "

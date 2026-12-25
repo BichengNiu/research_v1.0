@@ -112,6 +112,17 @@ def patch_first_claim(failing, text=None):
             "evidence_ids": claim["evidence_ids"]}
 
 
+class Noted(Run):
+    """Every section draft carries a note on its first sentence."""
+
+    def model(self, prompt, data):
+        result = super().model(prompt, data)
+        for block in result.get("blocks", []):
+            if block.get("claims"):
+                block["claims"][0]["note"] = "报告未给出发布日期。"
+        return result
+
+
 def replace_cited(test, eid, text):
     def repair(data):
         (failing,) = data["failing_blocks"]
@@ -176,6 +187,28 @@ class SentencePatch(unittest.TestCase):
             repair_mod.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE, synthesis_fixture.TASK,
                                        section_title="测试", attempt=1, tried=tried)
         self.assertIn("patch must contain block, claim, cells", payloads[1]["validation_feedback"])
+
+    def test_a_bad_note_is_deleted_or_fixed_without_counting_as_a_repeat(self):
+        bad = claim(0, note="见[E1]")  # the program check refuses brackets in a note
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: invalid plain text: note"]})
+        for note in ("", "改好的附注。"):
+            with self.subTest(note=note), TemporaryDirectory() as temp:
+                # The first answer omits the note, so it would leave the sentence exactly as it already failed.
+                responses = [{"patches": [sentence_fix(0, 0, 0)]}, {"patches": [sentence_fix(0, 0, 0, note=note)]}]
+                payloads, tried = [], {repair_mod.patch_key(bad)}
+
+                def generate(prompt, payload):
+                    payloads.append(payload)
+                    return responses.pop(0)
+
+                repaired = repair_mod.targeted_repair(
+                    generate, Path(temp), {"blocks": [paragraph(bad)]}, defect, EVIDENCE, synthesis_fixture.TASK,
+                    section_title="测试", attempt=1, tried=tried)
+                self.assertIn("repeats a sentence", payloads[1]["validation_feedback"])
+                expected = claim(0, note=note) if note else claim(0)
+                self.assertEqual(repaired["blocks"][0]["claims"], [expected])
+                self.assertEqual(patch_mod.failing_claims(repaired["blocks"][0], EVIDENCE, True), [])
+                self.assertIn(repair_mod.patch_key(expected), tried)
 
     def test_patch_of_an_unnamed_sentence_is_rejected_and_requested_again(self):
         draft = {"blocks": [paragraph(claim(0), broken(1), claim(2))]}
@@ -360,14 +393,6 @@ class SemanticReview(unittest.TestCase):
         self.assertFalse([text for text in texts if collaboration_mod.OPEN_PREFIX in text], texts)
 
     def test_a_patch_that_only_omits_the_note_keeps_it_and_leaves_the_finding_open(self):
-        class Noted(Run):
-            def model(self, prompt, data):
-                result = super().model(prompt, data)
-                for block in result.get("blocks", []):
-                    if block.get("claims"):
-                        block["claims"][0]["note"] = "报告未给出发布日期。"
-                return result
-
         def echo(data):
             return {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
         run = Noted(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
@@ -375,6 +400,14 @@ class SemanticReview(unittest.TestCase):
         self.assertEqual([row["text"] for row in run.candidate["notes"]], ["报告未给出发布日期。"] * len(IDS))
         texts = run.candidate["limitations"]
         self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+
+    def test_an_explicitly_deleted_note_resolves_the_finding(self):
+        def drop(data):
+            return {"patches": [dict(patch_first_claim(row), note="") for row in data["failing_blocks"]]}
+        run = Noted(self, issues=lambda data: [self.finding(data, IDS[0])], repair=drop).run()
+        self.assertEqual(len(run.candidate["notes"]), len(IDS) - 1)
+        texts = run.candidate["limitations"]
+        self.assertFalse([text for text in texts if collaboration_mod.OPEN_PREFIX in text], texts)
 
     def test_finding_without_location_is_disclosed_without_repair(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="正文覆盖不足")]).run()
