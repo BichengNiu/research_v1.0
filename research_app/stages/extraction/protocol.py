@@ -313,7 +313,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
         )
     prompt += ("" if numeric_only else contracts.COMPACT_SOURCE_FIELDS) + contracts.COMPACT_ATOM_FIELDS
-    if payload["validation_feedback"]:
+    # DeepSeek's contract above already names the claim language; the subscription first pass needs it here.
+    if payload["validation_feedback"] or (extracting and api_key is None):
         prompt += " Write claim in the source language, and write unit exactly as printed in the source."
     if api_key is not None:
         response = host.model(prompt + "\n" + contracts.TAXONOMY, compact, api_key=api_key,
