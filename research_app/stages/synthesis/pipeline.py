@@ -623,7 +623,9 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             block, claim = (issues[number][field] for field in ("block", "claim"))
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
             new_group, new_position = patch_mod.claim_slots(normalized["blocks"][block])[claim]
-            if repair_mod.patch_key(old_group[old_position]) != repair_mod.patch_key(new_group[new_position]):
+            old, new = old_group[old_position], new_group[new_position]
+            # A finding can be answered in the sentence's note alone (for example a missing report date).
+            if (repair_mod.patch_key(old), old.get("note")) != (repair_mod.patch_key(new), new.get("note")):
                 resolved.add(number)
     if repair_indices:
         save_sections(ctx, sections)

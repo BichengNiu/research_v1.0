@@ -64,7 +64,7 @@ class Run:
         if prompt.startswith("Plan one coherent"):
             return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
         if prompt.startswith("Assign each supplied atom"):
-            return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+            return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in data["groups"]}}
         if prompt.startswith("Audit reviewed sections"):
             self.calls["audit"] += 1
             self.payloads["audit"] = data
@@ -159,6 +159,24 @@ class SentencePatch(unittest.TestCase):
         self.assertEqual(claims[2], original["blocks"][0]["claims"][2])
         self.assertEqual(claims[1], claim(1))
 
+    def test_a_table_row_written_as_text_is_told_to_use_cells_even_when_it_repeats(self):
+        draft = {"blocks": [{"kind": "table", "headers": ["机构", "内容"],
+                             "rows": [dict(cells=["机构A", "乙"], evidence_ids=[])]}]}
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: x"]})
+        responses = [{"patches": [dict(block=0, claim=0, text=["机构A", "甲"], evidence_ids=[IDS[1]])]},
+                     {"patches": [dict(block=0, claim=0, cells=["机构A", "丙"], evidence_ids=[IDS[1]])]}]
+        payloads = []
+
+        def generate(prompt, payload):
+            payloads.append(payload)
+            return responses.pop(0)
+
+        tried = {repair_mod.patch_key(dict(cells=["机构A", "甲"], evidence_ids=[IDS[1]]))}
+        with TemporaryDirectory() as temp:
+            repair_mod.targeted_repair(generate, Path(temp), draft, defect, EVIDENCE, synthesis_fixture.TASK,
+                                       section_title="测试", attempt=1, tried=tried)
+        self.assertIn("patch must contain block, claim, cells", payloads[1]["validation_feedback"])
+
     def test_patch_of_an_unnamed_sentence_is_rejected_and_requested_again(self):
         draft = {"blocks": [paragraph(claim(0), broken(1), claim(2))]}
         defect = draft_mod.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: x"]})
@@ -213,6 +231,7 @@ class SentencePatch(unittest.TestCase):
         # A table row is shown to the model as its cells under the table headers, the shape a patch must return.
         row = self.payloads[0]["failing_blocks"][1]["claims"][1]
         self.assertEqual((row["cells"], row["headers"]), (["机构A", "乙"], ["机构", "内容"]))
+        self.assertNotIn("text", row)
 
     def test_a_malformed_block_is_replaced_whole_and_cannot_be_patched(self):
         draft = {"blocks": [{"kind": "invalid"}, paragraph(claim(0))]}
@@ -330,6 +349,15 @@ class SemanticReview(unittest.TestCase):
         texts = run.candidate["limitations"]
         self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
         self.assertTrue(any("未改动任何正文块" in text for text in texts), texts)
+
+    def test_a_repair_that_only_changes_a_note_resolves_the_finding(self):
+        def noted(data):
+            return {"patches": [dict(patch_first_claim(row), note="报告未给出发布日期。")
+                                for row in data["failing_blocks"]]}
+        run = Run(self, issues=lambda data: [self.finding(data, IDS[0])], repair=noted).run()
+        self.assertIn("报告未给出发布日期", str(run.candidate["notes"]))
+        texts = run.candidate["limitations"]
+        self.assertFalse([text for text in texts if collaboration_mod.OPEN_PREFIX in text], texts)
 
     def test_finding_without_location_is_disclosed_without_repair(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="正文覆盖不足")]).run()
@@ -1076,6 +1104,14 @@ class ReviewPatchTests(unittest.TestCase):
         mains = [data for prompt, data in log if prompt.startswith("COLLABORATION main")]
         self.assertIn("rejected by the program check", mains[1]["validation_feedback"])
 
+    def test_patched_sentence_with_a_number_its_evidence_lacks_is_rejected(self):
+        log = []
+        result = self.run_review(self.model(
+            verdicts=[self.good("该指标增长99.9%。"), self.good("改写后的句子。")], log=log))
+        mains = [data for prompt, data in log if prompt.startswith("COLLABORATION main")]
+        self.assertIn("unsupported numbers in cited sentence: 99.9", mains[1]["validation_feedback"])
+        self.assertEqual(result["blocks"][0]["claims"][0]["text"], "改写后的句子。")
+
     def test_identical_rejection_is_not_retried_and_the_finding_is_disclosed(self):
         log, audit = [], {}
         result = self.run_review(self.model(verdicts=[{"patches": []}] * 3, log=log), audit)
@@ -1149,6 +1185,13 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(len(reviews), 2)
         self.assertIn("'section': 6", reviews[1]["validation_feedback"])
         self.assertEqual(audit["decisions"], {"A1": "accept"})
+
+    def test_a_table_row_is_focused_as_cells_without_a_joined_text(self):
+        draft = {"blocks": [{"kind": "table", "headers": ["机构", "内容"],
+                             "rows": [dict(cells=["机构A", "乙"], evidence_ids=[])]}]}
+        (block,) = self.patch.focus(draft, {"A1": issue(block=0, claim=0)})["blocks"]
+        self.assertEqual(block["claims"], [dict(claim=0, evidence_ids=[], cells=["机构A", "乙"],
+                                                headers=["机构", "内容"])])
 
     def test_apply_replaces_only_named_sentences(self):
         revised = self.patch.apply(self.draft, self.good("改写后的句子。"), {"A1": issue(block=0, claim=0)})

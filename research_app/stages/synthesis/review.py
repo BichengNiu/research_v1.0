@@ -149,7 +149,7 @@ def review_sections(ctx, sections):
             continue
         findings = audit.get("material_issues", {})
         material.extend(collaboration.open_note(row) for row in findings.values())
-        updated_sections = {}
+        failed = set()
         revised = {row["index"]: row for row in result["sections"]}
         for index in group:
             if index not in revised:
@@ -168,11 +168,13 @@ def review_sections(ctx, sections):
                 # identify the retained partition. Its compiled paragraph IDs may differ.
                 notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核修订未通过程序校验，"
                              "保留原稿：" + exc.diagnostic(300, section=index))
-                opinions.extend(collaboration.open_note(row) for row in findings.values())
-                break
-            updated_sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)
-        else:
-            for index, section in updated_sections.items():
-                sections[index] = section
-            opinions.extend(collaboration.open_notes(audit))
+                failed.add(index)
+                continue
+            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)
+        # A rejected section keeps its draft, so the findings located in it stay open. Only a single-section unit
+        # may leave a finding's section out.
+        unresolved = dict(audit.get("open_issues", {}))
+        unresolved.update((name, row) for name, row in findings.items()
+                          if row.get("section", group[0] if len(group) == 1 else None) in failed)
+        opinions.extend(collaboration.open_note(row) for row in unresolved.values())
     return sections, notes, opinions, material

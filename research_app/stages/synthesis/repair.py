@@ -95,9 +95,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         :max(0, synthesis_contracts_mod.SYNTHESIS_REPAIR_SUGGESTED_LIMIT - len(requested))]
 
     def claim_rows(block, slots):
-        return [dict(claim=ordinal, text=patch_mod.claim_sentence(group[position]),
-                     **(dict(cells=group[position]["cells"], headers=block.get("headers"))
-                        if "cells" in group[position] else {}))
+        return [dict(claim=ordinal, **patch_mod.claim_view(block, group[position]))
                 for ordinal, (group, position) in enumerate(slots)]
 
     for index in indices:
@@ -176,7 +174,8 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         '"additions":[{"after":-1,"block":{}}]}. '
         "Each failing block has a mode. For mode sentences, change only sentences: return one patch for every "
         "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
-        "text (for a table row cells, a list of strings) and its evidence_ids, with an optional note. A patch "
+        "text and its evidence_ids, with an optional note. A claim shown with cells is a table row: its patch "
+        "gives cells, a list of one string per header, instead of text. A patch "
         "must name a claim listed in patchable_claims; the host replaces only that sentence and keeps every other "
         "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
         "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
@@ -236,12 +235,12 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                     or (row["block"], row["claim"]) in named):
                 raise ValueError("patch must name a supplied failing sentence exactly once")
             named.add((row["block"], row["claim"]))
+            group, position = patch_mod.claim_slots(draft["blocks"][row["block"]])[row["claim"]]
+            patch_mod.patched_claim(group[position], row)  # a wrong shape is reported before a repeat
             if patch_key(row) in tried:
                 raise ValueError(f"patch {row['block']}:{row['claim']} repeats a sentence that an earlier repair "
                                  "wrote and the program check rejected again; remove each unsupported number or cite "
                                  "a supplied supporting_evidence ID that contains it")
-            group, position = patch_mod.claim_slots(draft["blocks"][row["block"]])[row["claim"]]
-            patch_mod.patched_claim(group[position], row)
         for index, claims in required.items():
             if unpatched := sorted(claim for claim in claims if (index, claim) not in named):
                 raise ValueError("repair must patch every failing sentence: "

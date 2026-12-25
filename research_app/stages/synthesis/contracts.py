@@ -125,7 +125,9 @@ STALE_LIMITATIONS_PROMPT = (
 SEMANTIC_CHECKS = (
     "Semantic checks against the cited evidence, never by wording alone. (1) Attribution: a sentence that states "
     "values for several institutions or sources must cite evidence supporting each of them; name any institution "
-    "or value whose evidence is not cited (candidate evidence with the same value may support another source). "
+    "or value whose evidence is not cited (candidate evidence with the same value may support another source); a "
+    "statement that its source paragraph or table row gives as an institution's figure or view must name that "
+    "institution, even when the cited item's original_institution is empty. "
     "(2) Versions: two different values for the same institution, indicator and period need the body to say they "
     "are different versions, scopes or releases and to say when the evidence gives no report date. (3) Repetition: "
     "sentences that state the same fact, even with different evidence IDs, should be stated once. (4) Do not report "

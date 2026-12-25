@@ -37,6 +37,30 @@ class ReviewUnits(unittest.TestCase):
                 task={"language": "zh"}, evidence={}, books={}, instructions="", payload={"scope": {}},
                 generate=lambda prompt, data: {}, root=Path("review")), sections)
 
+    def test_a_rejected_section_revision_keeps_the_other_sections_of_its_unit(self):
+        sections = fake_sections(2)
+        findings = {"A1": dict(problem="first section finding", section=0),
+                    "A2": dict(problem="second section finding", section=1)}
+
+        def run(generate, *args, audit, **kwargs):
+            audit.update(open_issues={}, material_issues=findings)
+            return {"sections": [dict(index=i, title=f"S{i}", blocks=[{"kind": f"revised {i}"}]) for i in range(2)]}
+
+        def validate(candidate, *args, **kwargs):
+            if candidate["title"] == "S0":
+                raise draft_mod.SynthesisDefect("bad")
+            return {"dispositions": {}}, "", candidate, None, None
+
+        with patch.object(review_mod, "review_unit_groups", return_value=[[0, 1]]), \
+                patch.object(collaboration, "run", run), patch.object(draft_mod, "validate_draft", validate):
+            result, notes, opinions, _ = review_mod.review_sections(context_mod.SynthesisContext(
+                task={"language": "zh"}, evidence={}, books={}, instructions="", payload={"scope": {}},
+                generate=lambda prompt, data: {}, root=Path("review")), sections)
+        self.assertEqual([row["draft"]["blocks"] for row in result], [[], [{"kind": "revised 1"}]])
+        self.assertEqual(opinions, [OPEN + "first section finding"])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("「S0」复核修订未通过程序校验", notes[0])
+
     def test_review_group_splits_serialize_each_section_once(self):
         sections = fake_sections(16)
         for index, section in enumerate(sections):
