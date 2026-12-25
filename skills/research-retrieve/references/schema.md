@@ -36,7 +36,7 @@ JSON 拒绝重复键及非有限数值。`parsed`、`evidence`、`plan.json` 为
 
 ## 文档记录与图表
 
-`parsed/<parse-key>.json` payload: `source`（sources/相对路径）、`source_hash`、`size`、`backend`、`parse_version`、`adapter_hash`、`parse_status`（parsed/partial/failed）、`issues`、`chunks`、`visuals`、可选 `web`。每个 chunk: `chunk_id, location, kind, text, text_hash`。解析阶段识别结构标题；超长文本优先按临近句界切分，无法找到句界时保留连续字符位置，宿主需结合相邻块阅读。PDF chunk 另有 `page`（1基）及 `bbox`（解析器坐标）。位置和 ID 来自程序；DOCX 图表由宿主视觉转录；PDF 文字层之外内容、复杂表格、对象无法核验时阻塞。原始 DOCX/PDF 文档保持只读，`visuals` 仅存原图位置、哈希及处置元数据。解析记录只保存一份转录正文，并保留图表 method、review_note、status、resolved；完整状态不得含未解决图表。DOCX 单元格段落保留换行，原生线性数学文字保留；无法可靠表达的结构化公式标不完整。TXT、Markdown 和 CSV 自动识别 UTF-8（含 BOM）或 GBK。Markdown 保留原始行，识别的标题在 location 中标记层级。逗号 CSV 与 TSV 保留原始行，分号或制表符分隔的 CSV 按相同单元格边界序列化为逗号 CSV。显式视觉适配改变时更新当前解析记录。原始文件的解析能力受宿主、PyMuPDF 与格式限制。
+`parsed/<parse-key>.json` payload: `source`（sources/相对路径）、`source_hash`、`size`、`backend`、`parse_version`、`adapter_hash`、`parse_status`（parsed/partial/failed）、`issues`、`chunks`、`visuals`、可选 `web`、`confirmation`。`parse_status: parsed` 表示程序解析完整，或研究者已确认在缺少所列内容的情况下继续处理（见「不完整解析的人工确认」）。每个 chunk: `chunk_id, location, kind, text, text_hash`。解析阶段识别结构标题；超长文本优先按临近句界切分，无法找到句界时保留连续字符位置，宿主需结合相邻块阅读。PDF chunk 另有 `page`（1基）及 `bbox`（解析器坐标）。位置和 ID 来自程序；DOCX 图表由宿主视觉转录；PDF 文字层之外内容、复杂表格、对象无法核验时阻塞。原始 DOCX/PDF 文档保持只读，`visuals` 仅存原图位置、哈希及处置元数据。解析记录只保存一份转录正文，并保留图表 method、review_note、status、resolved；完整状态不得含未解决图表。DOCX 单元格段落保留换行，原生线性数学文字保留；无法可靠表达的结构化公式标不完整。TXT、Markdown 和 CSV 自动识别 UTF-8（含 BOM）或 GBK。Markdown 保留原始行，识别的标题在 location 中标记层级。逗号 CSV 与 TSV 保留原始行，分号或制表符分隔的 CSV 按相同单元格边界序列化为逗号 CSV。显式视觉适配改变时更新当前解析记录。原始文件的解析能力受宿主、PyMuPDF 与格式限制。
 
 所有宿主和 CLI 统一采用 `docx-6`，按完整行缩小图表转录块，同一原图的转录文本和字符位置连续保留；转录块置于原图在正文中的阅读位置（所在段落或表格之后），与所在章节标题和相邻正文共享上下文。块 ID 不变；`docx-5` 解析记录按新版本重新解析（适配器保留时无需重新转录），其原子缓存随解析校验和变化重新提取。
 
@@ -48,9 +48,13 @@ DOCX 补充适配器（输入文件，不需复制进缓存）：
 
 无研究文字的图片可用 `status: no_research_text` 并说明原因。`method` 为 `visual_transcription` 或 `ocr_reviewed`。不得替换原生正文；原图无法读取则不标完成。若唯一视觉解析缓存损坏且原适配器未保留，必须重新转录原图。
 
+## 不完整解析的人工确认
+
+适配器可带 `confirmation: {"confirmed_issues": ["…"], "confirmed_at": "ISO-8601"}`；该字段适用于所有解析后端，非 DOCX 适配器的 `images` 必须为空。仅当 `confirmed_issues` 与本次解析得到的问题清单完全一致、有可读取内容且不含 `unresolved visual` 时生效：解析记 `parsed`、`issues` 清空，`confirmation` 写入解析记录。原件哈希或问题清单变化即失效，须重新确认。图片仍逐张核对，不能用确认跳过。DOCX 中没有任何 drawing 引用、因而不进入图片核对的 `word/media` 文件另记 `unscanned pictures:` 问题。应用只在研究者于界面勾选核对声明并点击「确认并继续提取」时写入确认，不自动放行。`confirmation` 随计划任务和资料库验收记录保存；综合快照按来源携带 `confirmed_issues`，成稿「局限与说明」逐来源披露。
+
 ## PDF 解析
 
-PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；识别到的有边框表格按行保存为带坐标的 csv_row；复杂图表、扫描件或无文本页标为 partial/failed，阻止完整性验收。只对可恢复的失败使用 `--retry-parse` 和新 RUN；同一 PDF 内容的 partial 不重复解析，图形、图像、扫描件无自动视觉适配器。修正原件或升级解析规则后才重新解析。
+PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；识别到的有边框表格按行保存为带坐标的 csv_row；复杂图表、扫描件或无文本页标为 partial/failed，阻止完整性验收；partial 只能按上节由研究者确认后继续。只对可恢复的失败使用 `--retry-parse` 和新 RUN；同一 PDF 内容的 partial 不重复解析，图形、图像、扫描件无自动视觉适配器。修正原件或升级解析规则后才重新解析。
 
 ## 提交 result.json
 

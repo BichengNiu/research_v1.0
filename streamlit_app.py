@@ -1,6 +1,7 @@
 """金轩写作的 Streamlit 界面。"""
 from base64 import b64encode
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import PurePosixPath
 from time import monotonic, time
@@ -1315,8 +1316,37 @@ def inline_parse_warnings(folder, state):
         st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
         if state["phase"] == "blocked":
             visuals(folder, state, source, inline=True)
-    for issue in state.get("parse_issues", []):
-        st.warning(f"{labels.get(issue['source'], issue['source'])} 解析未完成。{issue['reason']}")
+    parse_confirmation(folder, state, labels)
+
+
+def start_extraction(folder, state, **changes):
+    transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, frozen_books=state["books"],
+               feedback=[], correct=[], progress=None, parse_issues=[], error=None, **changes)
+
+
+def parse_confirmation(folder, state, labels):
+    """List what was not parsed; only an explicit, recorded confirmation continues without it."""
+    issues = state.get("parse_issues", [])
+    for issue in issues:
+        label = labels.get(issue["source"], issue["source"])
+        if unparsed := issue.get("issues"):
+            listed = "\n".join(f"- {ingest.describe_issue(text)}" for text in unparsed)
+            st.warning(f"{label} 解析未完成，以下内容未解析：\n\n{listed}")
+        else:
+            st.warning(f"{label} 解析未完成。{issue['reason']}")
+    if not issues or not all(ingest.confirmable(issue.get("issues")) for issue in issues):
+        return
+    key = f"parse-confirm-{folder.name}-{state['retrieve_run']}"
+    agreed = st.checkbox("我已核对上述未解析内容，确认在缺少这些内容的情况下继续提取", key=key)
+    if st.button("确认并继续提取", disabled=not agreed, key=key + "-run"):
+        hashes = {row["source"]: row["hash"] for row in state["sources"]}
+        confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        adapters = dict(state["adapters"])
+        for issue in issues:
+            source = issue["source"]
+            adapters[source] = dict(source_hash=hashes[source], images=adapters.get(source, {}).get("images", []),
+                                    confirmation=dict(confirmed_issues=issue["issues"], confirmed_at=confirmed_at))
+        start_extraction(folder, state, adapters=adapters)
 
 
 def extraction_form(folder, state, *, intake=False):
@@ -1385,9 +1415,7 @@ def extraction_form(folder, state, *, intake=False):
                     digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
                     adapters[source] = dict(source_hash=digest, images=entries)
                 changes["adapters"] = adapters
-            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                       frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                       parse_issues=[], error=None, **changes)
+            start_extraction(folder, state, **changes)
 
 
 def source_titles(state):

@@ -18,6 +18,31 @@ ROWS = "| 房地产业 | -2.5% | 11.8% |\n| 制造业 | -0.9% | — |\n"
 IMAGE = "word/document.xml/image 1/word/media/image1.png"
 
 
+def unparsed_layout_document(sentence="机构A预计2027年石油GDP增长6.5%。", *, drawing=False):
+    """A DOCX with a merged cell and a picture part that no drawing places, so parsing stays partial."""
+    picture = '<w:p><w:r><w:drawing><a:blip r:embed="img"/></w:drawing></w:r></w:p>' if drawing else ""
+    raw = io.BytesIO()
+    with ZipFile(raw, "w") as archive:
+        archive.writestr("word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>'
+            f'<w:p><w:r><w:t>{sentence}</w:t></w:r></w:p>{picture}'
+            '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>'
+            '<w:p><w:r><w:t>机构B统计口径</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>')
+        if drawing:
+            archive.writestr("word/_rels/document.xml.rels",
+                             '<Relationships><Relationship Id="img" Type="test/image" Target="media/image1.png"/></Relationships>')
+            archive.writestr("word/media/image1.png", b"picture")
+        archive.writestr("word/media/background.png", b"background")
+    return raw.getvalue()
+
+
+def confirmation_adapter(raw, issues):
+    return dict(source_hash=ingest.digest(raw), images=[],
+                confirmation=dict(confirmed_issues=list(issues), confirmed_at="2026-12-25T11:00:00+00:00"))
+
+
 def visual_chunks():
     first = dict(chunk_id="CHhead", kind="visual_transcription", text=HEADER,
                  location=f"{IMAGE}/chars 1-{len(HEADER)}")
@@ -444,6 +469,49 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(validate.section_heading(record["chunks"], visual["chunk_id"])["text"], "Emirates NBD:")
         context = batches_mod.required_context(record["chunks"])
         self.assertIn(0, context[2])
+
+    def test_researcher_confirmation_completes_only_the_exact_unparsed_list(self):
+        raw = unparsed_layout_document()
+        partial = ingest.parse_document(raw, "sources/layout.docx")
+        self.assertEqual(partial["parse_status"], "partial")
+        self.assertIn("unscanned pictures: word/media/background.png", partial["issues"])
+        adapter = confirmation_adapter(raw, partial["issues"])
+
+        confirmed = ingest.parse_document(raw, "sources/layout.docx", adapter)
+        self.assertEqual((confirmed["parse_status"], confirmed["issues"]), ("parsed", []))
+        self.assertEqual(confirmed["confirmation"], adapter["confirmation"])
+        validate.validate_parse(confirmed)
+
+        stale = ingest.parse_document(raw, "sources/layout.docx", confirmation_adapter(raw, partial["issues"][:-1]))
+        self.assertEqual(stale["parse_status"], "partial")
+        self.assertNotIn("confirmation", stale)
+
+        changed = ingest.parse_document(unparsed_layout_document("修订后的正文。"), "sources/layout.docx", adapter)
+        self.assertEqual(changed["parse_status"], "failed")
+        self.assertIn("adapter hash mismatch", changed["issues"][0])
+
+    def test_unreviewed_picture_cannot_be_confirmed_away(self):
+        raw = unparsed_layout_document(drawing=True)
+        partial = ingest.parse_document(raw, "sources/layout.docx")
+        self.assertTrue(any(issue.startswith("unresolved visual: ") for issue in partial["issues"]))
+        record = ingest.parse_document(raw, "sources/layout.docx", confirmation_adapter(raw, partial["issues"]))
+        self.assertEqual(record["parse_status"], "partial")
+
+    def test_confirmation_also_applies_to_an_incomplete_web_page_file(self):
+        raw = "<html><body><h1>报告</h1><p>石油产量增加。</p><img src='chart.png'></body></html>".encode()
+        partial = ingest.parse_document(raw, "sources/page.html")
+        self.assertEqual(partial["parse_status"], "partial")
+        record = ingest.parse_document(raw, "sources/page.html", confirmation_adapter(raw, partial["issues"]))
+        self.assertEqual(record["parse_status"], "parsed", record["issues"])
+        validate.validate_parse(record)
+
+    def test_unparsed_content_is_described_in_chinese_categories(self):
+        self.assertEqual(
+            ingest.describe_issue("word/header2.xml: complex content needs review: gridSpan, instrText, fldSimple"),
+            "页眉：域代码（只保留显示结果）、合并单元格（行列对应可能错位）")
+        self.assertEqual(ingest.describe_issue("unscanned pictures: word/media/image1.png, word/media/image8.jpeg"),
+                         "未扫描的图片文件（不进入图片核对）：word/media/image1.png, word/media/image8.jpeg")
+        self.assertEqual(ingest.describe_issue("HTML 包含需要人工核对的媒体内容"), "HTML 包含需要人工核对的媒体内容")
 
     def test_table_row_header_anchor_is_found_across_segments(self):
         first, second = visual_chunks()

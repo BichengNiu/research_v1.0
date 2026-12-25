@@ -154,8 +154,15 @@ def bundle_fields(bundle):
         sequence(r['unresolved'],'unresolved')
 
 
+def validate_confirmation(confirmation):
+    """A researcher's recorded decision to continue without the listed unparsed content."""
+    fields(confirmation, ('confirmed_issues','confirmed_at'), label='parse confirmation')
+    issues = sequence(confirmation['confirmed_issues'], 'confirmed issues')
+    if not issues or not all(nonempty(x) for x in issues) or not nonempty(confirmation['confirmed_at']):
+        raise ValueError('invalid parse confirmation')
+
 def validate_parse(doc):
-    fields(doc, ('source','source_hash','size','backend','parse_version','adapter_hash','parse_status','issues','chunks','visuals'), ('web',), 'parsed document')
+    fields(doc, ('source','source_hash','size','backend','parse_version','adapter_hash','parse_status','issues','chunks','visuals'), ('web','confirmation'), 'parsed document')
     if type(doc['size']) is not int or doc['size']<0: raise ValueError('invalid document size')
     if 'web' in doc and doc['backend']!='web': raise ValueError('unexpected web provenance')
     for visual in sequence(doc['visuals'],'visuals'):
@@ -174,6 +181,9 @@ def validate_parse(doc):
     seen=set()
     locs=set()
     if doc['parse_status']=='parsed' and (not chunks or issues): raise ValueError('inconsistent complete parse')
+    if 'confirmation' in doc:
+        validate_confirmation(doc['confirmation'])
+        if doc['parse_status']!='parsed': raise ValueError('unapplied parse confirmation')
     if doc['parse_status']!='parsed' and not issues: raise ValueError('incomplete parse requires issues')
     if (doc['parse_status']=='failed' and chunks) or (doc['parse_status']=='partial' and not chunks): raise ValueError('inconsistent incomplete parse')
     kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block','csv_row'},

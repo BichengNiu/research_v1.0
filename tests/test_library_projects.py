@@ -10,7 +10,7 @@ import unittest
 
 from research_app import library_admin, library_artifacts, library_changes, library_ingest, library_projects as projects, library_transfer, search, storage
 from research_app import jobs as jobs_mod
-from research_core import common, report
+from research_core import common, ingest, report, retrieve
 from research_app import host
 from research_core import analyze
 from research_core import selection
@@ -20,6 +20,7 @@ from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 from test_synthesize import retrieval, candidate, section_model, TASK
 from test_atom_workflow import AtomWorkflow, word_document
+from test_extraction_quality import confirmation_adapter, unparsed_layout_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
 
@@ -95,6 +96,38 @@ class SharedProjects(unittest.TestCase):
         analyze.prepare(folder,run,"S","A",dict(objective=plan["objective"],language="zh-CN",scope_confirmation="确认"))
         _,_,analysis_evidence = analyze.context(folder,"A")
         self.assertEqual(analysis_evidence,evidence)
+
+    def test_confirmed_unparsed_content_is_disclosed_in_the_synthesis_limitations(self):
+        raw = unparsed_layout_document()
+        with patch.object(host, "model", return_value={"fields": {}}):
+            batch, _ = library_ingest.initialize_batch(self.root, [("layout.docx", raw)],
+                provider="deepseek", api_key="test", credential_secret="test")
+        source = projects_mod.read_project(batch)["sources"][0]["source"]
+        issues = ingest.parse_document(raw, source)["issues"]
+        common.write_json(batch / "adapters.json", {source: confirmation_adapter(raw, issues)})
+        retrieve.plan(str(batch), "confirm", adapter_path=batch / "adapters.json")
+        retrieval(batch, "fixture")
+        state = projects_mod.read_project(batch)
+        state.update(phase="evidence_review", catalog_run="fixture-catalog")
+        projects_mod.save(batch / "state.json", state)
+        library_ingest.publish_batch(self.root, batch, lambda p, x: {
+            eid: dict(relation="pending", related_ids=[], increment="", reason="模拟") for eid in x["targets"]})
+
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认预测范围", self.model)
+        folder = projects.folder_for(self.root, self.project)
+        snapshot, evidence = document.upstream(folder, run)
+        self.assertEqual(list(snapshot["confirmed_issues"].values()), [issues])
+        plan = projects.read_selection(self.root, self.project, run)[0]
+        document.prepare(folder, run, "S", dict(TASK, objective=plan["objective"]))
+        _, work = common.run_paths(folder, "S", "synthesize")
+        c, md = candidate(evidence)
+        projects_mod.save(work / "candidate.json", c)
+        (work / "candidate.md").write_text(md, encoding="utf-8")
+        self.assertEqual(document.finish(folder, "S")["status"], "provisional")
+        published = (folder / "output" / "S" / "synthesis.md").read_text(encoding="utf-8")
+        self.assertIn("有内容未解析，经研究者确认后继续处理", published)
+        self.assertIn("合并单元格（行列对应可能错位）", published)
+        self.assertIn("word/media/background.png", published.replace("\\", ""))
 
     def test_selection_reads_increment_context_in_one_query(self):
         candidates = search.query_library(self.db, query="预计")

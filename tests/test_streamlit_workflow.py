@@ -2124,6 +2124,55 @@ class StreamlitWorkflow(unittest.TestCase):
             images = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["status"] for image in images], ["no_research_text"] * 2)
 
+    def test_unparsed_content_continues_only_after_an_explicit_confirmation(self):
+        from streamlit.testing.v1 import AppTest
+        from test_extraction_quality import unparsed_layout_document
+        from research_app.stages.extraction import batches as batches_mod
+        from research_core import ingest
+
+        page = "<html><body><h1>报告</h1><p>石油产量增加。</p><img src='chart.png'></body></html>".encode()
+        layout = unparsed_layout_document()
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("版式资料", [("layout.docx", layout), ("page.html", page)], False, provider="chatgpt")
+            state_path = folder / "state.json"
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            for book in state["books"].values():
+                book.update(confirmed=True, source_type="report")
+            state.update(phase="retrieve_queued", retrieve_run="first")
+            projects_mod.save(state_path, state)
+            with self.assertRaisesRegex(ValueError, "尚未完整解析") as blocked:
+                batches_mod.retrieve_job(folder, state, Mock())
+            jobs_mod.block_job(state, "retrieve_queued", blocked.exception, None)
+            projects_mod.save(state_path, state)
+
+            self.enterContext(patch.object(chatgpt, "check_login"))
+            self.enterContext(patch.object(jobs_mod, "work_once"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            warnings = "\n".join(warning.value for warning in ui.warning)
+            self.assertIn("合并单元格（行列对应可能错位）", warnings)
+            self.assertIn("未扫描的图片文件（不进入图片核对）：word/media/background.png", warnings)
+            self.assertIn("HTML 包含需要人工核对的媒体内容", warnings)
+            confirm = next(button for button in ui.button if button.label == "确认并继续提取")
+            self.assertTrue(confirm.disabled)
+            self.assertEqual(projects_mod.read(state_path)["adapters"], {})
+            next(box for box in ui.checkbox if box.label.startswith("我已核对上述未解析内容")).check().run()
+            next(button for button in ui.button if button.label == "确认并继续提取").click().run()
+            self.assertFalse(ui.exception)
+            saved = projects_mod.read(state_path)
+            self.assertEqual(saved["phase"], "retrieve_queued")
+            self.assertNotEqual(saved["retrieve_run"], "first")
+            for row in saved["sources"]:
+                adapter = saved["adapters"][row["source"]]
+                self.assertEqual(adapter["source_hash"], row["hash"])
+                record = ingest.parse_document((folder / row["source"]).read_bytes(), row["source"], adapter)
+                self.assertEqual(record["parse_status"], "parsed", record["issues"])
+
     def test_transcription_problems_flag_misplaced_table_paste(self):
         from research_app import transcription
 

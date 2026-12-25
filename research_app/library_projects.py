@@ -144,7 +144,8 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                     raise ValueError("selected source identity mismatch")
                 inventory.append(dict(source=source,source_hash=atom["source_hash"],size=meta["size"]))
                 profiles.append(meta["acceptance"]["profile"])
-                jobs.append(dict(source=source,parse_checksum=meta["acceptance"]["parse_checksum"]))
+                jobs.append(dict(source=source,**{key: meta["acceptance"][key] for key in ("parse_checksum","confirmation")
+                                                  if key in meta["acceptance"]}))
                 fields = dict(meta.get("bibliography",{}))
                 for k,v in meta.get("web",{}).items():
                     field = "date" if k == "publication_date" else k

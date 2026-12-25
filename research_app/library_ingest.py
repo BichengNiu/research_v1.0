@@ -176,6 +176,8 @@ def publish_batch(root, folder, generate, *, sources=None, progress=None):
                 metadata = dict(version, label=next(row["label"] for row in state["sources"] if row["source"] == source),
                                 acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
                                             "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
+                if "confirmation" in job:
+                    metadata["acceptance"]["confirmation"] = job["confirmation"]
                 chunk_ids = {chunk["chunk_id"] for chunk in document["chunks"]}
                 for atom in by_source[source]:
                     if (atom["source_id"] != sid or atom["source_hash"] != digest

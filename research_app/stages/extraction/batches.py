@@ -449,14 +449,17 @@ def retrieve_job(folder, state, generate):
         projects.save(adapter, state["adapters"])
     if plan is None:
         plan = retrieve.plan(folder, run, adapter_path=adapter, correct=state.get("correct", []))
-    state["parse_issues"] = [{"source": job["source"], "reason": job.get("reason")}
-                             for job in plan["jobs"] if job["action"] == "blocked"]
+    state["parse_issues"] = [
+        {"source": job["source"], "reason": job.get("reason"),
+         # Only an incomplete parse with readable text carries a list the researcher can confirm.
+         "issues": retrieve.read_parse(lib, job)["issues"] if job.get("parse_status") == "partial" else []}
+        for job in plan["jobs"] if job["action"] == "blocked"]
     state["progress"] = {"done": 0, "total": len(plan["jobs"]), "stage": "scan",
                          "documents": {job["source"]: {"stage": "blocked" if job["action"] == "blocked"
                                                        else "pending"} for job in plan["jobs"]}}
     projects.save(folder / "state.json", state)
     if state["parse_issues"]:
-        raise ValueError("以下资料尚未完整解析，请处理后新建检索运行")
+        raise ValueError("以下资料尚未完整解析，请核对未解析内容后确认继续，或更换原件")
     filenames = {row["source"]: row["label"] for row in state["sources"]}
     requests = []
     for job in plan["jobs"]:

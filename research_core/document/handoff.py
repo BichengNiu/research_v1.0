@@ -35,6 +35,9 @@ def snapshot_from_publication(run, verified):
               'evidence_hash':files['evidence.jsonl'],'evidence_count':len(evidence),'input_identity':digest(canonical(identity)),
               'retrieval_status':status,'report_status':report['report_status'],'source_truth':'unverified',
               'objective':selection['objective'],'issues':audit['issues'],'report_issues':report['issues'],'web_captures':plan['web_captures']}
+    confirmed={j['source']:j['confirmation']['confirmed_issues'] for j in plan['jobs'] if 'confirmation' in j}
+    if confirmed:
+        snapshot['confirmed_issues']=confirmed
     return snapshot,evidence
 
 

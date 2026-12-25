@@ -19,7 +19,8 @@ SOURCE_TYPES = ("book", "journal_article", "report", "chapter", "webpage", "othe
 
 def validate_visual_confirmation(folder, state, source, adapter):
     record = next((item for item in state["sources"] if item["source"] == source), None)
-    if record is None or not source.endswith(".docx"):
+    confirmation_only = "confirmation" in adapter and not adapter.get("images")
+    if record is None or not (source.endswith(".docx") or confirmation_only):
         raise ValueError("图片核对资料不存在或格式不支持")
     raw = (folder / source).read_bytes()
     if common.digest(raw) != record["hash"]:
