@@ -44,7 +44,16 @@ MEASURES = ('百万英热单位','平方公里','平方米','立方米','千瓦�
             '户','股','件','辆','套','台','架','艘')
 def _alternation(words):
     return '(?:'+'|'.join(map(re.escape,sorted(set(words),key=lambda word:(-len(word),word))))+')'
-_UNIT = _alternation(UNITS)+'(?:[/／]'+_alternation(UNITS+MEASURES)+')*'
+# A magnitude and what it counts are also one printed unit (亿吨, 万美元, 万标准箱). The guarded single
+# characters leave 由3万升至, 5万台阶, 2万个体户 and 4万家电 at the bare magnitude.
+COUNTED = ('百万英热单位','平方公里','平方米','立方英尺','立方米','千瓦时','标准箱','公里','千米','公顷','公斤','千克','盎司',
+           '加仑','克拉','家庭','人次','人民币','美元','迪拉姆','欧元','英镑','日元','港元','澳元','加元','韩元','里亚尔','卢比',
+           '卢布','泰铢')
+_COUNTED_CHARS = (r'[元吨桶米亩户辆套架艘件股份张座倍]|人(?!均)|家(?!电)|个(?!体)|名(?!义)|次(?!级)|项(?!目)|台(?!阶)'
+                  r'|间(?!接)|头(?!部)|只(?![是有能])|升(?![至到])|度(?=电)')
+_MAGNITUDE_UNIT = '(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+_COUNTED_CHARS+')'
+_UNIT = ('(?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS)+')'
+         '(?:[/／](?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS+MEASURES)+'))*')
 UNIT = re.compile(_UNIT)
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
 _UNIT_NUMBER = NUMBER+r'\s*'+_UNIT

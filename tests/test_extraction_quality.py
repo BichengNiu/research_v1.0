@@ -102,6 +102,49 @@ class ExtractionQuality(unittest.TestCase):
         checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk}, "价格").values()
         self.assertEqual((checked["unit"], checked["value_literal"]), ("迪拉姆/升", "4.15 迪拉姆/升"))
 
+    def test_magnitude_and_counted_word_are_one_printed_unit(self):
+        cases = (
+            ("远期规划吞吐能力 1500 万标准箱（TEU）。", ["1500 万标准箱"]),
+            ("货物总吞吐量突破 1.1 亿吨，人均GDP 为5.1万美元。", ["1.1 亿吨", "5.1万美元"]),
+            ("投资1.2万亿美元，接待2800万人次，发电3亿千瓦时。", ["1.2万亿美元", "2800万人次", "3亿千瓦时"]),
+            ("融资50亿人民币和30亿欧元，日产2万桶/日，建设4亿平方米。", ["50亿人民币", "30亿欧元", "2万桶/日", "4亿平方米"]),
+            ("新增5万个岗位、7万辆汽车、9亿度电。", ["5万个", "7万辆", "9亿度"]),
+            # The next word starts with a counted word; the magnitude stays alone.
+            ("由3万升至5万台阶，另有2万个体户和4万家电企业。", ["3万", "5万", "2万", "4万"]),
+            ("人口约1024 万，人均收入8万人均水平。", ["1024 万", "8万"]),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
+                self.assertEqual([token for _start, _end, token in spans], expected)
+
+    def test_listed_number_keeps_its_whole_magnitude_unit_through_extraction(self):
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        cases = (("2025 年港口货物总吞吐量突破 1.1 亿吨。", "1.1", "亿吨", "1.1 亿吨"),
+                 ("2026 年人均GDP 为5.1万美元。", "5.1", "万美元", "5.1万美元"),
+                 ("哈利法港远期规划吞吐能力 1500 万标准箱。", "1500", "万标准箱", "1500 万标准箱"))
+        for text, value, unit, literal in cases:
+            with self.subTest(literal=literal):
+                document = ingest.parse_document(text.encode("utf-8"), "sources/port.txt")
+                chunk, = document["chunks"]
+                start, _end, token = validate.numeric_spans(chunk)[-1]
+                payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                               numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+                # Live shape: the model picks the listed number and writes the whole printed unit.
+                atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
+                            details=[{"field": "unit", "value": unit}, {"field": "value_literal", "value": literal}],
+                            **{"class": level})
+                response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+                with patch.object(protocol.host, "model", return_value=response):
+                    result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                        model_name="deepseek-flash", reasoning_effort="none",
+                                                        provider="deepseek")
+                completed, = result["reviews"][chunk["chunk_id"]]["add"]
+                checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk},
+                                                        "港口").values()
+                self.assertEqual((checked["value"], checked["unit"], checked["value_literal"]),
+                                 (value, unit, literal))
+
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'
         base = dict(quote=quote, value_literal='5 个百分点', quote_start=0,
