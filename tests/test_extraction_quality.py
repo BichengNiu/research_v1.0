@@ -112,6 +112,9 @@ class ExtractionQuality(unittest.TestCase):
             # The next word starts with a counted word; the magnitude stays alone.
             ("由3万升至5万台阶，另有2万个体户和4万家电企业。", ["3万", "5万", "2万", "4万"]),
             ("人口约1024 万，人均收入8万人均水平。", ["1024 万", "8万"]),
+            # In a denominator the magnitude always counts something, so its counted word belongs to the unit.
+            ("商业密度12家/万人，发案3次/万人。", ["12家/万人", "3次/万人"]),
+            ("每股分红折合5元/万股，费用2美元/万户。", ["5元/万股", "2美元/万户"]),
         )
         for text, expected in cases:
             with self.subTest(text=text):
@@ -179,6 +182,10 @@ class ExtractionQuality(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(extract(text, unit), ((unit, literal), []))
         self.assertIn(validate.UNIT_CONTEXT_ERROR, extract("全年销售7万辆汽车。", "万户")[1])
+        # A compound unit keeps its whole denominator, even when the model copies a truncated one.
+        for unit in ("家/万人", "家/万"):
+            with self.subTest(unit=unit):
+                self.assertEqual(extract("当地商业密度为12家/万人。", unit), (("家/万人", "12家/万人"), []))
 
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'

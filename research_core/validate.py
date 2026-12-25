@@ -53,11 +53,13 @@ COUNTED = ('百万英热单位','平方公里','平方米','立方英尺','立�
 _COUNTED_CHARS = '[元吨桶]'
 MAGNITUDES = ('万亿','万','亿')
 # A model unit may add one of these to a bare magnitude when the source prints it right after the number.
-# Chinese has no word boundary (超2亿股权 is 亿, not 亿股), so the program never adds one by itself.
+# Chinese has no word boundary (超2亿股权 is 亿, not 亿股), so the program never adds one to a numerator.
 COUNT_WORD = re.compile(r'家庭|[个户辆套架艘件股份张座倍人家名次项台间头只升度亩米]')
 _MAGNITUDE_UNIT = '(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+_COUNTED_CHARS+')'
-_UNIT = ('(?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS)+')'
-         '(?:[/／](?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS+MEASURES)+'))*')
+# A denominator magnitude (12家/万人, 5元/万股) always counts something, so its count word is part of the unit.
+_DENOMINATOR = ('(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+COUNT_WORD.pattern+'|'+_COUNTED_CHARS+')'
+                '|'+_alternation(UNITS+MEASURES))
+_UNIT = '(?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS)+')(?:[/／](?:'+_DENOMINATOR+'))*'
 UNIT = re.compile(_UNIT)
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
 _UNIT_NUMBER = NUMBER+r'\s*'+_UNIT
