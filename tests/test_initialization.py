@@ -4,7 +4,7 @@ from io import StringIO
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Barrier, Lock
 from time import perf_counter, sleep
 import unittest
 from unittest.mock import patch
@@ -134,12 +134,15 @@ class Initialization(unittest.TestCase):
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
             active = peak = 0
             lock = Lock()
+            # Sources are submitted while later ones are still being scanned, so hold every book call
+            # until all four are in flight; the timeout only fails a run that cannot reach four.
+            together = Barrier(4, timeout=5)
             def call(*args, **kwargs):
                 nonlocal active, peak
                 with lock:
                     active += 1
                     peak = max(peak, active)
-                sleep(.05)
+                together.wait()
                 with lock:
                     active -= 1
                 return {"fields": {}, "source_type": "report"}
