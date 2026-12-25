@@ -169,7 +169,8 @@ class ExtractionQuality(unittest.TestCase):
 
         # The next word starts with a counted character: the model's magnitude stays.
         for text, unit, literal in (("公司完成超2亿股权融资。", "亿", "2亿"), ("公司服务超3万股东。", "万", "3万"),
-                                    ("大会接待2万台商。", "万", "2万"), ("项目投入2亿人工智能研发。", "亿", "2亿"),
+                                    ("大会接待2万台商。", "万", "2万"), ("累计引进5亿台资。", "亿", "5亿"),
+                                    ("项目投入2亿人工智能研发。", "亿", "2亿"),
                                     ("当地投入3亿升级改造。", "亿", "3亿")):
             with self.subTest(text=text):
                 self.assertEqual(extract(text, unit), ((unit, literal), []))

@@ -2224,20 +2224,26 @@ class StreamlitWorkflow(unittest.TestCase):
             stored = lambda: projects_mod.read(folder / "state.json")["adapters"]
             ui.run()
 
+            # Image 1 is typed into; image 2 gets a whole pasted table.
             next(item for item in ui.text_area if item.label.startswith("转录")).set_value("石油产量增长 5%")
+            [item for item in ui.text_area if item.label == "粘贴的表格内容"][1].set_value("指标\t2026e\nGDP\t-1.8")
+            [item for item in ui.button if item.label == "预览粘贴表格"][1].click().run()
+            next(item for item in ui.button if item.label == "确认写入转录").click().run()
             save()
             self.assertFalse(ui.exception)
             self.assertEqual(stored(), {})
             self.assertEqual([error.value for error in ui.error], [
-                "图片 1 的转录有误，未保存：已录入内容，但「该图无需录入」仍勾选着。"
-                "要保存录入内容请取消勾选；确实无需录入请清空内容。"])
+                f"图片 {number} 的转录有误，未保存：已录入内容，但「该图无需录入」仍勾选着。"
+                "要保存录入内容请取消勾选；确实无需录入请清空内容。" for number in (1, 2)])
 
-            next(item for item in ui.checkbox if item.label == "该图无需录入").uncheck()
+            for box in [item for item in ui.checkbox if item.label == "该图无需录入"]:
+                box.uncheck()
             save()
             self.assertFalse(ui.exception)
-            first, second = stored()["sources/001.docx"]["images"]
-            self.assertEqual((first["status"], first["text"]), ("transcribed", "石油产量增长 5%"))
-            self.assertEqual(second["status"], "no_research_text")
+            saved = stored()["sources/001.docx"]["images"]
+            self.assertEqual([(image["status"], image["text"]) for image in saved], [
+                ("transcribed", "石油产量增长 5%"),
+                ("transcribed", "| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.8 |")])
 
     def test_unparsed_content_continues_only_after_an_explicit_confirmation(self):
         from streamlit.testing.v1 import AppTest
