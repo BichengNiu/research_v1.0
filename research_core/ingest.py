@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from collections import Counter, defaultdict
 from itertools import chain, islice, pairwise
+from research_core.validate import validate_confirmation
 from research_core.common import (safe_path, decode, VERSION, PARSE_VERSIONS, atomic, canonical, digest, key,
                     nonempty, parser_backend, read_json, write_json, file_digest, fields, sequence, seal, unseal, read_bytes, WEB_METADATA_FIELDS, WEB_TEXT_CAPTURE_KINDS, validate_web_metadata)
 
@@ -256,8 +257,9 @@ def images(raw):
         return list(image_occurrences(z,xml))
 
 def validate_adapter(adapter,source_hash):
-    fields(adapter,('source_hash','images'),label='adapter')
+    fields(adapter,('source_hash','images'),('confirmation',),label='adapter')
     if adapter['source_hash']!=source_hash: raise ValueError('adapter hash mismatch')
+    if 'confirmation' in adapter: validate_confirmation(adapter['confirmation'])
     locations=set()
     for e in sequence(adapter['images'],'adapter images'):
         fields(e,('location','media_hash','status','method','review_note'),('text',),'adapter image')
@@ -299,6 +301,9 @@ def supplement(z, xml, units, issues, adapter, positions):
     simple=all(len(list(d.iter(A+'blip')))==1 and not any(x.get(R+'link') for x in d.iter(A+'blip')) for d in drawings)
     if inv and len(resolved)==len(inv) and media=={m['media'] for m in inv} and len(drawings)==len(inv) and simple and not other:
         issues=[x for x in issues if not (x.endswith('complex content needs review: drawing') or x=='embedded media/objects need inspection')]
+    # Pictures no drawing places (VML backgrounds, buttons) never reach image review; name them.
+    unscanned=sorted(media-{m['media'] for m in inv})
+    if unscanned: issues.append('unscanned pictures: '+', '.join(unscanned))
     for m in inv:
         if m['location'] not in resolved: issues.append('unresolved visual: '+m['location'])
     return units,issues,[dict(m,resolved=m['location'] in resolved,**({k:by[m['location']][k] for k in ('method','review_note','status')} if m['location'] in resolved else {})) for m in inv]
@@ -614,6 +619,35 @@ def text_segments(text):
         yield start,text[start:end]
         start=end
 
+WORD_PARTS={'document':'正文','header':'页眉','footer':'页脚','footnotes':'脚注','endnotes':'尾注','comments':'批注'}
+_REVISION='修订痕迹（请对照原件核对）'
+_FIELD='域代码（只保留显示结果）'
+_MERGED='合并单元格（行列对应可能错位）'
+CONTENT_CATEGORIES={
+    'drawing':'绘图对象（图片另行逐张核对；形状、图示中的非文字内容未解析）',
+    'pict':'旧式（VML）图形（其中图片不进入图片核对）','object':'嵌入对象（未解析）','altChunk':'外部嵌入内容（未解析）',
+    'ins':_REVISION,'del':_REVISION,'moveFrom':_REVISION,'moveTo':_REVISION,'fldSimple':_FIELD,'instrText':_FIELD,
+    'txbxContent':'文本框（文字并入所在段落，版式顺序未还原）','sdt':'内容控件（部分内容可能未解析）',
+    'vMerge':_MERGED,'gridSpan':_MERGED}
+
+def describe_issue(issue):
+    """A parse issue as the researcher reads it; the other parsers already write Chinese."""
+    if match:=re.fullmatch(r'word/([a-z]+)\d*\.xml: (.+)',issue):
+        part,detail=WORD_PARTS[match[1]],match[2]
+        if detail.startswith('complex content needs review: '):
+            tags=set(detail.removeprefix('complex content needs review: ').split(', '))
+            return part+'：'+'、'.join(dict.fromkeys(label for tag,label in CONTENT_CATEGORIES.items() if tag in tags))
+        return part+'：'+{'structured mathematical expression needs review':'结构化公式（公式结构未解析）',
+                         'nested tables':'嵌套表格（内层表格可能未解析）'}[detail]
+    if issue=='embedded media/objects need inspection': return '文档含嵌入的图片、图表或对象文件，需对照原件核对'
+    for prefix,label in (('unscanned pictures: ','未扫描的图片文件（不进入图片核对）：'),('unresolved visual: ','尚未核对的图片：')):
+        if issue.startswith(prefix): return label+issue.removeprefix(prefix)
+    return issue
+
+def confirmable(issues):
+    """A researcher may continue past a listed gap, never past a picture still awaiting review."""
+    return bool(issues) and not any(x.startswith('unresolved visual: ') for x in issues)
+
 def parse_document(raw, source, adapter=None):
     """Parse once. Visual supplements may add units, never replace native text."""
     h=digest(raw)
@@ -625,7 +659,7 @@ def parse_document(raw, source, adapter=None):
         if adapter is not None: validate_adapter(adapter,h)
         if suffix=='.docx':
             units,issues,rec['visuals']=parse_docx(raw,adapter)
-        elif adapter is not None:
+        elif adapter is not None and (adapter['images'] or 'confirmation' not in adapter):
             raise ValueError('visual adapter only supports DOCX')
         elif suffix=='.json':
             units,issues,rec['web']=parse_snapshot(raw)
@@ -649,6 +683,12 @@ def parse_document(raw, source, adapter=None):
                 cid='CH'+key([source,h,position,th])[:24]
                 rec['chunks'].append(dict(chunk_id=cid,location=position,kind=kind,text=t,text_hash=th,**{k:u[k] for k in ('page','bbox') if k in u}))
         rec['issues']=list(dict.fromkeys(issues if units else [*issues,'资料没有可读取的内容，请检查原件。']))
+        confirmation=(adapter or {}).get('confirmation')
+        # A confirmation covers exactly the list the researcher saw; any other list needs a new one.
+        if (confirmation and rec['chunks'] and confirmable(rec['issues'])
+                and sorted(confirmation['confirmed_issues'])==sorted(rec['issues'])):
+            rec['confirmation']=confirmation
+            rec['issues']=[]
         rec['parse_status']=parse_status(rec['chunks'],rec['issues'])
     except Exception as e:
         if isinstance(e, TextReadError):

@@ -41,9 +41,10 @@ def preflight_adapters(provided,rows):
     by={r['source']:r for r in rows}
     if set(provided)-set(by): raise ValueError('adapter outside corpus')
     for src,adapter in provided.items():
-        if parser_backend(src)!='docx': raise ValueError('visual adapter only supports DOCX')
-        if not by[src]['source_hash']: raise ValueError('adapter source unreadable')
         if not isinstance(adapter,dict): raise ValueError('invalid visual adapter')
+        if parser_backend(src)!='docx' and (adapter.get('images') or 'confirmation' not in adapter):
+            raise ValueError('visual adapter only supports DOCX')
+        if not by[src]['source_hash']: raise ValueError('adapter source unreadable')
 
 
 def parsed_path(lib,pk): return lib/'parsed'/(pk+'.json')
@@ -145,6 +146,7 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
         prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse)
         pk,doc,checksum=publish_parse(lib,prepared,metrics)
         j=dict(row,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
+        if 'confirmation' in doc: j['confirmation']=doc['confirmation']
         j['key']=record_key(j)
         j['action']=reusable(lib,j,doc,required,metrics) if doc['parse_status']=='parsed' else 'blocked'
         if j['action']=='blocked': j['reason']='; '.join(doc['issues'])
@@ -179,7 +181,7 @@ def validate_plan(p):
     for j in p['jobs']:
         fields(j, ('source','source_hash','size','action'),
                ('error','reason','parse_key','parse_checksum','parse_status','backend','parse_version',
-                'key','record_checksum','validated_coverage','correction'), label='atom job')
+                'key','record_checksum','validated_coverage','correction','confirmation'), label='atom job')
     if p.get('skill_version')!=VERSION or any(not supported_parse_version(k,v) for k,v in p.get('parse_versions',{}).items()) or p.get('taxonomy_version')!=TAXONOMY_VERSION: raise ValueError('rules changed during run; new plan required')
     if p.get('retrieval_version') != RETRIEVE_VERSION:
         raise RetrieveRulesChanged('rules changed during run; new plan required')

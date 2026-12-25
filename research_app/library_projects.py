@@ -144,7 +144,8 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                     raise ValueError("selected source identity mismatch")
                 inventory.append(dict(source=source,source_hash=atom["source_hash"],size=meta["size"]))
                 profiles.append(meta["acceptance"]["profile"])
-                jobs.append(dict(source=source,parse_checksum=meta["acceptance"]["parse_checksum"]))
+                jobs.append(dict(source=source,**{key: meta["acceptance"][key] for key in ("parse_checksum","confirmation")
+                                                  if key in meta["acceptance"]}))
                 fields = dict(meta.get("bibliography",{}))
                 for k,v in meta.get("web",{}).items():
                     field = "date" if k == "publication_date" else k
@@ -327,6 +328,20 @@ def queue_job(root,project_id,revision,phase,**updates):
         with storage.transaction(db):
             save_state(db,project_id,state)
         return state
+
+
+def set_ai_service(root,project_id,revision,provider,ai_settings):
+    """Change the service later runs use; a paused run switches through its resume action instead."""
+    folder = folder_for(root,project_id)
+    folder.mkdir(parents=True,exist_ok=True)
+    with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
+        state = read_state(db,project_id)
+        if state["revision"] != revision:
+            raise ValueError("project has changed; refresh first")
+        state.update(provider=provider,ai_settings=projects_mod.resolve_ai_settings(provider,ai_settings),
+                     revision=revision+1)
+        with storage.transaction(db):
+            save_state(db,project_id,state)
 
 
 def queue_selection(root,project_id,state,scope,confirmation):

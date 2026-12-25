@@ -1617,6 +1617,42 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertNotIn("返回新建项目", [button.label for button in ui.button])
             self.assertEqual([row[2] for row in batch_rows()], ["提取未通过", "已校验", "待继续"])
 
+    def test_intake_quota_pause_names_the_quota_and_leaves_batches_unjudged(self):
+        from bs4 import BeautifulSoup
+        from streamlit.testing.v1 import AppTest
+
+        quota = "ChatGPT 订阅额度已用完。等待额度恢复后继续，或切换 AI 服务。"
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(chatgpt, "check_login"), \
+                patch.object(chatgpt, "generate", side_effect=host.ModelQuotaError(quota)):
+            st.cache_data.clear()
+            folder = intake_fixture("额度用尽", [("report.txt", b"GDP grew 4% in 2025.")], False,
+                                    provider="chatgpt")
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            for book in state["books"].values():
+                book["confirmed"] = True
+            state.update(phase="retrieve_queued", retrieve_run="a" * 32, frozen_books=state["books"],
+                         feedback=[], correct=[])
+            projects_mod.save(folder / "state.json", state)
+            jobs_mod.work_once(folder, None, progress=jobs_mod.JobProgress())
+            blocked = projects_mod.read_project(folder)
+            self.assertEqual((blocked["phase"], blocked["error_type"]), ("blocked", "ModelQuotaError"))
+
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=10)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            notice = " ".join(row.value for row in ui.warning)
+            self.assertIn("订阅额度已用完", notice)
+            self.assertNotIn("提取结果需要核对", notice)
+            self.assertIn("重新查询额度", notice)
+            page = BeautifulSoup("".join(row.proto.body for row in ui.get("html")), "html.parser")
+            steps = [row.select("th, td")[-1].get_text(strip=True)
+                     for row in page.select(".retrieval-batches tbody tr")]
+            self.assertEqual(steps, ["待继续"])
+
     def test_document_extraction_precedes_research_selection_and_synthesis(self):
         from streamlit.testing.v1 import AppTest
 
@@ -2099,6 +2135,164 @@ class StreamlitWorkflow(unittest.TestCase):
             images = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
+
+    def test_image_without_text_is_preselected_but_needs_a_saved_confirmation(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("装饰图", [("report.docx", self.image_document())], False, provider="chatgpt")
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login"), \
+                    patch.object(chatgpt, "transcribe_image", return_value=""):
+                jobs_mod.work_once(folder, None)
+            state_path = folder / "state.json"
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            boxes = [box for box in ui.checkbox if box.label == "该图无需录入"]
+            self.assertEqual([box.value for box in boxes], [True, True])
+            self.assertEqual(sum("AI 未识别出可转录文字" in caption.value for caption in ui.caption), 2)
+            self.assertTrue(any("其中 2 张 AI 未识别出文字" in warning.value for warning in ui.warning))
+            self.assertEqual(projects_mod.read(state_path)["adapters"], {})
+            next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            images = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
+            self.assertEqual([image["status"] for image in images], ["no_research_text"] * 2)
+
+    def test_unreviewed_images_are_reported_and_block_extraction_until_saved(self):
+        import streamlit
+        from streamlit.testing.v1 import AppTest
+
+        drafts = ("| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.6 |\n\n资料来源：示例", "")
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("待核对", [("report.docx", self.image_document())], False, provider="chatgpt")
+            by_image = {common.digest(image): text for (_, image), text
+                        in zip(ingest.images(self.image_document()), drafts, strict=True)}
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login"), \
+                    patch.object(chatgpt, "transcribe_image", side_effect=lambda raw, **_: by_image[common.digest(raw)]):
+                jobs_mod.work_once(folder, None)
+            state_path = folder / "state.json"
+            state = projects_mod.read(state_path)
+            for book in state["books"].values():
+                book.update(confirmed=True, source_type="report")
+            projects_mod.save(state_path, state)
+            self.enterContext(patch.object(chatgpt, "check_login"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            button = lambda label: next(item for item in ui.button if item.label == label)
+            files = lambda: ui.radio(key=f"bibliography-source-{folder.name}").options
+            captions = lambda: [caption.value for caption in ui.caption]
+
+            with patch.object(streamlit, "data_editor", wraps=streamlit.data_editor) as editor:
+                ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(editor.call_args.kwargs["height"], "content")
+            self.assertEqual(files(), ["report.docx :orange-badge[图片待核对 2]"])
+            self.assertTrue(button("开始提取").proto.disabled)
+            self.assertIn("还有 2 张图片待核对", captions())
+            self.assertNotIn("资料信息已全部确认。", captions())
+            self.assertIn("一次保存全部 2 张图片。图片 2 未识别出文字，已预选「该图无需录入」，不改动就按无需录入保存。",
+                          captions())
+            self.assertEqual(button("保存图片核对结果").proto.type, "primary")
+            self.assertIn("表格下方文字", [field.label for field in ui.text_area])
+            self.assertNotIn("说明文字", [field.label for field in ui.text_area])
+
+            button("保存图片核对结果").click().run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(files(), ["report.docx :green-badge[已确认]"])
+            self.assertFalse(button("开始提取").proto.disabled)
+            self.assertIn("资料信息已全部确认。", captions())
+            self.assertEqual(button("保存图片核对结果").proto.type, "secondary")
+
+    def test_text_typed_under_a_preselected_skip_is_not_silently_dropped(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("待核对", [("report.docx", self.image_document())], False, provider="chatgpt")
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login"), \
+                    patch.object(chatgpt, "transcribe_image", return_value=""):
+                jobs_mod.work_once(folder, None)
+            self.enterContext(patch.object(chatgpt, "check_login"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            save = lambda: next(item for item in ui.button if item.label == "保存图片核对结果").click().run()
+            stored = lambda: projects_mod.read(folder / "state.json")["adapters"]
+            ui.run()
+
+            # Image 1 is typed into; image 2 gets a whole pasted table.
+            next(item for item in ui.text_area if item.label.startswith("转录")).set_value("石油产量增长 5%")
+            [item for item in ui.text_area if item.label == "粘贴的表格内容"][1].set_value("指标\t2026e\nGDP\t-1.8")
+            [item for item in ui.button if item.label == "预览粘贴表格"][1].click().run()
+            next(item for item in ui.button if item.label == "确认写入转录").click().run()
+            save()
+            self.assertFalse(ui.exception)
+            self.assertEqual(stored(), {})
+            self.assertEqual([error.value for error in ui.error], [
+                f"图片 {number} 的转录有误，未保存：已录入内容，但「该图无需录入」仍勾选着。"
+                "要保存录入内容请取消勾选；确实无需录入请清空内容。" for number in (1, 2)])
+
+            for box in [item for item in ui.checkbox if item.label == "该图无需录入"]:
+                box.uncheck()
+            save()
+            self.assertFalse(ui.exception)
+            saved = stored()["sources/001.docx"]["images"]
+            self.assertEqual([(image["status"], image["text"]) for image in saved], [
+                ("transcribed", "石油产量增长 5%"),
+                ("transcribed", "| 指标 | 2026e |\n| --- | --- |\n| GDP | -1.8 |")])
+
+    def test_unparsed_content_continues_only_after_an_explicit_confirmation(self):
+        from streamlit.testing.v1 import AppTest
+        from test_extraction_quality import unparsed_layout_document
+        from research_app.stages.extraction import batches as batches_mod
+        from research_core import ingest
+
+        page = "<html><body><h1>报告</h1><p>石油产量增加。</p><img src='chart.png'></body></html>".encode()
+        layout = unparsed_layout_document()
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("版式资料", [("layout.docx", layout), ("page.html", page)], False, provider="chatgpt")
+            state_path = folder / "state.json"
+            state = projects_mod.read(state_path)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            for book in state["books"].values():
+                book.update(confirmed=True, source_type="report")
+            state.update(phase="retrieve_queued", retrieve_run="first")
+            projects_mod.save(state_path, state)
+            with self.assertRaisesRegex(ValueError, "尚未完整解析") as blocked:
+                batches_mod.retrieve_job(folder, state, Mock())
+            jobs_mod.block_job(state, "retrieve_queued", blocked.exception, None)
+            projects_mod.save(state_path, state)
+
+            self.enterContext(patch.object(chatgpt, "check_login"))
+            self.enterContext(patch.object(jobs_mod, "work_once"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            warnings = "\n".join(warning.value for warning in ui.warning)
+            self.assertIn("合并单元格（行列对应可能错位）", warnings)
+            self.assertIn("未扫描的图片文件（不进入图片核对）：word/media/background.png", warnings)
+            self.assertIn("HTML 包含需要人工核对的媒体内容", warnings)
+            confirm = next(button for button in ui.button if button.label == "确认并继续提取")
+            self.assertTrue(confirm.disabled)
+            self.assertEqual(projects_mod.read(state_path)["adapters"], {})
+            next(box for box in ui.checkbox if box.label.startswith("我已核对上述未解析内容")).check().run()
+            next(button for button in ui.button if button.label == "确认并继续提取").click().run()
+            self.assertFalse(ui.exception)
+            saved = projects_mod.read(state_path)
+            self.assertEqual(saved["phase"], "retrieve_queued")
+            self.assertNotEqual(saved["retrieve_run"], "first")
+            for row in saved["sources"]:
+                adapter = saved["adapters"][row["source"]]
+                self.assertEqual(adapter["source_hash"], row["hash"])
+                record = ingest.parse_document((folder / row["source"]).read_bytes(), row["source"], adapter)
+                self.assertEqual(record["parse_status"], "parsed", record["issues"])
 
     def test_transcription_problems_flag_misplaced_table_paste(self):
         from research_app import transcription

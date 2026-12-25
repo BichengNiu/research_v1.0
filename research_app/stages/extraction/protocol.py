@@ -126,7 +126,7 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
             if unit.casefold() == "percent":
                 unit = "%"
             # The printed unit of a listed number is source data; a model unit may only extend it (e.g. 美元/桶).
-            if unit in validate.UNITS and not str(atom.get("unit") or "").startswith(unit):
+            if validate.UNIT.fullmatch(unit) and not str(atom.get("unit") or "").startswith(unit):
                 atom["unit"] = unit
     if number is None and atom.get("value") is None:
         # Credit ratings, qualitative labels and other codes stay in the

@@ -437,6 +437,32 @@ class Initialization(unittest.TestCase):
                 with self.assertRaises(host.InvalidModelOutput):
                     chatgpt.transcribe_image_pair(b"first", b"second")
 
+    def test_images_without_text_stay_pending_instead_of_voiding_initialization(self):
+        raw = word_fixture()[1]
+        prompts = []
+
+        def generate(prompt, payload, **options):
+            prompts.append(prompt)
+            if "two attached images" in prompt:
+                return {"first": "", "second": " "}
+            return {"text": "  "} if "attached image" in prompt else {"fields": {}}
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ), patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=generate):
+            folder = jobs_mod.initialize_workspace(Path(scratch) / "intake", "Word", [("report.docx", raw)],
+                                              provider="chatgpt", api_key=None, credential_secret=None)
+            state = projects_mod.read_project(folder)
+        self.assertEqual(state["phase"], "bibliography_review")
+        self.assertEqual([row["draft"] for row in state["books"]["sources/001.docx"]["images"]], [""] * 4)
+        self.assertEqual(state["adapters"], {})
+        # An empty reply is a finding, not a failure: no per-image fallback and no retry.
+        self.assertEqual(len([prompt for prompt in prompts if "attached image" in prompt]), 4 - sum(
+            "two attached images" in prompt for prompt in prompts))
+        with patch.object(chatgpt, "generate", return_value={"text": None}):
+            with self.assertRaises(host.InvalidModelOutput):
+                chatgpt.transcribe_image(ingest.images(raw)[0][1])
+
     def test_login_failure_rolls_back_before_model_calls(self):
         terminal = StringIO()
         with TemporaryDirectory() as scratch, patch.dict(

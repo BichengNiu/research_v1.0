@@ -3,8 +3,10 @@ import html
 import re
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from research_core.common import reader_location
+from research_core.ingest import describe_issue
 from research_core.document.syntax import CITE, GROUP, INLINE, NOTE, block_lines, count_length, require
 from research_core.document.values import fact_text, known, md_literal, release_date
 from research_core.document.attribution import credit_labels, relay, relay_label, value_position
@@ -236,6 +238,11 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
         notices.append('综合复查在同一上下文完成，尚未独立复查。' if zh else 'Synthesis was reviewed in the same context, not independently.')
     if not candidate['units']:
         notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
+    for source, issues in snapshot.get('confirmed_issues', {}).items():
+        name = next((r['title'] or r.get('description') for r in candidate['references']
+                     if any(evidence[eid]['source'] == source for eid in r['evidence_ids'])), Path(source).name)
+        notices.append(f'资料《{name}》有内容未解析，经研究者确认后继续处理：{"；".join(map(describe_issue, issues))}。' if zh else
+                       f'Parts of "{name}" were not parsed; the researcher confirmed processing without them: {"; ".join(issues)}.')
     notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
     limitations = limitation_groups(without_resolved_losses(candidate['limitations'], candidate['dispositions']), list(dict.fromkeys(notices)), locate, zh, review_positions)
     opening, closing = ('（', '）') if zh else ('(', ')')

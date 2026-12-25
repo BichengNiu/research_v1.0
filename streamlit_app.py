@@ -1,6 +1,7 @@
 """金轩写作的 Streamlit 界面。"""
 from base64 import b64encode
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import PurePosixPath
 from time import monotonic, time
@@ -409,11 +410,15 @@ def submit_job(folder, key, state):
     background_worker().submit(folder, work)
 
 
+def shared_write_warning(exc):
+    st.warning("后台仍在处理，请稍后重试。" if isinstance(exc, Timeout) else str(exc))
+
+
 def queue_shared(folder, key, queue, *args):
     try:
         state = queue(shared_root(), folder.name, *args)
     except (ValueError, OSError, Timeout) as exc:
-        st.warning("后台仍在处理，请稍后重试。" if isinstance(exc, Timeout) else str(exc))
+        shared_write_warning(exc)
         return
     if state["phase"] in RUNNING:
         submit_job(folder, key, state)
@@ -743,18 +748,19 @@ def selected_ai_settings(scope, providers, current=None):
                                                                 own.get("reasoning_effort", service.DEFAULT_REASONING_EFFORT)))
 
 
-def ai_settings_fields(scope, providers, *, current=None):
+def ai_settings_fields(scope, providers, *, current=None, on_change=None):
     """The one set of AI controls used by every page: service, model and reasoning effort."""
     provider = st.selectbox("AI 服务", providers, format_func=AI_LABELS.get, key=f"{scope}-provider",
-                            index=providers.index(current[0]) if current and current[0] in providers else 0)
+                            index=providers.index(current[0]) if current and current[0] in providers else 0,
+                            on_change=on_change)
     service = projects_mod.AI_PROVIDERS[provider]
     defaults = current[1] if current and provider == current[0] else projects_mod.resolve_ai_settings(provider)
     model_col, effort_col = st.columns(2)
     model = model_col.selectbox("AI 模型", service.MODELS, index=service.MODELS.index(defaults["model_name"]),
-                                key=f"{scope}-{provider}-model")
+                                key=f"{scope}-{provider}-model", on_change=on_change)
     effort = effort_col.selectbox("推理强度", service.REASONING_EFFORTS,
                                   index=service.REASONING_EFFORTS.index(defaults["reasoning_effort"]),
-                                  format_func=effort_label, key=f"{scope}-{provider}-effort")
+                                  format_func=effort_label, key=f"{scope}-{provider}-effort", on_change=on_change)
     return provider, dict(model_name=model, reasoning_effort=effort)
 
 
@@ -768,7 +774,8 @@ def available_providers():
 
 
 @contextmanager
-def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attention=None, connection=True):
+def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attention=None, connection=True,
+                      on_change=None):
     """One-line summary with 「更改」; opens by itself only when the connection needs attention.
 
     A paused run passes its own `current` settings and `connection=False`: its pause notice and login entry
@@ -779,7 +786,7 @@ def ai_settings_panel(scope, *, key, has_deepseek_key=True, current=None, attent
     if attention is None:
         attention = ai_attention(provider, has_deepseek_key)
     with st.expander(f"{summary}　更改", expanded=attention, key=key):
-        provider, settings = ai_settings_fields(scope, providers, current=current)
+        provider, settings = ai_settings_fields(scope, providers, current=current, on_change=on_change)
         if provider in projects_mod.SUBSCRIPTIONS and connection:
             subscription_connection(provider, scope)
         yield provider, settings
@@ -919,6 +926,8 @@ def project_materials(folder, state):
         book = state["books"][source]
         if not intake_mod.bibliography_ready(book):
             badge = ":orange-badge[待确认]"
+        elif state["provider"] != "deepseek" and (pictures := intake_mod.pending_visuals(state, source)):
+            badge = f":orange-badge[图片待核对 {len(pictures)}]"
         elif book.get("auto_confirmed"):
             badge = ":blue-badge[自动确认]"
         else:
@@ -949,16 +958,20 @@ def edit_transcription(text, key, height="auto"):
     if not any(isinstance(part, transcription.Table) for part in parts):
         return st.text_area("转录（保留表头、行列及单位）", value=text, key=key).strip()
 
+    tables = [index for index, part in enumerate(parts) if isinstance(part, transcription.Table)]
     edited = []
     for index, part in enumerate(parts):
         part_key = f"{key}-{index}"
         if not isinstance(part, transcription.Table):
-            edited.append(st.text_area("说明文字", value=part, key=part_key).strip())
+            label = "表格上方文字" if index < tables[0] else "表格下方文字" if index > tables[-1] else "表格之间文字"
+            edited.append(st.text_area(label, value=part, key=part_key).strip())
             continue
         frame, config = table_frame(part)
         if len(part.header) > 5:
             st.caption(f"表格共 {len(part.header)} 列，较宽时可在表内左右滚动查看。")
-        result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch", height=height,
+        # A fixed height keeps a long table's header in view; a short one would only show blank rows.
+        result = st.data_editor(frame, hide_index=True, num_rows="dynamic", width="stretch",
+                                height="content" if height != "auto" and len(part.rows) <= 12 else height,
                                 column_config=config, key=part_key)
         with st.expander("编辑表头"):
             header = tuple(st.text_input(f"第 {n} 列表头", value=label, key=f"{part_key}-header-{n}").strip()
@@ -1047,12 +1060,18 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
             position: sticky; top: 3.75rem; z-index: 3; background: #fff;
         }
         [class*="st-key-image-pane-"] { position: sticky; top: 6.5rem; }
+        /* Streamlit wraps a container in an element of its own height, so the wrapper is what has to stick. */
+        [data-testid="stLayoutWrapper"]:has(> [class*="st-key-save-images-"]) {
+            position: sticky; bottom: 4.25rem; z-index: 4; background: #fff;
+        }
+        [data-testid="stMain"]:has([class*="st-key-save-images-"]) { scroll-padding-bottom: 10rem; }
         </style>""")
         key = f"{folder.name}-{source}-{state['revision']}"
         drafts = {row["location"]: row for row in state["books"][source]["images"]}
         with st.form("visual-" + key, border=not inline):
             entries = []
             issues = {}
+            preselected = []
             if state["provider"] == "deepseek":
                 st.caption("手动转录需要纳入的信息，留空的图片不参与提取。")
             # A stable key keeps the selected image when a preview or save submit reruns the form.
@@ -1077,6 +1096,11 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                     with editor:
                         draft = drafts.get(meta["location"], {})
                         draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                        no_text = (state["provider"] != "deepseek" and draft.get("draft") == ""
+                                   and draft.get("media_hash") == meta["media_hash"])
+                        if no_text and not checked(meta):
+                            preselected.append(str(index + 1))
+                            st.caption("AI 未识别出可转录文字（无研究文字，待人工确认）。请核对原图，确认后保存。")
                         # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
                         written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
                         version = st.session_state.get(version_key, 0)
@@ -1091,9 +1115,14 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                         if state["provider"] == "deepseek":
                             skipped = not text
                         else:
-                            skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
-                                                  value=earlier.get("status") == "no_research_text" and not draft_text)
+                            preset = (earlier.get("status") == "no_research_text" if checked(meta)
+                                      else no_text) and not draft_text
+                            skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}", value=preset)
                             if skipped:
+                                # A box the program ticked must not swallow what was typed under it.
+                                if preset and text:
+                                    issues[index + 1] = ["已录入内容，但「该图无需录入」仍勾选着。"
+                                                         "要保存录入内容请取消勾选；确实无需录入请清空内容。"]
                                 text = ""
                             elif not text:
                                 continue
@@ -1111,7 +1140,18 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                         if text:
                             entry["text"] = text
                         entries.append(entry)
-            if st.form_submit_button("保存图片核对结果", width="stretch"):
+            waiting = state["provider"] != "deepseek" and not all(checked(meta) for meta, _ in items)
+            # One save submits every picture, including the tabs that were never opened.
+            scope = f"一次保存全部 {len(items)} 张图片。" if waiting and len(items) > 1 else ""
+            if preselected:
+                scope += f"图片 {'、'.join(preselected)} 未识别出文字，已预选「该图无需录入」，不改动就按无需录入保存。"
+            # The block sticks above the page's bottom bar, so what one click saves travels with the button.
+            with st.container(key="save-images-" + key, gap="xsmall"):
+                if scope:
+                    st.caption(scope)
+                submitted = st.form_submit_button("保存图片核对结果", width="stretch",
+                                                  type="primary" if waiting else "secondary")
+            if submitted:
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
                     return
@@ -1304,12 +1344,43 @@ def inline_parse_warnings(folder, state):
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
                   f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
+        if empty := sum(image.get("draft") == "" for image in images):
+            detail += f"其中 {empty} 张 AI 未识别出文字，已预选「该图无需录入」。"
         location = "下方" if state["phase"] == "blocked" else "「本批资料」中选中该文件后，在「图表转录」里"
         st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
         if state["phase"] == "blocked":
             visuals(folder, state, source, inline=True)
-    for issue in state.get("parse_issues", []):
-        st.warning(f"{labels.get(issue['source'], issue['source'])} 解析未完成。{issue['reason']}")
+    parse_confirmation(folder, state, labels)
+
+
+def start_extraction(folder, state, **changes):
+    transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex, frozen_books=state["books"],
+               feedback=[], correct=[], progress=None, parse_issues=[], error=None, **changes)
+
+
+def parse_confirmation(folder, state, labels):
+    """List what was not parsed; only an explicit, recorded confirmation continues without it."""
+    issues = state.get("parse_issues", [])
+    for issue in issues:
+        label = labels.get(issue["source"], issue["source"])
+        if unparsed := issue.get("issues"):
+            listed = "\n".join(f"- {ingest.describe_issue(text)}" for text in unparsed)
+            st.warning(f"{label} 解析未完成，以下内容未解析：\n\n{listed}")
+        else:
+            st.warning(f"{label} 解析未完成。{issue['reason']}")
+    if not issues or not all(ingest.confirmable(issue.get("issues")) for issue in issues):
+        return
+    key = f"parse-confirm-{folder.name}-{state['retrieve_run']}"
+    agreed = st.checkbox("我已核对上述未解析内容，确认在缺少这些内容的情况下继续提取", key=key)
+    if st.button("确认并继续提取", disabled=not agreed, key=key + "-run"):
+        hashes = {row["source"]: row["hash"] for row in state["sources"]}
+        confirmed_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        adapters = dict(state["adapters"])
+        for issue in issues:
+            source = issue["source"]
+            adapters[source] = dict(source_hash=hashes[source], images=adapters.get(source, {}).get("images", []),
+                                    confirmation=dict(confirmed_issues=issue["issues"], confirmed_at=confirmed_at))
+        start_extraction(folder, state, adapters=adapters)
 
 
 def extraction_form(folder, state, *, intake=False):
@@ -1327,7 +1398,10 @@ def extraction_form(folder, state, *, intake=False):
         notice_state = state
         if intake and state.get("error_type") == "ValueError":
             notice_state = dict(state, error="提取结果需要核对")
-        blocked_notice(notice_state, "信息提取已暂停：", saved + "点击「开始提取」从中断处继续，不会重做已校验的批次。")
+        resume = "点击「开始提取」从中断处继续"
+        if recheck := {"ModelQuotaError": "额度", "ModelBalanceError": "余额"}.get(state.get("error_type")):
+            resume = f"恢复后先重新查询{recheck}，再{resume}"
+        blocked_notice(notice_state, "信息提取已暂停：", saved + resume + "，不会重做已校验的批次。")
         if not (resumable and not pending_books):
             blocked_details(state)
     inline_parse_warnings(folder, state)
@@ -1344,6 +1418,11 @@ def extraction_form(folder, state, *, intake=False):
         update_key_action(folder, state, state["provider"], "intake-update-key")
     if show_pause:
         retrieval_progress(state)
+    # DeepSeek cannot read pictures: it skips the untranscribed ones at start instead of waiting for them.
+    unreviewed = sum(map(len, pending_images.values())) if state["provider"] != "deepseek" else 0
+    waiting = [f"{len(pending_books)} 份待确认"] if pending_books else []
+    if unreviewed:
+        waiting.append(f"{unreviewed} 张图片待核对")
     # The primary action stays pinned to the bottom of the viewport (see the sticky rule in the page CSS).
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                       gap="small", key="intake-review-actions"):
@@ -1353,34 +1432,29 @@ def extraction_form(folder, state, *, intake=False):
         with st.container(horizontal=True, vertical_alignment="center", width="content", gap="small"):
             if st.button("全部确认", disabled=not auto, help="仅确认 AI 已自动确认的资料。"):
                 transition(folder, state, state["phase"], books=state["books"] | auto)
-            if not auto:
+            if not auto and (pending_books or not unreviewed):
                 st.caption("待确认的资料需要逐份核对。" if pending_books else "资料信息已全部确认。")
         with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="right",
                           width="content", gap="small"):
-            if pending_books:
-                st.caption(f"还有 {len(pending_books)} 份待确认", width="content")
-            start = st.button("开始提取", type="primary", disabled=bool(pending_books))
+            if waiting:
+                st.caption("还有 " + "、".join(waiting), width="content")
+            start = st.button("开始提取", type="primary", disabled=bool(waiting))
     if start:
-        if pending_images and state["provider"] != "deepseek":
-            st.warning("请先核对并保存全部图片。")
-        else:
-            changes = {}
-            if pending_images:
-                adapters = dict(state["adapters"])
-                for source, images in pending_images.items():
-                    existing = adapters.get(source, {}).get("images", [])
-                    pending_locations = {image["location"] for image in images}
-                    entries = [entry for entry in existing if entry["location"] not in pending_locations]
-                    entries.extend(dict(location=image["location"], media_hash=image["media_hash"],
-                                        method="visual_transcription", status="no_research_text",
-                                        review_note="用户开始提取，选择跳过未转录图片（DeepSeek 未识别）")
-                                   for image in images)
-                    digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
-                    adapters[source] = dict(source_hash=digest, images=entries)
-                changes["adapters"] = adapters
-            transition(folder, state, "retrieve_queued", retrieve_run=uuid4().hex,
-                       frozen_books=state["books"], feedback=[], correct=[], progress=None,
-                       parse_issues=[], error=None, **changes)
+        changes = {}
+        if pending_images:
+            adapters = dict(state["adapters"])
+            for source, images in pending_images.items():
+                existing = adapters.get(source, {}).get("images", [])
+                pending_locations = {image["location"] for image in images}
+                entries = [entry for entry in existing if entry["location"] not in pending_locations]
+                entries.extend(dict(location=image["location"], media_hash=image["media_hash"],
+                                    method="visual_transcription", status="no_research_text",
+                                    review_note="用户开始提取，选择跳过未转录图片（DeepSeek 未识别）")
+                               for image in images)
+                digest = next(row["hash"] for row in state["sources"] if row["source"] == source)
+                adapters[source] = dict(source_hash=digest, images=entries)
+            changes["adapters"] = adapters
+        start_extraction(folder, state, **changes)
 
 
 def source_titles(state):
@@ -2634,10 +2708,37 @@ def shared_project_page(pid):
             analysis_page(folder, state)
 
 
+def save_ai_service(folder, state, scope, current):
+    provider, settings = selected_ai_settings(scope, available_providers(), current)
+    try:
+        library_projects.set_ai_service(shared_root(), folder.name, state["revision"], provider, settings)
+    except (ValueError, OSError, Timeout) as exc:
+        shared_write_warning(exc)
+
+
+def project_ai_settings(folder, state):
+    """The idle project's service, model and effort; a change is saved at once for the next run."""
+    current = state["provider"], state["ai_settings"]
+    # The revision in the widget keys makes the controls follow the stored service after any other change.
+    scope = f"project-ai-{folder.name}-{state['revision']}"
+    has_key = current[0] != "deepseek" or bool(credential("deepseek", folder))
+    with ai_settings_panel(scope, key="project-page-ai-" + folder.name, current=current, has_deepseek_key=has_key,
+                           connection=False, on_change=partial(save_ai_service, folder, state, scope, current)
+                           ) as (provider, _):
+        # A connected project needs only the three controls.
+        if provider in projects_mod.SUBSCRIPTIONS and subscription_login_error(provider):
+            subscription_connection(provider, "shared-" + folder.name)
+        elif not has_key and st.button("输入 DeepSeek API Key"):
+            project_key_dialog(folder)
+
+
 def project_connection(folder, state):
     provider = state["provider"]
     if state["phase"] == "blocked":
         show_service_changes(state.get("service_changes", []))
+    elif state["phase"] not in RUNNING:
+        project_ai_settings(folder, state)
+        return
     blocked = state["phase"] == "blocked"
     # A paused run states its cause once, in its own notice, and keeps the login and key actions beside its resume button.
     if provider in projects_mod.SUBSCRIPTIONS:

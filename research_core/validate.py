@@ -37,8 +37,32 @@ NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
 PERCENT_RANGE = re.compile(rf'({NUM})\s*[%％]\s*[-—–]\s*({NUM})\s*[%％]')
 UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
+# A compound unit is printed as unit/measure (迪拉姆/升, 美元/桶, 元/千瓦时). Chinese text has no word
+# boundary after the measure, so measure words are listed; an unlisted one still fails as partial.
+MEASURES = ('百万英热单位','平方公里','平方米','立方米','千瓦时','公里','千米','公顷','小时','季度','公斤','千克',
+            '盎司','加仑','家庭','人次','日元','欧元','英镑','港元','升','克','米','亩','度','日','周','月','季','年',
+            '户','股','件','辆','套','台','架','艘')
+def _alternation(words):
+    return '(?:'+'|'.join(map(re.escape,sorted(set(words),key=lambda word:(-len(word),word))))+')'
+# A magnitude and what it counts are also one printed unit (亿吨, 万美元, 万标准箱). Only words that cannot
+# be read as the start of the next one are cut here; of the single characters that is 元, 吨 and 桶, which
+# the partial-unit check requires. Any other count word is read by the model (see COUNT_WORD).
+COUNTED = ('百万英热单位','平方公里','平方米','立方英尺','立方米','千瓦时','标准箱','公里','千米','公顷','公斤','千克','盎司',
+           '加仑','克拉','人次','人民币','美元','迪拉姆','欧元','英镑','日元','港元','澳元','加元','韩元','里亚尔','卢比',
+           '卢布','泰铢')
+_COUNTED_CHARS = '[元吨桶]'
+MAGNITUDES = ('万亿','万','亿')
+# A model unit may add one of these to a bare magnitude when the source prints it right after the number.
+# Chinese has no word boundary (超2亿股权 is 亿, not 亿股), so the program never adds one to a numerator.
+COUNT_WORD = re.compile(r'家庭|[个户辆套架艘件股份张座倍人家名次项台间头只升度亩米]')
+_MAGNITUDE_UNIT = '(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+_COUNTED_CHARS+')'
+# A denominator magnitude (12家/万人, 5元/万股) always counts something, so its count word is part of the unit.
+_DENOMINATOR = ('(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+COUNT_WORD.pattern+'|'+_COUNTED_CHARS+')'
+                '|'+_alternation(UNITS+MEASURES))
+_UNIT = '(?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS)+')(?:[/／](?:'+_DENOMINATOR+'))*'
+UNIT = re.compile(_UNIT)
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
-_UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')'
+_UNIT_NUMBER = NUMBER+r'\s*'+_UNIT
 PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\s+(?i:percent)\b)')
 
 
@@ -145,8 +169,15 @@ def bundle_fields(bundle):
         sequence(r['unresolved'],'unresolved')
 
 
+def validate_confirmation(confirmation):
+    """A researcher's recorded decision to continue without the listed unparsed content."""
+    fields(confirmation, ('confirmed_issues','confirmed_at'), label='parse confirmation')
+    issues = sequence(confirmation['confirmed_issues'], 'confirmed issues')
+    if not issues or not all(nonempty(x) for x in issues) or not nonempty(confirmation['confirmed_at']):
+        raise ValueError('invalid parse confirmation')
+
 def validate_parse(doc):
-    fields(doc, ('source','source_hash','size','backend','parse_version','adapter_hash','parse_status','issues','chunks','visuals'), ('web',), 'parsed document')
+    fields(doc, ('source','source_hash','size','backend','parse_version','adapter_hash','parse_status','issues','chunks','visuals'), ('web','confirmation'), 'parsed document')
     if type(doc['size']) is not int or doc['size']<0: raise ValueError('invalid document size')
     if 'web' in doc and doc['backend']!='web': raise ValueError('unexpected web provenance')
     for visual in sequence(doc['visuals'],'visuals'):
@@ -165,6 +196,9 @@ def validate_parse(doc):
     seen=set()
     locs=set()
     if doc['parse_status']=='parsed' and (not chunks or issues): raise ValueError('inconsistent complete parse')
+    if 'confirmation' in doc:
+        validate_confirmation(doc['confirmation'])
+        if doc['parse_status']!='parsed': raise ValueError('unapplied parse confirmation')
     if doc['parse_status']!='parsed' and not issues: raise ValueError('incomplete parse requires issues')
     if (doc['parse_status']=='failed' and chunks) or (doc['parse_status']=='partial' and not chunks): raise ValueError('inconsistent incomplete parse')
     kinds={'docx':{'heading','paragraph','table_row','visual_transcription'},'text':{'heading','line','csv_row','tsv_row'},'web':{'heading','paragraph','table_caption','table_row','footnote','visual_text'},'pdf-local':{'text_block','csv_row'},
@@ -751,6 +785,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,local_an
     permitted={base} if base else set()
     # Exact nonstandard units are allowed only when the full suffix literally matches.
     if literal_unit and literal_unit==normalized(unit): permitted.add(unit)
+    counted=unit[len(literal_unit):] if isinstance(unit,str) and unit.startswith(literal_unit) else ''
+    if literal_unit in MAGNITUDES and COUNT_WORD.fullmatch(counted) and text[start+len(literal):hi].startswith(counted):
+        permitted.add(unit)
     if base=='个百分点': permitted.add('百分点')
     if base in ('万桶','桶') and re.search(r'日产[量能]|每日|每桶/日|桶/日|bpd',unit_context,re.I): permitted.add(base+'/日')
     if base in ('美元','迪拉姆'):

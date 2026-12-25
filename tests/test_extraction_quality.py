@@ -18,6 +18,31 @@ ROWS = "| 房地产业 | -2.5% | 11.8% |\n| 制造业 | -0.9% | — |\n"
 IMAGE = "word/document.xml/image 1/word/media/image1.png"
 
 
+def unparsed_layout_document(sentence="机构A预计2027年石油GDP增长6.5%。", *, drawing=False):
+    """A DOCX with a merged cell and a picture part that no drawing places, so parsing stays partial."""
+    picture = '<w:p><w:r><w:drawing><a:blip r:embed="img"/></w:drawing></w:r></w:p>' if drawing else ""
+    raw = io.BytesIO()
+    with ZipFile(raw, "w") as archive:
+        archive.writestr("word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>'
+            f'<w:p><w:r><w:t>{sentence}</w:t></w:r></w:p>{picture}'
+            '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>'
+            '<w:p><w:r><w:t>机构B统计口径</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>')
+        if drawing:
+            archive.writestr("word/_rels/document.xml.rels",
+                             '<Relationships><Relationship Id="img" Type="test/image" Target="media/image1.png"/></Relationships>')
+            archive.writestr("word/media/image1.png", b"picture")
+        archive.writestr("word/media/background.png", b"background")
+    return raw.getvalue()
+
+
+def confirmation_adapter(raw, issues):
+    return dict(source_hash=ingest.digest(raw), images=[],
+                confirmation=dict(confirmed_issues=list(issues), confirmed_at="2026-12-25T11:00:00+00:00"))
+
+
 def visual_chunks():
     first = dict(chunk_id="CHhead", kind="visual_transcription", text=HEADER,
                  location=f"{IMAGE}/chars 1-{len(HEADER)}")
@@ -42,6 +67,126 @@ def review_record(chunk, evidence):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_compound_units_are_tokenized_whole(self):
+        cases = (
+            ("Super 98 从 4.40 迪拉姆/升降至 4.15 迪拉姆/升，", ["4.40 迪拉姆/升", "4.15 迪拉姆/升"]),
+            ("油价每桶约91美元/桶。", ["91美元/桶"]),
+            ("电价0.38元/千瓦时，日产380万桶／日。", ["0.38元/千瓦时", "380万桶／日"]),
+            ("占比5%/年，另有3亿美元/项目以外的支出。", ["5%/年", "3亿美元"]),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
+                self.assertEqual([token for _start, _end, token in spans], expected)
+
+    def test_compound_unit_number_passes_extraction_with_its_printed_unit(self):
+        text = "Super 98 汽油价格降至 4.15 迪拉姆/升。"
+        document = ingest.parse_document(text.encode("utf-8"), "sources/price.txt")
+        chunk, = document["chunks"]
+        (start, _end, token), = [span for span in validate.numeric_spans(chunk) if "迪拉姆" in span[2]]
+        payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                       numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        # Live shape: the model writes only the numerator while the source prints a compound unit.
+        atom = dict(source_id="n1", claim="Super 98 汽油价格降至 4.15 迪拉姆/升", subjects=["Super 98 汽油"],
+                    why="价格水平", relation_anchors=[], details=[{"field": "unit", "value": "迪拉姆"}],
+                    **{"class": level})
+        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+        with patch.object(protocol.host, "model", return_value=response):
+            result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                model_name="deepseek-flash", reasoning_effort="none",
+                                                provider="deepseek")
+        self.assertEqual(result["review_errors"], {})
+        completed, = result["reviews"][chunk["chunk_id"]]["add"]
+        self.assertEqual((completed["value"], completed["unit"]), ("4.15", "迪拉姆/升"))
+        checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk}, "价格").values()
+        self.assertEqual((checked["unit"], checked["value_literal"]), ("迪拉姆/升", "4.15 迪拉姆/升"))
+
+    def test_magnitude_and_counted_word_are_one_printed_unit(self):
+        cases = (
+            ("远期规划吞吐能力 1500 万标准箱（TEU）。", ["1500 万标准箱"]),
+            ("货物总吞吐量突破 1.1 亿吨，人均GDP 为5.1万美元。", ["1.1 亿吨", "5.1万美元"]),
+            ("投资1.2万亿美元，接待2800万人次，发电3亿千瓦时。", ["1.2万亿美元", "2800万人次", "3亿千瓦时"]),
+            ("融资50亿人民币和30亿欧元，日产2万桶/日，建设4亿平方米。", ["50亿人民币", "30亿欧元", "2万桶/日", "4亿平方米"]),
+            ("新增5万个岗位、7万辆汽车、9亿度电。", ["5万", "7万", "9亿"]),
+            # The next word starts with a counted word; the magnitude stays alone.
+            ("由3万升至5万台阶，另有2万个体户和4万家电企业。", ["3万", "5万", "2万", "4万"]),
+            ("人口约1024 万，人均收入8万人均水平。", ["1024 万", "8万"]),
+            # In a denominator the magnitude always counts something, so its counted word belongs to the unit.
+            ("商业密度12家/万人，发案3次/万人。", ["12家/万人", "3次/万人"]),
+            ("每股分红折合5元/万股，费用2美元/万户。", ["5元/万股", "2美元/万户"]),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
+                self.assertEqual([token for _start, _end, token in spans], expected)
+
+    def test_listed_number_keeps_its_whole_magnitude_unit_through_extraction(self):
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        cases = (("2025 年港口货物总吞吐量突破 1.1 亿吨。", "1.1", "亿吨", "1.1 亿吨"),
+                 ("2026 年人均GDP 为5.1万美元。", "5.1", "万美元", "5.1万美元"),
+                 ("哈利法港远期规划吞吐能力 1500 万标准箱。", "1500", "万标准箱", "1500 万标准箱"))
+        for text, value, unit, literal in cases:
+            with self.subTest(literal=literal):
+                document = ingest.parse_document(text.encode("utf-8"), "sources/port.txt")
+                chunk, = document["chunks"]
+                start, _end, token = validate.numeric_spans(chunk)[-1]
+                payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                               numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+                # Live shape: the model picks the listed number and writes the whole printed unit.
+                atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
+                            details=[{"field": "unit", "value": unit}, {"field": "value_literal", "value": literal}],
+                            **{"class": level})
+                response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+                with patch.object(protocol.host, "model", return_value=response):
+                    result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                        model_name="deepseek-flash", reasoning_effort="none",
+                                                        provider="deepseek")
+                completed, = result["reviews"][chunk["chunk_id"]]["add"]
+                checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk},
+                                                        "港口").values()
+                self.assertEqual((checked["value"], checked["unit"], checked["value_literal"]),
+                                 (value, unit, literal))
+
+    def test_counted_character_after_a_magnitude_is_read_by_the_model_not_the_program(self):
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+
+        def extract(text, unit):
+            document = ingest.parse_document(text.encode("utf-8"), "sources/firm.txt")
+            chunk, = document["chunks"]
+            start, _end, token = validate.numeric_spans(chunk)[-1]
+            payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                           numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+            atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
+                        details=[{"field": "unit", "value": unit}], **{"class": level})
+            response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+            with patch.object(protocol.host, "model", return_value=response):
+                result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                    model_name="deepseek-flash", reasoning_effort="none",
+                                                    provider="deepseek")
+            completed, = result["reviews"][chunk["chunk_id"]]["add"]
+            checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk},
+                                                    "企业").values()
+            issues = validate.atom_issues(document, checked, chunk, {chunk["chunk_id"]: chunk})
+            return (checked["unit"], checked["value_literal"]), [issue for issue in issues if "unit" in issue]
+
+        # The next word starts with a counted character: the model's magnitude stays.
+        for text, unit, literal in (("公司完成超2亿股权融资。", "亿", "2亿"), ("公司服务超3万股东。", "万", "3万"),
+                                    ("大会接待2万台商。", "万", "2万"), ("累计引进5亿台资。", "亿", "5亿"),
+                                    ("项目投入2亿人工智能研发。", "亿", "2亿"),
+                                    ("当地投入3亿升级改造。", "亿", "3亿")):
+            with self.subTest(text=text):
+                self.assertEqual(extract(text, unit), ((unit, literal), []))
+        # A real counted character is kept when the model reads it and the source prints it right there.
+        for text, unit, literal in (("全年销售7万辆汽车。", "万辆", "7万"), ("改造惠及3万户居民。", "万户", "3万")):
+            with self.subTest(text=text):
+                self.assertEqual(extract(text, unit), ((unit, literal), []))
+        self.assertIn(validate.UNIT_CONTEXT_ERROR, extract("全年销售7万辆汽车。", "万户")[1])
+        # A compound unit keeps its whole denominator, even when the model copies a truncated one.
+        for unit in ("家/万人", "家/万"):
+            with self.subTest(unit=unit):
+                self.assertEqual(extract("当地商业密度为12家/万人。", unit), (("家/万人", "12家/万人"), []))
+
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'
         base = dict(quote=quote, value_literal='5 个百分点', quote_start=0,
@@ -409,6 +554,49 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(validate.section_heading(record["chunks"], visual["chunk_id"])["text"], "Emirates NBD:")
         context = batches_mod.required_context(record["chunks"])
         self.assertIn(0, context[2])
+
+    def test_researcher_confirmation_completes_only_the_exact_unparsed_list(self):
+        raw = unparsed_layout_document()
+        partial = ingest.parse_document(raw, "sources/layout.docx")
+        self.assertEqual(partial["parse_status"], "partial")
+        self.assertIn("unscanned pictures: word/media/background.png", partial["issues"])
+        adapter = confirmation_adapter(raw, partial["issues"])
+
+        confirmed = ingest.parse_document(raw, "sources/layout.docx", adapter)
+        self.assertEqual((confirmed["parse_status"], confirmed["issues"]), ("parsed", []))
+        self.assertEqual(confirmed["confirmation"], adapter["confirmation"])
+        validate.validate_parse(confirmed)
+
+        stale = ingest.parse_document(raw, "sources/layout.docx", confirmation_adapter(raw, partial["issues"][:-1]))
+        self.assertEqual(stale["parse_status"], "partial")
+        self.assertNotIn("confirmation", stale)
+
+        changed = ingest.parse_document(unparsed_layout_document("修订后的正文。"), "sources/layout.docx", adapter)
+        self.assertEqual(changed["parse_status"], "failed")
+        self.assertIn("adapter hash mismatch", changed["issues"][0])
+
+    def test_unreviewed_picture_cannot_be_confirmed_away(self):
+        raw = unparsed_layout_document(drawing=True)
+        partial = ingest.parse_document(raw, "sources/layout.docx")
+        self.assertTrue(any(issue.startswith("unresolved visual: ") for issue in partial["issues"]))
+        record = ingest.parse_document(raw, "sources/layout.docx", confirmation_adapter(raw, partial["issues"]))
+        self.assertEqual(record["parse_status"], "partial")
+
+    def test_confirmation_also_applies_to_an_incomplete_web_page_file(self):
+        raw = "<html><body><h1>报告</h1><p>石油产量增加。</p><img src='chart.png'></body></html>".encode()
+        partial = ingest.parse_document(raw, "sources/page.html")
+        self.assertEqual(partial["parse_status"], "partial")
+        record = ingest.parse_document(raw, "sources/page.html", confirmation_adapter(raw, partial["issues"]))
+        self.assertEqual(record["parse_status"], "parsed", record["issues"])
+        validate.validate_parse(record)
+
+    def test_unparsed_content_is_described_in_chinese_categories(self):
+        self.assertEqual(
+            ingest.describe_issue("word/header2.xml: complex content needs review: gridSpan, instrText, fldSimple"),
+            "页眉：域代码（只保留显示结果）、合并单元格（行列对应可能错位）")
+        self.assertEqual(ingest.describe_issue("unscanned pictures: word/media/image1.png, word/media/image8.jpeg"),
+                         "未扫描的图片文件（不进入图片核对）：word/media/image1.png, word/media/image8.jpeg")
+        self.assertEqual(ingest.describe_issue("HTML 包含需要人工核对的媒体内容"), "HTML 包含需要人工核对的媒体内容")
 
     def test_table_row_header_anchor_is_found_across_segments(self):
         first, second = visual_chunks()

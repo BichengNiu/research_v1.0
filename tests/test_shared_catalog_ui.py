@@ -308,6 +308,39 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(ui.exception)
             self.assertEqual(login.call_count, 1)
 
+    def test_idle_project_page_switches_the_ai_service_for_later_runs(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})), \
+                patch.object(claude, "check_login", return_value=("fixture", {})):
+            st.cache_data.clear()
+            root = Path(scratch) / "unified"
+            pid = library_projects.create(root, "增长研究", "哪些因素推动增长？", provider="chatgpt")
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-project/" + pid
+            ui.run()
+
+            def panel():
+                return next(row for row in ui.expander if row.key == "project-page-ai-" + pid)
+
+            def stored():
+                with closing(storage.open_library(root / "research.db")) as db:
+                    state = library_projects.read_state(db, pid)
+                return state["provider"], state["ai_settings"]
+
+            def choose(label, value):
+                next(box for box in ui.selectbox if box.label == label).set_value(value).run()
+                self.assertFalse(ui.exception)
+
+            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.1-terra · 推理强度 中　更改", panel().label)
+            self.assertFalse(panel().proto.expanded)
+            choose("AI 服务", "claude")
+            self.assertEqual(stored(), ("claude", projects_mod.resolve_ai_settings("claude")))
+            self.assertIn("claude-sonnet-5-6", panel().label)
+            choose("推理强度", "low")
+            self.assertEqual(stored()[1]["reasoning_effort"], "low")
+            self.assertEqual(next(box for box in ui.selectbox if box.label == "推理强度").value, "low")
+
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
@@ -906,6 +939,8 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertFalse(switch.proto.expanded)
             self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.1-terra · 推理强度 中　更改", switch.label)
             self.assertNotIn("切换 AI 服务或模型", [panel.label for panel in ui.expander])
+            # The paused page keeps its one switch; the idle page's row is not repeated above it.
+            self.assertEqual([panel.key for panel in ui.expander if "更改" in panel.label], ["resume-ai-settings"])
         with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(chatgpt, "check_login", return_value=("fixture", {})):
             st.cache_data.clear()
