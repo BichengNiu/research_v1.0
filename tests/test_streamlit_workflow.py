@@ -2207,6 +2207,38 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertIn("资料信息已全部确认。", captions())
             self.assertEqual(button("保存图片核对结果").proto.type, "secondary")
 
+    def test_text_typed_under_a_preselected_skip_is_not_silently_dropped(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("待核对", [("report.docx", self.image_document())], False, provider="chatgpt")
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login"), \
+                    patch.object(chatgpt, "transcribe_image", return_value=""):
+                jobs_mod.work_once(folder, None)
+            self.enterContext(patch.object(chatgpt, "check_login"))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            save = lambda: next(item for item in ui.button if item.label == "保存图片核对结果").click().run()
+            stored = lambda: projects_mod.read(folder / "state.json")["adapters"]
+            ui.run()
+
+            next(item for item in ui.text_area if item.label.startswith("转录")).set_value("石油产量增长 5%")
+            save()
+            self.assertFalse(ui.exception)
+            self.assertEqual(stored(), {})
+            self.assertEqual([error.value for error in ui.error], [
+                "图片 1 的转录有误，未保存：已录入内容，但「该图无需录入」仍勾选着。"
+                "要保存录入内容请取消勾选；确实无需录入请清空内容。"])
+
+            next(item for item in ui.checkbox if item.label == "该图无需录入").uncheck()
+            save()
+            self.assertFalse(ui.exception)
+            first, second = stored()["sources/001.docx"]["images"]
+            self.assertEqual((first["status"], first["text"]), ("transcribed", "石油产量增长 5%"))
+            self.assertEqual(second["status"], "no_research_text")
+
     def test_unparsed_content_continues_only_after_an_explicit_confirmation(self):
         from streamlit.testing.v1 import AppTest
         from test_extraction_quality import unparsed_layout_document

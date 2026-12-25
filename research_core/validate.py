@@ -44,13 +44,17 @@ MEASURES = ('百万英热单位','平方公里','平方米','立方米','千瓦�
             '户','股','件','辆','套','台','架','艘')
 def _alternation(words):
     return '(?:'+'|'.join(map(re.escape,sorted(set(words),key=lambda word:(-len(word),word))))+')'
-# A magnitude and what it counts are also one printed unit (亿吨, 万美元, 万标准箱). The guarded single
-# characters leave 由3万升至, 5万台阶, 2万个体户 and 4万家电 at the bare magnitude.
+# A magnitude and what it counts are also one printed unit (亿吨, 万美元, 万标准箱). Only words that cannot
+# be read as the start of the next one are cut here; of the single characters that is 元, 吨 and 桶, which
+# the partial-unit check requires. Any other count word is read by the model (see COUNT_WORD).
 COUNTED = ('百万英热单位','平方公里','平方米','立方英尺','立方米','千瓦时','标准箱','公里','千米','公顷','公斤','千克','盎司',
-           '加仑','克拉','家庭','人次','人民币','美元','迪拉姆','欧元','英镑','日元','港元','澳元','加元','韩元','里亚尔','卢比',
+           '加仑','克拉','人次','人民币','美元','迪拉姆','欧元','英镑','日元','港元','澳元','加元','韩元','里亚尔','卢比',
            '卢布','泰铢')
-_COUNTED_CHARS = (r'[元吨桶米亩户辆套架艘件股份张座倍]|人(?!均)|家(?!电)|个(?!体)|名(?!义)|次(?!级)|项(?!目)|台(?!阶)'
-                  r'|间(?!接)|头(?!部)|只(?![是有能])|升(?![至到])|度(?=电)')
+_COUNTED_CHARS = '[元吨桶]'
+MAGNITUDES = ('万亿','万','亿')
+# A model unit may add one of these to a bare magnitude when the source prints it right after the number.
+# Chinese has no word boundary (超2亿股权 is 亿, not 亿股), so the program never adds one by itself.
+COUNT_WORD = re.compile(r'家庭|[个户辆套架艘件股份张座倍人家名次项台间头只升度亩米]')
 _MAGNITUDE_UNIT = '(?:万亿|万|亿)(?:'+_alternation(COUNTED)+'|'+_COUNTED_CHARS+')'
 _UNIT = ('(?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS)+')'
          '(?:[/／](?:'+_MAGNITUDE_UNIT+'|'+_alternation(UNITS+MEASURES)+'))*')
@@ -779,6 +783,9 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None,table_unit=None,local_an
     permitted={base} if base else set()
     # Exact nonstandard units are allowed only when the full suffix literally matches.
     if literal_unit and literal_unit==normalized(unit): permitted.add(unit)
+    counted=unit[len(literal_unit):] if isinstance(unit,str) and unit.startswith(literal_unit) else ''
+    if literal_unit in MAGNITUDES and COUNT_WORD.fullmatch(counted) and text[start+len(literal):hi].startswith(counted):
+        permitted.add(unit)
     if base=='个百分点': permitted.add('百分点')
     if base in ('万桶','桶') and re.search(r'日产[量能]|每日|每桶/日|桶/日|bpd',unit_context,re.I): permitted.add(base+'/日')
     if base in ('美元','迪拉姆'):

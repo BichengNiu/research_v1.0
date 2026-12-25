@@ -1115,10 +1115,14 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                         if state["provider"] == "deepseek":
                             skipped = not text
                         else:
-                            skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
-                                                  value=(earlier.get("status") == "no_research_text" if checked(meta)
-                                                         else no_text) and not draft_text)
+                            preset = (earlier.get("status") == "no_research_text" if checked(meta)
+                                      else no_text) and not draft_text
+                            skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}", value=preset)
                             if skipped:
+                                # A box the program ticked must not swallow what was typed under it.
+                                if preset and text:
+                                    issues[index + 1] = ["已录入内容，但「该图无需录入」仍勾选着。"
+                                                         "要保存录入内容请取消勾选；确实无需录入请清空内容。"]
                                 text = ""
                             elif not text:
                                 continue

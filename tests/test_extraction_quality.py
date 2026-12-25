@@ -108,7 +108,7 @@ class ExtractionQuality(unittest.TestCase):
             ("货物总吞吐量突破 1.1 亿吨，人均GDP 为5.1万美元。", ["1.1 亿吨", "5.1万美元"]),
             ("投资1.2万亿美元，接待2800万人次，发电3亿千瓦时。", ["1.2万亿美元", "2800万人次", "3亿千瓦时"]),
             ("融资50亿人民币和30亿欧元，日产2万桶/日，建设4亿平方米。", ["50亿人民币", "30亿欧元", "2万桶/日", "4亿平方米"]),
-            ("新增5万个岗位、7万辆汽车、9亿度电。", ["5万个", "7万辆", "9亿度"]),
+            ("新增5万个岗位、7万辆汽车、9亿度电。", ["5万", "7万", "9亿"]),
             # The next word starts with a counted word; the magnitude stays alone.
             ("由3万升至5万台阶，另有2万个体户和4万家电企业。", ["3万", "5万", "2万", "4万"]),
             ("人口约1024 万，人均收入8万人均水平。", ["1024 万", "8万"]),
@@ -144,6 +144,40 @@ class ExtractionQuality(unittest.TestCase):
                                                         "港口").values()
                 self.assertEqual((checked["value"], checked["unit"], checked["value_literal"]),
                                  (value, unit, literal))
+
+    def test_counted_character_after_a_magnitude_is_read_by_the_model_not_the_program(self):
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+
+        def extract(text, unit):
+            document = ingest.parse_document(text.encode("utf-8"), "sources/firm.txt")
+            chunk, = document["chunks"]
+            start, _end, token = validate.numeric_spans(chunk)[-1]
+            payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                           numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+            atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
+                        details=[{"field": "unit", "value": unit}], **{"class": level})
+            response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+            with patch.object(protocol.host, "model", return_value=response):
+                result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                    model_name="deepseek-flash", reasoning_effort="none",
+                                                    provider="deepseek")
+            completed, = result["reviews"][chunk["chunk_id"]]["add"]
+            checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk},
+                                                    "企业").values()
+            issues = validate.atom_issues(document, checked, chunk, {chunk["chunk_id"]: chunk})
+            return (checked["unit"], checked["value_literal"]), [issue for issue in issues if "unit" in issue]
+
+        # The next word starts with a counted character: the model's magnitude stays.
+        for text, unit, literal in (("公司完成超2亿股权融资。", "亿", "2亿"), ("公司服务超3万股东。", "万", "3万"),
+                                    ("大会接待2万台商。", "万", "2万"), ("项目投入2亿人工智能研发。", "亿", "2亿"),
+                                    ("当地投入3亿升级改造。", "亿", "3亿")):
+            with self.subTest(text=text):
+                self.assertEqual(extract(text, unit), ((unit, literal), []))
+        # A real counted character is kept when the model reads it and the source prints it right there.
+        for text, unit, literal in (("全年销售7万辆汽车。", "万辆", "7万"), ("改造惠及3万户居民。", "万户", "3万")):
+            with self.subTest(text=text):
+                self.assertEqual(extract(text, unit), ((unit, literal), []))
+        self.assertIn(validate.UNIT_CONTEXT_ERROR, extract("全年销售7万辆汽车。", "万户")[1])
 
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'
