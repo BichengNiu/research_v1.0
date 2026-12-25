@@ -37,10 +37,13 @@ def claim_sentence(claim):
 
 
 def claim_view(block, claim):
-    """A claim as a patch writes it back: a table row as cells under its headers, any other sentence as text."""
-    if "cells" in claim:
-        return dict(cells=claim["cells"], headers=block.get("headers"))
-    return dict(text=claim_sentence(claim))
+    """A claim as a patch writes it back: a table row as cells under its headers, any other sentence as text, and
+    its note, where a finding may have been answered."""
+    view = (dict(cells=claim["cells"], headers=block.get("headers")) if "cells" in claim
+            else dict(text=claim_sentence(claim)))
+    if claim.get("note"):
+        view["note"] = claim["note"]
+    return view
 
 
 def claim_errors(block, evidence, zh):

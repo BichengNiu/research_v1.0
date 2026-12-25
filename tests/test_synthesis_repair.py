@@ -1193,6 +1193,14 @@ class ReviewPatchTests(unittest.TestCase):
         self.assertEqual(block["claims"], [dict(claim=0, evidence_ids=[], cells=["机构A", "乙"],
                                                 headers=["机构", "内容"])])
 
+    def test_verification_sees_a_fix_made_only_in_the_sentence_note(self):
+        log = []
+        noted = self.good()
+        noted["patches"][0]["note"] = "本稿仅部分回答研究问题。"
+        self.run_review(self.model(verdicts=[noted], log=log))
+        verify = next(data for prompt, data in log if prompt.startswith("COLLABORATION targeted"))
+        self.assertEqual(verify["focus"]["blocks"][0]["claims"][0]["note"], "本稿仅部分回答研究问题。")
+
     def test_apply_replaces_only_named_sentences(self):
         revised = self.patch.apply(self.draft, self.good("改写后的句子。"), {"A1": issue(block=0, claim=0)})
         self.assertEqual(revised["blocks"][0]["claims"][1], self.draft["blocks"][0]["claims"][1])
