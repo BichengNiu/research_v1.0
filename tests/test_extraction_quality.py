@@ -157,6 +157,16 @@ class ExtractionQuality(unittest.TestCase):
         self.assertNotIn("source language", seen[0])
         self.assertIn("Write claim in the source language", seen[1])
 
+    def test_subscription_first_extraction_request_asks_for_source_language(self):
+        chunk = dict(chunk_id="CH" + "1" * 24, location="p1", kind="paragraph", text="GDP reached 1.9 trillion dirhams.")
+        payload = dict(target=[chunk], adjacent=[], human_feedback=[], validation_feedback={})
+        for service, module in (("chatgpt", protocol.chatgpt), ("claude", protocol.claude)):
+            with self.subTest(service=service), patch.object(
+                    module, "generate", return_value=dict(reasons={"1": "x"}, evidence=[])) as generate:
+                protocol.compact_atom_call(contracts.EXTRACT_PROMPT, payload, service=service,
+                                           model_name="model", reasoning_effort="medium")
+                self.assertIn("Write claim in the source language", generate.call_args.args[0])
+
     def test_review_request_carries_the_table_unit_text_when_the_first_unit_conflicts(self):
         note, header, row = [
             dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
