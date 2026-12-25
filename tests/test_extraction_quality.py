@@ -42,6 +42,41 @@ def review_record(chunk, evidence):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_compound_units_are_tokenized_whole(self):
+        cases = (
+            ("Super 98 从 4.40 迪拉姆/升降至 4.15 迪拉姆/升，", ["4.40 迪拉姆/升", "4.15 迪拉姆/升"]),
+            ("油价每桶约91美元/桶。", ["91美元/桶"]),
+            ("电价0.38元/千瓦时，日产380万桶／日。", ["0.38元/千瓦时", "380万桶／日"]),
+            ("占比5%/年，另有3亿美元/项目以外的支出。", ["5%/年", "3亿美元"]),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
+                self.assertEqual([token for _start, _end, token in spans], expected)
+
+    def test_compound_unit_number_passes_extraction_with_its_printed_unit(self):
+        text = "Super 98 汽油价格降至 4.15 迪拉姆/升。"
+        document = ingest.parse_document(text.encode("utf-8"), "sources/price.txt")
+        chunk, = document["chunks"]
+        (start, _end, token), = [span for span in validate.numeric_spans(chunk) if "迪拉姆" in span[2]]
+        payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
+                       numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
+        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
+        # Live shape: the model writes only the numerator while the source prints a compound unit.
+        atom = dict(source_id="n1", claim="Super 98 汽油价格降至 4.15 迪拉姆/升", subjects=["Super 98 汽油"],
+                    why="价格水平", relation_anchors=[], details=[{"field": "unit", "value": "迪拉姆"}],
+                    **{"class": level})
+        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+        with patch.object(protocol.host, "model", return_value=response):
+            result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
+                                                model_name="deepseek-flash", reasoning_effort="none",
+                                                provider="deepseek")
+        self.assertEqual(result["review_errors"], {})
+        completed, = result["reviews"][chunk["chunk_id"]]["add"]
+        self.assertEqual((completed["value"], completed["unit"]), ("4.15", "迪拉姆/升"))
+        checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk}, "价格").values()
+        self.assertEqual((checked["unit"], checked["value_literal"]), ("迪拉姆/升", "4.15 迪拉姆/升"))
+
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'
         base = dict(quote=quote, value_literal='5 个百分点', quote_start=0,

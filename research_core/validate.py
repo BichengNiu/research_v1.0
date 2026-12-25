@@ -37,8 +37,17 @@ NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
 PERCENT_RANGE = re.compile(rf'({NUM})\s*[%％]\s*[-—–]\s*({NUM})\s*[%％]')
 UNITS = ('个百分点','万亿迪拉姆','亿迪拉姆','亿美元','万桶','基点','迪拉姆','美元','%','％','家','份','天','次','桶','万元','亿元','元','吨','人','倍','万','亿')
+# A compound unit is printed as unit/measure (迪拉姆/升, 美元/桶, 元/千瓦时). Chinese text has no word
+# boundary after the measure, so measure words are listed; an unlisted one still fails as partial.
+MEASURES = ('百万英热单位','平方公里','平方米','立方米','千瓦时','公里','千米','公顷','小时','季度','公斤','千克',
+            '盎司','加仑','家庭','人次','日元','欧元','英镑','港元','升','克','米','亩','度','日','周','月','季','年',
+            '户','股','件','辆','套','台','架','艘')
+def _alternation(words):
+    return '(?:'+'|'.join(map(re.escape,sorted(set(words),key=lambda word:(-len(word),word))))+')'
+_UNIT = _alternation(UNITS)+'(?:[/／]'+_alternation(UNITS+MEASURES)+')*'
+UNIT = re.compile(_UNIT)
 _BOUNDARY = r'(?<![\d.．+−-])(?<!\d[,，])'
-_UNIT_NUMBER = NUMBER+r'\s*(?:'+'|'.join(map(re.escape,sorted(UNITS,key=len,reverse=True)))+r')'
+_UNIT_NUMBER = NUMBER+r'\s*'+_UNIT
 PAT = re.compile(_BOUNDARY+rf'(?:{PERCENT_RANGE.pattern}|{_UNIT_NUMBER}|{NUMBER}\s+(?i:percent)\b)')
 
 
