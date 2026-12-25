@@ -359,6 +359,23 @@ class SemanticReview(unittest.TestCase):
         texts = run.candidate["limitations"]
         self.assertFalse([text for text in texts if collaboration_mod.OPEN_PREFIX in text], texts)
 
+    def test_a_patch_that_only_omits_the_note_keeps_it_and_leaves_the_finding_open(self):
+        class Noted(Run):
+            def model(self, prompt, data):
+                result = super().model(prompt, data)
+                for block in result.get("blocks", []):
+                    if block.get("claims"):
+                        block["claims"][0]["note"] = "报告未给出发布日期。"
+                return result
+
+        def echo(data):
+            return {"patches": [patch_first_claim(row) for row in data["failing_blocks"]]}
+        run = Noted(self, issues=lambda data: [self.finding(data, IDS[0])], repair=echo).run()
+        self.assertEqual(run.calls["repair"], 1)
+        self.assertEqual([row["text"] for row in run.candidate["notes"]], ["报告未给出发布日期。"] * len(IDS))
+        texts = run.candidate["limitations"]
+        self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text and "未说明版本" in text for text in texts), texts)
+
     def test_finding_without_location_is_disclosed_without_repair(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="正文覆盖不足")]).run()
         self.assertEqual(run.calls["repair"], 0)

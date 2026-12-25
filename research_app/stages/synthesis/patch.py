@@ -86,6 +86,10 @@ def patched_claim(old, patch):
              and isinstance(claim.get("note", ""), str))
     if not valid:
         raise ValueError("patch field types are invalid")
+    # A patch that omits the note of a sentence it leaves as it was keeps that note.
+    if ("note" not in claim and old.get("note") and claim[shape[0]] == old.get(shape[0])
+            and set(claim["evidence_ids"]) == set(old.get("evidence_ids") or ())):
+        claim["note"] = old["note"]
     return claim
 
 

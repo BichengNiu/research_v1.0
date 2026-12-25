@@ -174,7 +174,11 @@ def review_sections(ctx, sections):
         # A rejected section keeps its draft, so the findings located in it stay open. Only a single-section unit
         # may leave a finding's section out.
         unresolved = dict(audit.get("open_issues", {}))
-        unresolved.update((name, row) for name, row in findings.items()
-                          if row.get("section", group[0] if len(group) == 1 else None) in failed)
+        single = group[0] if len(group) == 1 else None
+        for name, row in findings.items():
+            section = row.get("section", single)
+            # An unlocated finding may carry any value here; collaboration already left it in open_issues.
+            if type(section) is int and section in failed:
+                unresolved[name] = row
         opinions.extend(collaboration.open_note(row) for row in unresolved.values())
     return sections, notes, opinions, material

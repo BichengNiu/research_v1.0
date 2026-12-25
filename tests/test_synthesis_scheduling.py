@@ -61,6 +61,17 @@ class ReviewUnits(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("「S0」复核修订未通过程序校验", notes[0])
 
+    def test_a_finding_with_a_malformed_section_survives_a_rejected_revision(self):
+        finding = dict(problem="malformed location", section=[0, 1])
+
+        def run(generate, *args, audit, **kwargs):
+            audit.update(open_issues={"A1": finding}, material_issues={"A1": finding})
+            return {"sections": [dict(index=0, title="S0", blocks=[])]}
+
+        _, notes, opinions, _ = self.review(run, count=1)
+        self.assertEqual(opinions, [OPEN + "malformed location"])
+        self.assertEqual(len(notes), 1)
+
     def test_review_group_splits_serialize_each_section_once(self):
         sections = fake_sections(16)
         for index, section in enumerate(sections):

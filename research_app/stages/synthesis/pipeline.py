@@ -624,8 +624,8 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
             new_group, new_position = patch_mod.claim_slots(normalized["blocks"][block])[claim]
             old, new = old_group[old_position], new_group[new_position]
-            # A finding can be answered in the sentence's note alone (for example a missing report date).
-            if (repair_mod.patch_key(old), old.get("note")) != (repair_mod.patch_key(new), new.get("note")):
+            # A finding can be answered in a new note alone (for example a missing report date); losing one answers nothing.
+            if repair_mod.patch_key(old) != repair_mod.patch_key(new) or new.get("note") not in (None, "", old.get("note")):
                 resolved.add(number)
     if repair_indices:
         save_sections(ctx, sections)
