@@ -1060,7 +1060,10 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
             position: sticky; top: 3.75rem; z-index: 3; background: #fff;
         }
         [class*="st-key-image-pane-"] { position: sticky; top: 6.5rem; }
-        [class*="st-key-save-images-"] { position: sticky; bottom: 4.25rem; z-index: 4; }
+        /* Streamlit wraps a container in an element of its own height, so the wrapper is what has to stick. */
+        [data-testid="stLayoutWrapper"]:has(> [class*="st-key-save-images-"]) {
+            position: sticky; bottom: 4.25rem; z-index: 4; background: #fff;
+        }
         [data-testid="stMain"]:has([class*="st-key-save-images-"]) { scroll-padding-bottom: 10rem; }
         </style>""")
         key = f"{folder.name}-{source}-{state['revision']}"
@@ -1138,10 +1141,13 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
             scope = f"一次保存全部 {len(items)} 张图片。" if waiting and len(items) > 1 else ""
             if preselected:
                 scope += f"图片 {'、'.join(preselected)} 未识别出文字，已预选「该图无需录入」，不改动就按无需录入保存。"
-            if scope:
-                st.caption(scope)
-            if st.form_submit_button("保存图片核对结果", width="stretch", key="save-images-" + key,
-                                     type="primary" if waiting else "secondary"):
+            # The block sticks above the page's bottom bar, so what one click saves travels with the button.
+            with st.container(key="save-images-" + key, gap="xsmall"):
+                if scope:
+                    st.caption(scope)
+                submitted = st.form_submit_button("保存图片核对结果", width="stretch",
+                                                  type="primary" if waiting else "secondary")
+            if submitted:
                 if len(entries) != len(items):
                     st.warning("请为每张图片填写转录，或勾选「该图无需录入」。")
                     return
