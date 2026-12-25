@@ -2100,6 +2100,30 @@ class StreamlitWorkflow(unittest.TestCase):
             self.assertEqual([image["text"] for image in images], [edited, second])
             self.assertFalse(any("等待核对" in warning.value for warning in ui.warning))
 
+    def test_image_without_text_is_preselected_but_needs_a_saved_confirmation(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+            os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}
+        ):
+            folder = intake_fixture("装饰图", [("report.docx", self.image_document())], False, provider="chatgpt")
+            with patch.object(chatgpt, "generate", return_value={"fields": {}}), patch.object(chatgpt, "check_login"), \
+                    patch.object(chatgpt, "transcribe_image", return_value=""):
+                jobs_mod.work_once(folder, None)
+            state_path = folder / "state.json"
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=12)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            boxes = [box for box in ui.checkbox if box.label == "该图无需录入"]
+            self.assertEqual([box.value for box in boxes], [True, True])
+            self.assertEqual(sum("AI 未识别出可转录文字" in caption.value for caption in ui.caption), 2)
+            self.assertTrue(any("其中 2 张 AI 未识别出文字" in warning.value for warning in ui.warning))
+            self.assertEqual(projects_mod.read(state_path)["adapters"], {})
+            next(button for button in ui.button if button.label == "保存图片核对结果").click().run()
+            images = projects_mod.read(state_path)["adapters"]["sources/001.docx"]["images"]
+            self.assertEqual([image["status"] for image in images], ["no_research_text"] * 2)
+
     def test_transcription_problems_flag_misplaced_table_paste(self):
         from research_app import transcription
 

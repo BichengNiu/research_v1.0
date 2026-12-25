@@ -1077,6 +1077,10 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                     with editor:
                         draft = drafts.get(meta["location"], {})
                         draft_text = draft.get("draft", "") if draft.get("media_hash") == meta["media_hash"] else ""
+                        no_text = (state["provider"] != "deepseek" and draft.get("draft") == ""
+                                   and draft.get("media_hash") == meta["media_hash"])
+                        if no_text and not checked(meta):
+                            st.caption("AI 未识别出可转录文字（无研究文字，待人工确认）。请核对原图，确认后保存。")
                         # A confirmed paste replaces the editor contents: new widget keys re-seed it from the override.
                         written_key, version_key = f"transcription-written-{key}-{index}", f"transcription-version-{key}-{index}"
                         version = st.session_state.get(version_key, 0)
@@ -1092,7 +1096,8 @@ def visuals(folder, state, source, *, inline=False, items=None, wide=False):
                             skipped = not text
                         else:
                             skipped = st.checkbox("该图无需录入", key=f"{key}-empty-{index}",
-                                                  value=earlier.get("status") == "no_research_text" and not draft_text)
+                                                  value=(earlier.get("status") == "no_research_text" if checked(meta)
+                                                         else no_text) and not draft_text)
                             if skipped:
                                 text = ""
                             elif not text:
@@ -1304,6 +1309,8 @@ def inline_parse_warnings(folder, state):
         count = len(images)
         detail = (f"{count} 张图片的转录草稿已生成，等待核对。" if ready == count else
                   f"{count} 张图片待处理，其中 {ready} 张已有转录草稿。")
+        if empty := sum(image.get("draft") == "" for image in images):
+            detail += f"其中 {empty} 张 AI 未识别出文字，已预选「该图无需录入」。"
         location = "下方" if state["phase"] == "blocked" else "「本批资料」中选中该文件后，在「图表转录」里"
         st.warning(f"{labels[source]} 的 {detail}请在{location}核对原图并点击「保存图片核对结果」。")
         if state["phase"] == "blocked":

@@ -141,8 +141,7 @@ def transcribe_image(model, image, *, name, **settings):
     text = result.get("text")
     if not isinstance(text, str):
         raise InvalidModelOutput(f"{name} 返回的图片转录格式有误，请重试。")
-    if not text.strip():
-        raise ValueError(f"{name} 未识别出可转录文字。请查看原图并手动核对。")
+    # Empty is the model's finding that nothing is legible; the researcher confirms it per image.
     return text.strip()
 
 
@@ -152,6 +151,8 @@ def transcribe_image_pair(model, first, second, *, name, **settings):
         'Keep each transcription independent and put the text from each image only under its own key. '
         + IMAGE_TRANSCRIPTION_RULES,
         {}, images=(first, second), **settings)
-    if set(result) != {"first", "second"} or not all(isinstance(text, str) and text.strip() for text in result.values()):
+    # One empty reply beside a filled one can be a merged answer, so each image is then read alone.
+    if (set(result) != {"first", "second"} or not all(isinstance(text, str) for text in result.values())
+            or bool(result["first"].strip()) != bool(result["second"].strip())):
         raise InvalidModelOutput(f"{name} 返回的双图转录不完整。")
     return result["first"].strip(), result["second"].strip()
