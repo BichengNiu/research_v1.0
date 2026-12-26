@@ -11,7 +11,7 @@ from research_core.common import (key, load_record, save_record, safe_path, none
 IDENTITY_FIELDS = frozenset({"source_id", "claim_id", "origin_id"})
 PRESENTATION_FIELDS = frozenset({"id", "report_label", "classification_reason",
                                 "information_type", "information_subtype",
-                                "taxonomy_version", "attribute_tags"})
+                                "taxonomy_version", "attribute_tags", "source_block"})
 
 
 def source_id(source):

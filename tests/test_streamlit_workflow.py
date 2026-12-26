@@ -388,11 +388,9 @@ class StreamlitWorkflow(unittest.TestCase):
             if "taxonomy" in data and "first" in data:
                 return {"reviews": {block: dict(
                     reason="Checked", edits=[]) for block in data["target"]}}
-            if "Select evidence" in system:
-                if "first" in data:
-                    return {"decisions": dict.fromkeys(data["first"])}
-                return {"decisions": {row["id"]: {"role": "direct", "reason": "Fixture"}
-                                      for row in data["atoms"]}}
+            if "groups" in data or ("atoms" in data and "objective" in data):
+                from selection_fixture import select
+                return select(data)
             eid = next(iter(data["evidence"]))
             claim = {"text": "Sales recovered", "evidence_ids": [eid]}
             return {"title": "Sales outlook",
@@ -435,7 +433,7 @@ class StreamlitWorkflow(unittest.TestCase):
                 request = dict(run="selection",objective=task["objective"])
                 generate = jobs_mod.job_generator(state,"test-key",compact=False)
                 policy = selection_mod.selection_policy(generate.execution_identity)
-                decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,{},policy)
+                decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,policy)
                 selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
                                       catalog_hash=checksum,review_receipts=receipts,policy=policy)
                 jobs_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",

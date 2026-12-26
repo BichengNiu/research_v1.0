@@ -23,6 +23,7 @@ from test_atom_workflow import AtomWorkflow, word_document
 from test_extraction_quality import confirmation_adapter, unparsed_layout_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
+from selection_fixture import select as select_fixture
 
 
 class CumulativeCalls(unittest.TestCase):
@@ -66,10 +67,7 @@ class SharedProjects(unittest.TestCase):
         self.project = projects.create(self.root,"石油","石油GDP预测")
 
     def model(self,prompt,payload):
-        ids = [row["id"] for row in payload["atoms"]]
-        if "first" in payload:
-            return {"decisions": dict.fromkeys(ids)}
-        return {"decisions":{eid:dict(role="direct",reason="测试选证") for eid in ids}}
+        return select_fixture(payload)
 
     def test_shared_selection_and_existing_downstream(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认预测范围",self.model)
@@ -150,37 +148,20 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(verified[0]["increments"], {"decisions": {atom["id"]: json.loads(payload)}})
         self.assertEqual(sum("SELECT " in sql and "FROM increments" in sql for sql in statements), 1)
 
-    def test_selection_reasons_follow_the_question_language_and_report_is_readable(self):
-        calls = []
+    def test_selection_reasons_are_not_language_filtered(self):
         def model(prompt, payload):
-            calls.append(payload.get("validation_feedback", ""))
-            ids = [row["id"] for row in payload["atoms"]]
-            if "first" in payload:
-                return {"decisions": dict.fromkeys(ids)}
-            english = not any("Chinese" in feedback for feedback in calls)
-            reason = "Direct forecast for the outlook." if english else "直接给出石油GDP预测"
-            return {"decisions": {eid: dict(role="direct", reason=reason) for eid in ids}}
+            return select_fixture(payload, lambda _: dict(role="direct", reason="Relevant to the question"))
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认预测范围", model)
-        self.assertTrue(any("write the selection reason in Chinese" in feedback for feedback in calls))
         plan, _, evidence, _ = projects.read_selection(self.root, self.project, run)
-        self.assertTrue(all(row["reason"] == "直接给出石油GDP预测" for row in plan["decisions"].values()))
-        report = (projects.folder_for(self.root, self.project) / "output" / run / "report.html").read_text(encoding="utf-8")
-        self.assertIn("<style>", report)
-        self.assertIn("选入理由：</span>直接给出石油GDP预测", report)
-        self.assertIn("直接相关", report)
-        self.assertIn("第1行", report)
-        self.assertNotIn("sources/", report)
-        titles = {selection.source_title(plan, row["source"]) for row in evidence.values()}
-        self.assertTrue(titles and all(title in report for title in titles))
+        self.assertTrue(evidence)
+        self.assertTrue(all(row["reason"] == "Relevant to the question" for row in plan["decisions"].values()))
 
     @staticmethod
     def reviewer(decide):
         """A selection model whose final decision for each atom row comes from decide(row)."""
         def model(prompt, payload):
-            ids = [row["id"] for row in payload["atoms"]]
-            if "first" in payload:
-                return {"decisions": dict.fromkeys(ids)}
-            return {"decisions": {row["id"]: decide(row) for row in payload["atoms"]}}
+            return select_fixture(payload, decide)
+
         return model
 
     def test_selection_report_explains_exclusions_and_forecast_coverage(self):
@@ -237,16 +218,6 @@ class SharedProjects(unittest.TestCase):
         reclassified = dict(current, decisions=dict(current["decisions"], E1=dict(role="indirect", reason="降级")))
         row, _ = selection.selection_diff(base, reclassified, dict.fromkeys(["E1", "E2", "E3"], {}))["rows"]
         self.assertEqual((row["id"], row["change"], row["version_changed"]), ("E1", "role", True))
-
-    def test_reason_language_check_allows_names_but_not_english_sentences(self):
-        check = selection.check_reason_language
-        check({"reason": "IMF 与 Emirates NBD 的直接预测"}, "阿联酋增长前景如何？")
-        check({"reason": "仅有数值"}, "阿联酋增长前景如何？")
-        check({"reason": "Direct forecast."}, "What is the outlook?")
-        with self.assertRaisesRegex(ValueError, "in Chinese"):
-            check({"reason": "Direct forecast for the outlook."}, "阿联酋增长前景如何？")
-        with self.assertRaisesRegex(ValueError, "in Chinese"):
-            check({"reason": "IMF对UAE resilience factors的explanation"}, "阿联酋增长前景如何？")
 
     def test_shared_job_redacts_before_truncation(self):
         run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
@@ -310,7 +281,7 @@ class SharedProjects(unittest.TestCase):
         state = projects.read_state(self.db, self.project)
         queued = projects.queue_selection(self.root, self.project, state, {"query": "预计"}, "确认")
         def review_offline(prompt, payload):
-            if "first" in payload:
+            if "atoms" in payload:
                 raise host.ModelTransportError("无法连接 DeepSeek")
             return self.model(prompt, payload)
         blocked = projects.execute_job(self.root, self.project, queued["revision"], generate=review_offline)
@@ -319,12 +290,12 @@ class SharedProjects(unittest.TestCase):
         library_admin.set_source_active(self.db, source_id, None)
         calls = []
         def model(prompt, payload):
-            calls.append("first" in payload)
+            calls.append("atoms" in payload)
             return self.model(prompt, payload)
         resumed = projects.run_job(self.root, self.project, blocked["revision"], projects.SELECTION_JOB, generate=model)
         self.assertEqual(resumed["phase"], "evidence_review", resumed.get("error"))
         self.assertEqual(len(storage.selected_atoms(self.db, self.project, resumed["catalog_run"])), 2)
-        # The saved first-pass decisions are reused; only the failed review pass runs again.
+        # The saved group decisions are reused; only the failed classification runs again.
         self.assertEqual(calls, [True])
 
     def test_blocked_selection_can_return_to_its_starting_phase(self):
@@ -403,21 +374,21 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(updated[0]["review_receipts"],verified[0]["review_receipts"])
         self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(third,verified))
 
-    def test_changed_candidate_set_reuses_unchanged_first_decisions(self):
+    def test_changed_candidate_set_is_reassessed_as_groups(self):
         first, original = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         atom = next(iter(original[2].values()))
         library_admin.set_source_active(self.db,atom["source_id"],None)
         calls = []
         def model(prompt,payload):
-            calls.append(("review" if "first" in payload else "first",len(payload["atoms"])))
+            calls.append(("groups" if "groups" in payload else "atoms",len(payload.get("groups", payload.get("atoms", [])))))
             return self.model(prompt,payload)
         second, updated = projects.select(self.root,self.project,{"query":"预计"},"确认",model)
         self.assertNotEqual(first,second)
-        self.assertEqual(calls,[("review",1)])
+        self.assertEqual(calls,[("groups",1), ("atoms",1)])
         self.assertEqual(set(updated[2]),set(original[2])-{atom["id"]})
         library_admin.set_source_active(self.db,atom["source_id"],atom["source_hash"])
         self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",model),(first,original))
-        self.assertEqual(calls,[("review",1)])
+        self.assertEqual(calls,[("groups",1), ("atoms",1)])
 
     def test_delete_project_keeps_shared_evidence_and_other_project(self):
         other = projects.create(self.root, "其他研究", "石油GDP")
@@ -537,10 +508,7 @@ class EndToEndLibrary(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM increments WHERE json_extract(payload,'$.relation')='duplicate'").fetchone(), (4,))
                 project = projects.create(root, "Tourism views", "Tourism views")
                 def select_model(_, payload):
-                    ids = [row["id"] for row in payload["atoms"]]
-                    if "first" in payload:
-                        return {"decisions": dict.fromkeys(ids)}
-                    return {"decisions": {eid: dict(role="direct", reason="Fixture scope") for eid in ids}}
+                    return select_fixture(payload)
                 run, verified = projects.select(root, project, {"query":"tourism"}, "Tourism views", select_model)
                 self.assertEqual(len(verified[2]), 2)
                 evidence = verified[2]

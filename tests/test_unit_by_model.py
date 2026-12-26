@@ -330,9 +330,8 @@ def selected_project():
          dict(forecast, value="350", value_literal="350", unit="万桶/日", original_institution="机构B"))])
 
     def choose(prompt, payload):
-        ids = [row["id"] for row in payload["atoms"]]
-        return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
-                {"decisions": {eid: dict(role="direct", reason="直接回答研究问题") for eid in ids}})
+        from selection_fixture import select
+        return select(payload)
 
     with TemporaryDirectory() as scratch, patch.dict(os.environ, {
             "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \

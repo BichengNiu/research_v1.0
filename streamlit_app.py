@@ -2774,9 +2774,9 @@ def project_connection(folder, state):
 
 
 @st.dialog("确认研究范围")  # Only opened when the researcher limited the scope.
-def confirm_project_scope(folder, state, scope, names, count, batches):
+def confirm_project_scope(folder, state, scope, names, count, calls):
     st.text(state["objective"])
-    st.caption(f"本次范围含 {count} 条有效信息，预计分 {batches} 批、调用 {2 * batches} 次 AI。")
+    st.caption(f"本次范围含 {count} 条有效信息，预计调用 AI 最多 {calls} 次。")
     for key, label in (("query", "关键词"), ("source", "资料来源"), ("category", "信息分类"), ("period", "数据期间")):
         if key in scope:
             labeled_text(label, names[scope[key]] if key == "source" else scope[key])
@@ -2847,14 +2847,13 @@ def project_selection(root, folder, state, step_key):
         scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
         with closing(storage.open_library(root / "research.db")) as db:
             matching = search.query_library(db, **scope)
-        batches = sum(1 for _ in selection_mod.selection_batches(
-            selection_mod.selection_input_rows(atom for _, atom in matching)))
+        calls = selection_mod.estimated_calls({atom["id"]: atom for _, atom in matching})
         label = "限定范围" if scope else "全部有效信息"
-        summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI {2 * batches} 次",
+        summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI 最多 {calls} 次",
                          help="复用、漏项补查和重试会影响实际调用次数。")
         if controls.button("更新相关信息" if run else "开始查找相关信息", type="secondary" if run else "primary"):
             if scope:
-                confirm_project_scope(folder, state, scope, names, len(matching), batches)
+                confirm_project_scope(folder, state, scope, names, len(matching), calls)
             else:
                 st.session_state.pop(update_key, None)
                 submit_selection(folder, state, scope)

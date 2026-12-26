@@ -9,7 +9,7 @@ from research_core.common import (VERSION, PARSE_VERSIONS, RETRIEVE_VERSION, TAX
                     source_path, write_json, write_jsonl, file_digest, read_record, project_root, safe_path, seal, unseal, publication_files, run_paths, ensure_available, fields, record_payload, read_bytes)
 from research_core import ingest
 from research_core import information
-from research_core.validate import ATOM_VERSION,validate,validate_parse,host_context,review_record_hash
+from research_core.validate import ATOM_VERSION,validate,validate_parse,host_context,review_record_hash,chunk_blocks
 
 
 class SubmissionReviewError(ValueError):
@@ -223,8 +223,9 @@ def host_bundle(bundle,doc):
     because the submitter may have seen only part of the document."""
     if not isinstance(bundle,dict) or not isinstance(bundle.get('evidence'),list): return bundle
     chunks={c['chunk_id']:c for c in doc['chunks']}
+    blocks=chunk_blocks(doc)
     submitted=bundle['evidence']
-    evidence=[host_context(e,chunks[e['chunk_id']],doc['chunks'])
+    evidence=[dict(host_context(e,chunks[e['chunk_id']],doc['chunks']),source_block=blocks[e['chunk_id']])
               if isinstance(e,dict) and e.get('chunk_id') in chunks else e for e in submitted]
     bundle=dict(bundle,evidence=evidence)
     if evidence==submitted or not isinstance(bundle.get('reviews'),list): return bundle

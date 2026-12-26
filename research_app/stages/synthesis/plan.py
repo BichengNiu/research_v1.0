@@ -1,5 +1,5 @@
 """Synthesis planning: the global outline and section assembly."""
-from collections import Counter, defaultdict
+from collections import Counter
 from copy import deepcopy
 from itertools import groupby
 import re
@@ -8,6 +8,7 @@ from research_core import common
 from research_core import document
 from research_app import calls
 from research_app.stages import selection as selection_mod
+from research_app.stages.source_blocks import source_blocks
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
 
 def stated_fact(row):
@@ -20,52 +21,6 @@ def stated_fact(row):
     annual = re.fullmatch(r"(\d{4})\s*[年eEfF]?", period)
     return value, institution, indicator, geography, annual[1] if annual else period
 
-
-def source_blocks(rows, fits):
-    """Positions of ``rows`` grouped by the source unit that stays together, in source order.
-
-    The unit is one source location. A table is the rows under one ``/row N`` prefix or a run of consecutive
-    Markdown pipe lines; a table too large for one section is grouped by row.
-    """
-    def position(i):
-        row = rows[i]
-        return (row["source"], [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", row["location"])],
-                row.get("quote_start", 0))
-
-    def piped(row):
-        anchors = (anchor["quote"] for anchor in row.get("relation_anchors") or ()
-                   if anchor.get("chunk_id") == row.get("chunk_id"))
-        return any(quote.lstrip().startswith("|") for quote in (row.get("quote", ""), *anchors))
-
-    def line(row):
-        return re.match(r"line (\d+)$", row["location"])
-
-    pipes = {(row["source"], int(match[1])) for row in rows if (match := line(row)) and piped(row)}
-
-    def table(row):
-        if match := re.match(r"(.+)/row \d+$", row["location"]):
-            return match[1]
-        if (match := line(row)) and (row["source"], int(match[1])) in pipes:
-            first = int(match[1])
-            while (row["source"], first - 1) in pipes:
-                first -= 1
-            return f"table line {first}"
-        return None
-
-    def unit(row):
-        # A long source unit is stored as several character ranges of the same location.
-        return re.sub(r"/chars \d+-\d+$", "", row["location"])
-
-    blocks = defaultdict(list)
-    for i in sorted(range(len(rows)), key=position):
-        blocks[rows[i]["source"], table(rows[i]) or unit(rows[i])].append(i)
-    result = []
-    for items in blocks.values():
-        if table(rows[items[0]]) and not fits(items):
-            result.extend(list(group) for _, group in groupby(items, key=lambda i: unit(rows[i])))
-        else:
-            result.append(items)
-    return result
 
 
 def synthesis_outline(ctx, path):

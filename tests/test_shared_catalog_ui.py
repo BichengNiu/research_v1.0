@@ -560,12 +560,10 @@ class SharedCatalogUI(unittest.TestCase):
             folder = library_projects.folder_for(root, pid)
             projects_mod.save_project_key(folder, "fixture-key", UI_SECRET)
             def model(prompt, payload):
-                ids = [row["id"] for row in payload["atoms"]]
-                return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
-                        {"decisions": {row["id"]: (dict(role="direct", reason="直接回答研究问题")
-                                                  if "石油" in row["summary"] else
-                                                  dict(role="exclude", reason="旅游数据与研究问题无关"))
-                                       for row in payload["atoms"]}})
+                from selection_fixture import select
+                return select(payload, lambda row: dict(
+                    role="direct" if "石油" in row["summary"] else "exclude",
+                    reason="直接回答研究问题" if "石油" in row["summary"] else "旅游数据与研究问题无关"))
             self.assertFalse(any(w.label == "确认研究范围" for w in ui.checkbox))
             start = "开始查找相关信息"
             with patch.object(library_projects, "queue_selection", wraps=library_projects.queue_selection) as queue, \
