@@ -77,8 +77,8 @@ def profile_model(calls, located=False):
         if name == "outline":
             return dict(title="研究材料", topics=[f"主题 {i + 1}" for i in range(TOPICS)])
         if name == "assignment":
-            return {"assignments": {str(row["index"]): f'T{row["index"] // PER_SECTION + 1}'
-                                    for row in payload["atoms"]}}
+            return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // PER_SECTION + 1}'
+                                    for group in payload["groups"]}}
         if name == "review":
             target = "abstract" if "abstract" in payload["draft"] else "P001"
             location = payload.get("locations", [None])[0]

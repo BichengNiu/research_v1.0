@@ -3,8 +3,13 @@ from copy import deepcopy
 import re
 
 from research_core import document
+from research_core.document.validate import unit_statement
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
+
+NOTE_RULE = ('A patch note replaces the sentence\'s note and "note": "" deletes it; an omitted note is kept only when '
+             "the sentence's text and citations stay the same.")
+
 
 def claim_slots(block):
     """(container, position) of every claim of a claim-bearing block in reading order, else None.
@@ -35,6 +40,16 @@ def claim_sentence(claim):
     return " ".join(map(str, cells)) if isinstance(cells, list) else str(claim.get("text", ""))
 
 
+def claim_view(block, claim):
+    """A claim as a patch writes it back: a table row as cells under its headers, any other sentence as text, and
+    its note, where a finding may have been answered."""
+    view = (dict(cells=claim["cells"], headers=block.get("headers")) if "cells" in claim
+            else dict(text=claim_sentence(claim)))
+    if claim.get("note"):
+        view["note"] = claim["note"]
+    return view
+
+
 def claim_errors(block, evidence, zh):
     """Program error of each claim that fails the existing per-claim compilation on its own, by ordinal."""
     failed = {}
@@ -48,8 +63,12 @@ def claim_errors(block, evidence, zh):
             trial["rows"] = [claim]
         else:
             trial["items"] = [[claim]]
+        units = []
         try:
-            document.compile_block(trial, evidence, zh, [], [])
+            document.compile_block(trial, evidence, zh, units, [])
+            for unit in units:  # the same number and direction support the merged draft must pass
+                document.validate_claim_support(unit_statement(unit["statement"]), set(unit["evidence_ids"]),
+                                                evidence, unit["id"])
         except (ValueError, KeyError, TypeError) as exc:
             failed[ordinal] = str(exc)
     return failed
@@ -71,6 +90,12 @@ def patched_claim(old, patch):
              and isinstance(claim.get("note", ""), str))
     if not valid:
         raise ValueError("patch field types are invalid")
+    # Only "note": "" deletes a note; omitting it keeps the note of a sentence left as it was.
+    if claim.get("note") == "":
+        del claim["note"]
+    elif ("note" not in claim and old.get("note") and claim[shape[0]] == old.get(shape[0])
+            and set(claim["evidence_ids"]) == set(old.get("evidence_ids") or ())):
+        claim["note"] = old["note"]
     return claim
 
 
@@ -112,8 +137,9 @@ class ReviewPatch:
         'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}]}. '
         "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
         "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
-        "same block only when the issue requires it), with the new text (for a table row cells, a list of strings), its evidence_ids and an "
-        "optional note. The host replaces only the named sentences and keeps everything else exactly as it is, so "
+        "same block only when the issue requires it), with the new text, its evidence_ids and an optional note. A claim "
+        "shown with cells is a table row: its patch gives cells, a list of one string per header, instead of text. "
+        + NOTE_RULE + " The host replaces only the named sentences and keeps everything else exactly as it is, so "
         "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
         "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
         "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized. "
@@ -186,10 +212,8 @@ class ReviewPatch:
             pointed = flagged[(section, number)]
             entry = dict(block=number, kind=block["kind"], patchable_claims=sorted(claims),
                          issue_claims=None if None in pointed else sorted(pointed),
-                         claims=[dict(claim=ordinal, text=claim_sentence(group[position]),
-                                      evidence_ids=group[position].get("evidence_ids", []),
-                                      **(dict(cells=group[position]["cells"], headers=block.get("headers"))
-                                         if "cells" in group[position] else {}))
+                         claims=[dict(claim=ordinal, evidence_ids=group[position].get("evidence_ids", []),
+                                      **claim_view(block, group[position]))
                                  for ordinal, (group, position) in enumerate(claim_slots(block))])
             if section is not None:
                 entry["section"] = section

@@ -194,20 +194,20 @@ def claim_breaks(claims):
 
 
 def prose_parts(text, zh, *, length=None):
-    """Reflow long prose at sentence or clause breaks outside inline spans, without changing its citations."""
+    """Reflow long prose at sentence ends outside inline spans, without changing its citations."""
     metric = 'han_characters' if zh else 'words'
     limit = PARAGRAPH_LIMIT[metric]
     measure = length or (lambda part: count_length(part, metric))
     if measure(text) <= limit:
         return [text]
-    boundary = re.compile(r'[。！？；，](?!\d)' if zh else r'[.!?;]\s+')
+    boundary = re.compile(r'[。！？](?!\d)' if zh else r'[.!?]\s+')
     cuts = outside_inline(text, [match.end() for match in boundary.finditer(text)])
-    clauses = [text[start:end].strip() for start, end in zip([0, *cuts], [*cuts, len(text)]) if text[start:end].strip()]
+    sentences = [text[start:end].strip() for start, end in zip([0, *cuts], [*cuts, len(text)]) if text[start:end].strip()]
     groups, group, size = [], [], 0
     joiner = '' if zh else ' '
-    for part in clauses:
+    for part in sentences:
         part_length = measure(part)
-        require(length is None or part_length <= limit, 'published paragraph exceeds length limit; shorten the cited clause')
+        require(length is None or part_length <= limit, 'published paragraph exceeds length limit; shorten the cited sentence')
         if group and size + part_length > limit:
             groups.append(joiner.join(group))
             group, size = [], 0

@@ -1,4 +1,5 @@
 """Real orchestration and existing stage validators with scripted model responses."""
+import contextlib
 import json
 import os
 from copy import deepcopy
@@ -670,7 +671,7 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertFalse(context_mod.synthesis_fits(context_mod.synthesis_atom_cost(long) for _ in range(2)))
 
     def test_outline_capacity_is_calculated_by_program(self):
-        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt", "location": f"line {i}"}
                     for i in range(474)}
         calls = []
         def model(prompt, payload):
@@ -693,7 +694,7 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_outline_capacity_matches_full_prefix_calculation(self):
-        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt", "location": f"line {i}"}
                     for i in range(12)}
         costs = [(100, 20), (120, 30), (140, 50), (100, 1), (200, 20), (40, 30),
                  (80, 10), (300, 90), (10, 1), (50, 20), (20, 50), (10, 10)]
@@ -731,7 +732,7 @@ class CollaborationWorkflow(unittest.TestCase):
         from time import sleep
         lock = Lock()
         active = peak = 0
-        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt"}
+        evidence = {f"E{i:024x}": {"summary": "研究事项 " + str(i), "source": "sources/a.txt", "location": f"line {i}"}
                     for i in range(493)}
         batches = []
         def model(prompt, data):
@@ -739,7 +740,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["第一类", "第二类"]}
             self.assertTrue(prompt.startswith("Assign each supplied atom"))
-            indices = [row["index"] for row in data["atoms"]]
+            indices = [row["index"] for row in data["groups"]]
             with lock:
                 batches.append(indices)
                 active += 1
@@ -770,7 +771,7 @@ class CollaborationWorkflow(unittest.TestCase):
         def atom(summary, value=None, institution=None, period=None, indicator="实际GDP增速", geography="阿联酋"):
             return dict(summary=summary, source="sources/a.txt", value_literal=value,
                         original_institution=institution, reference_period=period, indicator=indicator, geography=geography)
-        evidence = {f"E{i:024x}": row for i, row in enumerate([
+        evidence = {f"E{i:024x}": dict(row, location=f"line {i}") for i, row in enumerate([
             atom("世界银行预计2027年增长9.5%", "9.5%", "世界银行", "2027年"),
             atom("世界银行表格：2027f 9.5", "9.5%", "世界银行", "2027f"),
             atom("IMF预计2027年增长9.5%", "9.5%", "IMF", "2027年"),
@@ -783,30 +784,70 @@ class CollaborationWorkflow(unittest.TestCase):
         def model(prompt, data):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
-            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 2, 8) else "T2") for row in data["atoms"]}}
+            return {"assignments": {str(group["index"]): (
+                "T1" if {row["index"] for row in group["atoms"]} & {0, 2, 8} else "T2") for group in data["groups"]}}
         with TemporaryDirectory() as temp:
             outline = plan_mod.synthesis_outline(outline_context(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model),
                                             Path(temp) / "outline.json")
         self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
                          [("增长", [0, 1, 2, 8]), ("财政", [3, 4, 5, 6, 7])])
 
-    def test_outline_keeps_atoms_of_one_quote_and_institution_in_one_topic(self):
-        evidence = {f"E{i:024x}": dict(summary=f"摘要{i}", source="sources/a.txt", location="line 1", quote_start=0,
-                                       quote=quote, original_institution=institution)
-                    for i, (quote, institution) in enumerate([
-            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "世界银行"),
-            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "世界银行"),
-            ("世界银行预计2026年增长0.5%，2027年增长5.3%。", "IMF"),
-            ("另一句。", "世界银行")])}
+    def grouped_outline(self, rows, topic_of, *, costs=None, output_limit=None):
+        """Outline of ``rows`` given in a shuffled order; the model assigns each supplied group by its first summary."""
+        evidence = {f"E{i:024x}": dict(dict(source="sources/a.txt", quote_start=0, quote=row["summary"],
+                                            chunk_id=row["location"], relation_anchors=[]), **row)
+                    for i, row in enumerate(rows)}
+        sent = []
         def model(prompt, data):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["增长", "财政"]}
-            return {"assignments": {str(row["index"]): ("T1" if row["index"] in (0, 3) else "T2") for row in data["atoms"]}}
-        with TemporaryDirectory() as temp:
-            outline = plan_mod.synthesis_outline(outline_context(evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model),
-                                            Path(temp) / "outline.json")
-        self.assertEqual([(section["title"], section["items"]) for section in outline["sections"]],
-                         [("增长", [0, 1, 3]), ("财政", [2])])
+            sent.extend([[atom["summary"] for atom in group["atoms"]] for group in data["groups"]])
+            return {"assignments": {str(group["index"]): topic_of(group["atoms"][0]["summary"])
+                                    for group in data["groups"]}}
+        patches = [patch.object(context_mod, "synthesis_atom_cost", return_value=(1, costs or 1))]
+        if output_limit:
+            patches.append(patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", output_limit))
+        with TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            outline = plan_mod.synthesis_outline(outline_context(
+                evidence, dict(task=synthesis_fixture.TASK, scope="研究事项"), model), Path(temp) / "outline.json")
+        summaries = [row["summary"] for row in rows]
+        return sent, [(section["title"], [summaries[i] for i in section["items"]]) for section in outline["sections"]]
+
+    def test_outline_keeps_one_source_paragraph_and_table_in_one_topic(self):
+        """Atoms of one source line or table share a topic and reach the writer in source order."""
+        def row(summary, location, **extra):
+            return dict(summary=summary, location=location, **extra)
+        rows = [row("段落第二句", "line 30", quote_start=20), row("表二行三", "line 12", quote="| 惠誉 | +0.5 |"),
+                row("段落首句", "line 30", quote_start=0), row("Word行2", "word/document.xml/body/3/row 2"),
+                row("表二行一", "line 10", quote="| 世行 | −1.6 |"),
+                # A clause quote of a table row is recognized by its same-chunk row anchor.
+                row("表二行二", "line 11", quote="假设复航",
+                    relation_anchors=[dict(chunk_id="line 11", quote="| IMF | −3.9 |", quote_start=0)]),
+                row("Word行3", "word/document.xml/body/3/row 10"), row("另一表", "line 14", quote="| 迪拜 | 969 |")]
+        sent, sections = self.grouped_outline(rows, lambda first: "T2" if first.startswith("表二") else "T1")
+        self.assertEqual(sent, [["表二行一", "表二行二", "表二行三"], ["另一表"], ["段落首句", "段落第二句"],
+                                ["Word行2", "Word行3"]])
+        self.assertEqual(sections, [("增长", ["另一表", "段落首句", "段落第二句", "Word行2", "Word行3"]),
+                                    ("财政", ["表二行一", "表二行二", "表二行三"])])
+
+    def test_outline_splits_an_oversized_topic_only_between_source_blocks(self):
+        rows = [dict(summary=summary, location=location) for summary, location in (
+            ("乙1", "line 3"), ("甲1", "line 1"), ("丙1", "line 5"), ("甲2", "line 1"), ("乙2", "line 3"),
+            ("丙2", "line 5"), ("丙3", "line 5"), ("丙4", "line 5"))]
+        _, sections = self.grouped_outline(rows, lambda first: "T1", costs=1, output_limit=3)
+        # A paragraph larger than one section is the only block that is cut.
+        self.assertEqual([items for _, items in sections],
+                         [["甲1", "甲2"], ["乙1", "乙2"], ["丙1", "丙2", "丙3"], ["丙4"]])
+
+    def test_outline_groups_a_table_larger_than_one_section_by_row(self):
+        rows = [dict(summary=f"行{line}列{column}", location=f"line {line}", quote=f"| 行{line} |", quote_start=column)
+                for line in (1, 2, 3) for column in (0, 1)]
+        sent, sections = self.grouped_outline(rows, lambda first: "T1", costs=1, output_limit=4)
+        self.assertEqual(sent, [["行1列0", "行1列1"], ["行2列0", "行2列1"], ["行3列0", "行3列1"]])
+        self.assertEqual([items for _, items in sections],
+                         [["行1列0", "行1列1", "行2列0", "行2列1"], ["行3列0", "行3列1"]])
 
     def test_large_synthesis_budget_concurrency_and_complete_mapping(self):
         from threading import Lock
@@ -826,7 +867,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 calls["outline"] += 1
                 return dict(title="研究材料", topics=["主题 1", "主题 2", "主题 3"])
             if prompt.startswith("Assign each supplied atom"):
-                return {"assignments": {str(row["index"]): f'T{row["index"] // 24 + 1}' for row in data["atoms"]}}
+                return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 24 + 1}' for group in data["groups"]}}
             if prompt.startswith("Audit reviewed sections"):
                 calls["audit"] += 1
                 return {"issues": []}
@@ -896,7 +937,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Plan one coherent"):
                 return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
             if prompt.startswith("Assign each supplied atom"):
-                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+                return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in data["groups"]}}
             if prompt.startswith("Audit reviewed sections"):
                 return {"issues": []}
             if prompt.startswith("Check the supplied editable limitations"):
@@ -1069,7 +1110,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Plan one coherent"):
                 return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
             if prompt.startswith("Assign each supplied atom"):
-                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in data["atoms"]}}
+                return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in data["groups"]}}
             if prompt.startswith("Audit reviewed sections"):
                 return {"issues": []}
             if prompt.startswith("Check the supplied editable limitations"):
@@ -1143,7 +1184,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                    return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     calls["audit"] += 1
                     return {"issues": []}
@@ -1188,7 +1229,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                    return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
@@ -1226,7 +1267,7 @@ class CollaborationWorkflow(unittest.TestCase):
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["第一组", "第二组"]}
             if prompt.startswith("Assign each supplied atom"):
-                return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
             if prompt.startswith("Repair only the supplied failing blocks"):
                 additions = [{"after": -1, "block": {"kind": "paragraph", "claims": [
                     {"text": payload["evidence"][eid]["summary"], "evidence_ids": [eid]}]}}
@@ -1278,7 +1319,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Plan one coherent"):
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                    return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     return {"issues": []}
                 if prompt.startswith("Check the supplied editable limitations"):
@@ -1359,7 +1400,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["outline"] += 1
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                    return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
@@ -1466,7 +1507,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Plan one coherent"):
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}
                 if prompt.startswith("Assign each supplied atom"):
-                    return {"assignments": {str(row["index"]): f'T{row["index"] // 2 + 1}' for row in payload["atoms"]}}
+                    return {"assignments": {str(group["index"]): f'T{group["atoms"][0]["index"] // 2 + 1}' for group in payload["groups"]}}
                 if prompt.startswith("Audit reviewed sections"):
                     return {"issues": []}
                 if prompt.startswith("Check the supplied editable limitations"):

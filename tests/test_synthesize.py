@@ -1336,6 +1336,12 @@ class Tests(unittest.TestCase):
         self.invalid(lambda c,md:(c,md.replace('# 测试材料','# 测试材料 #')))
         self.invalid(lambda c,md:(c,'  '+md))
 
+    def test_an_institution_followed_by_a_year_of_data_is_not_a_manual_citation(self):
+        from research_core.document.syntax import reject_manual_citations
+        for text in ('收入增长（迪拜数据与统计机构，2026 年上半年）。', '收入增长（迪拜数据与统计机构，2026年上半年）。'):
+            with self.subTest(text=text):
+                reject_manual_citations(text, 'P001')
+
     def test_manual_citations_rejected_in_body_and_heading(self):
         for text in ('（虚构机构, 2026）[999]', '(Smith, 2026a)', '（机构, n.d.）', '[55–67]', '［1，2］'):
             with self.subTest(text=text):
@@ -1758,9 +1764,9 @@ class Readability(unittest.TestCase):
 
     def test_reflow_breaks_only_outside_inline_spans(self):
         a=self.ids[0]
-        bold='**'+'石油产量回升'*40+'；'+'替代出口通道提供支持'*20+'**'
+        bold='**'+'石油产量回升'*40+'。'+'替代出口通道提供支持'*20+'**'
         cases=[
-            ('bold across a semicolon',bold+'。'+'非石油部门稳步扩张'*20+'。'),
+            ('bold across a sentence end',bold+'。'+'非石油部门稳步扩张'*20+'。'),
             ('bold then citation','前文'+'。'+bold+'['+a+']。'+'非石油部门稳步扩张'*30+'。'),
         ]
         for label,text in cases:
@@ -1861,12 +1867,18 @@ class Readability(unittest.TestCase):
     def test_publication_reflows_long_prose_without_moving_citations(self):
         a = self.ids[0]
         citation = '[' + a + ']'
-        text = '石油产量回升' * 45 + '；' + '替代出口通道提供支持' * 25 + citation + '。'
+        text = '石油产量回升' * 45 + '。' + '替代出口通道提供支持' * 25 + citation + '。'
         parts = s.prose_parts(text, True)
         self.assertEqual(len(parts), 2)
         self.assertEqual(''.join(parts), text)
         self.assertNotIn(citation, parts[0])
         self.assertTrue(parts[1].endswith(citation + '。'))
+
+    def test_publication_never_breaks_a_sentence_at_a_clause_mark(self):
+        for zh, text in [(True, '石油产量回升' * 45 + '；' + '替代出口通道提供支持' * 25 + '，非石油部门扩张' * 5 + '。'),
+                         (False, 'oil output recovers; ' * 90 + 'non-oil sectors expand, ' * 30 + 'as planned.')]:
+            with self.subTest(zh=zh):
+                self.assertEqual(s.prose_parts(text, zh), [text])
 
     def test_display_credits_actual_growth_to_the_source_named_in_the_chart(self):
         report, chart = self.ids[:2]

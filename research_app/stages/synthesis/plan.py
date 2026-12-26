@@ -1,6 +1,7 @@
 """Synthesis planning: the global outline and section assembly."""
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
+from itertools import groupby
 import re
 
 from research_core import common
@@ -20,11 +21,73 @@ def stated_fact(row):
     return value, institution, indicator, geography, annual[1] if annual else period
 
 
+def source_blocks(rows, fits):
+    """Positions of ``rows`` grouped by the source unit that stays together, in source order.
+
+    The unit is one source location. A table is the rows under one ``/row N`` prefix or a run of consecutive
+    Markdown pipe lines; a table too large for one section is grouped by row.
+    """
+    def position(i):
+        row = rows[i]
+        return (row["source"], [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", row["location"])],
+                row.get("quote_start", 0))
+
+    def piped(row):
+        anchors = (anchor["quote"] for anchor in row.get("relation_anchors") or ()
+                   if anchor.get("chunk_id") == row.get("chunk_id"))
+        return any(quote.lstrip().startswith("|") for quote in (row.get("quote", ""), *anchors))
+
+    def line(row):
+        return re.match(r"line (\d+)$", row["location"])
+
+    pipes = {(row["source"], int(match[1])) for row in rows if (match := line(row)) and piped(row)}
+
+    def table(row):
+        if match := re.match(r"(.+)/row \d+$", row["location"]):
+            return match[1]
+        if (match := line(row)) and (row["source"], int(match[1])) in pipes:
+            first = int(match[1])
+            while (row["source"], first - 1) in pipes:
+                first -= 1
+            return f"table line {first}"
+        return None
+
+    def unit(row):
+        # A long source unit is stored as several character ranges of the same location.
+        return re.sub(r"/chars \d+-\d+$", "", row["location"])
+
+    blocks = defaultdict(list)
+    for i in sorted(range(len(rows)), key=position):
+        blocks[rows[i]["source"], table(rows[i]) or unit(rows[i])].append(i)
+    result = []
+    for items in blocks.values():
+        if table(rows[items[0]]) and not fits(items):
+            result.extend(list(group) for _, group in groupby(items, key=lambda i: unit(rows[i])))
+        else:
+            result.append(items)
+    return result
+
+
 def synthesis_outline(ctx, path):
     """Plan semantic topics, assign bounded batches, then allocate section capacity."""
     evidence, payload, generate = ctx.evidence, ctx.payload, ctx.generate
     ids = list(evidence)
-    costs = [context_mod.synthesis_atom_cost(evidence[eid]) for eid in ids]
+    rows = list(evidence.values())
+    costs = [context_mod.synthesis_atom_cost(row) for row in rows]
+    prompt_bytes = max(synthesis_contracts_mod.SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES,
+                       len(synthesis_contracts_mod.SYNTHESIS.encode("utf-8")))
+    overhead = prompt_bytes + len(common.canonical({key: payload[key] for key in ("task", "scope")}))
+
+    def total(items):
+        return tuple(map(sum, zip(*(costs[i] for i in items))))
+
+    def fits(*parts):
+        """Whether the atom groups together stay within one section request."""
+        return context_mod.synthesis_fits(parts, overhead=overhead)
+
+    blocks = source_blocks(rows, lambda items: fits(total(items)))
+    block_of = {i: number for number, items in enumerate(blocks) for i in items}
+    order = {i: rank for rank, i in enumerate(block_of)}
     def title(value):
         return (common.nonempty(value) and "\n" not in value and "\r" not in value
                 and not re.search(r"[<>#]|" + document.EID, value))
@@ -52,23 +115,22 @@ def synthesis_outline(ctx, path):
         return outline
 
     def fit_sections(outline):
-        # The model groups evidence semantically; only the program calculates capacity.
+        # The model groups evidence semantically; only the program calculates capacity. A section is cut between
+        # source blocks; only a block that alone exceeds a section is cut inside.
         sections = []
-        prompt_bytes = max(synthesis_contracts_mod.SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES, len(synthesis_contracts_mod.SYNTHESIS.encode("utf-8")))
-        overhead = prompt_bytes + len(common.canonical(
-            {key: payload[key] for key in ("task", "scope")}))
         for section in outline["sections"]:
-            parts, part = [], []
-            part_bytes = part_output = 0
-            for i in section["items"]:
-                row_bytes, row_output = costs[i]
-                if part and not context_mod.synthesis_fits(((part_bytes, part_output), costs[i]), overhead=overhead):
+            parts, part, size = [], [], (0, 0)
+            for _, group in groupby(section["items"], key=block_of.__getitem__):
+                chunk = list(group)
+                if part and not fits(size, total(chunk)):
                     parts.append(part)
-                    part = []
-                    part_bytes = part_output = 0
-                part.append(i)
-                part_bytes += row_bytes
-                part_output += row_output
+                    part, size = [], (0, 0)
+                for i in chunk:
+                    if part and not fits(size, costs[i]):
+                        parts.append(part)
+                        part, size = [], (0, 0)
+                    part.append(i)
+                    size = (size[0] + costs[i][0], size[1] + costs[i][1])
             parts.append(part)
             if len(parts) == 1:
                 sections.append(section)
@@ -86,7 +148,7 @@ def synthesis_outline(ctx, path):
     compact = [dict(index=i, **{k: row[k] for k in
                 ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row and row[k] is not None})
-               for i, row in enumerate(evidence.values())]
+               for i, row in enumerate(rows)]
     def checked(checkpoint, prompt, data, validate, call=generate):
         def generate_checked():
             _, result = calls.checked_call(call, prompt, data, validate, attempts=3, error_prefix="综合逻辑架构校验失败：")
@@ -112,15 +174,28 @@ def synthesis_outline(ctx, path):
         dict(task=payload["task"], scope=payload["scope"], atoms=compact), validate_topics)
     topics = plan["topics"]
     topic_ids = {f"T{i}": topic for i, topic in enumerate(topics, 1)}
+    # One stated fact (value, institution, years) extracted from both text and a table belongs to one topic, so a
+    # single section states it: blocks sharing it are classified as one unit while the unit still fits a section.
+    units, owner = [], {}
+    for block in blocks:
+        facts = [fact for i in block if (fact := stated_fact(rows[i]))]
+        number = next((owner[fact] for fact in facts
+                       if fact in owner and fits(total(units[owner[fact]]), total(block))), len(units))
+        if number == len(units):
+            units.append([])
+        units[number].extend(block)
+        for fact in facts:
+            owner.setdefault(fact, number)
     groups = {key: [] for key in topic_ids}
     if len(topics) == 1:
-        groups["T1"] = list(range(len(ids)))
+        groups["T1"] = list(order)
     else:
+        grouped = [dict(index=number, atoms=[compact[i] for i in unit]) for number, unit in enumerate(units)]
         # Independent classification batches use the existing bounded model scheduler.
         def classify(bounds, call):
             start, stop = bounds
             data = dict(task=payload["task"], scope=payload["scope"],
-                        topics=topic_ids, atoms=compact[start:stop])
+                        topics=topic_ids, groups=grouped[start:stop])
             expected = {str(i) for i in range(start, stop)}
             def validate_assignments(result):
                 common.fields(result, ("assignments",), label="topic assignments")
@@ -133,30 +208,19 @@ def synthesis_outline(ctx, path):
                 if any(not isinstance(key, str) or key not in topic_ids for key in assignments.values()):
                     raise ValueError("Unknown topic ID; use one of " + ", ".join(topic_ids))
                 return result
-            result = checked(path.with_name(f"outline-assignment-{start}.json"),
-                'Assign each supplied atom to its best matching topic. Return {"assignments":{"0":"T1","1":"T2"}}. '
-                "Keys must be the actual supplied atom indices as strings. Copy the exact topic ID "
-                "from the topics object as each value. Assign every atom exactly once.",
+            result = checked(path.with_name(f"outline-groups-{start}.json"),
+                'Assign each supplied atom group to its best matching topic. Each group holds the atoms of one source '
+                'paragraph or table, which stay in one topic. Return {"assignments":{"0":"T1","1":"T2"}}. '
+                "Keys must be the actual supplied group indices as strings. Copy the exact topic ID "
+                "from the topics object as each value. Assign every group exactly once.",
                 data, validate_assignments, call)
-            return [(i, result["assignments"][str(i)]) for i in range(start, stop)]
+            return [(number, result["assignments"][str(number)]) for number in range(start, stop)]
 
-        assigned = {}
-        for batch in calls.fan_out(selection_mod.selection_batches(compact, max_bytes=90000), classify, generate):
-            assigned.update(batch)
-        # One stated fact (value, institution, years) extracted from both text and a table belongs to
-        # the topic of its first atom, so a single section states it instead of two sections repeating it.
-        # Atoms split from one quoted sentence share its span: merged citation completion cites a sibling
-        # of the same quote and institution, so those atoms must also stay in one section.
-        home, quoted = {}, {}
-        for i in sorted(assigned):
-            row = evidence[ids[i]]
-            if fact := stated_fact(row):
-                assigned[i] = home.setdefault(fact, assigned[i])
-            if row.get("quote") and row.get("original_institution"):
-                span = (row.get("source"), row.get("location"), row.get("quote_start"), row["quote"],
-                        row["original_institution"])
-                assigned[i] = quoted.setdefault(span, assigned[i])
-            groups[assigned[i]].append(i)
+        for batch in calls.fan_out(selection_mod.selection_batches(grouped, max_bytes=90000), classify, generate):
+            for number, key in batch:
+                groups[key].extend(units[number])
+        for items in groups.values():
+            items.sort(key=order.__getitem__)
     outline = fit_sections(validate_outline(dict(title=plan["title"], sections=[
         dict(title=topic, items=groups[key]) for key, topic in topic_ids.items() if groups[key]])))
     common.save_record(path, outline)
