@@ -394,9 +394,8 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             raise ValueError("reviews must be an array with one entry per target block")
         by_block = defaultdict(list)
         for row in rows:
-            if not isinstance(row, dict) or row.get("block") not in review_keys:
-                raise ValueError(f"unknown review block {row.get('block') if isinstance(row, dict) else row!r}; use target block IDs")
-            by_block[row["block"]].append(row)
+            if isinstance(row, dict) and isinstance(row.get("block"), str) and row["block"] in review_keys:
+                by_block[row["block"]].append(row)
         for key in review_keys:
             try:
                 if len(by_block[key]) != 1:

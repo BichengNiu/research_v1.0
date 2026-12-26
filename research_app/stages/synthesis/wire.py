@@ -1,4 +1,5 @@
 """Synthesis wire protocol: transport short numbering."""
+from collections import Counter
 import re
 
 from research_core import document
@@ -12,6 +13,19 @@ def compact_synthesis_call(instructions, payload, *, generate):
     source_text = {"quote", "summary", "value_literal", "text", "statement"}
     ids = set()
     sources = {}
+    source_counts = Counter()
+
+    def count_sources(value):
+        if isinstance(value, dict):
+            if "summary" in value and isinstance(value.get("source"), str):
+                source_counts[(value["source"], value.get("report_label"))] += 1
+            for item in value.values():
+                count_sources(item)
+        elif isinstance(value, list):
+            for item in value:
+                count_sources(item)
+
+    count_sources(payload)
 
     def walk(value, replace, field=None, *, compact=False):
         if isinstance(value, dict):
@@ -22,7 +36,8 @@ def compact_synthesis_call(instructions, payload, *, generate):
                 # The complete frozen assessment remains in the request/publication.
                 value = {"decisions": {eid: row for eid, row in value["decisions"].items()
                          if row.get("relation") != "new" or row.get("related_ids")}}
-            if compact and "summary" in value and "source" in value and isinstance(value["source"], str):
+            if (compact and "summary" in value and isinstance(value.get("source"), str)
+                    and source_counts[(value["source"], value.get("report_label"))] > 1):
                 source = {key: value[key] for key in ("source", "report_label") if key in value}
                 alias = next((key for key, name in sources.items() if name == source), None)
                 if alias is None:
@@ -39,6 +54,9 @@ def compact_synthesis_call(instructions, payload, *, generate):
                 result[replace(key)] = walk(item, replace, key, compact=compact)
             return result
         if isinstance(value, list):
+            if compact and field == "relation_anchors":
+                value = [{k: v for k, v in item.items() if k not in {"chunk_id", "quote_start", "id"}}
+                         if isinstance(item, dict) else item for item in value]
             return [walk(item, replace, field, compact=compact) for item in value]
         if isinstance(value, str) and field not in source_text:
             return replace(value)
@@ -49,6 +67,8 @@ def compact_synthesis_call(instructions, payload, *, generate):
         return value
 
     walk(payload, collect)
+    if not ids:
+        return generate(instructions, payload)
     aliases = {eid: f"@E{i}" for i, eid in enumerate(sorted(ids), 1)}
     reverse = {alias: eid for eid, alias in aliases.items()}
 
@@ -92,10 +112,11 @@ def compact_synthesis_call(instructions, payload, *, generate):
             return value
         shown = source_keys(shown)
         shown = dict(shown, evidence_sources=sources)
+    source_note = (" Evidence source labels refer to evidence_sources; use the original source name in prose."
+                   if sources else "")
     response = generate(instructions +
         "\nFor this request, evidence IDs are short strings such as @E1, @E2. "
         "Copy exactly the supplied short IDs in every evidence field or issue reference. "
         "Long E IDs in examples are placeholders; never output them. "
-        "Do not insert ID markers into claim text. Evidence source labels refer to evidence_sources; "
-        "use the original source name in prose.", shown)
+        "Do not insert ID markers into claim text." + source_note, shown)
     return walk(response, decode)

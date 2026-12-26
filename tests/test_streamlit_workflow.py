@@ -1158,6 +1158,24 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         self.assertIn("exactly one review", result["review_errors"]["b"])
         self.assertIn("a", result["reviews"])
 
+    def test_compact_review_ignores_extra_blocks_but_still_detects_missing_targets(self):
+        chunks = [dict(chunk_id=key, location=key, kind="paragraph", text=key) for key in ("a", "b")]
+        payload = dict(chunks=chunks, adjacent=[], human_feedback=[], validation_feedback={},
+                       first=[], numeric_tokens={})
+        rows = [dict(block="1", reason="Checked", edits=[]), dict(block="2", reason="Checked", edits=[]),
+                dict(block="c1", reason="context", edits=[]), dict(block="999", reason="unknown", edits=[]),
+                dict(block=[], reason="invalid", edits=[])]
+        with patch.object(host, "model", return_value={"reviews": rows}):
+            result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
+                                                   **projects_mod.resolve_ai_settings("deepseek"))
+        self.assertEqual(set(result["reviews"]), {"a", "b"})
+        self.assertEqual(result["review_errors"], {})
+        with patch.object(host, "model", return_value={"reviews": rows[:1] + rows[2:]}):
+            result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
+                                                   **projects_mod.resolve_ai_settings("deepseek"))
+        self.assertEqual(set(result["reviews"]), {"a"})
+        self.assertIn("exactly one review", result["review_errors"]["b"])
+
     def test_compact_review_context_only_addition_preserves_target_edits(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
         context = dict(chunk_id="adjacent", location="body/1", kind="paragraph", text="乙增长6%。")
