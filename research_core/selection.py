@@ -68,15 +68,6 @@ def selected_atoms(atoms, decisions):
             for eid, atom in atoms.items() if decisions[eid]['role'] != 'exclude'}
 
 
-HAN = re.compile(r'[一-鿿]')
-
-
-def check_reason_language(decision, objective):
-    """A Chinese research question needs Chinese reasons; acronyms and names may stay in Latin script."""
-    reason = decision['reason']
-    if HAN.search(objective) and len(re.findall(r'[A-Za-z]+', reason)) >= max(1, len(HAN.findall(reason))):
-        raise ValueError('write the selection reason in Chinese, the language of the research question')
-
 
 ROLE_LABELS = {'direct': '直接相关', 'indirect': '间接相关', 'necessary_context': '必要背景'}
 REPORT_CSS = ('body{margin:0;background:#eef2f5;color:#172b3b;font:15px/1.7 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}'

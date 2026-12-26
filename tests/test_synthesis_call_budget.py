@@ -20,7 +20,8 @@ class SynthesisCallBudget(unittest.TestCase):
         self.assertEqual(budget.category("unknown"), "other")
 
     def test_cassette_counts_exclude_selection_and_separate_failures(self):
-        rows = [("Select evidence for this research question", {}), ("Synthesize all evidence", {}),
+        rows = [("Select each source group as a whole", {}), ("Classify every supplied selected evidence ID", {}),
+                ("Synthesize all evidence", {}),
                 ("Synthesize all evidence", {"error": ["ModelBalanceError", "余额不足"]}),
                 ("COLLABORATION independent review.", {})]
         with TemporaryDirectory() as temp:

@@ -588,9 +588,10 @@ class ExtractionQuality(unittest.TestCase):
 
     def test_submit_rebinds_receipt_after_whole_document_context(self):
         # The heading block is outside the submitter's batch; only the whole document names the report.
-        heading = dict(chunk_id="CHh", kind="paragraph", text="IMF：2026年10月《世界经济展望》")
+        heading = dict(chunk_id="CHh", location="word/document.xml/body/1", kind="paragraph",
+                       text="IMF：2026年10月《世界经济展望》")
         text = "预计2027年通胀率降至2.5%。"
-        body = dict(chunk_id="CHb", kind="paragraph", text=text)
+        body = dict(chunk_id="CHb", location="word/document.xml/body/2", kind="paragraph", text=text)
         row = dict(id="E1", chunk_id="CHb", quote=text, quote_start=0, value="2.5", unit="%",
                    value_literal="2.5%", value_start=text.index("2.5%"), original_institution="IMF")
         review = dict(chunk_id="CHb", final_ids=["E1"])

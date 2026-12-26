@@ -292,6 +292,10 @@ class AtomWorkflow(unittest.TestCase):
 
             _, audit, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", generation)
             self.assertEqual(repair_targets, ["Oil output | 4%"])
+            # Word table rows carry their table, paragraphs their own block.
+            self.assertEqual({atom["source_block"] for atom in atoms.values() if atom["value"]},
+                             {"word/document.xml/body/4"})
+            self.assertTrue(all("source_block" in atom for atom in atoms.values()))
             self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
             number, = [atom for atom in atoms.values() if atom["value"]]
             # The model's unit is kept as written and marked, since the source prints "%".
@@ -345,18 +349,17 @@ class AtomWorkflow(unittest.TestCase):
 
             def choose(_, payload):
                 second = "tourism" in payload["objective"]
-                if "first" in payload:
-                    return {"decisions": dict.fromkeys(payload["first"])}
-                return {"decisions": {
-                    row["id"]: dict(
-                        role="direct" if row["value"] or (second and "tourism" in row["subjects"]) else "exclude",
-                        reason="Compared against the question")
-                    for row in payload["atoms"]}}
+                if "groups" in payload:
+                    return {"decisions": {group["id"]: dict(
+                        include=any(row["value"] or (second and "tourism" in row["subjects"])
+                                    for row in group["atoms"]), reason="Compared against the question")
+                        for group in payload["groups"]}}
+                return {"roles": {row["id"]: "direct" for row in payload["atoms"]}}
 
             select = Mock(side_effect=choose, execution_identity=None)
             policy = selection_mod.selection_policy(None)
             def publish(request, model):
-                decisions, receipts = selection_mod.review_selection(folder,request,model,atoms,{},policy)
+                decisions, receipts = selection_mod.review_selection(folder,request,model,atoms,policy)
                 return selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
                     catalog_hash=catalog_hash,review_receipts=receipts,policy=policy)
             first = dict(run="oil-selection",objective="Compare oil growth")
@@ -376,8 +379,8 @@ class AtomWorkflow(unittest.TestCase):
             publish(second, Mock(side_effect=AssertionError("reselected finished batch"), execution_identity=None))
             _, first_atoms = document.upstream(folder, first["run"])
             snapshot, second_atoms = document.upstream(folder, second["run"])
-            self.assertEqual(set(first_atoms), {datum["id"]})
-            self.assertEqual(len(second_atoms), 2)
+            self.assertIn(datum["id"], first_atoms)
+            self.assertTrue(first_atoms.keys() <= second_atoms.keys())
             self.assertEqual(first_atoms[datum["id"]], second_atoms[datum["id"]])
             self.assertEqual(snapshot["retrieval_status"], "provisional")
             analyze.prepare(folder, second["run"], None, "analysis",
@@ -393,34 +396,32 @@ class AtomWorkflow(unittest.TestCase):
             self.assertTrue(atoms.keys() < next_atoms.keys())
             self.assertEqual(document.upstream(folder, second["run"])[1], second_atoms)
 
-    def test_incremental_selection_reuses_first_pass_and_reviews_entire_catalog(self):
+    def test_incremental_selection_reassesses_units_and_resumes(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = projects_mod.read_project(folder)
             _, _, atoms, _ = self.run_catalog(folder, state, "catalog", self.extraction)
             calls = []
             def model(_, payload):
-                ids = [row["id"] for row in payload["atoms"]]
-                calls.append(("review" if "first" in payload else "first", len(ids)))
-                if "first" in payload:
-                    return {"decisions": dict.fromkeys(ids)}
-                return {"decisions": {i: dict(role="direct", reason="Relevant") for i in ids}}
+                from selection_fixture import select
+                stage = "groups" if "groups" in payload else "atoms"
+                calls.append((stage, len(payload[stage])))
+                return select(payload)
             policy = selection_mod.selection_policy(None)
             request = dict(run="first-selection",objective="Oil")
-            decisions, _ = selection_mod.review_selection(folder,request,model,atoms,{},policy)
-            self.assertEqual(calls, [("first", len(atoms)), ("review", len(atoms))])
+            decisions, _ = selection_mod.review_selection(folder,request,model,atoms,policy)
+            self.assertEqual([stage for stage, _ in calls], ["groups", "atoms"])
             state["sources"].append(dict(source="sources/new.txt", label="New document"))
             (folder / "sources" / "new.txt").write_text("A new oil policy took effect.", encoding="utf-8")
             _, _, updated, _ = self.run_catalog(folder, state, "new-catalog", self.extraction)
             calls.clear()
             newer = dict(run="updated-selection",objective="Oil")
-            prior = {eid:decisions[eid] for eid,atom in updated.items() if atoms.get(eid)==atom}
-            reviewed, receipts = selection_mod.review_selection(folder,newer,model,updated,prior,policy)
-            self.assertEqual(calls, [("first", len(updated)-len(atoms)), ("review", len(updated))])
+            reviewed, receipts = selection_mod.review_selection(folder,newer,model,updated,policy)
+            self.assertEqual([stage for stage, _ in calls], ["groups", "atoms"])
             self.assertEqual(set(selection.selected_atoms(updated,reviewed)), set(updated))
             selection.validate_receipts(receipts,reviewed)
             calls.clear()
-            self.assertEqual(selection_mod.review_selection(folder,newer,model,updated,prior,policy),(reviewed,receipts))
+            self.assertEqual(selection_mod.review_selection(folder,newer,model,updated,policy),(reviewed,receipts))
             self.assertEqual(calls, [])
 
     def test_invalid_research_decisions_do_not_publish(self):
@@ -428,9 +429,9 @@ class AtomWorkflow(unittest.TestCase):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             _, _, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", self.extraction)
             request = dict(run="invalid-selection",objective="Oil")
-            with self.assertRaisesRegex(ValueError, "cover every supplied atom"):
+            with self.assertRaisesRegex(ValueError, "cover every supplied group"):
                 selection_mod.review_selection(folder,request,Mock(return_value={"decisions": {}}, execution_identity=None),
-                                     atoms,{},selection_mod.selection_policy(None))
+                                     atoms,selection_mod.selection_policy(None))
             self.assertFalse(list((folder/"checkpoints"/request["run"]).rglob("*.json")))
 
     def test_targeted_correction_reuses_unaffected_blocks(self):

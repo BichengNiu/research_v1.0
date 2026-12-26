@@ -16,10 +16,10 @@ from research_app import calls as calls_mod
 
 # Selection calls precede synthesis; the synthesis categories are the application's own.
 SELECTION_CATEGORIES = (
-    ("Select evidence: independently review", "selection_review"),
-    ("Select evidence for this research question", "selection"),
+    ("Select each source group as a whole", "selection"),
+    ("Classify every supplied selected evidence ID", "selection_roles"),
 )
-SELECTION = {"selection", "selection_review"}
+SELECTION = {"selection", "selection_roles"}
 
 
 def category(instructions):

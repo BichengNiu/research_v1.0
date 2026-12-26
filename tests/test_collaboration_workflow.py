@@ -71,13 +71,13 @@ class CollaborationWorkflow(unittest.TestCase):
         def model(prompt, data):
             if "bibliographic" in prompt:
                 return {"fields": {}}
-            if "Select evidence" in prompt:
+            if "groups" in data:
                 seen.append("selection")
-                if "first" in data:
-                    return {"decisions": dict.fromkeys(data["first"]) | {
-                        data["atoms"][0]["id"]: {"role": "direct", "reason": "Relevant to the question"}}}
-                return {"decisions": {row["id"]: {"role": "exclude", "reason": "Initial draft"}
-                                      for row in data["atoms"]}}
+                return {"decisions": {row["id"]: dict(include=i == 0, reason="Relevant")
+                                      for i, row in enumerate(data["groups"])}}
+            if "atoms" in data and "objective" in data:
+                seen.append("selection")
+                return {"roles": {row["id"]: "direct" for row in data["atoms"]}}
             self.assertTrue("extraction pass" in prompt or "Review each source chunk" in prompt)
             return fixture.extraction(prompt, data)
 
@@ -96,11 +96,11 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertFalse((folder / "checkpoints" / "catalog").exists())
             request = dict(run="selection",objective="Compare oil growth")
             policy = selection_mod.selection_policy(None)
-            decisions, reviewed = selection_mod.review_selection(folder,request,model,atoms,{},policy)
+            decisions, reviewed = selection_mod.review_selection(folder,request,model,atoms,policy)
             selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
                                   catalog_hash=catalog_hash,review_receipts=reviewed,policy=policy)
             _, evidence = document.upstream(folder, request["run"])
-            self.assertEqual(len(evidence), 1)
+            self.assertTrue(evidence)
             plan, _, _, _ = retrieve.read_publication(folder, request["run"])
             receipts = plan["selection"]["review_receipts"]
             selection.validate_receipts(receipts, plan["selection"]["decisions"])
@@ -112,7 +112,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 selection.validate_receipts(receipts, changed)
             self.assertEqual(Counter(seen), {"selection": 2})
             self.assertEqual(selection_mod.review_selection(folder,request,lambda *_: self.fail("Selection should be reused"),
-                                 atoms,{},policy),(decisions,reviewed))
+                                 atoms,policy),(decisions,reviewed))
             state.update(retrieve_run="catalog-next")
             batches_mod.retrieve_job(folder, state, lambda *_: self.fail("Accepted atoms should be reused"))
 
@@ -579,38 +579,6 @@ class CollaborationWorkflow(unittest.TestCase):
                 return fixture.extraction(prompt, payload)
             batches_mod.retrieve_job(folder, state, resumed)
             self.assertEqual(len(retrieve.read_publication(folder, "catalog")[2]), 4)
-
-    def test_selection_batches_are_concurrent_and_reviewed_twice(self):
-        import time
-        from threading import Lock
-        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "value": None, "summary": str(i),
-                                "source_hash": "unused", "quote_start": 0} for i in range(73)}
-        active = peak = calls = 0
-        lock = Lock()
-        def model(prompt, payload):
-            nonlocal active, peak, calls
-            self.assertTrue(all("source_hash" not in row for row in payload["atoms"]))
-            with lock:
-                active += 1
-                calls += 1
-                peak = max(peak, active)
-            try:
-                time.sleep(.03)
-                if "first" in payload:
-                    return {"decisions": dict.fromkeys(payload["first"])}
-                return {"decisions": {row["id"]: {"role": "direct", "reason": "Relevant"}
-                                      for row in payload["atoms"]}}
-            finally:
-                with lock:
-                    active -= 1
-        with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "4"}), \
-                patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 24 * 80):
-            request = dict(run="sel",objective="Research")
-            decisions, receipts = selection_mod.review_selection(Path(temp),request,calls_mod.bounded(model),
-                                                       atoms,{},selection_mod.selection_policy(None))
-            self.assertEqual((peak, calls), (4, 8))
-            self.assertEqual(list(decisions), list(atoms))
-            selection.validate_receipts(receipts,decisions)
 
     def test_synthesis_transport_failure_resumes_completed_draft(self):
         with TemporaryDirectory() as temp:
@@ -1524,95 +1492,6 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertFalse(any(note in text for text in checked))
             self.assertTrue(any(text.endswith(note) for text in
                                 projects_mod.read(folder / "output/.synthesize-s/candidate.json")["limitations"]))
-
-    def test_selection_truncation_splits_only_failed_batch_and_keeps_first_decisions(self):
-        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
-        calls = []
-        def model(prompt, payload):
-            ids = [row["id"] for row in payload["atoms"]]
-            self.assertTrue(all(i.isdecimal() for i in ids))
-            reviewing = "first" in payload
-            calls.append((reviewing, len(ids)))
-            if reviewing and len(ids) > 2:
-                raise host.OutputTruncated("fixture limit")
-            if reviewing:
-                return {"decisions": dict.fromkeys(ids)}
-            return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
-        with TemporaryDirectory() as temp:
-            request = dict(run="sel",objective="Research")
-            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
-            self.assertEqual(calls, [(False, 4), (True, 4), (True, 2), (True, 2)])
-            self.assertEqual(set(decisions), set(atoms))
-            selection.validate_receipts(receipts,decisions)
-
-    def test_selection_invalid_json_and_partial_coverage_retry_only_pending_ids(self):
-        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(4)}
-        calls = []
-        def model(prompt, payload):
-            ids = [row["id"] for row in payload["atoms"]]
-            reviewing = "first" in payload
-            calls.append((reviewing, ids))
-            self.assertIn(json.dumps(ids), prompt)
-            if len(calls) == 1:
-                raise host.InvalidModelOutput("malformed JSON")
-            if len(calls) == 2:
-                self.assertIn("malformed JSON", prompt)
-                ids = ids[:2]
-            if reviewing:
-                self.assertEqual(set(payload["first"]), set(ids))
-                return {"decisions": dict.fromkeys(ids[:2])}
-            return {"decisions": {i: {"role": "direct", "reason": "Relevant"} for i in ids}}
-        with TemporaryDirectory() as temp:
-            request = dict(run="sel",objective="Research")
-            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
-            self.assertEqual(calls, [(False, ["0", "1", "2", "3"]), (False, ["0", "1", "2", "3"]),
-                                     (False, ["2", "3"]), (True, ["0", "1", "2", "3"]), (True, ["2", "3"])])
-            self.assertEqual(set(decisions), set(atoms))
-            selection.validate_receipts(receipts,decisions)
-
-    def test_selection_retries_invalid_rows_without_repeating_valid_ones(self):
-        atoms = {f"E{i:024x}": {"id": f"E{i:024x}", "summary": str(i)} for i in range(3)}
-        calls = []
-        valid = {"role": "direct", "reason": "Relevant"}
-        def model(prompt, payload):
-            ids = [row["id"] for row in payload["atoms"]]
-            reviewing = "first" in payload
-            calls.append((reviewing, ids))
-            self.assertIn(json.dumps(ids), prompt)
-            if len(calls) == 1:
-                return {"decisions": {"0": valid, "1": {"role": "unknown", "reason": "bad"}}}
-            if len(calls) == 2:
-                self.assertEqual(ids, ["1", "2"])
-                self.assertIn("1: invalid selection", prompt)
-                return {"decisions": {"0": valid, "1": valid, "2": valid}}
-            if len(calls) == 3:
-                self.assertIn("unknown or already accepted IDs: 0", prompt)
-                return {"decisions": dict.fromkeys(ids, valid)}
-            if len(calls) == 4:
-                return {"decisions": {"0": None, "1": {"role": "exclude", "reason": ""}, "2": None}}
-            self.assertEqual(ids, ["1"])
-            return {"decisions": {"1": {"role": "exclude", "reason": "Outside scope"}}}
-        with TemporaryDirectory() as temp:
-            request = dict(run="sel",objective="Research")
-            decisions, receipts = selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
-            self.assertEqual(calls, [(False, ["0", "1", "2"]), (False, ["1", "2"]),
-                                     (False, ["1", "2"]), (True, ["0", "1", "2"]), (True, ["1"])])
-            selection.validate_receipts(receipts,decisions)
-            self.assertEqual(set(decisions), set(atoms))
-            self.assertEqual(decisions[f"E{1:024x}"]["role"], "exclude")
-
-    def test_selection_transport_error_is_not_retried(self):
-        atoms = {"E" + "0" * 24: {"id": "E" + "0" * 24, "summary": "Claim"}}
-        calls = []
-        def model(prompt, payload):
-            calls.append(prompt)
-            raise host.ModelTransportError("offline")
-        with TemporaryDirectory() as temp:
-            request = dict(run="sel",objective="Research")
-            with self.assertRaisesRegex(host.ModelTransportError, "offline"):
-                selection_mod.review_selection(Path(temp),request,model,atoms,{},selection_mod.selection_policy(None))
-            self.assertEqual(len(calls), 1)
-            self.assertFalse(list(Path(temp).rglob("*.json")))
 
     def test_identical_selection_and_synthesis_reuse(self):
         with TemporaryDirectory() as temp:

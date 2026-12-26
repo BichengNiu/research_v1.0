@@ -46,6 +46,22 @@ class RelatedRunner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No related test route"):
             related(["research_app/new_feature.py"])
 
+    def test_selection_changes_run_the_tests_that_select_evidence(self):
+        cases = {
+            "test_library_transfer": ("research_app/stages/selection.py", "research_app/library_projects.py",
+                                      "research_core/selection.py", "research_core/validate.py",
+                                      "tests/selection_fixture.py"),
+            "test_selection_groups": ("research_app/stages/selection.py", "research_app/stages/source_blocks.py",
+                                      "research_app/jobs.py", "research_core/selection.py",
+                                      "tests/selection_fixture.py"),
+            "test_source_block_record": ("research_app/stages/source_blocks.py", "research_core/validate.py",
+                                         "research_core/retrieve.py", "research_core/information.py"),
+        }
+        for test, paths in cases.items():
+            for path in paths:
+                with self.subTest(test=test, path=path):
+                    self.assertIn(test, related([path]))
+
     def test_collaboration_is_scoped(self):
         self.assertEqual(related(["research_app/stages/synthesis/collaboration.py"]),
                          ["test_checkpoint_identity", "test_collaboration", "test_collaboration_workflow",

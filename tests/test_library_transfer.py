@@ -9,6 +9,7 @@ import unittest
 
 from research_app import host, library_admin, library_changes, library_ingest, library_projects, library_transfer as transfer, projects, storage
 from research_core import common
+from selection_fixture import select
 from test_synthesize import retrieval
 
 
@@ -18,10 +19,7 @@ def compare(_, payload):
 
 
 def select_model(_, payload):
-    ids = [row["id"] for row in payload["atoms"]]
-    if "first" in payload:
-        return {"decisions": dict.fromkeys(ids)}
-    return {"decisions": {eid: dict(role="direct", reason="测试选证") for eid in ids}}
+    return select(payload, lambda row: dict(role="direct", reason="测试选证"))
 
 
 def accepted(root, title="source.txt", content=None, extra=()):
@@ -209,7 +207,9 @@ class TransferContracts(unittest.TestCase):
         self.assertEqual(library_projects.read_selection(local, pid, run), verified)
         with closing(storage.open_library(local / "research.db")) as db:
             head = library_changes.head(db)
-            self.assertEqual(len(storage.current_atoms(db)), 1)
+            imported, = storage.current_atoms(db)
+        # The recorded table or paragraph travels with the atom through export and import.
+        self.assertEqual(imported["source_block"], "line 1")
         for _ in range(2):
             plan = transfer.plan_import(local, full)
             self.assertFalse(plan.conflicts)

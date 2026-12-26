@@ -103,8 +103,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                    scope=scope, scope_confirmation=confirmation, candidate_hash=common.key(versions))
     previous = db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? AND review_key=? "
                           "ORDER BY rowid DESC", (project_id,review_key)).fetchall()
-    # The existing review engine keeps bounded model concurrency, receipts,
-    # output-truncation splitting and explicit exclusion reasons.
+    # Keep bounded model concurrency, receipts, truncation splitting and exclusion reasons.
     if previous:
         old_verified = _read_selection(db,root,project_id,folder,*previous[0])
         old_plan = old_verified[0]
@@ -112,18 +111,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
             raise ValueError("previous selection does not match database")
         decisions, receipts = old_plan["decisions"],old_plan["review_receipts"]
     else:
-        prior = {}
-        for row in db.execute("SELECT run_id,audit_hash FROM selection_runs WHERE project_id=? "
-                              "ORDER BY rowid DESC", (project_id,)):
-            frozen = _read_selection(db,root,project_id,folder,*row)[0]
-            if (frozen["objective"],frozen["scope"],frozen["scope_confirmation"],frozen["policy"]) != (
-                    info["objective"],scope,confirmation,policy):
-                continue
-            prior = {eid:frozen["decisions"][eid] for eid,version in versions.items()
-                     if frozen["candidate_versions"].get(eid) == version}
-            if prior:
-                break
-        decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,prior,policy)
+        decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,policy)
     chosen = selection.selected_atoms(atoms,decisions)
     if not chosen:
         raise ValueError("no evidence matched the research question")

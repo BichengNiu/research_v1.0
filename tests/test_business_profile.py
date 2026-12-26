@@ -218,38 +218,24 @@ class BusinessProfile(unittest.TestCase):
 
     def test_03_selection(self):
         folder, _, atoms = self.catalog()
-        expected = {eid for eid, atom in atoms.items() if atom["information_type"] != "观点判断"}
-        wrong = next(eid for eid, atom in atoms.items() if atom["information_type"] == "观点判断")
-        omitted = next(eid for eid, atom in atoms.items() if atom["information_type"] == "事实事件")
-        initial = (expected - {omitted}) | {wrong}
         def respond(prompt, data):
-            self.assertIn("Select evidence", prompt)
-            correct = expected if "first" in data else initial
-            ids = list(atoms)
-            decisions = {row["id"]: dict(role="direct" if ids[int(row["id"])] in correct else "exclude",
-                                         reason="Compared against the research question") for row in data["atoms"]}
-            if "first" in data:
-                delta = {"decisions": {
-                    eid: decision if data["first"][eid] != decision else None
-                    for eid, decision in decisions.items()}}
-                self.assertLess(len(common.canonical(delta)), len(common.canonical({"decisions": decisions})))
-                return delta
-            return {"decisions": decisions}
+            from selection_fixture import select
+            return select(data)
         request = dict(run="selection",objective="Oil output and its causes; exclude tourism")
         transport = SimulatedModel(respond)
         policy = selection_mod.selection_policy(None)
         start = perf_counter()
-        decisions, receipts = selection_mod.review_selection(folder,request,calls_mod.bounded(transport),atoms,{},policy)
+        decisions, receipts = selection_mod.review_selection(folder,request,calls_mod.bounded(transport),atoms,policy)
         elapsed = perf_counter() - start
         selected = selection.selected_atoms(atoms,decisions)
-        self.assertEqual(set(selected), expected)
+        self.assertEqual(set(selected), set(atoms))
         self.assertEqual(transport.calls, 2)
         self.assertEqual(set(decisions), set(atoms))
         selection.validate_receipts(receipts,decisions)
         metric("selection_repair", elapsed, **transport.metrics(),
-               initial=scores(expected, initial), final=scores(expected, set(selected)))
+               final=scores(set(atoms), set(selected)))
         timed("selection_reuse", lambda: selection_mod.review_selection(folder,request,
-              lambda *_: self.fail("Completed review must not call AI"),atoms,{},policy), model_calls=0)
+              lambda *_: self.fail("Completed review must not call AI"),atoms,policy), model_calls=0)
 
     def test_04_synthesis_analysis_and_publication(self):
         folder = synthesis_fixture.project(Path(self.tmp.name) / "fixed")

@@ -53,7 +53,7 @@ FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re
 def normalize_number(value):
     return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
-EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max', 'value_direction', 'report_title'}
+EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max', 'value_direction', 'report_title', 'source_block'}
 
 ATOM_VERSION = 'atom-1'
 
@@ -678,6 +678,48 @@ def citing_institution(value, issuer, cited):
     return value if value == issuer and value != cited else None
 
 
+def chunk_blocks(doc):
+    """{chunk_id: the parsed table or paragraph it belongs to}, from parse structure alone.
+
+    The parsers name the structure in each location and kind: Word and PDF rows carry their table.
+    Spreadsheet, delimited-file and Markdown table rows are a run of adjacent numbered lines, so a
+    blank row or line ends the table, including a delimited row holding only separators and spaces;
+    HTML and web tables are uninterrupted runs of row units.
+    Every other parsed unit is its own block."""
+    blocks = {}
+    run = None  # (table block, sheet or file kind, last row number) while a run of rows is open
+    for chunk in doc['chunks']:
+        location = re.sub(r'/chars \d+-\d+$', '', chunk['location'])
+        kind = chunk['kind']
+        block, current, row = location, None, None
+        if kind in ('csv_row', 'tsv_row') and not chunk['text'].strip(' ,\t'):
+            pass  # Excel saves an empty row as separators only.
+        elif match := re.fullmatch(r'(.+)/row \d+', location):
+            block = match[1]
+        elif match := re.fullmatch(r'(.+)![A-Z]+(\d+):[A-Z]+\d+', location):
+            row = (match[1], int(match[2]), int(match[2]))
+        elif ((match := re.match(r'lines? (\d+)(?:-(\d+))?', location))
+              and (kind in ('csv_row', 'tsv_row') or chunk['text'].lstrip().startswith('|'))):
+            row = ('line', int(match[1]), int(match[2] or match[1]))
+        elif kind == 'table_row' or kind == 'csv_row' and location.startswith('HTML block '):
+            row = ('markup', 0, 0)
+        if row:
+            family, first, last = row
+            if run and run[1] == family and first - run[2] in (0, 1):
+                block = run[0]
+            current = (block, family, last)
+        run = current
+        blocks[chunk['chunk_id']] = block
+    return blocks
+
+
+def block_issues(e, blocks):
+    """A recorded block must be the one the parse gives; older records carry none."""
+    if 'source_block' in e and e['source_block'] != blocks.get(e.get('chunk_id')):
+        return ['source block mismatch']
+    return []
+
+
 def host_context(e, chunk, chunks):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
@@ -1031,6 +1073,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     bychunk=defaultdict(set)
     located=0
     cells_by_chunk={}
+    blocks=chunk_blocks(doc)
     for e in es:
         eid=e.get('id')
         cid=e.get('chunk_id')
@@ -1041,6 +1084,7 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
         # New candidates are checked strictly before sealing; host_context clears invalid
         # source fields supplied by external submitters.
         problems=atom_issues(doc,e,ch,anchor_chunks,cells=cells_by_chunk.get(cid),strict_source_fields=False)
+        problems+=block_issues(e,blocks)
         if not nonempty(eid) or eid in byid: problems.insert(0,'missing or duplicate ID')
         else: byid[eid]=e
         if problems: errs.extend(f'{eid}: {x}' for x in problems)
