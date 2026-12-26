@@ -155,13 +155,13 @@ class Metrics(unittest.TestCase):
                                            candidate=dict(limitations=[])))
         self.assertEqual((typed["stale_by_kind"], typed["duplicates_without_kept_key"]), ({"duplicate": 2}, 1))
 
-    def test_program_repairs_are_appended_after_limitation_filtering(self):
+    def test_recorded_inputs_keep_the_limitation_and_finding_requests(self):
         notes = {"1": "待检查", "2": "其他说明"}
         messages = [dict(content="Each limitation was written"), dict(content=dict(limitations=notes))]
         with TemporaryDirectory() as temp:
             path = Path(temp) / "recording.jsonl"
             path.write_text(json.dumps(dict(request=dict(messages=messages), result={})), encoding="utf-8")
-            state = data(candidate=dict(limitations=["终稿跨节重复事实已定向修复：x"]))
+            state = data(candidate=dict(limitations=[]))
             issue = dict(problem="p", severity="major", block=1)
             state["units"] = [review(2, {}, [], [issue, dict(issue, problem="q")])]
             with path.open("a", encoding="utf-8") as stream:
@@ -171,8 +171,6 @@ class Metrics(unittest.TestCase):
             metrics.recorded_inputs(path, state)
         self.assertEqual(metrics.funnel(state["units"][0], [])["located"], 1)
         self.assertEqual(metrics.m4_disclosure(state)["entered"], 2)
-        self.assertEqual(metrics.m5_repeats(state)["program_dedup_calls"], 1)
-        self.assertEqual(metrics.m5_repeats(data())["program_dedup_calls"], 0)
 
     def test_timing_splits_the_pipeline_into_ordered_phases(self):
         def call(start, head, seconds, **extra):

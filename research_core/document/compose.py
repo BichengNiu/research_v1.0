@@ -90,7 +90,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
         draft_fields(claim, ('text','evidence_ids'),
-               () if add_unit is None else ('note',), label='claim')
+               () if add_unit is None else ('note','covers'), label='claim')
         statement = draft_text(claim['text'], 'claim')
         statement, moved = split_meta(statement, cited_institutions_of(claim, evidence))
         # Method narration moves to the claim's note (never into the draft itself); the abstract omits it.
@@ -140,21 +140,21 @@ def compile_block(block, evidence, zh, units, notes):
 
     if kind == 'paragraph':
         # A paragraph-wide note belongs to the whole paragraph, not its last claim.
-        draft_fields(block, ('kind','claims'), ('note',), label='paragraph')
+        draft_fields(block, ('kind','claims'), ('note','covers'), label='paragraph')
         return render(block['claims']) + add_note(block)
     if kind in {'ul','ol'}:
-        draft_fields(block, ('kind','items'), ('note',), label='list')
+        draft_fields(block, ('kind','items'), ('note','covers'), label='list')
         return with_block_note('\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
                          for i,item in enumerate(sequence(block['items'],'items'),1)))
     if kind == 'table':
-        draft_fields(block, ('kind','headers','rows'), ('note',), label='table')
+        draft_fields(block, ('kind','headers','rows'), ('note','covers'), label='table')
         headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
         data_rows = sequence(block['rows'],'rows')
         require(bool(data_rows), 'table needs data rows')
         for row in data_rows:
-            draft_fields(row, ('cells','evidence_ids'), ('note',), label='table row')
+            draft_fields(row, ('cells','evidence_ids'), ('note','covers'), label='table row')
             cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
             require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')

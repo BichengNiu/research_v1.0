@@ -10,7 +10,7 @@ from unittest.mock import patch
 from research_app import library_projects, storage
 from research_app import jobs as jobs_mod
 from research_app import chatgpt, claude
-from research_core import analyze, common, document
+from research_core import analyze, common
 from research_app import host, library_ingest
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
@@ -769,10 +769,9 @@ class SharedCatalogUI(LoggedInSubscriptions):
         eid = next(iter(evidence))
         note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
-        repeat = document.REPEAT_PREFIX[True] + "两个同主题段落均写入同一预测值。"
         discarded = "「增长」定向修改未通过程序校验，保留原稿：block:1/P001: unsupported numbers in cited sentence: 9.8"
         projects_mod.save(work / "candidate.json",
-                          original | {"limitations": [note, repeat, discarded, *original["limitations"]]})
+                          original | {"limitations": [note, discarded, *original["limitations"]]})
         try:
             ui.run()
             self.assertFalse(ui.exception)
@@ -780,7 +779,6 @@ class SharedCatalogUI(LoggedInSubscriptions):
             warning = ui.warning[0].value
             self.assertTrue(warning.startswith("**待复核事项**"))
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
-            self.assertIn(repeat, warning)
             self.assertIn("第1段：引用的原文未支持句中的数值: 9.8", warning)
             self.assertNotIn("block:", warning)
             technical = next(panel for panel in ui.expander if panel.label == "复核技术细节")

@@ -1,8 +1,13 @@
-"""Synthesis patches: claim slots and reviewed claim patches."""
+"""Synthesis patches: claim slots, reviewed claim patches and the deletion of repeated sentences."""
+from collections import Counter
 from copy import deepcopy
+from decimal import Decimal
 import re
+import unicodedata
 
 from research_core import document
+from research_core.common import nonempty
+from research_core.document.attribution import DECLINE
 from research_core.document.validate import unit_statement
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
@@ -79,7 +84,257 @@ def failing_claims(block, evidence, zh):
     return list(claim_errors(block, evidence, zh))
 
 
-def patched_claim(old, patch):
+def sentence_text(block, sentence):
+    """Everything a sentence prints: a table row with its column headers, or a claim, with its note."""
+    if sentence is block:
+        return str(block["note"])
+    parts = ([*block.get("headers", ()), *sentence["cells"]] if "cells" in sentence else [sentence.get("text")])
+    return " ".join(str(part) for part in (*parts, sentence.get("note")) if part)
+
+
+def without_covers(value):
+    """A block as a model reads it, without the record of the sentences deleted in its favour."""
+    if isinstance(value, dict):
+        return {key: without_covers(item) for key, item in value.items() if key != "covers"}
+    if isinstance(value, list):
+        return [without_covers(item) for item in value]
+    return value
+
+
+def sentence_at(drafts, place):
+    """(block, sentence) at (section, block, claim), else None; claim None names the block's note."""
+    section, block, claim = place
+    if section not in drafts or type(block) is not int or not 0 <= block < len(drafts[section]["blocks"]):
+        return None
+    found = drafts[section]["blocks"][block]
+    slots = claim_slots(found)
+    if claim is None:
+        return (found, found) if slots and nonempty(found.get("note")) else None
+    if slots is None or type(claim) is not int or not 0 <= claim < len(slots):
+        return None
+    group, position = slots[claim]
+    return found, group[position]
+
+
+def sentences(drafts):
+    """Every sentence of the drafted sections with the location a deletion names it by."""
+    rows = []
+    for section, draft in drafts.items():
+        for number, block in enumerate(draft["blocks"]):
+            slots = claim_slots(block)
+            for claim, (group, position) in enumerate(slots or ()):
+                view = claim_view(block, group[position])
+                view.pop("note", None)
+                rows.append(dict(section=section, block=number, claim=claim, **view))
+            if slots and nonempty(block.get("note")):
+                rows.append(dict(section=section, block=number, claim=None, text=block["note"]))
+    return rows
+
+
+def places_of(draft):
+    """(block number, claim, block, sentence) of everything that can hold covers; claim None is the block itself."""
+    for number, block in enumerate(draft["blocks"]):
+        for claim, (group, position) in enumerate(claim_slots(block) or ()):
+            yield number, claim, block, group[position]
+        yield number, None, block, block
+
+
+def duplicate_places(drafts):
+    """Evidence ID of each deleted repeated sentence -> (section, block, claim) of the sentence kept for it."""
+    places = {}
+    for section, draft in drafts.items():
+        for number, claim, _, sentence in places_of(draft):
+            for eid in sentence.get("covers", {}).get("evidence_ids", ()):
+                places.setdefault(eid, (section, number, claim))
+    return places
+
+
+def add_covers(sentence, evidence_ids, numbers):
+    covers = sentence.get("covers", dict(evidence_ids=[], numbers=[]))
+    sentence["covers"] = dict(evidence_ids=merged(covers["evidence_ids"], evidence_ids),
+                              numbers=merged(covers["numbers"], numbers))
+
+
+def lost_numbers(covers, block, sentence):
+    """The numbers of the deleted repeats that the sentence no longer prints."""
+    printed = document.amount_tokens(sentence_text(block, sentence))
+    return [number for number in covers["numbers"] if Decimal(number) not in printed]
+
+
+def carry_covers(old, new):
+    """Give a rewritten draft the covers its predecessor's kept sentences held.
+
+    A record moves to the first sentence (a block note to a block note) that cites the same evidence and still
+    prints its numbers. Without one it is dropped, so the deleted evidence reads as unwritten.
+    """
+    def cited(claim, block, sentence):
+        return draft_mod.block_evidence(block) if claim is None else set(sentence["evidence_ids"])
+
+    carried = deepcopy(new)
+    for _, claim, block, sentence in places_of(old):
+        if not (covers := sentence.get("covers")):
+            continue
+        wanted = set(covers["evidence_ids"]) | cited(claim, block, sentence)
+        for _, at, held, target in places_of(carried):
+            if ((at is None) == (claim is None) and (at is not None or nonempty(held.get("note")))
+                    and wanted & cited(at, held, target) and not lost_numbers(covers, held, target)):
+                add_covers(target, covers["evidence_ids"], covers["numbers"])
+                break
+    return carried
+
+
+def merged(*groups):
+    return list(dict.fromkeys(item for group in groups for item in group))
+
+
+def squashed(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
+
+
+def restore_duplicates(old, elsewhere, new):
+    """The record of deleted repeats on a rewrite of ``old``, which the model never sees.
+
+    Kept sentences pass their covers on, and evidence deleted from ``old`` stays a duplicate while a sentence is
+    kept for it, in the rewrite or in ``elsewhere`` (the evidence IDs kept by other sections).
+    """
+    draft = carry_covers(old, new)
+    standing = elsewhere.keys() | duplicate_places({0: draft}).keys()
+    if removed := [eid for eid in old.get("duplicate_evidence", []) if eid in standing]:
+        draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), removed)
+    return draft
+
+
+def columns(block, row):
+    """A table row as its label and the (column header, cell) pairs; the label column's heading does not matter."""
+    label, *cells = map(squashed, row["cells"])
+    return Counter([(None, label), *zip(map(squashed, block["headers"][1:]), cells)])
+
+
+def deletion_check(drafts, place, keep, deleted):
+    """(printed numbers the kept sentence holds, None) for an allowed deletion, else (None, reason).
+
+    Only mechanical facts: the kept sentence exists and stays, it prints every number of the deleted one, and a
+    table row leaves only for the same row of another table. Whether the two state one fact is the model's call.
+    """
+    target, kept = sentence_at(drafts, place), sentence_at(drafts, keep)
+    if target is None or place[2] is None or place in deleted:
+        return None, "要删的句子不存在"
+    if kept is None or keep == place or keep in deleted:
+        return None, "保留句不存在或已被删除"
+    block, sentence = target
+    # A block whose note is kept for a deleted sentence must not lose its last claim.
+    if "covers" in block and all((place[0], place[1], claim) in deleted
+                                 for claim in range(len(claim_slots(block))) if claim != place[2]):
+        return None, "删除后承载保留附注的正文块将消失"
+    if keep[2] is None and all((keep[0], keep[1], claim) in deleted or (keep[0], keep[1], claim) == place
+                               for claim in range(len(claim_slots(kept[0])))):
+        return None, "保留附注所在正文块将消失"
+    if "cells" in sentence and ((keep[0], keep[1]) == (place[0], place[1]) or "cells" not in kept[1]
+                                or columns(*target) - columns(*kept)):
+        return None, "表格行只有在另一张表的相同列头下已有同一行时才能删除"
+    text, kept_text = sentence_text(*target), sentence_text(*kept)
+    held = document.amount_tokens(kept_text)
+    required = merged(document.amount_tokens(text),
+                      map(Decimal, sentence.get("covers", {}).get("numbers", ())))
+    found, lacking = [], []
+    for number in required:
+        # A decline may be printed with or without its sign, as the claim support check allows.
+        if number in held:
+            found.append(number)
+        elif -number in held and DECLINE.search(text if number >= 0 else kept_text):
+            found.append(-number)
+        else:
+            lacking.append(number)
+    if lacking:
+        return None, "保留句缺少数字 " + "、".join(map(str, lacking))
+    return found, None
+
+
+def without_empty_headings(blocks):
+    while True:
+        kept = [block for position, block in enumerate(blocks)
+                if not (block.get("kind") == "heading"
+                        and (position + 1 == len(blocks) or (blocks[position + 1].get("kind") == "heading"
+                                                             and blocks[position + 1]["level"] <= block["level"])))]
+        if len(kept) == len(blocks):
+            return kept
+        blocks = kept
+
+
+def delete_duplicates(drafts, deletions):
+    """Delete repeated sentences from {section: draft}; each deletion is {section, block, claim, keep}, and a keep
+    without a section names a sentence of the same section.
+
+    Returns the revised drafts, {deletion number: why it was refused and its sentence stays} and the new location of
+    every surviving sentence. The deleted side records its evidence as duplicate_evidence; the kept sentence records
+    that evidence and its numbers as covers, which later patches and deletions must preserve.
+    """
+    revised = deepcopy(drafts)
+    deleted, refused = set(), {}
+    for number, row in enumerate(deletions):
+        place = (row["section"], row["block"], row["claim"])
+        keep = (place[0] if row["keep"]["section"] is None else row["keep"]["section"],
+                row["keep"]["block"], row["keep"]["claim"])
+        found, reason = deletion_check(revised, place, keep, deleted)
+        if reason:
+            refused[number] = reason
+            continue
+        sentence, kept = sentence_at(revised, place)[1], sentence_at(revised, keep)[1]
+        passed = sentence.get("covers", {}).get("evidence_ids", [])
+        add_covers(kept, merged(passed, sentence["evidence_ids"]), map(str, found))
+        draft = revised[place[0]]
+        draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), sentence["evidence_ids"])
+        deleted.add(place)
+    moved = {}
+    for section, draft in revised.items():
+        holders = []  # (old location, block, sentence) of every surviving sentence
+        blocks = []
+        for number, block in enumerate(draft["blocks"]):
+            slots = claim_slots(block) or []
+            for claim, (group, position) in enumerate(slots):
+                if (section, number, claim) not in deleted:
+                    holders.append(((section, number, claim), block, group[position]))
+            gone = [slots[claim] for claim in range(len(slots)) if (section, number, claim) in deleted]
+            for group, position in reversed(gone):
+                del group[position]
+            if gone and block["kind"] in {"ul", "ol"}:
+                block["items"] = [item for item in block["items"] if item]
+            if not gone or claim_slots(block):
+                blocks.append(block)
+        if any(place[0] == section for place in deleted):
+            blocks = without_empty_headings(blocks)
+        for old, block in enumerate(draft["blocks"]):
+            if (number := next((index for index, row in enumerate(blocks) if row is block), None)) is not None:
+                moved[(section, old, None)] = (section, number, None)
+        draft["blocks"] = blocks
+        for old, block, sentence in holders:
+            number = next(index for index, row in enumerate(blocks) if row is block)
+            claim = next(index for index, (group, position) in enumerate(claim_slots(block))
+                         if group[position] is sentence)
+            moved[old] = (section, number, claim)
+    return revised, refused, moved
+
+
+def relocate(issue, section, moved):
+    """Point an issue at where its sentence or block stands after deletions; one whose target is gone keeps none."""
+    if issue.get("block") is not None:
+        _, block, claim = moved.get((section, issue["block"], issue.get("claim")), (section, None, None))
+        issue.update(block=block, claim=claim)
+
+
+def deletion_row(row):
+    """The deletion a patch describes: the sentence and the location of the one it keeps."""
+    keep = row.get("keep")
+    if (set(row) - {"section"} != {"block", "claim", "delete", "keep"} or row["delete"] is not True
+            or not isinstance(keep, dict) or not {"block", "claim"} <= keep.keys() <= {"section", "block", "claim"}
+            or type(keep["block"]) is not int or keep["claim"] is not None and type(keep["claim"]) is not int
+            or keep.get("section") is not None and type(keep["section"]) is not int):
+        raise ValueError('a deletion must contain block, claim, "delete": true and keep {section, block, claim}')
+    return dict(block=row["block"], claim=row["claim"],
+                keep=dict(section=keep.get("section"), block=keep["block"], claim=keep["claim"]))
+
+
+def patched_claim(old, patch, headers=()):
     """The replacement claim a patch describes, in the same shape as the claim it replaces."""
     shape = ("cells", "evidence_ids", "note") if "cells" in old else ("text", "evidence_ids", "note")
     if set(patch) - {"block", "claim", *shape} or not {"evidence_ids", shape[0]} <= set(patch):
@@ -96,6 +351,12 @@ def patched_claim(old, patch):
     elif ("note" not in claim and old.get("note") and claim[shape[0]] == old.get(shape[0])
             and set(claim["evidence_ids"]) == set(old.get("evidence_ids") or ())):
         claim["note"] = old["note"]
+    if covers := old.get("covers"):
+        # Sentences were deleted because this one prints their numbers; a rewrite keeps them.
+        if lost := lost_numbers(covers, dict(headers=headers), claim):
+            raise ValueError("patch must keep the numbers of the repeated sentences deleted in favour of this one: "
+                             + ", ".join(lost))
+        claim["covers"] = covers
     return claim
 
 
@@ -105,7 +366,8 @@ def apply_patches(draft, patches, targets):
     for patch in patches:
         slots = claim_slots(repaired["blocks"][patch["block"]])
         group, position = slots[patch["claim"]]
-        group[position] = patched_claim(group[position], patch)
+        group[position] = patched_claim(group[position], patch,
+                                        repaired["blocks"][patch["block"]].get("headers", ()))
     for index, block in enumerate(repaired["blocks"]):
         named = {patch["claim"] for patch in patches if patch["block"] == index}
         restored = deepcopy(block)
@@ -132,7 +394,8 @@ class ReviewPatch:
             'with the exact indices in locations. For a single-section draft, section may be omitted or null. '
             'Use the supplied section index, never its ordinal within the review unit. '
             'Use block and claim for the exact sentence or table row to revise. For a repeated fact locate '
-            'its later occurrence. A location written only in target does not satisfy this contract.')
+            'the sentence to delete, running text rather than a table row. '
+            'A location written only in target does not satisfy this contract.')
     adjudication = (
         'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}]}. '
         "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
@@ -142,8 +405,9 @@ class ReviewPatch:
         + NOTE_RULE + " The host replaces only the named sentences and keeps everything else exactly as it is, so "
         "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
         "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
-        "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized. "
-        "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
+        "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized; "
+        "focus.sentences lists every sentence of the supplied sections. " + synthesis_contracts_mod.DELETION_RULE +
+        " Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
 
     def __init__(self, evidence, books, zh, *, section_evidence=None, related=None):
         self.evidence, self.books, self.zh = evidence, books, zh
@@ -181,6 +445,12 @@ class ReviewPatch:
         slots = claim_slots(self.blocks(draft).get(key)) if key is not None else None
         claim = issue.get("claim")
         return slots is not None and (claim is None or type(claim) is int and 0 <= claim < len(slots))
+
+    def drafts(self, draft):
+        """{section: draft} of the unit, the single draft under section None."""
+        if self.section_evidence is None:
+            return {None: draft}
+        return {row["index"]: row for row in draft["sections"]}
 
     def targets(self, draft, issues):
         """(section, block) -> the sentence numbers a patch may name: any sentence of a block holding a located issue."""
@@ -223,7 +493,7 @@ class ReviewPatch:
         scope = {s for s, _ in targets} - {None}
         pool = {eid for section in scope for eid in self.section_evidence[section]} if scope else (
             set(self.evidence) if self.section_evidence is None else set())
-        focus = dict(blocks=shown, evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
+        focus = dict(blocks=shown, sentences=sentences(self.drafts(draft)), evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
                      candidates={eid: {key: self.evidence[eid][key] for key in synthesis_contracts_mod.REVIEW_CANDIDATE_FIELDS
                                        if self.evidence[eid].get(key) is not None}
                                  for eid in sorted(pool - set(ids)) if eid in self.evidence})
@@ -242,7 +512,7 @@ class ReviewPatch:
                 or not response["patches"]):
             raise ValueError("adjudication must be {patches:[...]} with at least one patch for section:block:claim in "
                              + listing)
-        named = {}
+        named, removals = {}, []
         for row in response["patches"]:
             sectioned = self.section_evidence is not None
             key = (row.get("section") if sectioned else None, row.get("block")) if isinstance(row, dict) else None
@@ -251,12 +521,16 @@ class ReviewPatch:
                     or claim not in targets[key] or (key, claim) in named):
                 raise ValueError("patch must name a supplied sentence exactly once, one of section:block:claim "
                                  + listing)
-            named[(key, claim)] = {name: value for name, value in row.items() if name != "section"}
+            named[(key, claim)] = None
+            if "delete" in row:
+                removals.append(dict(deletion_row(row), section=key[0]))
+            else:
+                named[(key, claim)] = {name: value for name, value in row.items() if name != "section"}
         revised = deepcopy(draft)
         holders = ([(row["index"], row) for row in revised["sections"]] if self.section_evidence is not None
                    else [(None, revised)])
         for section, holder in holders:
-            rows = [patch for ((key_section, _), _), patch in named.items() if key_section == section]
+            rows = [patch for ((key_section, _), _), patch in named.items() if key_section == section and patch]
             if rows:
                 holder["blocks"] = apply_patches(
                     holder, rows, {block: claims for (key_section, block), claims in targets.items()
@@ -264,12 +538,27 @@ class ReviewPatch:
         errors = []
         for section, holder in holders:
             for number, block in enumerate(holder["blocks"]):
-                claims = {claim for ((key_section, key_block), claim) in named
-                          if key_section == section and key_block == number}
+                claims = {claim for ((key_section, key_block), claim), patch in named.items()
+                          if key_section == section and key_block == number and patch}
                 if claims:
                     failed = claim_errors(block, self.citable(section), self.zh)
                     errors += [f"patched sentence {section if section is not None else '-'}:{number}:{claim} "
                                f"rejected by the program check: {failed[claim]}" for claim in sorted(claims & failed.keys())]
         if errors:
             raise ValueError("; ".join(errors))
-        return revised
+        return self.delete(revised, removals, issues) if removals else revised
+
+    def delete(self, draft, removals, issues):
+        """Delete the repeated sentences and move the issue locations with the sentences that shifted."""
+        drafts, refused, moved = delete_duplicates(self.drafts(draft), removals)
+        if refused:
+            raise ValueError("; ".join(
+                f"deletion {removals[number]['section']}:{removals[number]['block']}:{removals[number]['claim']} "
+                f"refused: {reason}" for number, reason in refused.items()))
+        for issue in issues.values():
+            section = issue.get("section") if self.section_evidence is not None else None
+            if section in drafts:
+                relocate(issue, section, moved)
+        if self.section_evidence is None:
+            return drafts[None]
+        return dict(draft, sections=[drafts[row["index"]] for row in draft["sections"]])

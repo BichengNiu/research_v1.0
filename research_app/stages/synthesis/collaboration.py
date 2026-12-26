@@ -9,7 +9,7 @@ from research_app.host import ModelTransportError, OutputTruncated
 
 VERSION = 6
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
-_PROTOCOL = "9306487b65995f5a8daed255baabd3ffea8013865a297bde4250d014ccc2954f"
+_PROTOCOL = "7a9da37cfd7ee180ece91deea61af5a85c279567e66aae0cddb457127248a522"
 
 
 ROLES = {
