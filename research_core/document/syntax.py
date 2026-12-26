@@ -16,6 +16,10 @@ METHODS = {'thematic', 'chronological', 'comparative', 'viewpoint', 'mechanism',
 EID = r'E[0-9a-f]{24}'
 
 
+# Omission reason of evidence whose repeated sentence was deleted in favour of another sentence.
+DUPLICATE_PREFIX = {True: '重复内容：与', False: 'Duplicate of '}
+
+
 CITE = re.compile(r'\[(' + EID + r')\]')
 
 

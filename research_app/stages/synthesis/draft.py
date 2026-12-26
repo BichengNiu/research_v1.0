@@ -37,7 +37,7 @@ class EmptySectionDraft(SynthesisDefect):
                          missing=sorted(required))
 
 
-def program_omissions(evidence, used, covered, important, zh, required=None):
+def program_omissions(evidence, used, covered, important, zh, required=None, duplicates=()):
     """Omission reasons derived from fact-level coverage; no model judgment is involved.
 
     Important evidence the program itself requires is reported as unresolved after bounded correction; important
@@ -45,7 +45,9 @@ def program_omissions(evidence, used, covered, important, zh, required=None):
     """
     reasons = {}
     for eid in sorted(set(evidence) - set(used)):
-        if eid in important and eid not in covered:
+        if eid in duplicates:
+            reasons[eid] = synthesis_contracts_mod.OMISSION_DUPLICATE[zh]
+        elif eid in important and eid not in covered:
             suggestion = required is not None and eid not in required
             reasons[eid] = (synthesis_contracts_mod.SUGGESTED_OMISSION if suggestion else synthesis_contracts_mod.UNRESOLVED_OMISSION)[zh] + synthesis_contracts_mod.OMISSION_UNWRITTEN[zh]
         elif eid in covered:
@@ -56,13 +58,14 @@ def program_omissions(evidence, used, covered, important, zh, required=None):
 
 
 def block_evidence(block):
-    """Evidence IDs cited anywhere in one draft block."""
+    """Evidence IDs cited anywhere in one draft block; the record of deleted repeats is not a citation."""
     found = set()
 
     def walk(value):
         if isinstance(value, dict):
-            for item in value.values():
-                walk(item)
+            for key, item in value.items():
+                if key != "covers":
+                    walk(item)
         elif isinstance(value, list):
             for item in value:
                 walk(item)
@@ -131,7 +134,8 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
         revision["important_evidence"] = clean
     try:
         document.draft_fields(revision, ("title", "blocks", "abstract"),
-                                ("important_evidence", "omissions", "limitations"), label="synthesis draft")
+                                ("important_evidence", "omissions", "limitations", "duplicate_evidence"),
+                                label="synthesis draft")
     except (ValueError, KeyError, TypeError) as exc:
         raise SynthesisDefect(str(exc), documents=["document"]) from exc
     if "limitations" in revision:
@@ -153,7 +157,9 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
-    required = {eid for eid, row in evidence.items() if document.required_importance(row)}
+    # Evidence of a deleted repeated sentence is stated by the sentence kept for it, so it is never missing.
+    duplicates = set(revision.get("duplicate_evidence", ())) & evidence.keys()
+    required = {eid for eid, row in evidence.items() if document.required_importance(row)} - duplicates
     try:
         body, markdown, used = document.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
@@ -169,16 +175,18 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     revision["important_evidence"] = list(importance)
     covered = document.covered_evidence(body["units"], evidence)
     missing = sorted(required - covered)  # hard: the program's own floor
-    suggested = sorted(set(importance) - required - covered)  # the model's own report: advice, never a block
+    # The model's own report is advice, never a block.
+    suggested = sorted(set(importance) - required - covered - duplicates)
     if retained:
-        lost = sorted(eid for eid in retained["included"] - covered
+        lost = sorted(eid for eid in retained["included"] - covered - duplicates
                       if eid in retained["important"] or eid in set(importance) | required)
         if lost:
             raise SynthesisDefect(
                 "The revision removed important evidence that the accepted body included. "
                 "Keep each item in the body with its attribution: "
                 + "; ".join(f"{eid}: {evidence[eid]['summary']}" for eid in lost), missing=lost)
-    revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh, required)
+    revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh, required,
+                                              duplicates)
     review = dict(method="same_context", origin="后台语义审查",
                   coverage_note="程序核对全部证据处置与逐主张映射",
                   fidelity_note="独立审查来源、数值、逻辑与摘要支持；关键或争议问题追加复核", unresolved=[])

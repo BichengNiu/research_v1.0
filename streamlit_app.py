@@ -1662,12 +1662,10 @@ def draft_view(folder, state, *, current=None):
         show_service_changes(state.get("service_changes", []))
         source_notice("候选稿 · ")
         text = (work / "candidate.md").read_text(encoding="utf-8")
-        repeat_prefix = document.REPEAT_PREFIX[language.lower().startswith("zh")]
         current = document.without_resolved_losses(view["limitations"], view["dispositions"])
         open_notes = [x for x in current if x.startswith(collaboration_mod.OPEN_PREFIX)]
         discarded = [x for x in current if x not in open_notes
                      and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
-        repeated = [x for x in current if x.startswith(repeat_prefix)]
         checkpoint = folder / "checkpoints" / run / "large"
         positions = {}
         if (open_notes or discarded) and (checkpoint / "mapping.json").is_file():
@@ -1678,7 +1676,6 @@ def draft_view(folder, state, *, current=None):
             pending.append(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
                            + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
                                                               numbers, by_id, language, positions) for x in open_notes))
-        pending.extend(repeated)
         if discarded:
             pending.append("**修订校验结果**\n\n" + "\n".join(
                 "- " + readable_review(note, numbers, by_id, language, positions) for note in discarded))

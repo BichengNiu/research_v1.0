@@ -3,7 +3,7 @@ import re
 import unicodedata
 
 from research_core.common import fields, nonempty, unit_doubt, unit_notice
-from research_core.document.syntax import OMISSION_PREFIX, UNIT_PREFIX, require, strings
+from research_core.document.syntax import DUPLICATE_PREFIX, OMISSION_PREFIX, UNIT_PREFIX, require, strings
 from research_core.document.values import PERIOD, fact_text, known, stated_values
 from research_core.document.attribution import amount_tokens, names_institution
 from research_core.document.compose import compile_body, render_abstract
@@ -99,7 +99,8 @@ def disclosed_limitations(limitations, dispositions, evidence, zh, covered):
     kept = [text for text in limitations if not text.startswith((OMISSION_PREFIX[zh], UNIT_PREFIX[zh]))]
     units = [UNIT_PREFIX[zh] + unit_notice(row, zh) for row in evidence.values() if unit_doubt(row)]
     notices = [omission_notice(evidence[eid], d['reason'], zh) for eid, d in dispositions.items()
-               if d['status'] == 'omitted' and d['important'] and eid not in covered]
+               if d['status'] == 'omitted' and d['important'] and eid not in covered
+               and not d['reason'].startswith(DUPLICATE_PREFIX[zh])]
     return list(dict.fromkeys([*units, *kept, *notices]))
 
 
@@ -111,7 +112,8 @@ def current_disclosures(limitations, candidate, evidence, zh):
 
 
 def complete_draft(draft, evidence, task, review, body, markdown, used):
-    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'), label='draft')
+    fields(draft, ('title','blocks','abstract','important_evidence','omissions','limitations'),
+           ('duplicate_evidence',), label='draft')
     important = set(strings(draft['important_evidence'],'important evidence',allow_empty=True))
     require(important <= evidence.keys(), 'unknown important evidence')
     important |= {eid for eid, row in evidence.items() if required_importance(row)}

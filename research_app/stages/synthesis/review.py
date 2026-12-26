@@ -104,7 +104,7 @@ def review_sections(ctx, sections):
                 raise ValueError("review revision must contain sections")
             indices = []
             for row in result["sections"]:
-                if (not isinstance(row, dict) or set(row) != {"index", "title", "blocks"}
+                if (not isinstance(row, dict) or set(row) - {"duplicate_evidence"} != {"index", "title", "blocks"}
                         or type(row["index"]) is not int or row["index"] not in group
                         or not isinstance(row["blocks"], list)):
                     raise ValueError("invalid reviewed section: " + repr(row)[:500])
@@ -156,6 +156,9 @@ def review_sections(ctx, sections):
                 continue
             current = sections[index]
             candidate = dict(current["draft"], blocks=revised[index]["blocks"])
+            if removed := [*current["draft"].get("duplicate_evidence", []),
+                           *revised[index].get("duplicate_evidence", [])]:
+                candidate["duplicate_evidence"] = list(dict.fromkeys(removed))
             section_evidence = {eid: evidence[eid] for eid in current["candidate"]["dispositions"]}
             try:
                 updated, markdown, normalized, _, _ = draft_mod.validate_draft(

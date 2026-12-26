@@ -229,9 +229,7 @@ def m5_repeats(data):
     rows = [row for row in global_status(data) if row["type"] == "repeated_fact"]
     return dict(repeated_fact=len(rows), repaired=sum(row["status"] == "repaired" for row in rows),
                 disclosed=sum(row["status"] == "disclosed" for row in rows),
-                unrepaired_undisclosed=sum(row["status"] == "lost" for row in rows),
-                program_dedup_calls=sum(text.startswith("终稿跨节重复事实已定向修复：")
-                                        for text in data["candidate"]["limitations"]))
+                unrepaired_undisclosed=sum(row["status"] == "lost" for row in rows))
 
 
 def m6_attribution(data):

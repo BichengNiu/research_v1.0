@@ -26,6 +26,17 @@ SUGGESTED_OMISSION = {True: "模型自报为重要证据，仅作建议（非程
                       False: "Self-reported by the model as important, a suggestion only (not program-required): "}
 OMISSION_COVERED = {True: "正文已由等价事实覆盖，未重复引用。",
                     False: "An equivalent fact already covers this item in the body."}
+# Recorded for evidence of a deleted repeated sentence; the publication names where the kept sentence stands.
+OMISSION_DUPLICATE = {True: "重复内容：与保留句重复。", False: "Duplicate of the kept sentence."}
+
+
+DELETION_RULE = (
+    "A sentence that only repeats what another sentence already states is deleted, never rewritten into a pointer "
+    'such as 见上段 or 与前述对照: give the patch {"block":0,"claim":0,"delete":true,'
+    '"keep":{"section":0,"block":0,"claim":0}} (with its own section when the blocks carry one). keep names one of '
+    "the listed sentences that stays (claim null: that block's note) and that prints every number of the deleted "
+    "one. Delete running text rather than a table row; a table row may be deleted only when keep is the same row of "
+    "another table. Any other deletion is refused and the sentence stays.")
 
 
 REVIEW_CANDIDATE_FIELDS = ("summary", "source", "original_institution", "indicator", "value", "unit",
@@ -48,7 +59,7 @@ SYNTHESIS_ABSTRACT_REPAIRS = 1  # bounded: one evidence-bearing patch call beyon
 
 
 SYNTHESIS_MAX_REPAIRS = 3
-MERGE_REPEAT_REPAIRS = 2
+MERGE_HEADING_REPAIRS = 2
 
 
 PARAGRAPH_CONTEXT_RULE = (
@@ -139,7 +150,9 @@ GLOBAL_AUDIT_PROMPT = (
     '"block":0,"claim":0,"type":"multi_source_citation|forecast_versions|repeated_fact|other",'
     '"evidence_ids":["supplied evidence IDs relied on"],"suggestion":"minimal revision"}]}. '
     "Use the supplied zero-based section indices for every affected section. When the defect is in a sentence, "
-    "sections[0] must be the section holding that sentence (for a repeated fact, its later occurrence). "
+    "sections[0] must be the section holding that sentence. For a repeated fact report one issue for each sentence "
+    "to delete, located in any section (running text rather than a table row), list in sections every section that "
+    "states the fact including the one that keeps it, and name in suggestion the sentence that stays. "
     "Give its zero-based block and claim indices (claims and table rows in reading order within that block), "
     "or null when it cannot be located. evidence (cited items carry their quote) "
     "and the other candidates are supplied for checking. " + SEMANTIC_CHECKS + " "

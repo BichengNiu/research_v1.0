@@ -9,7 +9,7 @@ from research_core import document
 from research_app import calls
 from research_app.stages import selection as selection_mod
 from research_app.stages.source_blocks import source_blocks
-from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, patch as patch_mod
 
 def stated_fact(row):
     """Identity of an attributed numeric statement across its text and table extractions."""
@@ -199,7 +199,7 @@ def assemble_sections(outline, sections):
         draft["important_evidence"].extend(part["important_evidence"])
         draft["omissions"].update(part["omissions"])
         draft["limitations"].extend(text.replace("本节", f"「{title}」一节") for text in part["limitations"])
-        summaries.append(dict(title=title, blocks=part["blocks"], section_index=index))
+        summaries.append(dict(title=title, blocks=patch_mod.without_covers(part["blocks"]), section_index=index))
         if not candidate["paragraphs"]:
             continue
         if title != previous_title:

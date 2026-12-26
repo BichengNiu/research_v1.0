@@ -5,12 +5,12 @@ from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from research_core.common import fields, nonempty, sequence
-from research_core.document.syntax import CITE, EID, ID_RUN, MARKER, NOTE, block_lines, count_length, ids, reject_manual_citations, require, strings
+from research_core.document.syntax import CITE, DUPLICATE_PREFIX, EID, ID_RUN, MARKER, NOTE, block_lines, count_length, ids, reject_manual_citations, require, strings
 from research_core.document.values import fact_text, known, periods, release_date
-from research_core.document.attribution import INTERNAL_PROSE, amount_tokens, names_institution, relay, valid_source_name, validate_claim_support
+from research_core.document.attribution import INTERNAL_PROSE, names_institution, relay, valid_source_name, validate_claim_support
 from research_core.document.claims import InvalidAbstract, block_claim_groups, markdown_text, validate_abstract, validate_review
-from research_core.document.review import REPEAT_PREFIX, REVIEW_PREFIX, reconcile_review
-from research_core.document.coverage import covered_evidence, disclosed_limitations, fact_key, required_importance
+from research_core.document.review import REVIEW_PREFIX, reconcile_review
+from research_core.document.coverage import covered_evidence, disclosed_limitations, required_importance
 from research_core.document.publication import validate_paragraph_lengths
 
 
@@ -18,41 +18,12 @@ def section_title(title):
     return re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)', '', title)
 
 
-def cross_section_repeats(document, paragraphs, units, evidence):
-    """Map each repeated (earlier title, later title, verbatim value) to its repair locations."""
-    repeated = {}
-    by_paragraph = {p['id']: p['unit_ids'] for p in paragraphs}
-    section = None
-    first_section = {}
-    for kind, node in document['order']:
-        if kind == 'heading':
-            if node['level'] == 2:
-                section = section_title(node['title'])
-        elif section:
-            for uid in by_paragraph[node]:
-                statement, refs = units[uid]
-                for eid in refs:
-                    row = evidence[eid]
-                    key = fact_key(row, statement)
-                    if key and set(amount_tokens(row['value_literal'])) & set(amount_tokens(statement)):
-                        prior = first_section.setdefault(key, section)
-                        if prior != section:
-                            repeated.setdefault((prior, section, row['value_literal']), []).append((uid, eid))
-    return repeated
-
-
-def repeat_disclosures(repeats, zh):
-    if zh:
-        return [f'{REPEAT_PREFIX[zh]}『{prior}』与『{later}』均写入{value}' for prior, later, value in repeats]
-    return [f'{REPEAT_PREFIX[zh]}“{prior}” and “{later}” both state {value}' for prior, later, value in repeats]
-
-
 def unit_statement(text):
     return markdown_text(text.strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
 
 
-def validate_sections(document, paragraphs, units, evidence, *, body_only=False):
-    """Check heading constraints and return repeats when the section boundaries are available."""
+def validate_sections(document):
+    """Check the heading constraints."""
     titles = []
     for kind, node in document['order']:
         if kind == 'heading':
@@ -71,7 +42,6 @@ def validate_sections(document, paragraphs, units, evidence, *, body_only=False)
                 require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
                         f'duplicate section headings: {old_title} / {title}')
             titles.append((normalized, prefix, title))
-    return {} if body_only else cross_section_repeats(document, paragraphs, units, evidence)
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False, finalizing=False):
@@ -150,9 +120,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             claim_errors.append(str(exc))
     # Report every failing sentence together so one bounded repair can correct the whole section.
     require(not claim_errors, '; '.join(claim_errors))
-    repeats = validate_sections(document, candidate['paragraphs'],
-                                {uid: (statements[uid], refs) for uid, refs in units.items()}, evidence,
-                                body_only=body_only)
+    validate_sections(document)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
@@ -164,9 +132,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     require(set(review['unresolved']) <= recorded,
             'unresolved semantic review does not match current body disclosures')
     disclosed = disclosed_limitations(limitations, dispositions, evidence, zh, covered)
-    missing_repeats = [text for text in repeat_disclosures(repeats, zh) if text not in disclosed]
-    require(not missing_repeats, 'repeated quantitative fact across sections must be disclosed: '
-            + '; '.join(missing_repeats))
     require(finalizing or candidate['limitations'] == disclosed,
             'limitations must disclose exactly the current important omissions')
     included = {eid for eid, d in dispositions.items() if d['status'] != 'omitted'}
@@ -178,7 +143,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         except ValueError as exc:
             raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}
-    required={eid for eid in important if required_importance(evidence[eid])}  # program floor; the rest is model-reported
+    # The program floor; the rest is model-reported. A deleted repeat is stated by the sentence kept for it.
+    required={eid for eid in important if required_importance(evidence[eid])
+              and not dispositions[eid].get('reason', '').startswith(DUPLICATE_PREFIX[zh])}
     suggested=important-required
     # The check is unchanged for a section with program-required evidence; one holding only model suggestions is not blocked.
     require(not required or bool(important & included), 'all important evidence omitted; revise task scope or candidate')

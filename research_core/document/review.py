@@ -9,12 +9,6 @@ from research_core.document.attribution import INTERNAL_PROSE, clause_around
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
 
-REPEAT_PREFIX = {
-    True: '跨节重复数据未能修复，待研究者复核：',
-    False: 'Unresolved repeated data across sections, for researcher review: ',
-}
-
-
 TRACKED_FINDING = '【意见 '
 
 
@@ -95,7 +89,7 @@ def reconcile_review(limitations, review, covered, evidence):
                 if refs and refs <= covered:
                     continue
             unresolved.append(finding)
-        elif not text.startswith((*OMISSION_PREFIX.values(), *REPEAT_PREFIX.values())) and (gap := ABSENCE.search(text)):
+        elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
             subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
             topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
             relevant = [row for eid, row in evidence.items()
@@ -128,7 +122,6 @@ READER_TERMS = (
     (re.compile(r'\bvalue direction contradicts cited evidence\b'), '句中的数值变化方向与引用原文不一致'),
     (re.compile(r'\bcited material institution does not match cited evidence\b'), '引用资料的机构与原文证据不一致'),
     (re.compile(r'\binvalid ID:\s*claim evidence\b'), '论断的证据引用编号格式有误'),
-    (re.compile(r'\brepeated quantitative fact across sections\b'), '多个章节重复陈述同一数据'),
     (re.compile(r'peer_sections'), '同主题段落'),
     (re.compile(r'(?<![A-Za-z_])claims?(?![A-Za-z_])'), '论断'),
     (re.compile(r'(?<![A-Za-z_])notes?(?![A-Za-z_])'), '附注'),
