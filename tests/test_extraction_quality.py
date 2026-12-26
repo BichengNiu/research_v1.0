@@ -1,13 +1,10 @@
 """Extraction data quality: section context, table headers, provenance, duplicates and numeric bounds."""
 import io
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from research_core import common, information, retrieve
+from research_core import common, retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts, passes as passes_mod, protocol
 
