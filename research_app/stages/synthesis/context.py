@@ -116,11 +116,16 @@ def check_finding_disclosures(limitations, disclosures):
 
 
 def synthesis_evidence_view(row):
-    # Model input, not a storage schema. Keep original anchors and semantic fields.
-    return {key: item for key, item in row.items()
+    # Model input only: anchor wording is evidence; storage locators are not.
+    result = {key: ([{k: v for k, v in anchor.items() if k not in {"chunk_id", "quote_start", "id"}}
+                   for anchor in item] if key == "relation_anchors" else item) for key, item in row.items()
             if key not in {"source_hash", "source_id", "claim_id", "chunk_id",
-                           "taxonomy_version", "classification_reason", "status"}
+                           "taxonomy_version", "classification_reason", "status", "quote_start", "value_start",
+                           "source_block"}
             and (item is not None or key == "value")}
+    if common.unit_doubt(row):
+        result["unit_doubt"] = True
+    return result
 
 
 def synthesis_atom_cost(row):
@@ -182,20 +187,12 @@ def related_candidates(subset, evidence):
 
 
 def global_audit_evidence(evidence, cited_ids):
-    """All candidates as summaries; evidence the body cites also carries its (bounded) original quote."""
-    return {eid: {k: row[k] for k in ("summary", "source", "original_institution", "value", "unit",
-                  "reference_period", "qualifier", "information_type", "attribution", "relation_anchors",
-                  "indicator", "subjects", "geography", "basis", "publication_date")
-                  if k in row and row[k] is not None}
-                  | ({"quote": row["quote"][:synthesis_contracts_mod.SEMANTIC_QUOTE_LIMIT]} if eid in cited_ids else {})
-            for eid, row in evidence.items()}
+    """Preserve the evidence wording and semantic context for the global audit."""
+    return {eid: synthesis_evidence_view(row) for eid, row in evidence.items()}
 
 
 def opinion_context(units, evidence):
     """Body statements with their evidence IDs, and the bounded original text of every evidence item they cite."""
     statements = [dict(id=unit["id"], text=unit["statement"], evidence_ids=unit["evidence_ids"]) for unit in units]
     cited = sorted({eid for unit in units for eid in unit["evidence_ids"]})
-    return statements, {eid: {k: evidence[eid][k] for k in ("summary", "original_institution", "indicator",
-                              "reference_period", "value", "unit", "publication_date", "location")
-                              if evidence[eid].get(k) is not None}
-                        | {"quote": evidence[eid]["quote"][:synthesis_contracts_mod.SEMANTIC_QUOTE_LIMIT]} for eid in cited}
+    return statements, {eid: synthesis_evidence_view(evidence[eid]) for eid in cited}

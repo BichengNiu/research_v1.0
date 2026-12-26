@@ -55,6 +55,10 @@ def intake_paths():
     return sorted((projects_mod.data_root() / "unified" / ".intake").glob("*/state.json"))
 
 
+def compact_review_rows(rows):
+    return [dict(block=key, **row) for key, row in rows.items()]
+
+
 class StreamlitWorkflow(LoggedInSubscriptions):
     def setUp(self):
         super().setUp()
@@ -388,8 +392,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                                     for excerpt, text in row["excerpts"].items() if "Sales recovered." in text],
                         "reasons": {block: "Reviewed" for block in data["target"]}}
             if "taxonomy" in data and "first" in data:
-                return {"reviews": {block: dict(
-                    reason="Checked", edits=[]) for block in data["target"]}}
+                return {"reviews": compact_review_rows({block: dict(
+                    reason="Checked", edits=[]) for block in data["target"]})}
             if "groups" in data or ("atoms" in data and "objective" in data):
                 from selection_fixture import select
                 return select(data)
@@ -670,8 +674,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             "details": [], "relation_anchors": [],
         }])
         revised = dict(first["evidence"][0], why="Observed source rate")
-        second = dict(reviews={"1": dict(reason="Checked against source",
-                                        edits=[dict(op="add", atom=revised)])})
+        second = dict(reviews=compact_review_rows({"1": dict(reason="Checked against source",
+                                        edits=[dict(op="add", atom=revised)])}))
         with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
                 patch.object(chatgpt, "check_login"), \
                 patch.object(chatgpt, "generate", side_effect=[first, second]) as transport:
@@ -685,7 +689,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         schema = transport.call_args_list[0].kwargs["output_schema"]
         self.assertEqual(schema["properties"]["reasons"]["required"], ["1"])
         review_schema = transport.call_args_list[1].kwargs["output_schema"]
-        self.assertEqual(review_schema["properties"]["reviews"]["required"], ["1"])
+        self.assertEqual(review_schema["properties"]["reviews"]["type"], "array")
         self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["n1"]["kept_by"], ["e1"])
         self.assertEqual(state["ai_settings"]["reasoning_effort"], "max")
         atom, = bundle["evidence"]
@@ -703,7 +707,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             claim="阿联酋石油GDP增长4%。", subjects=["石油GDP"],
             why="增速", details=[dict(field="geography", value="阿联酋")],
             relation_anchors=[], **{"class": code})])
-        second = dict(reviews={"1": dict(reason="已核对", edits=[])})
+        second = dict(reviews=compact_review_rows({"1": dict(reason="已核对", edits=[])}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=[first, second]) as transport:
             generate = jobs_mod.job_generator(state, "test-key")
             self.assertTrue(protocol_mod.uses_compact_atom_protocol(generate))
@@ -733,7 +737,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             calls.append(payload)
             edits = ([dict(op="add", atom=atom)] if len(calls) > 1
                      else [dict(op="unresolved", reason="Policy announcement missing")])
-            return dict(reviews={"1": dict(reason="Policy announcement", edits=edits)})
+            return dict(reviews=compact_review_rows({"1": dict(reason="Policy announcement", edits=edits)}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "review-outcome"}, [], Path(scratch),
                                     jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -761,8 +765,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             self.assertNotIn("event_time", payload["first"][0])
             self.assertTrue(payload.get("first_warnings"))
             corrected = dict(atom, details=[dict(field="event_time", value="2026年12月6日")])
-            return dict(reviews={"1": dict(reason="原文时间",
-                                            edits=[dict(op="add", atom=corrected)])})
+            return dict(reviews=compact_review_rows({"1": dict(reason="原文时间",
+                                            edits=[dict(op="add", atom=corrected)])}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "event-time"}, [], Path(scratch),
                                     jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -779,7 +783,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                     why="announcement", details=[dict(field="event_time", value="2026-12-06")],
                     relation_anchors=[], **{"class": code})
         first = dict(reasons={"1": "source claim"}, evidence=[atom])
-        second = dict(reviews={"1": dict(reason="checked", edits=[dict(op="add", atom=atom)])})
+        second = dict(reviews=compact_review_rows({"1": dict(reason="checked", edits=[dict(op="add", atom=atom)])}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=[first, second]) as model:
             bundle = extract_bundle(doc, {"parse_checksum": "unknown-event-time"}, [], Path(scratch),
                                     jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
@@ -868,7 +872,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             self.assertTrue({"classification_reason", "value_start", "value_literal", "geography", "attribute_tags",
                              "information_type"}.isdisjoint(item))
             self.assertEqual(data["numbers"]["n1"]["kept_by"], ["e1"])
-            return dict(reviews={"1": dict(reason="已核对", edits=[])})
+            return dict(reviews=compact_review_rows({"1": dict(reason="已核对", edits=[])}))
         with patch.object(host, "model", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
@@ -943,13 +947,13 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                 return dict(reasons={"1": "两个主体的数据"}, evidence=[atom])
             self.assertEqual(payload["numbers"]["n2"]["kept_by"], ["e1"])
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
-            review = _options["output_schema"]["properties"]["reviews"]["properties"]["1"]["properties"]
+            review = _options["output_schema"]["properties"]["reviews"]["items"]["properties"]
             operations = {row["properties"]["op"]["enum"][0]: row["properties"]
                           for row in review["edits"]["items"]["anyOf"]}
-            self.assertEqual(operations["reject"]["id"]["enum"], ["e1"])
-            self.assertEqual(operations["exclude_number"]["id"]["enum"], ["n1", "n2"])
+            self.assertEqual(operations["reject"]["id"], {"type": "string"})
+            self.assertEqual(operations["exclude_number"]["id"], {"type": "string"})
             other = dict(atom, source_id="n1", claim="甲减少4%。", subjects=["甲"])
-            return dict(reviews={"1": dict(reason="已复核", edits=[dict(op="add", atom=other)])})
+            return dict(reviews=compact_review_rows({"1": dict(reason="已复核", edits=[dict(op="add", atom=other)])}))
 
         with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
                 patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=transport):
@@ -999,22 +1003,17 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                                        "2": dict(chunk_id="b", start=0, token="6%")})
 
         def transport(_instructions, _payload, *, output_schema, **_options):
-            rows = output_schema["properties"]["reviews"]["properties"]
-            first, second = (rows[key]["properties"] for key in ("1", "2"))
+            row = output_schema["properties"]["reviews"]["items"]["properties"]
             def operations(row):
                 return {item["properties"]["op"]["enum"][0]: item["properties"]
                         for item in row["edits"]["items"]["anyOf"]}
-            first_ops, second_ops = operations(first), operations(second)
-            self.assertEqual(first_ops["reject"]["id"]["enum"], ["e1"])
-            self.assertNotIn("reject", second_ops)
-            self.assertEqual(second_ops["add"]["atom"]["properties"]["source_id"]["enum"], ["2.1", "n2"])
-            self.assertEqual(second_ops["exclude_number"]["id"]["enum"], ["n2"])
+            ops = operations(row)
+            self.assertEqual(ops["reject"]["id"], {"type": "string"})
+            self.assertEqual(ops["add"]["atom"]["properties"]["source_id"], {"type": "string"})
             valid = dict(reason="Checked", edits=[
-                dict(op="exclude_number", id="n1", decision="metadata", reason="Local label"),
-                dict(op="exclude_number", id="n2", decision="context_only", reason="Foreign label"),
-                dict(op="exclude_number", id="n99", decision="metadata", reason="Unknown ID")])
+                dict(op="exclude_number", id="n1", decision="metadata", reason="Local label")])
             invalid = dict(valid, edits=[dict(op="reject", id="unlisted", reason="Invalid ID")])
-            return {"reviews": {"1": valid, "2": invalid}}
+            return {"reviews": compact_review_rows({"1": valid, "2": invalid})}
 
         with patch.object(chatgpt, "generate", side_effect=transport):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, **projects_mod.resolve_ai_settings("chatgpt"))
@@ -1039,7 +1038,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         trade = dict(source_id="1.2", claim="阿联酋与中国贸易增长", subjects=["贸易"], why="趋势", relation_anchors=[],
                      details=[{"field": "geography", "value": "阿联酋"}, {"field": "geography", "value": "中国"}],
                      **{"class": next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")})
-        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=money), dict(op="add", atom=trade)])}}
+        response = {"reviews": compact_review_rows({"1": dict(reason="Checked", edits=[dict(op="add", atom=money), dict(op="add", atom=trade)])})}
         with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
@@ -1049,7 +1048,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         self.assertEqual(first["relation_anchors"], [dict(chunk_id="body", quote="阿联酋与中国贸易增长。",
                                                           quote_start=text.index("阿联酋"))])
         self.assertEqual(second["geography"], "阿联酋、中国")
-        with patch.object(host, "model", return_value={"reviews": {"1": {"reason": "No change"}}}):
+        with patch.object(host, "model", return_value={"reviews": [{"block": "1", "reason": "No change", "edits": []}]}):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual((result["review_errors"], result["reviews"]["body"]["add"]), ({}, []))
@@ -1065,7 +1064,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         atom = dict(source_id="1.1", claim="一季度GDP增长3.0%", subjects=["GDP"], why="增速", relation_anchors=[],
                     details=[{"field": "value", "value": "3.0"}, {"field": "unit", "value": "%"},
                              {"field": "value_literal", "value": "3.0%"}], **{"class": code})
-        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+        response = {"reviews": compact_review_rows({"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])})}
         with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
@@ -1083,12 +1082,32 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             if "first" not in payload:
                 return dict(reasons={}, evidence=[atom])
             reviews.append(payload)
-            return dict(reviews={"1": dict(reason="Checked", edits=[])})
+            return dict(reviews=compact_review_rows({"1": dict(reason="Checked", edits=[])}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
             bundle = extract_bundle(doc, {"parse_checksum": "missing-reason"}, [], Path(scratch),
                                     jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
         self.assertEqual(len(reviews), 1)
         self.assertIn("首轮未给出理由", reviews[0]["first_warnings"]["1"])
+        self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
+
+    def test_invalid_review_number_is_retried_with_specific_feedback(self):
+        doc = ingest.parse_document(b"Policy was announced.", "sources/001.txt")
+        state = dict(provider="deepseek", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("deepseek"))
+        atom = dict(source_id="1.1", claim="Policy was announced.", subjects=["policy"], why="Announcement",
+                    details=[], relation_anchors=[],
+                    **{"class": next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "行动")})
+        reviews = []
+        def transport(_prompt, payload, **_options):
+            if "first" not in payload:
+                return dict(reasons={"1": "Announcement"}, evidence=[atom])
+            reviews.append(payload)
+            edits = [dict(op="exclude_number", id="n99", decision="metadata", reason="label")] if len(reviews) == 1 else []
+            return {"reviews": [dict(block="1", reason="Checked", edits=edits)]}
+        with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=transport):
+            bundle = extract_bundle(doc, {"parse_checksum": "retry-review-number"}, [], Path(scratch),
+                                    jobs_mod.job_generator(state, "test-key"), report_label="Report", on_progress=Mock())
+        self.assertEqual(len(reviews), 2)
+        self.assertIn("n99", reviews[1]["fix"]["1"])
         self.assertEqual([row["summary"] for row in bundle["evidence"]], ["Policy was announced."])
 
     def test_compact_review_routes_sibling_block_edits_to_their_owner(self):
@@ -1102,21 +1121,42 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         atom = dict(source_id="n2", claim="乙增长6%。", subjects=["乙"], why="增速",
                     details=[], relation_anchors=[], **{"class": code})
-        response = {"reviews": {
+        response = {"reviews": compact_review_rows({
             "1": dict(reason="Checked", edits=[
                 dict(op="reject", id="e2", reason="Wrong claim"),
                 dict(op="exclude_number", id="n2", decision="metadata", reason="Label"),
                 dict(op="add", atom=atom)]),
-            "2": dict(reason="Checked", edits=[])}}
+            "2": dict(reason="Checked", edits=[])})}
         with patch.object(host, "model", return_value=response):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
-        self.assertEqual(result["review_errors"], {})
-        self.assertEqual((result["reviews"]["a"]["reject"], result["reviews"]["a"]["numbers"],
-                          result["reviews"]["a"]["add"]), ({}, {}, []))
-        self.assertEqual(result["reviews"]["b"]["reject"], {"original-b": "Wrong claim"})
-        self.assertEqual(result["reviews"]["b"]["numbers"], {"2": dict(decision="metadata", reason="Label")})
-        self.assertEqual([row["chunk_id"] for row in result["reviews"]["b"]["add"]], ["b"])
+        self.assertIn("e2", result["review_errors"]["a"])
+        self.assertEqual(result["reviews"]["b"]["reject"], {})
+
+    def test_compact_review_reports_bad_ids_and_missing_block(self):
+        chunks = [dict(chunk_id=key, location=key, kind="paragraph", text=key) for key in ("a", "b")]
+        payload = dict(chunks=chunks, adjacent=[], human_feedback=[], validation_feedback={},
+                       first=[dict(id="a-id", chunk_id="a", quote="a")],
+                       numeric_tokens={"2": dict(chunk_id="b", start=0, token="6%")})
+        for edit, expected in [
+            (dict(op="reject", id="e99", reason="bad"), "e99"),
+            (dict(op="exclude_number", id="n99", decision="metadata", reason="bad"), "n99"),
+            (dict(op="exclude_number", id="n1", decision="metadata", reason="foreign"), "n1"),
+            (dict(op="add", atom={"source_id": "2.1"}), "2.1"),
+            (dict(op="add", atom={"source_id": "9.1"}), "9.1"),
+        ]:
+            with self.subTest(edit=edit), patch.object(host, "model", return_value={"reviews": [
+                dict(block="1", reason="Checked", edits=[edit]),
+                dict(block="2", reason="Checked", edits=[])]}):
+                result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
+                                                       **projects_mod.resolve_ai_settings("deepseek"))
+            self.assertIn(expected, result["review_errors"]["a"])
+            self.assertIn("b", result["reviews"])
+        with patch.object(host, "model", return_value={"reviews": [dict(block="1", reason="Checked", edits=[])]}):
+            result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
+                                                   **projects_mod.resolve_ai_settings("deepseek"))
+        self.assertIn("exactly one review", result["review_errors"]["b"])
+        self.assertIn("a", result["reviews"])
 
     def test_compact_review_context_only_addition_preserves_target_edits(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
@@ -1128,19 +1168,16 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                     details=[], relation_anchors=[], **{"class": code})
         foreign = dict(atom, source_id="c1.1", claim="乙增长6%。", subjects=["乙"])
         def review(extra):
-            return {"reviews": {"1": dict(reason="Checked", edits=[
-                dict(op="add", atom=atom), dict(op="add", atom=extra)])}}
+            return {"reviews": compact_review_rows({"1": dict(reason="Checked", edits=[
+                dict(op="add", atom=atom), dict(op="add", atom=extra)])})}
         with patch.object(host, "model", return_value=review(foreign)):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
-        self.assertEqual(result["review_errors"], {})
-        self.assertEqual([row["chunk_id"] for row in result["reviews"]["body"]["add"]], ["body"])
+        self.assertIn("c1.1", result["review_errors"]["body"])
         with patch.object(host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
-        body = result["reviews"]["body"]
-        self.assertEqual([row["chunk_id"] for row in body["add"]], ["body"])
-        self.assertIn("atom must belong", body["failed"][0]["reason"])
+        self.assertIn("c99.1", result["review_errors"]["body"])
 
     def test_retrieval_preserves_percent_range_and_flags_unprinted_units(self):
         passages = [
@@ -1243,8 +1280,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             if "numeric_only" not in payload:
                 old = next(row for row in payload["first"] if row["value"] == "6")
                 self.assertEqual(payload["numbers"]["n2"]["kept_by"], [old["id"]])
-                return {"reviews": {"1": dict(reason="B needs revision",
-                                               edits=[dict(op="reject", id=old["id"], reason="Revise B")])}}
+                return {"reviews": compact_review_rows({"1": dict(reason="B needs revision",
+                                               edits=[dict(op="reject", id=old["id"], reason="Revise B")])})}
             self.assertEqual(payload["numeric_only"], ["1"])
             self.assertEqual(payload["first"], [])
             self.assertEqual(list(payload["numbers"]), ["n1"])
@@ -1280,11 +1317,11 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                     raise host.InvalidModelOutput("Simulated semantic response format error")
                 self.assertEqual(len(review_calls), 3)
                 b, c, d = (next(row for row in payload["first"] if row["value"] == value) for value in ("6", "8", "9"))
-                return dict(reviews={"1": dict(reason="Revise B, C and D", edits=[
+                return dict(reviews=compact_review_rows({"1": dict(reason="Revise B, C and D", edits=[
                             dict(op="reject", id=b["id"], reason="Refine B"),
                             dict(op="reject", id=c["id"], reason="Refine C"),
                             dict(op="reject", id=d["id"], reason="Refine D"),
-                            dict(op="add", atom=dict(atoms[1], why="Corrected B"))])})
+                            dict(op="add", atom=dict(atoms[1], why="Corrected B"))])}))
             self.assertNotIn("source_id", _prompt)
             self.assertNotIn("outcome", _prompt)
             self.assertNotIn("kept_by", payload["numbers"]["n1"])
@@ -1335,10 +1372,10 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                     "subjects": [subject], "class": "水平数据", "why": "Observed rate",
                     "details": [], "relation_anchors": [],
                 } for index, (subject, number) in enumerate((("A", 4), ("B", 6)), 1)])
-            return dict(reviews={"1": dict(reason="Discard the rates", edits=[
+            return dict(reviews=compact_review_rows({"1": dict(reason="Discard the rates", edits=[
                 *[dict(op="reject", id=row["id"], reason="Context only") for row in payload["first"]],
                 *[dict(op="exclude_number", id=key, decision="context_only", reason="Context only")
-                  for key in payload.get("numbers", {})]])})
+                  for key in payload.get("numbers", {})]])}))
         with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
                 patch.object(chatgpt, "check_login"), \
                 patch.object(chatgpt, "generate", side_effect=transport) as model:
@@ -1644,8 +1681,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                                          for block, row in payload["target"].items()
                                          for excerpt, text in row["excerpts"].items() if text == "Annual report"],
                             "reasons": {block: "Reviewed" for block in payload["target"]}}
-                return {"reviews": {block: dict(
-                    reason="Checked against the source", edits=[]) for block in payload["target"]}}
+                return {"reviews": compact_review_rows({block: dict(
+                    reason="Checked against the source", edits=[]) for block in payload["target"]})}
 
             with patch.object(host, "model", side_effect=model):
                 jobs_mod.work_once(folder, "test-key", queued["revision"])

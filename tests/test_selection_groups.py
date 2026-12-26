@@ -19,6 +19,22 @@ def atom(index, location, *, source="a", source_hash="hash", quote="text"):
 
 
 class GroupSelection(TestCase):
+    def test_model_view_retains_source_and_anchor_words_without_storage_ids(self):
+        _, raw = atom(1, "table/1", quote="Output is 4")
+        raw.update(report_label="Annual report", claim_id="C123", source_id="D123", chunk_id="CH1",
+                   unit="tonnes", value="4", qualifier="about", publication_date="2026",
+                   relation_anchors=[dict(chunk_id="CH2", quote_start=5, quote="Units: tonnes")])
+        row, = selection.selection_input_rows([raw])
+        shown, sources = selection.selection_batch_view([row, row])
+        self.assertEqual(sources, {"S1": {"source": "a", "report_label": "Annual report"}})
+        self.assertEqual(shown[0]["source"], "S1")
+        self.assertEqual(shown[0]["relation_anchors"], [{"quote": "Units: tonnes"}])
+        self.assertEqual((shown[0]["qualifier"], shown[0]["publication_date"]), ("about", "2026"))
+        self.assertFalse({"source_id", "chunk_id", "claim_id", "report_label"} & shown[0].keys())
+        self.assertNotIn("unit_doubt", shown[0])
+        raw["unit"] = "litres"
+        self.assertTrue(selection.selection_input_rows([raw])[0]["unit_doubt"])
+
     def test_historical_report_bytes_and_frozen_unit_marks(self):
         plan, chosen, candidates = legacy_report()
         old = core.render(plan, chosen, candidates)

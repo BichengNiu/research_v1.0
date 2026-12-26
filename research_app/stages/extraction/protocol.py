@@ -233,7 +233,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         numeric_tokens = {short: payload["numeric_tokens"][key] for short, key in number_keys.items()}
         prompt = (
             'Recheck each target against first for fidelity and omissions. Return '
-            '{"reviews":{"block key":{"reason":"short reason","edits":[]}}}. '
+            '{"reviews":[{"block":"1","reason":"short reason","edits":[]}]}. '
             'If no candidate remains, explain why the source contains no substantive claim, or add the omitted claims. '
             'The host derives inclusion from retained and added evidence. '
             'Return one review per target. Keep supported candidates unchanged. Only list changes in edits: '
@@ -246,6 +246,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'When rejecting a covered number, add a supported correction or exclude it in the same review. '
             'Numbers with retained kept_by candidates are already covered. '
             'Check first_warnings, candidate_issues and fix against the source; correct defects or omit unsupported additions. '
+            'IDs mentioned in fix are from the previous request and may have changed; use the current target, first and numbers IDs. '
             'Published levels, percentages, changes, thresholds and forecasts are substantive, even in explanations. '
             'Dates, IDs and labels may be metadata. Preserve qualitative wording such as 加倍 and 翻倍 without inventing a numeral. '
         )
@@ -388,27 +389,21 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     issues.setdefault(cid, "unassigned first-pass atom; recheck original for omissions")
             return dict(reasons=reasons, evidence=evidence, extraction_errors=issues, failed_atoms=dict(failed))
         reviews, issues = {}, {}
-        # The host owns ID-to-block mapping: an edit placed under a sibling
-        # block is routed to the block that owns its candidate, number or source.
-        owners = {item: key for key, (candidates, numbers) in review_keys.items() for item in [*candidates, *numbers]}
-        routed = defaultdict(list)
-        for key, row in response["reviews"].items():
-            if key in review_keys and isinstance(row, dict) and isinstance(row.get("edits"), list):
-                for edit in row["edits"]:
-                    owner = key
-                    if isinstance(edit, dict):
-                        if edit.get("op") == "add" and isinstance(edit.get("atom"), dict):
-                            block = atom_block(edit["atom"], excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids)
-                            owner = block if block in review_keys else key
-                        elif edit.get("op") in ("reject", "exclude_number") and isinstance(edit.get("id"), str):
-                            owner = owners.get(edit.get("id"), key)
-                    routed[owner].append(edit)
-        for key, row in response["reviews"].items():
-            if key not in review_keys:
-                continue
+        rows = response["reviews"]
+        if not isinstance(rows, list):
+            raise ValueError("reviews must be an array with one entry per target block")
+        by_block = defaultdict(list)
+        for row in rows:
+            if not isinstance(row, dict) or row.get("block") not in review_keys:
+                raise ValueError(f"unknown review block {row.get('block') if isinstance(row, dict) else row!r}; use target block IDs")
+            by_block[row["block"]].append(row)
+        for key in review_keys:
             try:
-                if not isinstance(row, dict) or row.keys() - {"edits"} != {"reason"}:
-                    raise ValueError("review must contain reason and edits")
+                if len(by_block[key]) != 1:
+                    raise ValueError(f"block {key!r} needs exactly one review; got {len(by_block[key])}")
+                row = by_block[key][0]
+                if set(row) != {"block", "reason", "edits"}:
+                    raise ValueError("review must contain block, reason and edits")
                 reason = row["reason"]
                 if not common.nonempty(reason) or ("edits" in row and not isinstance(row["edits"], list)):
                     raise ValueError("invalid review reason or edits")
@@ -416,16 +411,18 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 shapes = {"add": {"op", "atom"}, "reject": {"op", "id", "reason"},
                           "exclude_number": {"op", "id", "decision", "reason"},
                           "unresolved": {"op", "reason"}}
-                for edit in routed[key]:
+                for edit in row["edits"]:
                     if not isinstance(edit, dict) or edit.get("op") not in shapes or set(edit) != shapes[edit["op"]]:
                         raise ValueError("invalid review edit")
                     op = edit["op"]
                     if op == "add":
                         atom = edit["atom"]
-                        # Context is outside this review's evidence scope, as in extraction.
-                        # Never move its claim to a target or invalidate valid target edits.
-                        if isinstance(atom, dict) and atom_block(atom, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids) in compact["context"]:
-                            continue
+                        owner = atom_block(atom, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids) if isinstance(atom, dict) else None
+                        if owner != key:
+                            raise ValueError(f"source ID {atom.get('source_id') if isinstance(atom, dict) else None!r} does not belong to block {key!r}; use that block's excerpt or number ID")
+                        for anchor in atom.get("relation_anchors", []):
+                            if anchor not in anchor_sources and anchor not in candidate_keys:
+                                raise ValueError(f"unknown supporting source ID {anchor!r}; use a listed excerpt or number ID")
                         additions.append(atom)
                     elif op == "unresolved":
                         if not common.nonempty(edit["reason"]):
@@ -434,13 +431,14 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     elif op == "reject":
                         eid = edit["id"]
                         if eid not in review_keys[key][0] or eid in reject:
-                            raise ValueError(f"invalid or repeated candidate ID {eid!r}")
+                            owner = next((block for block, (ids, _) in review_keys.items() if eid in ids), None)
+                            raise ValueError(f"candidate ID {eid!r} is invalid, repeated, or belongs to block {owner!r}; use a candidate of block {key!r} once")
                         reject[eid] = edit["reason"]
                     else:
                         number = edit["id"]
-                        # Foreign numeric decisions cannot enter the target's receipts.
                         if number not in review_keys[key][1]:
-                            continue
+                            owner = next((block for block, (_, ids) in review_keys.items() if number in ids), None)
+                            raise ValueError(f"number ID {number!r} belongs to block {owner!r}, not {key!r}; use a listed number for block {key!r}")
                         if number in indexed:
                             raise ValueError(f"duplicate numeric disposition {number!r}")
                         indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])

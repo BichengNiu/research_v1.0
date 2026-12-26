@@ -35,7 +35,7 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-29"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-30"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
@@ -116,19 +116,16 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
                 closed({"decision": key_schema(["metadata", "context_only", "unresolved"]), "reason": string}),
             ]} for number in number_keys})})
     if review_keys is not None:
-        rows = {}
-        for block, (candidates, numbers) in review_keys.items():
-            edits = [closed({"op": key_schema(["add"]), "atom": atom_schema([block], numbers)}),
-                     closed({"op": key_schema(["unresolved"]), "reason": string})]
-            if candidates:
-                edits.append(closed({"op": key_schema(["reject"]), "id": key_schema(candidates), "reason": string}))
-            if numbers:
-                edits.append(closed({"op": key_schema(["exclude_number"]), "id": key_schema(numbers),
-                                     "decision": key_schema(["metadata", "context_only"]), "reason": string}))
-            rows[block] = closed({
-                "reason": string, "edits": items_schema({"anyOf": edits}),
-            })
-        return closed({"reviews": closed(rows)})
+        atom = atom_schema(target_keys, number_keys)
+        atom["properties"]["source_id"] = string
+        atom["properties"]["relation_anchors"] = items_schema(string)
+        edits = [closed({"op": key_schema(["add"]), "atom": atom}),
+                 closed({"op": key_schema(["unresolved"]), "reason": string}),
+                 closed({"op": key_schema(["reject"]), "id": string, "reason": string}),
+                 closed({"op": key_schema(["exclude_number"]), "id": string,
+                         "decision": key_schema(["metadata", "context_only"]), "reason": string})]
+        return closed({"reviews": items_schema(closed({"block": string, "reason": string,
+                                                        "edits": items_schema({"anyOf": edits})}))})
     return closed({"reasons": closed(dict.fromkeys(target_keys, string)),
                    "evidence": items_schema(atom_schema(target_keys, number_keys))})
 

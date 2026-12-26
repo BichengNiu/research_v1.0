@@ -59,6 +59,10 @@ def extracted(folder, generate):
     return audit, list(atoms.values()), notes
 
 
+def compact_review_rows(rows):
+    return [dict(block=key, **row) for key, row in rows.items()]
+
+
 class UnitDoubt(unittest.TestCase):
     def test_unit_printed_in_quote_or_anchor_is_not_doubted(self):
         base = dict(value="5", value_literal="5", quote="Exports were 5 million barrels.", relation_anchors=[])
@@ -212,7 +216,7 @@ def compact_extract(name, data, extraction, supplement=None):
             return {"numbers": {key: supplement() for key in payload["numbers"]}}
         if "first" not in payload:
             return dict(reasons={"1": "Reported figures"}, evidence=extraction)
-        return {"reviews": {"1": dict(reason="Checked", edits=[])}}
+        return {"reviews": compact_review_rows({"1": dict(reason="Checked", edits=[])})}
 
     document = ingest.parse_document(data, name)
     state = dict(provider="chatgpt", phase="retrieve_queued",
