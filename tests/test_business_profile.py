@@ -346,10 +346,11 @@ class BusinessProfile(unittest.TestCase):
             ("4.3", "%", "4.3%", True),
             ("4.2", "%", "4.3%", False),
             ("-4.3", "%", "4.3%", False),
-            ("4.3", "美元", "4.3%", False),
-            ("4.3", "unknown", "4.3%", False),
+            # The unit is the model's judgement; only the printed number is checked here.
+            ("4.3", "美元", "4.3%", True),
+            ("4.3", "unknown", "4.3%", True),
             ("3", "%", "3%", False),
-            ("4.3", "%", "4.3", False),
+            ("4.3", "%", "4.3", True),
         ]
         start = perf_counter()
         correct = false_accept = false_reject = 0
@@ -524,9 +525,11 @@ class BusinessProfile(unittest.TestCase):
                         if token["evidence_ids"]:
                             continue
                         cid = token["chunk_id"]
-                        for row in reviews[cid]["numeric_dispositions"]:
-                            if (token["start"], token["end"]) == (row["start"], row["end"]):
-                                result[cid]["numbers"][index] = {key: row[key] for key in ("decision", "reason")}
+                        known = {(row["start"], row["end"]): row for row in reviews[cid]["numeric_dispositions"]}
+                        # Numbers the historical fixture never listed (names, thresholds) are set aside as labels.
+                        row = known.get((token["start"], token["end"]),
+                                        dict(decision="metadata", reason="Label."))
+                        result[cid]["numbers"][index] = {key: row[key] for key in ("decision", "reason")}
                     return {"reviews": result}
 
                 model = SimulatedModel(respond, delay=.1)

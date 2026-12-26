@@ -205,6 +205,8 @@ def reject_manual_citations(text, label):
 
 
 OMISSION_PREFIX = {True: '未纳入重要证据：', False: 'Important evidence omitted: '}
+# Program notices for units the model gave that the source does not print.
+UNIT_PREFIX = {True: '单位待核：', False: 'Unit to verify: '}
 
 
 ID_RUN = re.compile(EID + r'(?:\s*[、,/]\s*' + EID + r')*')

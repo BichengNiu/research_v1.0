@@ -5,7 +5,7 @@ import tempfile
 import re
 
 from research_core.common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
-                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, run_paths, save_record, seal, write_json, write_jsonl)
+                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, run_paths, save_record, seal, write_json, write_jsonl, unit_doubt, unit_notice)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -166,7 +166,9 @@ def render(plan, chosen, candidates):
     for atom in chosen.values():
         rows.append('<li><strong>' + escape(atom['summary']) + '</strong><p class="meta"><span class="role">'
                     + ROLE_LABELS[atom['relevance']] + '</span> ' + atom_meta(plan, atom) + '</p><blockquote>'
-                    + escape(atom['quote']) + '</blockquote><p class="reason"><span>选入理由：</span>'
+                    + escape(atom['quote']) + '</blockquote>'
+                    + ('<p class="meta"><strong>⚠ 单位待核：' + escape(atom['unit']) + '</strong></p>' if unit_doubt(atom) else '')
+                    + '<p class="reason"><span>选入理由：</span>'
                     + escape(atom['relevance_reason']) + '</p></li>')
     excluded = [eid for eid in candidates if decisions[eid]['role'] == 'exclude']
     dropped = ''.join('<li><strong>' + escape(candidates[eid]['summary']) + '</strong><p class="meta">'
@@ -176,6 +178,10 @@ def render(plan, chosen, candidates):
     summary = (f'逐项审查 {len(decisions)} 条，选入 {len(chosen)} 条（'
                + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count)
                + f'），未选入 {len(excluded)} 条。来源未独立核查。')
+    doubted = [atom for atom in chosen.values() if unit_doubt(atom)]
+    if doubted:
+        summary += (f'</p><p class="summary"><strong>单位待核 {len(doubted)} 条</strong></p><ul>'
+                    + ''.join('<li>' + escape(unit_notice(atom)) + '</li>' for atom in doubted) + '</ul><p class="summary">')
     return page('相关信息选取', '<p class="question">' + escape(plan['objective']) + '</p><p class="summary">' + summary
                 + '</p><h2>核心预测覆盖</h2>' + render_coverage(forecast_coverage(candidates, decisions))
                 + f'<h2>选入的信息（{len(chosen)} 条）</h2><ol>' + ''.join(rows) + '</ol>'

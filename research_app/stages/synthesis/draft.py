@@ -142,8 +142,8 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
         revision["limitations"] = list(dict.fromkeys(item for item in revision["limitations"] if item.strip()))
     declared_limitations = ([text for text in
                              document.strings(revision["limitations"], "limitations", allow_empty=True)
-                             if not text.startswith((collaboration.OPEN_PREFIX, document.OMISSION_PREFIX[True],
-                                                     document.OMISSION_PREFIX[False]))]
+                             if not text.startswith((collaboration.OPEN_PREFIX, *document.OMISSION_PREFIX.values(),
+                                                     *document.UNIT_PREFIX.values()))]
                             if "limitations" in revision else [])
     limitations = list(dict.fromkeys([*limitations, *declared_limitations]))
     declared = (document.strings(revision.get("important_evidence", []), "important evidence",

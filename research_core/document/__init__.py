@@ -1,5 +1,5 @@
 """Public API of the synthesis document: parsing, composition, validation, publication and reuse."""
-from research_core.document.syntax import CITE, EID, GROUP, OMISSION_PREFIX, SCHEMA, block_lines, check_inline_syntax, chinese_number, count_length, parse_document, strings
+from research_core.document.syntax import CITE, EID, GROUP, OMISSION_PREFIX, SCHEMA, UNIT_PREFIX, block_lines, check_inline_syntax, chinese_number, count_length, parse_document, strings
 from research_core.document.values import cite_quoted_values, known, periods, release_date, stated_values
 from research_core.document.attribution import amount_tokens, attributed, attribution_targets, names_institution, relay, validate_claim_support
 from research_core.document.claims import CLAIM_EDGE, InvalidAbstract, block_claim_groups, claim_groups, draft_fields, draft_text, markdown_text, validate_abstract, validate_review
@@ -23,6 +23,7 @@ __all__ = [
     "REVIEW_PREFIX",
     "SCHEMA",
     "TRACKED_FINDING",
+    "UNIT_PREFIX",
     "_reuse",
     "amount_tokens",
     "attributed",

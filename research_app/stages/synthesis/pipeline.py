@@ -652,7 +652,9 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     statements, context = context_mod.opinion_context(body["units"], evidence)
     audit = {}
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-limitations") as pool:
-        limitations_check = pool.submit(review_mod.current_limitations, draft["limitations"], statements, generate,
+        # Unit notices are program-owned and re-derived at compilation, not judged for currency.
+        limitations_check = pool.submit(review_mod.current_limitations, [
+            text for text in draft["limitations"] if not text.startswith(document.UNIT_PREFIX[zh])], statements, generate,
                                         root / "limitations.json", evidence=context)
         result = collaboration.run(generate,
             "Synthesize global abstract from the accepted section bodies. Return only {abstract:[{text,evidence_ids}]}. "

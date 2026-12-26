@@ -10,7 +10,9 @@ SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
 TAXONOMY = validate.TAXONOMY_PROMPT
 
 
-ATOM_CHECKPOINT_VERSION = "atom-direct-8"
+ATOM_CHECKPOINT_VERSION = "atom-direct-9"
+# Requests per block and stage before a single defective item is withheld.
+ATOM_ATTEMPTS = 3
 
 
 # Planning estimates; explicit output truncation still triggers local splitting.
@@ -33,12 +35,13 @@ REVIEW_PROMPT = (
     "Give a concise review reason per block; do not repeat retained claims. Address deterministic candidate_issues when supplied. "
     "For unmapped numbers use metadata/context_only only when not a substantive claim; "
     "otherwise extract. Record unresolved claims. Repair only affected blocks.\n" + ATOM_FIELDS + TAXONOMY)
-COMPACT_ATOM_PROTOCOL = "compact-atoms-28"
+COMPACT_ATOM_PROTOCOL = "compact-atoms-29"
 COMPACT_ATOM_OUTPUT_LIMIT = 9000
 ATOM_PRIMARY_TYPES = {subtype: primary for primary, subtypes in validate.TAXONOMY.items() for subtype in subtypes}
 COMPACT_SUBTYPES = {f"t{index}": subtype for index, subtype in enumerate(ATOM_PRIMARY_TYPES, 1)}
 COMPACT_ATOM_DETAILS = ("value", "unit", "value_literal", "reference_period", "attribution", "indicator",
-                        "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier")
+                        "geography", "original_institution", "publication_date", "event_time", "basis", "qualifier",
+                        "value_direction")
 COMPACT_SOURCE_FIELDS = (
     'Use exactly one source_id: a listed number ID for a numeric occurrence, otherwise a target excerpt ID. '
     'The host restores the source location and printed value. '
@@ -54,13 +57,16 @@ COMPACT_ATOM_FIELDS = (
     'For example, "decreased at an annual rate of 0.2 percent" has printed value 0.2, '
     'literal "0.2 percent", and a claim expressing decrease. Never add a minus sign '
     'to the value or literal unless the source prints that sign. '
-    'Write unit exactly as printed after the number (for example "trillion dirhams" stays "trillion dirhams", '
-    '"万亿迪拉姆" stays "万亿迪拉姆"); never translate, normalize or convert it. The only exception is a printed "percent", which is "%". '
+    'Give a unit for every numeric claim, in the source\'s own words, read from the text next to the number or from '
+    'the table title, header, column, note or sentence that governs it (for example "trillion dirhams", "万亿迪拉姆", '
+    '"个百分点"; write a percent sign or "percent" as "%"). Never translate or convert it. When that text is outside '
+    'the quote, cite it in relation_anchors. Use unknown only when the source states no unit. '
     'Distinguish an event occurrence or effective date from a statistical reference period and publication date. '
     'For optional event_time use an exact substring of the source quote or a supplied relation anchor. '
     'Do not normalize or reconstruct dates; omit event_time when there is no exact source wording. Preserve the claim. '
-    'Use reference_period only when supported; use unknown for unstated units. Keep compound units only with '
-    'support in the quote or a source anchor. Express verbal direction in the claim; preserve printed signs. '
+    'Use reference_period only when supported. Express verbal direction in the claim; preserve printed signs. '
+    'When the source words a numeric change as a rise or a fall, also give value_direction "up" or "down"; '
+    'omit it otherwise. '
     'A bare chart number has unit unknown unless its source explicitly supplies a unit; include the header anchor if needed. '
     'Never infer a percent sign or another unit in claim or details from an indicator name alone. '
     'Every atom needs at least one nonempty, distinct, source-supported subject label. '

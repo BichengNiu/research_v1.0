@@ -2,7 +2,7 @@
 import re
 
 from research_core.common import key, load_record, nonempty
-from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, strings
+from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, UNIT_PREFIX, strings
 from research_core.document.values import known, period_conflict
 from research_core.document.attribution import INTERNAL_PROSE, clause_around
 
@@ -78,6 +78,10 @@ def reconcile_review(limitations, review, covered, evidence):
     """Derive current advisory findings from the same disclosures the review page reads."""
     kept, unresolved = [], []
     for text in strings(limitations, 'limitations', allow_empty=True):
+        # A doubted-unit notice quotes the source verbatim; it is never reworded or dropped here.
+        if text.startswith(tuple(UNIT_PREFIX.values())):
+            kept.append(text)
+            continue
         if not (text := without_internal(text)):
             continue
         if text.startswith(REVIEW_PREFIX):
@@ -161,6 +165,9 @@ OTHER_TOPIC = ('数据缺口与不确定性', 'Data gaps and uncertainty')
 
 
 OMITTED_TOPIC = ('未纳入的重要证据', 'Important evidence omitted')
+
+
+UNIT_TOPIC = ('单位待核', 'Units to verify')
 
 
 REVIEW_TOPIC = ('AI 复核未决意见（研究者确认交付时已知）', 'Open AI review findings (known at delivery)')
@@ -335,7 +342,9 @@ def limitation_groups(limitations, notices, locate, zh, positions=None):
     groups = {}
     for text in limitations:
         is_review = text.startswith(REVIEW_PREFIX)
-        if text.startswith(OMISSION_PREFIX[zh]):
+        if text.startswith(UNIT_PREFIX[zh]):
+            topic, text = UNIT_TOPIC, text[len(UNIT_PREFIX[zh]):]
+        elif text.startswith(OMISSION_PREFIX[zh]):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
         elif is_review:
             topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
@@ -348,5 +357,6 @@ def limitation_groups(limitations, notices, locate, zh, positions=None):
                                             else text + ('。' if zh else '.'))
     if notices:
         groups[PROCESS_TOPIC] = list(notices)
-    order = [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
+    order = [UNIT_TOPIC] + [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC,
+                                                                          PROCESS_TOPIC]
     return [dict(topic=topic[language], items=list(dict.fromkeys(groups[topic]))) for topic in order if topic in groups]

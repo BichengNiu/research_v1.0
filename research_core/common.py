@@ -1,5 +1,5 @@
 """Small shared storage primitives. Local single-writer library; checksums detect accidental corruption."""
-import hashlib, json, math, os, re, tempfile, time, uuid
+import hashlib, json, math, os, re, tempfile, time, unicodedata, uuid
 from contextlib import contextmanager
 from pathlib import Path
 VERSION = '0.9.1'
@@ -68,6 +68,32 @@ def figure_value(e):
     if e.get('value_direction') == 'down' and value[:1] not in ('-', '−'):
         value = '下降 ' + value
     return str(e.get('qualifier') or '') + value + unit
+
+
+def _printed(text):
+    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).casefold()
+
+
+def unit_doubt(atom):
+    """True when the model's unit is printed neither in the atom's quote nor in a relation anchor."""
+    unit = atom.get('unit')
+    if atom.get('value') is None or unit in (None, '', 'unknown'):
+        return False
+    # A worded fraction (三分之一) carries the host's ratio unit.
+    if unit == '比例' and not re.search(r'\d', str(atom.get('value_literal'))):
+        return False
+    quotes = _printed(' '.join([atom['quote'], *(a['quote'] for a in atom.get('relation_anchors', []))]))
+    # A percent sign and the word "percent" are the same printed unit.
+    forms = ('%', 'percent', 'per cent') if _printed(unit) == '%' else (unit,)
+    return not any(_printed(form) in quotes for form in forms)
+
+
+def unit_notice(atom, zh=True):
+    """The researcher's check line for one doubted unit, with its evidence ID and source quote."""
+    if zh:
+        return f"{atom['id']}：「{atom['summary']}」的单位「{atom['unit']}」未在引句或锚点原文中出现；原文：{atom['quote']}"
+    return (f"{atom['id']}: the unit \"{atom['unit']}\" of \"{atom['summary']}\" is not printed in its quote "
+            f"or anchors; source: {atom['quote']}")
 
 
 def institution_label(e):

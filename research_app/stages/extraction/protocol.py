@@ -23,6 +23,15 @@ def atom_block(row, *, excerpts, numeric_tokens, short_ids):
     return excerpt["block"] if excerpt else None
 
 
+def failed_atom(row, error):
+    """A returned atom that could not be expanded, kept so the researcher sees it if nothing recovers it."""
+    row = row if isinstance(row, dict) else {}
+    value = next((item.get("value") for item in row.get("details", [])
+                  if isinstance(item, dict) and item.get("field") == "value"), None)
+    return dict(summary=str(row.get("claim") or row.get("source_id") or "未命名信息"), value=value,
+                reason=str(error))
+
+
 def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_tokens, original_ids, short_ids, source_blocks):
     if not isinstance(row, dict) or {"block", "quote", "number"} & row.keys():
         raise ValueError("source_id is the only primary source locator")
@@ -73,13 +82,11 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
             if token["chunk_id"] != cid or not start <= token["start"] <= end-len(token["token"]):
                 continue
             literal = token["token"]
-            printed, unit = validate.printed_value(literal)
-            if literal in validate.FRACTIONS:
-                printed, unit = validate.FRACTIONS[literal], "比例"
+            printed = validate.FRACTIONS.get(literal) or validate.printed_value(literal)[0]
             if printed is not None and validate.normalize_number(printed) == value:
-                matches.append((key, unit))
+                matches.append((key, printed_after(source_blocks[cid]["text"], token, atom.get("unit"))))
         if len(matches) > 1:
-            same_unit = [pair for pair in matches if pair[1] == atom.get("unit")]
+            same_unit = [pair for pair in matches if pair[1]]
             if len(same_unit) == 1:
                 matches = same_unit
         if len(matches) == 1:
@@ -110,24 +117,25 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
         if token["chunk_id"] != cid:
             raise ValueError("numeric token belongs to a different block")
         literal = token["token"]
+        # The unit printed right after the number belongs to its literal anchor.
+        unit = atom.get("unit")
+        if printed_after(source_blocks[cid]["text"], token, unit) and not validate.printed_value(literal)[1]:
+            literal = source_blocks[cid]["text"][token["start"]:source_blocks[cid]["text"].index(
+                unit, token["start"] + len(literal)) + len(unit)]
         atom.update(value_literal=literal, value_start=token["start"])
         # The selected numeric occurrence determines its exact source excerpt.
         matching = anchor_sources.get(number)
         if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
                                      excerpt["start"] + len(excerpt["quote"]) - len(literal)):
             atom.update(quote=matching["quote"], quote_start=matching["start"])
-        if literal in validate.FRACTIONS:
-            atom.update(value=validate.FRACTIONS[literal], unit="比例")
-        else:
-            value, unit = validate.printed_value(literal)
-            if value is None:
-                raise ValueError("unsupported numeric token")
-            atom["value"] = value
-            if unit.casefold() == "percent":
-                unit = "%"
-            # The printed unit of a listed number is source data; a model unit may only extend it (e.g. 美元/桶).
-            if validate.UNIT.fullmatch(unit) and not str(atom.get("unit") or "").startswith(unit):
-                atom["unit"] = unit
+        fraction = token["token"] in validate.FRACTIONS
+        value = validate.FRACTIONS[token["token"]] if fraction else validate.printed_value(token["token"])[0]
+        if value is None:
+            raise ValueError("unsupported numeric token")
+        atom["value"] = value
+        # The unit is the model's reading; only a printed percent sign or a worded fraction fills a silent answer.
+        if unit in (None, "", "unknown"):
+            atom["unit"] = "比例" if fraction else "%" if token["token"].endswith(("%", "％")) else "unknown"
     if number is None and atom.get("value") is None:
         # Credit ratings, qualitative labels and other codes stay in the
         # claim and verbatim quote, not in the quantitative value anchor.
@@ -267,7 +275,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 'Use decision unresolved with a reason if the source is genuinely unclear. '
                 'Dates and labels may be metadata; reported measurements, estimates and thresholds are substantive. '
                 'Details entries are {"field":"geography","value":"中国"}; allowed fields: ' + ", ".join(contracts.COMPACT_ATOM_DETAILS) + '. '
-                'Omit value and value_literal, since the host supplies them. Use unit only if additional source context is necessary. '
+                'Omit value and value_literal, since the host supplies them. '
                 'Do not repeat accepted claims. Address any fix. '
             )
     if numeric_tokens:
@@ -307,15 +315,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
-            'Supply every detail the source supports. With an n ID omit value and value_literal; '
-            'provide unit only if necessary for additional source context. With an excerpt ID for an unlisted numeric claim, '
-            'exact value, unit and printed value_literal are required. '
-            'For a bare PMI or index level with no printed unit, use unknown, not 点 or index points.'
+            'Supply every detail the source supports. With an n ID omit value and value_literal but give unit. '
+            'With an excerpt ID for an unlisted numeric claim, exact value, unit and printed value_literal are required.'
         )
     prompt += ("" if numeric_only else contracts.COMPACT_SOURCE_FIELDS) + contracts.COMPACT_ATOM_FIELDS
     # DeepSeek's contract above already names the claim language; the subscription first pass needs it here.
     if payload["validation_feedback"] or (extracting and api_key is None):
-        prompt += " Write claim in the source language, and write unit exactly as printed in the source."
+        prompt += " Write claim in the source language."
     if api_key is not None:
         response = host.model(prompt + "\n" + contracts.TAXONOMY, compact, api_key=api_key,
                               model_name=model_name, reasoning_effort=reasoning_effort, **options)
@@ -357,7 +363,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         if extracting:
             reasons = {original_ids[key]: reason for key, reason in response["reasons"].items()
                        if key in compact["target"]}
-            evidence, issues = [], {}
+            evidence, issues, failed = [], {}, defaultdict(list)
             unassigned = 0
             for row in response["evidence"]:
                 block = atom_block(row, excerpts=excerpts, numeric_tokens=numeric_tokens, short_ids=short_ids)
@@ -369,13 +375,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 try:
                     evidence.append(expand_atom(row, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                    issues[original_ids[block]] = f"invalid atom in this block: {exc}"
+                    failed[original_ids[block]].append(failed_atom(row, exc))
             if unassigned:
                 if not evidence:
                     raise ValueError("unassigned atoms and no usable target evidence")
                 for cid in reasons:
                     issues.setdefault(cid, "unassigned first-pass atom; recheck original for omissions")
-            return dict(reasons=reasons, evidence=evidence, extraction_errors=issues)
+            return dict(reasons=reasons, evidence=evidence, extraction_errors=issues, failed_atoms=dict(failed))
         reviews, issues = {}, {}
         # The host owns ID-to-block mapping: an edit placed under a sibling
         # block is routed to the block that owns its candidate, number or source.
@@ -434,8 +440,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                             raise ValueError(f"duplicate numeric disposition {number!r}")
                         indexed[number] = dict(decision=edit["decision"], reason=edit["reason"])
                 indexed = {number_keys[number]: decision for number, decision in indexed.items()}
-                reviews[original_ids[key]] = dict(reason=reason,
-                                                  add=[expand_atom(atom, key, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks) for atom in additions],
+                expanded, failed = [], []
+                for atom in additions:
+                    try:
+                        expanded.append(expand_atom(atom, key, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
+                    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                        failed.append(failed_atom(atom, exc))
+                reviews[original_ids[key]] = dict(reason=reason, add=expanded, failed=failed,
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()},
                                                   unresolved=unresolved)
@@ -446,15 +457,19 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         raise host.InvalidModelOutput(f"AI 返回的精简提取记录格式不正确：{exc}") from None
 
 
+def printed_after(text, token, unit):
+    """Whether the model's unit is printed right after a numeric token."""
+    if not common.nonempty(unit) or unit == "unknown" or re.search(r"(?<![A-Za-z])\d", unit):
+        return False
+    rest = text[token["start"] + len(token["token"]):]
+    return rest.lstrip().startswith(unit)
+
+
 def anchor_number_sentence(atom, text):
     """Use the exact sentence containing the supplied original numeric occurrence."""
     start = atom["value_start"]
-    end = start + len(atom["value_literal"])
-    left = max(text.rfind(separator, 0, start) for separator in "。！？；\n") + 1
-    right = min((position + 1 for separator in "。！？；\n"
-                 if (position := text.find(separator, end)) >= 0), default=len(text))
-    quote = text[left:right]
-    atom.update(quote=quote, quote_start=left)
+    left, right = validate.sentence_bounds(text, start, start + len(atom["value_literal"]))
+    atom.update(quote=text[left:right], quote_start=left)
 
 
 def anchor_visual_quote(atom, text):

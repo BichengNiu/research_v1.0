@@ -587,11 +587,11 @@ class SharedCatalogUI(unittest.TestCase):
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}
             self.assertFalse({"与其他选取比较", "核心预测覆盖表"} & popovers.keys())
             table = ui.dataframe[0]
-            self.assertEqual(list(table.value.columns), ["信息", "分类", "来源"])
+            self.assertEqual(list(table.value.columns), ["标记", "信息", "分类", "来源"])
             self.assertFalse(any(row.value == "原文" for row in ui.caption))
             ui.session_state[table.key] = {"selection": {"rows": [0]}}
             ui.run()
-            self.assertEqual(list(ui.dataframe[0].value.columns), ["信息", "分类", "来源"])
+            self.assertEqual(list(ui.dataframe[0].value.columns), ["标记", "信息", "分类", "来源"])
             self.assertTrue(any(row.value == "原文" for row in ui.caption))
             self.assertTrue(ui.text)
             popovers = {panel.proto.popover.label: panel for panel in ui.get("popover")}

@@ -117,21 +117,6 @@ class AtomWorkflow(unittest.TestCase):
         self.assertNotEqual(batches_mod.atom_checkpoint(Path('checkpoints'), job, [], current, 'Report'),
                             batches_mod.atom_checkpoint(Path('checkpoints'), job, [], previous, 'Report'))
 
-    def test_unit_unknown_is_allowed_when_original_number_has_no_unit(self):
-        for text, literal, kind, allowed in (
-            ("GDP | 4.3", "4.3", "table_row", True),
-            ("GDP | 4.3%", "4.3%", "table_row", False),
-            ("GDP 4.3", "4.3", "paragraph", True),
-            ("GDP 4.3%", "4.3", "paragraph", False),
-        ):
-            with self.subTest(text=text, kind=kind):
-                issues = []
-                validate.check_numeric(
-                    {"value": "4.3", "unit": "unknown", "value_literal": literal,
-                     "value_start": text.index(literal), "qualifier": None},
-                    text, 0, len(text), issues.append, kind)
-                self.assertEqual(not issues, allowed, issues)
-
     def test_supported_fraction_is_scanned_with_exact_offset_and_audited(self):
         text = "全年均价较上年上涨约三分之一。二十三分之一。"
         chunk = dict(kind="paragraph", text=text)
@@ -308,12 +293,14 @@ class AtomWorkflow(unittest.TestCase):
             _, audit, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", generation)
             self.assertEqual(repair_targets, ["Oil output | 4%"])
             self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
-            self.assertEqual([(atom["value"], atom["unit"]) for atom in atoms.values() if atom["value"]],
-                             [("4", "%")])
+            number, = [atom for atom in atoms.values() if atom["value"]]
+            # The model's unit is kept as written and marked, since the source prints "%".
+            self.assertEqual((number["value"], number["unit"]), ("4", "百分比"))
+            self.assertTrue(common.unit_doubt(number))
             self.assertEqual(audit["status"], "provisional")
 
-    def test_unit_bearing_number_cannot_be_excluded_as_context(self):
-        # Live run: a reviewer excluded a repeated forecast (100美元) as context_only "covered elsewhere".
+    def test_excluded_table_number_is_prompted_once_and_recovered(self):
+        # Live run: a reviewer excluded a repeated forecast as context_only "covered elsewhere".
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             feedback = []
@@ -338,7 +325,7 @@ class AtomWorkflow(unittest.TestCase):
                 return result
 
             _, audit, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", generation)
-            self.assertTrue(feedback and "带计量单位" in feedback[0])
+            self.assertTrue(feedback and "表格数值" in feedback[0])
             self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
             self.assertEqual(audit["status"], "provisional")
 

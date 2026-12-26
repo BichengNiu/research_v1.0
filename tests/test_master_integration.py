@@ -229,29 +229,6 @@ class MasterContracts(unittest.TestCase):
         self.assertTrue((original / 'sources/unrequested.txt').exists())
         self.assertFalse((original / 'output/test-r').exists())
 
-    def test_final_audit_rejects_unit_bearing_numeric_disposition(self):
-        from research_core import validate
-        job, = self.plan()['jobs']
-        doc = read(self.project/'library/parsed'/(job['parse_key']+'.json'))['payload']
-        bundle = read(QA/'word-annotations.json')
-        # Submit derives host-owned fields (header/heading anchors, numeric bounds) before validation.
-        chunks = {c['chunk_id']: c for c in doc['chunks']}
-        bundle['evidence'] = [validate.host_context(e, chunks[e['chunk_id']], doc['chunks']) for e in bundle['evidence']]
-        audit = validate.validate(doc, bundle, parsed_checksum=bundle['parse_checksum'])
-        self.assertNotEqual(audit['status'], 'blocked', audit['issues'])
-        # Move one unit-bearing atom back to a "context only" disposition, as a model might.
-        atom = next(e for e in bundle['evidence'] if e['value'] and validate.unit_bearing(e['value_literal'])
-                    and sum(x['chunk_id'] == e['chunk_id'] for x in bundle['evidence']) > 1)
-        bundle['evidence'].remove(atom)
-        review = next(r for r in bundle['reviews'] if r['chunk_id'] == atom['chunk_id'])
-        for ids in (review['first_pass']['candidates'], review['second_pass']['candidates'], review['final_ids']):
-            ids.remove(atom['id'])
-        start = atom['value_start']
-        review['numeric_dispositions'].append(dict(start=start, end=start + len(atom['value_literal']),
-            token=atom['value_literal'], decision='context_only', reason='Covered elsewhere.'))
-        issues = validate.validate(doc, bundle, parsed_checksum=bundle['parse_checksum'])['issues']
-        self.assertTrue(any(i.startswith('unit-bearing number must be extracted as evidence, not context_only') for i in issues), issues)
-
     def test_14_early_finish_can_resume(self):
         (self.project / 'sources/new.txt').write_text('与主题无关的天气。', encoding='utf-8')
         p = self.plan()

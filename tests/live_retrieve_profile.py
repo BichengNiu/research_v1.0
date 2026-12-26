@@ -3,7 +3,7 @@
 Offline reproduction: RESEARCH_MODEL_CASSETTE=replay:<artifact>/model-cassette.jsonl
 DEEPSEEK_API_KEY=replay LIVE_TOKEN_BUDGET=0 python tests/live_retrieve_profile.py
 """
-import json, os, secrets, threading, time
+import json, os, re, secrets, threading, time
 from pathlib import Path
 from contextlib import closing
 import shutil
@@ -19,6 +19,18 @@ from research_app.stages.extraction import batches as batches_mod, contracts as 
 from research_app import intake as intake_mod, projects as projects_mod
 from research_app import library_ingest as intake, library_projects as projects, storage
 from word_fixture import word_fixture
+
+# Qualifier families, so a record may word a bound differently from the historical literal.
+QUALIFIERS = {
+    'gt': r'超过|逾|\b(?:over|more than)\b', 'ge': r'以上|至少|\bat least\b',
+    'lt': r'不足|低于|\bless than\b', 'le': r'以下|至多|\bat most\b',
+    'approx': r'大约|约|近|左右|\b(?:approximately|about)\b',
+}
+
+
+def qualifier_kinds(text):
+    return {kind for kind, pattern in QUALIFIERS.items() if re.search(pattern, text, re.I)}
+
 
 import itertools, uuid
 # Deterministic folder and project IDs: source paths, and evidence IDs derived from them,
@@ -164,7 +176,7 @@ def run():
             # Old annotations may include an adjacent qualifier in the literal.
             # Compare the same source occurrence, not an equivalent value elsewhere,
             # and require the qualifier to remain in the accepted record.
-            by_anchor = [(numeric_anchor(row), validate.qualifier_kinds(str(row.get("qualifier") or "")))
+            by_anchor = [(numeric_anchor(row), qualifier_kinds(str(row.get("qualifier") or "")))
                          for row in atoms.values() if row.get("value") is not None]
             normalized_matches, missing = set(), []
             for row in historical:
@@ -177,7 +189,7 @@ def run():
                 if len(tokens) == 1:
                     a, b, _ = tokens[0]
                     start, end = start + a, start + b
-                required = validate.qualifier_kinds(literal)
+                required = qualifier_kinds(literal)
                 if any(loc == actual_loc and a <= start and end <= b and required <= qualifiers
                        for (actual_loc, a, b), qualifiers in by_anchor):
                     normalized_matches.add(anchor)
