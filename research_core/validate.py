@@ -31,7 +31,7 @@ def taxonomy_table():
 
 TAXONOMY = taxonomy_table()
 # One numeric grammar for both audit and validation. Grouped thousands are indivisible.
-NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:[.．]\d+)?'
+NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+(?!\d)|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
 NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
@@ -230,8 +230,15 @@ def numeric_cells(text,kind):
 TOKEN = re.compile(rf'(?<![\d.．])(?<!\d[,，])(?:{PERCENT_RANGE.pattern}|{NUMBER}(?:\s*[%％])?)')
 # Dates, year labels (2027f), page references, ordinals, list markers, link targets and letter labels (CO2, Q3)
 # are positions or names rather than quantities.
-NON_QUANTITY_SUFFIX = re.compile(r'(?:\s*[／/、,，和与及—–-]\s*\d+)*\s*(?:年|月|日(?!元)|季度|世纪|年代|页)'
-                                 r'|(?<=[12]\d{3})[efEF](?![A-Za-z])')
+SEPARATOR = r'\s*[／/、,，和与及—–-]\s*'
+DATE_WORD = r'\s*(?:年|月|日(?!元)|季度|世纪|年代|页)'
+CALENDAR_YEAR = r'(?:19|20)\d\d(?!\d)'
+# "8、9月" and "2024、2025年" enumerate dates. A year after the separator continues only a list of years,
+# so the 4 of "增长4，2025年" stays a quantity.
+NON_QUANTITY_SUFFIX = re.compile(
+    rf'(?:{SEPARATOR}(?!{CALENDAR_YEAR})\d+)*{DATE_WORD}'
+    rf'|(?<=(?<![\d.])(?:19|20)\d\d)(?:{SEPARATOR}{CALENDAR_YEAR})+{DATE_WORD}'
+    r'|(?<=[12]\d{3})[efEF](?![A-Za-z])')
 MONTH = r'(?:January|February|March|April|May|June|July|August|September|October|November|December|(?:Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.)'
 YEAR = r'(?<![\d.,])(?:19|20)\d{2}(?![\d%％]|[.,]\d)'
 NON_QUANTITY_SPANS = re.compile(
@@ -248,10 +255,14 @@ def numeric_spans(chunk):
     skipped=[m.span() for m in NON_QUANTITY_SPANS.finditer(text)]
     matches=[]
     for offset,value in numeric_cells(text,chunk['kind']):
+        # A date never spans two cells.
+        dated=[(x,y) for x,y in skipped if offset<=x and y<=offset+len(value)]
         for m in TOKEN.finditer(value):
             a,b=offset+m.start(),offset+m.end()
-            if (NON_QUANTITY_SUFFIX.match(text,b) or text[:a].endswith('第') or LETTER_LABEL.match(text,a)
-                    or any(x<=a and b<=y for x,y in skipped)):
+            # A percentage or decimal is a measurement whatever follows it.
+            if (not re.search(r'[%％.．]',m.group()) and NON_QUANTITY_SUFFIX.match(value,m.end())
+                    or text[:a].endswith('第') or LETTER_LABEL.match(text,a)
+                    or any(x<=a and b<=y for x,y in dated)):
                 continue
             matches.append((a,b,m.group()))
         matches.extend((offset+m.start(),offset+m.end(),m.group()) for m in FRACTION_PATTERN.finditer(value))

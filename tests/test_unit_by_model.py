@@ -1,18 +1,18 @@
 """Units are the model's judgement: the program only checks the printed text and marks doubts."""
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from research_app import host, intake as intake_mod, jobs as jobs_mod, library_ingest, library_projects
-from research_app import projects as projects_mod, storage
-from research_app.stages.extraction import batches as batches_mod, passes
+from research_app import chatgpt, host, intake as intake_mod, jobs as jobs_mod, library_ingest, library_projects
+from research_app import library_transfer, projects as projects_mod, storage
+from research_app.stages.extraction import batches as batches_mod, passes, protocol
 from research_app.stages.synthesis import collaboration as collaboration_mod
-from research_core import common, ingest, report, retrieve, validate
+from research_core import common, ingest, report, retrieve, selection, validate
 from research_core.document import attribution, coverage, review
-from test_atom_workflow import fixture_collaboration, staged_project, word_document
+from test_atom_workflow import extract_bundle, fixture_collaboration, staged_project, word_document
 from test_shared_catalog_ui import UI_SECRET, run_inline
 from test_streamlit_workflow import intake_fixture
 from test_synthesize import candidate, model_draft, section_model
@@ -95,6 +95,22 @@ class DirectionAndNumbers(unittest.TestCase):
                 spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
                 self.assertEqual([token for _, _, token in spans], expected)
 
+    def test_date_rules_never_absorb_a_quantity(self):
+        for kind, text, expected in (
+            ("paragraph", "2024年增长4%，2025年增长5%。", ["4%", "5%"]),
+            ("paragraph", "产量增长45，2025年继续。", ["45"]),
+            ("paragraph", "工期3.5年。", ["3.5"]),
+            ("csv_row", "GDP,4.5,2025年", ["4.5"]),
+            ("csv_row", "GDP,45,12月", ["45"]),
+            ("csv_row", "GDP,4,2025年", ["4"]),
+            ("paragraph", "8、9月下降3%。", ["3%"]),
+            ("paragraph", "2024、2025年为预测。", []),
+            ("paragraph", "2024—25年度为预测。", []),
+        ):
+            with self.subTest(text=text):
+                spans = validate.numeric_spans(dict(text=text, kind=kind))
+                self.assertEqual([token for _, _, token in spans], expected)
+
     def test_signed_record_value_supports_the_same_cited_number(self):
         row = dict(quote="产量下降15%。", value="-15", value_literal="15%", value_direction=None)
         attribution.validate_claim_support("产量增速为-15%", ["E1"], {"E1": row}, "S1")
@@ -130,6 +146,23 @@ class ExtractionKeepsAndLists(unittest.TestCase):
         note, = [row for row in notes if row.get("evidence_id") == doubted["id"]]
         self.assertIn("单位待核", note["reason"])
         self.assertIn("Exports were 5 million barrels.", note["reason"])
+
+    def test_catalog_selection_freezes_its_unit_marks(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = staged_project("alice", "Research", [("report.txt", TEXT.encode())], False)
+            _, atoms, _ = extracted(folder, fake_model([GOOD, ("barrels", EXPORTS[1],
+                                                               dict(EXPORTS[2], unit="tonnes"))]))
+            decisions = {atom["id"]: dict(role="direct", reason="Answers the question") for atom in atoms}
+            catalog_hash = selection.catalog(folder, "catalog")[3]
+            for run, earlier in (("before", True), ("now", False)):
+                with self.subTest(run=run):
+                    with patch.object(selection, "unit_doubt", return_value=False) if earlier else nullcontext():
+                        selection.publish(folder, run, "catalog", "Oil", decisions, catalog_hash=catalog_hash)
+                    retrieve.read_publication(folder, run)
+                    selection.publish(folder, run, "catalog", "Oil", decisions, catalog_hash=catalog_hash)
+                    final, _ = common.run_paths(folder, run, "retrieve")
+                    page = (final / "report.html").read_text(encoding="utf-8")
+                    self.assertEqual("单位待核 1 条" in page, not earlier)
 
     def test_wrong_number_is_retried_then_only_that_item_is_withheld(self):
         seen = []
@@ -169,6 +202,66 @@ class ExtractionKeepsAndLists(unittest.TestCase):
             self.assertNotEqual(audit["status"], "blocked")
             self.assertEqual(sum(bool(payload["validation_feedback"]) for payload in seen), 1)
             self.assertTrue(any("表格数值" in row["reason"] and "4%" in row["reason"] for row in notes), notes)
+
+
+def compact_extract(name, data, extraction, supplement=None):
+    """Run both passes over the compact transport: `extraction` atoms first, then `supplement` per asked number."""
+    def transport(_prompt, payload, **_options):
+        if "numeric_only" in payload:
+            return {"numbers": {key: supplement() for key in payload["numbers"]}}
+        if "first" not in payload:
+            return dict(reasons={"1": "Reported figures"}, evidence=extraction)
+        return {"reviews": {"1": dict(reason="Checked", edits=[])}}
+
+    document = ingest.parse_document(data, name)
+    state = dict(provider="chatgpt", phase="retrieve_queued",
+                 ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
+    with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
+            patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=transport):
+        bundle = extract_bundle(document, {"parse_checksum": "compact"}, [], Path(scratch),
+                                jobs_mod.job_generator(state, None), report_label="Report",
+                                on_progress=lambda *_, **__: None)
+    audit = validate.validate(document, bundle, parsed_checksum="compact")
+    return bundle["evidence"], [row["reason"] for row in audit.get("unresolved", [])]
+
+
+def compact_atom(token, claim, *details):
+    return {"source_id": token, "claim": claim, "subjects": ["output"], "class": "水平数据",
+            "why": "Observed", "details": list(details), "relation_anchors": []}
+
+
+BROKEN = {"field": "not allowed", "value": "x"}
+
+
+class NumbersByPosition(unittest.TestCase):
+    def test_unit_is_never_read_from_the_next_cell_or_line(self):
+        evidence, notes = compact_extract(
+            "sources/001.tsv", b"item\tvalue\tunit\nOil\t5\tmbd\n",
+            [compact_atom("n1", "Oil output was 5 mbd.", {"field": "value", "value": "5"},
+                          {"field": "unit", "value": "mbd"})],
+            lambda: {"decision": "context_only", "reason": "Row label."})
+        self.assertEqual([(atom["value_literal"], atom["unit"]) for atom in evidence], [("5", "mbd")])
+        self.assertFalse(any("未入库" in note for note in notes), notes)
+        chunk = dict(text="Output was 5\nmbd later", kind="paragraph")
+        self.assertFalse(protocol.printed_after(chunk, dict(start=11, token="5"), "mbd"))
+
+    def test_item_recovered_by_the_targeted_supplement_is_not_listed(self):
+        evidence, notes = compact_extract(
+            "sources/001.txt", b"A was 4% and B was 6%.",
+            [compact_atom("n1", "A was 4%."), compact_atom("n2", "B was 6%.", BROKEN)],
+            lambda: {key: value for key, value in compact_atom("n2", "The rate of B was 6%.").items()
+                     if key != "source_id"})
+        self.assertEqual(sorted(atom["value"] for atom in evidence), ["4", "6"])
+        self.assertFalse(any("未入库" in note for note in notes), notes)
+
+    def test_lost_item_is_listed_despite_another_record_with_the_same_value(self):
+        evidence, notes = compact_extract(
+            "sources/001.txt", b"A was 4%. B was 4%.",
+            [compact_atom("n1", "A was 4%."),
+             compact_atom("n2", "B was 4%.", {"field": "value", "value": "4"}, BROKEN)],
+            lambda: {"decision": "context_only", "reason": "Restates A."})
+        self.assertEqual([atom["summary"] for atom in evidence], ["A was 4%."])
+        self.assertTrue(any("未入库：B was 4%." in note for note in notes), notes)
 
 
 DOUBT = dict(id="E" + "a" * 24, summary="出口为 5 百万桶", value="5", unit="吨", value_literal="5",
@@ -223,54 +316,61 @@ class ExtractionPage(unittest.TestCase):
             self.assertEqual(table["标记"].tolist(), ["⚠ 单位待核"])
             self.assertTrue(any("待核清单" in e.label for e in ui.expander))
 
+@contextmanager
+def selected_project():
+    """A shared library with two doubted-unit candidates and one project whose selection was just published."""
+    from streamlit.testing.v1 import AppTest
+
+    source = "机构A预计2026年石油GDP增长6.5%。\n\n机构B预计2026年原油日产量为350万桶。".encode()
+    forecast = dict(information_type="预测/估计数据", information_subtype="预测数据", reference_period="2026")
+    extraction = fake_model([
+        ("6.5%", "机构A预计2026年石油GDP增长6.5%。",
+         dict(forecast, value="6.5", value_literal="6.5%", unit="%", original_institution="机构A")),
+        ("350万桶", "机构B预计2026年原油日产量为350万桶。",
+         dict(forecast, value="350", value_literal="350", unit="万桶/日", original_institution="机构B"))])
+
+    def choose(prompt, payload):
+        ids = [row["id"] for row in payload["atoms"]]
+        return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
+                {"decisions": {eid: dict(role="direct", reason="直接回答研究问题") for eid in ids}})
+
+    with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+            "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+            patch.object(jobs_mod.BackgroundWorker, "submit", run_inline):
+        root = Path(scratch) / "unified"
+        with patch.object(host, "model", return_value={"fields": {}}):
+            batch, _ = library_ingest.initialize_batch(root, [("oil.txt", source)], provider="deepseek",
+                                                       api_key="fixture-key", credential_secret=UI_SECRET)
+        state = projects_mod.read_project(batch)
+        intake_mod.bibliography(batch, state, lambda *_: {"fields": {}})
+        projects_mod.save(batch / "state.json", dict(state, phase="retrieve_queued"))
+        with patch.object(collaboration_mod, "run", side_effect=fixture_collaboration):
+            extracted(batch, extraction)
+            library_ingest.publish_batch(root, batch, lambda prompt, payload: {
+                eid: dict(relation="pending", related_ids=[], increment="", reason="待判断")
+                for eid in payload["targets"]})
+
+        ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60).run()
+        ui.button(key="nav-new").click().run()
+        next(w for w in ui.text_input if w.label == "项目名称").set_value("石油研究")
+        next(w for w in ui.text_area if w.label == "研究问题").set_value("石油预测")
+        ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
+        next(b for b in ui.button if b.label == "创建研究项目").click().run()
+        with closing(storage.open_library(root / "research.db")) as db:
+            pid = library_projects.list_projects(db)[0]["id"]
+        projects_mod.save_project_key(library_projects.folder_for(root, pid), "fixture-key", UI_SECRET)
+        with patch.object(jobs_mod, "job_generator", return_value=choose), \
+                patch.object(host, "balance_available", return_value=True):
+            next(b for b in ui.button if b.label == "开始查找相关信息").click().run()
+        yield ui, root, pid
+
+
 class ProjectPages(unittest.TestCase):
     def test_selection_and_draft_review_open_with_the_doubted_units(self):
-        from streamlit.testing.v1 import AppTest
-
-        source = "机构A预计2026年石油GDP增长6.5%。\n\n机构B预计2026年原油日产量为350万桶。".encode()
-        forecast = dict(information_type="预测/估计数据", information_subtype="预测数据", reference_period="2026")
-        extraction = fake_model([
-            ("6.5%", "机构A预计2026年石油GDP增长6.5%。",
-             dict(forecast, value="6.5", value_literal="6.5%", unit="%", original_institution="机构A")),
-            ("350万桶", "机构B预计2026年原油日产量为350万桶。",
-             dict(forecast, value="350", value_literal="350", unit="万桶/日", original_institution="机构B"))])
-
-        def choose(prompt, payload):
-            ids = [row["id"] for row in payload["atoms"]]
-            return ({"decisions": dict.fromkeys(ids)} if "first" in payload else
-                    {"decisions": {eid: dict(role="direct", reason="直接回答研究问题") for eid in ids}})
-
         def warned(ui):
             return any("单位待核 1 条" in warning.value for warning in ui.warning)
 
-        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
-                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(jobs_mod.BackgroundWorker, "submit", run_inline):
-            root = Path(scratch) / "unified"
-            with patch.object(host, "model", return_value={"fields": {}}):
-                batch, _ = library_ingest.initialize_batch(root, [("oil.txt", source)], provider="deepseek",
-                                                           api_key="fixture-key", credential_secret=UI_SECRET)
-            state = projects_mod.read_project(batch)
-            intake_mod.bibliography(batch, state, lambda *_: {"fields": {}})
-            projects_mod.save(batch / "state.json", dict(state, phase="retrieve_queued"))
-            with patch.object(collaboration_mod, "run", side_effect=fixture_collaboration):
-                extracted(batch, extraction)
-                library_ingest.publish_batch(root, batch, lambda prompt, payload: {
-                    eid: dict(relation="pending", related_ids=[], increment="", reason="待判断")
-                    for eid in payload["targets"]})
-
-            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60).run()
-            ui.button(key="nav-new").click().run()
-            next(w for w in ui.text_input if w.label == "项目名称").set_value("石油研究")
-            next(w for w in ui.text_area if w.label == "研究问题").set_value("石油预测")
-            ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
-            next(b for b in ui.button if b.label == "创建研究项目").click().run()
-            with closing(storage.open_library(root / "research.db")) as db:
-                pid = library_projects.list_projects(db)[0]["id"]
-            projects_mod.save_project_key(library_projects.folder_for(root, pid), "fixture-key", UI_SECRET)
-            with patch.object(jobs_mod, "job_generator", return_value=choose), \
-                    patch.object(host, "balance_available", return_value=True):
-                next(b for b in ui.button if b.label == "开始查找相关信息").click().run()
+        with selected_project() as (ui, root, pid):
             self.assertFalse(ui.exception)
             self.assertTrue(warned(ui))
             self.assertIn("⚠ 单位待核", ui.dataframe[1].value["标记"].tolist())
@@ -298,6 +398,24 @@ class ProjectPages(unittest.TestCase):
             published, = project.glob("output/*/synthesis.html")
             page = published.read_text(encoding="utf-8")
             self.assertIn("单位待核", page.split("局限与说明", 1)[1])
+
+    def test_selection_published_before_unit_marks_still_verifies(self):
+        # A selection published before the marks existed has a report without them.
+        earlier_publisher = patch.object(selection, "unit_doubt", return_value=False)
+        earlier_publisher.start()
+        self.addCleanup(patch.stopall)
+        with selected_project() as (ui, root, pid):
+            earlier_publisher.stop()
+            self.assertFalse(ui.exception)
+            report_path, = library_projects.folder_for(root, pid).glob("output/*/report.html")
+            self.assertNotIn("单位待核", report_path.read_text(encoding="utf-8"))
+            library_transfer.export_package(root)
+
+    def test_new_selection_report_marks_doubted_units_and_verifies(self):
+        with selected_project() as (ui, root, pid):
+            report_path, = library_projects.folder_for(root, pid).glob("output/*/report.html")
+            self.assertIn("单位待核 1 条", report_path.read_text(encoding="utf-8"))
+            library_transfer.export_package(root)
 
 
 if __name__ == "__main__":

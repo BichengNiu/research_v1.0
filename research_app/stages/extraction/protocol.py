@@ -23,13 +23,18 @@ def atom_block(row, *, excerpts, numeric_tokens, short_ids):
     return excerpt["block"] if excerpt else None
 
 
-def failed_atom(row, error):
+def failed_atom(row, error, *, excerpts, numeric_tokens):
     """A returned atom that could not be expanded, kept so the researcher sees it if nothing recovers it."""
     row = row if isinstance(row, dict) else {}
     value = next((item.get("value") for item in row.get("details", [])
                   if isinstance(item, dict) and item.get("field") == "value"), None)
+    source_id = str(row.get("source_id"))
+    token, excerpt = numeric_tokens.get(source_id), excerpts.get(source_id)
+    if token is not None and value is None:
+        value = token["token"]
     return dict(summary=str(row.get("claim") or row.get("source_id") or "未命名信息"), value=value,
-                reason=str(error))
+                reason=str(error), value_start=token["start"] if token else None,
+                quote=excerpt["quote"] if excerpt else None, quote_start=excerpt["start"] if excerpt else None)
 
 
 def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_tokens, original_ids, short_ids, source_blocks):
@@ -84,7 +89,7 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
             literal = token["token"]
             printed = validate.FRACTIONS.get(literal) or validate.printed_value(literal)[0]
             if printed is not None and validate.normalize_number(printed) == value:
-                matches.append((key, printed_after(source_blocks[cid]["text"], token, atom.get("unit"))))
+                matches.append((key, printed_after(source_blocks[cid], token, atom.get("unit"))))
         if len(matches) > 1:
             same_unit = [pair for pair in matches if pair[1]]
             if len(same_unit) == 1:
@@ -119,7 +124,7 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
         literal = token["token"]
         # The unit printed right after the number belongs to its literal anchor.
         unit = atom.get("unit")
-        if printed_after(source_blocks[cid]["text"], token, unit) and not validate.printed_value(literal)[1]:
+        if printed_after(source_blocks[cid], token, unit) and not validate.printed_value(literal)[1]:
             literal = source_blocks[cid]["text"][token["start"]:source_blocks[cid]["text"].index(
                 unit, token["start"] + len(literal)) + len(unit)]
         atom.update(value_literal=literal, value_start=token["start"])
@@ -375,7 +380,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 try:
                     evidence.append(expand_atom(row, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                    failed[original_ids[block]].append(failed_atom(row, exc))
+                    failed[original_ids[block]].append(failed_atom(row, exc, excerpts=excerpts, numeric_tokens=numeric_tokens))
             if unassigned:
                 if not evidence:
                     raise ValueError("unassigned atoms and no usable target evidence")
@@ -445,7 +450,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                     try:
                         expanded.append(expand_atom(atom, key, anchor_sources=anchor_sources, compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids, short_ids=short_ids, source_blocks=source_blocks))
                     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                        failed.append(failed_atom(atom, exc))
+                        failed.append(failed_atom(atom, exc, excerpts=excerpts, numeric_tokens=numeric_tokens))
                 reviews[original_ids[key]] = dict(reason=reason, add=expanded, failed=failed,
                                                   numbers=indexed,
                                                   reject={candidate_keys[eid]: why for eid, why in reject.items()},
@@ -457,12 +462,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
         raise host.InvalidModelOutput(f"AI 返回的精简提取记录格式不正确：{exc}") from None
 
 
-def printed_after(text, token, unit):
-    """Whether the model's unit is printed right after a numeric token."""
+def printed_after(block, token, unit):
+    """Whether the model's unit is printed right after a numeric token, in the same cell and line."""
     if not common.nonempty(unit) or unit == "unknown" or re.search(r"(?<![A-Za-z])\d", unit):
         return False
-    rest = text[token["start"] + len(token["token"]):]
-    return rest.lstrip().startswith(unit)
+    end = token["start"] + len(token["token"])
+    _, cell_end = validate.numeric_cell_bounds(block["text"], block["kind"], token["start"], end)
+    return re.match(r"[^\S\r\n]*" + re.escape(unit), block["text"][end:cell_end]) is not None
 
 
 def anchor_number_sentence(atom, text):

@@ -94,7 +94,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；识别�
 
 `first_pass/second_pass` 分别记录真实候选与理由。未保留候选必须在同一块的 `rejected_candidates` 中逐项登记 `id,summary,quote,quote_start,decision,reason`，ID 对应两轮候选的并集减去最终集合；`decision` 为 exclude 或 replace，replace 另有非空 `replacement_ids` 指向本块最终证据。最终证据必须至少出现在一轮候选中。裁决仍写入 `resolution`；不是从最终记录反推两个相同账本。每块必有一条 reviews；即使排除或无证据也需实际判断。`decision=include` 必须有候选，`exclude` 候选为空。任一轮集合与最终集合不同或两轮不同必须有裁决。未完成块不得伪造；未裁决事项写入 unresolved：这是模型复核意见，不阻止提交；程序逐条列入覆盖审计的 `unresolved` 供研究者核查，并使该文档至多为 provisional。
 
-`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。缺处置的数值、被排除的表格数据单元格数值（有逐字表头的表格数据行中非首列单元格）和处置为 context_only 的数值不阻止提交，程序逐条列入覆盖审计 `unresolved`；应用提取时对缺处置和表格单元格排除提示模型补一次。引句或锚点无法定位、数值与原文不等的条目，应用重试后仍错只扣下该条并列入 `unresolved`。
+`numeric_dispositions` 对程序 `numbers` 返回无 evidence_ids 的候选记录 `start,end,token,decision,reason`；decision 为 metadata、context_only。相关则补证据并重新枚举。缺处置的数值、被排除的表格数据单元格数值（有逐字表头的表格数据行中非首列单元格）和处置为 context_only 的数值不阻止提交，程序逐条列入覆盖审计 `unresolved`；应用提取时对缺处置和表格单元格排除提示模型补一次。引句或锚点无法定位、数值与原文不等的条目，应用重试后仍错只扣下该条并列入 `unresolved`；该清单在定向补提结束后按最终记录生成，按数值在原文中的位置对应（无数值的条目按主张）。数字枚举只排除日期、序号等非数量写法：日期规则不跨单元格，带百分号或小数的数一律保留。
 
 正式对象执行字段白名单校验：bundle、证据、复查、两轮判断、排除候选、数值处置、关联锚点、解析记录及图表记录均禁止未定义字段。`review_provenance.scope` 可选，用于实际复查范围说明；其余字段按本节定义。`resolution`、`rejected_candidates` 可在无分歧时省略。所有复查方式必须提供非空 `review_provenance.origin` 说明本次实际复查方法及来源；`independent_context` 另须提供不同的 `review_provenance.first_context` 与 `second_context`。标识去除首尾空白后必须不同。这些标识由宿主提供，脚本无法证明独立性；未确实运行不得填写。仅接受 same_context 与 independent_context 两种真实复查方式。仅接受 taxonomy-1。分类字段缺失、错误或不符合当前规范均为校验失败；无效缓存统一隔离并重新提取。一级和二级均必须符合 taxonomy.md；分类无法解决则阻塞。
 
@@ -112,7 +112,7 @@ PDF 统一使用 PyMuPDF 本地解析文字层，记录页码和坐标；识别�
 
 HTML 为精简阅读视图：原子信息检索解析报告，正文仅有全部信息点和标签、原文核验两节。仅展示命中原文及必要标题，完整解析记录与审计留在资料库及 audit.json；原件可下载（仅授权且可合法保存的原件）；总附件超过16 MiB时使用相邻相对路径附件，原件流式复制，附件与冻结的原件哈希比较，不再次读取原件计算相同哈希；图表只读取命中原图。表格按读者字段（信息点、引文、指标、地区、时期、数值、机构等）搜索，提供六类及原始机构筛选、数值与时期列、“查看原文”和每段返回索引链接；原文核验按文件折叠，跳转或打印时自动展开，仍为单文件离线可读，不提供全文切换或技术验收附录。重叠高亮保留准确的证据 ID 与角色配对。HTML 的 appendix_chunks 和 appendix_return_links 统计实际展示单元，chunks 统计全部解析块。
 
-应用直接复查：review_provenance.protocol 为 direct-review 时，每块 review_receipt 为实际验收判断（除凭据本身）与按 ID 排序的该块最终证据的规范化哈希；覆盖审计保留逐块映射。活动证据缓存只接受 direct-review 或外部宿主真实复查（无应用协议字段）；不支持旧应用协议。旧缓存校验失败后隔离并重新提取，历史正式发布文件不修改。外部宿主不伪造应用协议。应用选证的 review_receipts 逐批覆盖所有 ID，result_hash 绑定批次 decisions，receipt_hash 绑定冻结请求、首轮判断及直接复查结果；正式发布后清理临时检查点。历史已发布记录不重写。retrieve-8 的未映射数值审计包含契约支持的中文分数。retrieve-7 正式目录仍按冻结文件校验；待处理计划应重新建立。
+应用直接复查：review_provenance.protocol 为 direct-review 时，每块 review_receipt 为实际验收判断（除凭据本身）与按 ID 排序的该块最终证据的规范化哈希；覆盖审计保留逐块映射。活动证据缓存只接受 direct-review 或外部宿主真实复查（无应用协议字段）；不支持旧应用协议。旧缓存校验失败后隔离并重新提取，历史正式发布文件不修改。外部宿主不伪造应用协议。应用选证的 review_receipts 逐批覆盖所有 ID，result_hash 绑定批次 decisions，receipt_hash 绑定冻结请求、首轮判断及直接复查结果；正式发布后清理临时检查点。历史已发布记录不重写。选入证据有单位待核时，选证 plan 写入 `unit_doubts`（证据 ID 列表），report.html 只按该列表标记；没有该字段的历史选证按原样渲染和校验。retrieve-8 的未映射数值审计包含契约支持的中文分数。retrieve-7 正式目录仍按冻结文件校验；待处理计划应重新建立。
 
 ## 新资料增量评估
 

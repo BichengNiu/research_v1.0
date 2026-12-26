@@ -157,6 +157,39 @@ def candidate_pass(document, chunks, context, feedback, generate, *, report_labe
             {chunk["chunk_id"]: result[chunk["chunk_id"]][2] for chunk in chunks if result[chunk["chunk_id"]][2]})
 
 
+def failed_item(row, reason):
+    """What a rejected candidate claimed and where in the source it claimed it."""
+    return dict({key: row.get(key) for key in ("value", "value_start", "quote", "quote_start")},
+                summary=str(row.get("summary") or "未命名信息"), reason=reason)
+
+
+def recovered(row, records, chunk):
+    """Whether the final records hold a failed item: every place its number is printed, or else its claim."""
+    if type(row["value_start"]) is int:
+        places = {row["value_start"]}
+    elif row["value"] is not None:
+        quote, start = row["quote"], row["quote_start"]
+        text = chunk["text"]
+        if quote and type(start) is not int:
+            start = text.find(quote)
+        low, high = (start, start + len(quote)) if quote and start >= 0 else (0, len(text))
+        value = validate.normalize_number(str(row["value"]))
+        places = set()
+        for position, _, token in validate.numeric_spans(chunk):
+            printed = validate.FRACTIONS.get(token) or validate.printed_value(token)[0]
+            if low <= position < high and printed is not None and validate.normalize_number(printed) == value:
+                places.add(position)
+    else:
+        places = set()
+    same = [atom for atom in records if atom["summary"] == row["summary"]]
+    if not places:
+        return bool(same)
+    held = [(atom["value_start"], atom["value_start"] + len(atom["value_literal"]))
+            for atom in records if atom.get("value") is not None]
+    return (all(any(start <= place < end for start, end in held) for place in places)
+            or any(atom.get("value_start") in places for atom in same))
+
+
 def failure_text(failed):
     return "；".join(f"{row['summary']}：{row['reason']}" for row in failed)
 
@@ -170,8 +203,7 @@ def attach_each(raw_candidates, document, visible, report_label):
             if candidates.get(eid, item) != item:
                 raise ValueError("AI 返回重复证据")
         except (KeyError, TypeError, ValueError) as exc:
-            failed.append(dict(summary=str(raw.get("summary") or "未命名信息"), value=raw.get("value"),
-                               reason=str(exc)))
+            failed.append(failed_item(raw, str(exc)))
         else:
             candidates[eid] = item
     return candidates, failed
@@ -453,12 +485,12 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                     or not set(reject) <= current.keys() or not all(map(common.nonempty, reject.values()))
                     or not isinstance(additions, list) or not isinstance(dispositions, dict)):
                 raise ValueError("invalid review decisions")
-            earlier_unresolved = []
+            earlier_unresolved, earlier_withheld = [], []
             if draft:
                 if not last and (reject or not set(dispositions) <= set(number_ids[cid])):
                     raise ValueError("数值补查只能补充指定数值；本块需重新复查。")
                 dispositions = {index: row for index, row in dispositions.items() if index in number_ids[cid]}
-                kept, previous_reason, reject, earlier_dispositions, _, earlier_unresolved = draft
+                kept, previous_reason, reject, earlier_dispositions, _, earlier_unresolved, earlier_withheld = draft
                 retained = dict(kept)
                 reason = previous_reason + "\n" + reason
                 dispositions = earlier_dispositions | dispositions
@@ -514,8 +546,8 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                     defects = validate.atom_issues(document, item, chunk, anchor_chunks, strict_source_fields=False)
                     if defects:
                         del final[eid]
-                        withheld.append(dict(summary=item["summary"], value=item.get("value"),
-                                             reason="; ".join(defects) + f"；编号 {eid}；原文：{item['quote']}"))
+                        withheld.append(failed_item(
+                            item, "; ".join(defects) + f"；编号 {eid}；原文：{item['quote']}"))
                         if eid in current:
                             reject = dict(reject, **{eid: "; ".join(defects)})
             spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
@@ -531,22 +563,21 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                 token = tokens_by_chunk[cid][index]
                 if (token["start"], token["end"]) in unmapped:
                     numeric.append(decision | {k: token[k] for k in ("start", "end", "token")})
-            if not draft:
-                # A first-pass item that could not be attached stays listed unless the review recovered it.
-                withheld += [row for row in first_failed.get(cid, [])
-                             if not any(atom["summary"] == row["summary"]
-                                        or row["value"] is not None and atom.get("value") == str(row["value"])
-                                        for atom in final.values())]
-            notes = [f"未入库：{row['summary']}（未通过原文核对：{row['reason']}）" for row in withheld]
+            # The first pass and the review may each have lost items; a targeted supplement can still recover them,
+            # so they are listed against the records as they stand now.
+            withheld = [*(earlier_withheld if draft else first_failed.get(cid, [])), *withheld]
+            notes = [f"未入库：{row['summary']}（未通过原文核对：{row['reason']}）"
+                     for row in withheld if not recovered(row, final.values(), chunk)]
             if draft and last:
                 notes += [f"原文数字「{row['token']}」补查未成功：{row['error']}" for row in numeric_errors]
+            model_unresolved = [*earlier_unresolved, *review.get("unresolved", [])]
             row = dict(chunk_id=cid,
                        first_pass=dict(decision="include" if current else "exclude",
                                        candidates=list(current), reason=first_reasons[cid]),
                        second_pass=dict(decision="include" if final else "exclude",
                                         candidates=list(final), reason=reason),
                        final_ids=list(final), numeric_dispositions=numeric,
-                       unresolved=list(dict.fromkeys([*earlier_unresolved, *review.get("unresolved", []), *notes])))
+                       unresolved=list(dict.fromkeys([*model_unresolved, *notes])))
             if current.keys() != final.keys() or reject:
                 row["resolution"] = "\n".join([reason, *(f"{eid}: {why}" for eid, why in reject.items())])
             rejected = [{k: current[eid][k] for k in ("id", "summary", "quote", "quote_start")}
@@ -590,7 +621,7 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                 if compact:
                     numeric_repairs[cid] = (final, reason, reject,
                                             {k: v for k, v in dispositions.items() if k not in cells},
-                                            open_numbers, row["unresolved"])
+                                            open_numbers, model_unresolved, withheld)
                 raise ValueError(json.dumps({
                     "issues": ["以下原文数字未提取或被排除的表格数值，请按原文提取为证据；确非实质数值才说明理由"],
                     "unmapped": [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in open_numbers],
