@@ -69,7 +69,10 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             "prior_statements. Write a distinct subtheme: do not repeat or paraphrase those headings, and do not "
             "restate those facts.")
     if affected == index:
-        section_payload["previous_candidate"] = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
+        previous = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
+        # The records of deleted repeats are the program's: keep_duplicate_records restores them afterwards.
+        section_payload["previous_candidate"] = patch_mod.without_covers(
+            {key: value for key, value in previous.items() if key != "duplicate_evidence"})
         section_payload["feedback"] = [dict(payload["feedback"][-1],
             paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
     identity = common.key(["structured-section-1", collaboration.execution_key(generate), section_instructions,
@@ -389,8 +392,30 @@ def build_sections(ctx, outline, revision):
             groups[-1].append(item)
         else:
             groups.append([item])
-    return [section for group in calls.fan_out(groups, partial(build_group, ctx=ctx, outline=outline, revision=revision), ctx.generate)
-            for section in group]
+    sections = [section for group in calls.fan_out(groups, partial(build_group, ctx=ctx, outline=outline, revision=revision), ctx.generate)
+                for section in group]
+    if revision:
+        sections[revision.affected] = keep_duplicate_records(ctx, outline, sections, revision)
+    return sections
+
+
+def keep_duplicate_records(ctx, outline, sections, revision):
+    """The rewrite of the revised section knows nothing of deleted repeats, so the program restores their records.
+
+    Kept sentences pass theirs to the new sentences, and evidence deleted from this section stays a duplicate while
+    a sentence kept for it stands.
+    """
+    index = revision.affected
+    old = previous_section(index, previous_large=ctx.previous_large, previous_receipt=revision.receipt)["draft"]
+    section = sections[index]
+    draft = patch_mod.carry_covers(old, section["draft"])
+    places = patch_mod.duplicate_places({**{number: row["draft"] for number, row in enumerate(sections)},
+                                         index: draft})
+    if removed := [eid for eid in old.get("duplicate_evidence", []) if eid in places]:
+        draft["duplicate_evidence"] = patch_mod.merged(draft.get("duplicate_evidence", []), removed)
+    if draft == section["draft"]:
+        return section
+    return revalidated(ctx, draft, section, title=outline["sections"][index]["title"])
 
 
 def unbacked_deletions(sections, before):
@@ -514,11 +539,11 @@ def global_audit(ctx, outline, sections, merged):
 def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
     """Delete the repeated sentences once every rewrite is settled, so each check reads the sentence that stays.
 
-    Returns the sections, the merged document and the (section, block, claim) locations deleted. A deletion that
-    fails a check keeps its sentence and is disclosed.
+    Returns the sections, the merged document, the (section, block, claim) locations deleted and where the
+    survivors moved. A deletion that fails a check keeps its sentence and is disclosed.
     """
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
-    revised, refused, _ = patch_mod.delete_duplicates(drafts, deletions)
+    revised, refused, moved = patch_mod.delete_duplicates(drafts, deletions)
     for number, reason in refused.items():
         row = deletions[number]
         title = outline["sections"][row["section"]]["title"]
@@ -531,9 +556,9 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
         trial_merged = merged_validation(ctx, trial, outline)
     except ValueError as exc:
         review_notes.append("重复句删除后未通过程序校验，保留原稿：" + str(exc)[:200])
-        return sections, merged, set()
+        return sections, merged, set(), {}
     return trial, trial_merged, {(row["section"], row["block"], row["claim"])
-                                 for number, row in enumerate(deletions) if number not in refused}
+                                 for number, row in enumerate(deletions) if number not in refused}, moved
 
 
 def apply_audit(ctx, outline, sections, merged, issues, review_notes):
@@ -585,9 +610,12 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             # A finding can be answered in the note alone: a missing report date added, or a wrong note deleted.
             if repair_mod.patch_key(old) != repair_mod.patch_key(new):
                 resolved.add(number)
-    sections, merged, deleted = apply_deletions(ctx, outline, sections, merged, deletions, review_notes)
+    sections, merged, deleted, moved = apply_deletions(ctx, outline, sections, merged, deletions, review_notes)
     resolved |= {number for index, numbers in located.items() for number in numbers
                  if (index, issues[number]["block"], issues[number]["claim"]) in deleted}
+    if deleted:  # open findings are disclosed by position, so they follow the sentences that shifted
+        for issue in issues:
+            patch_mod.relocate(issue, issue["sections"][0], moved)
     if repair_indices:
         save_sections(ctx, sections)
     common.save_record(root / "global-resolution.json", dict(resolved=sorted(resolved)), overwrite=True)

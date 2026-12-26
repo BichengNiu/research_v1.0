@@ -1,4 +1,5 @@
 """Synthesis patches: claim slots, reviewed claim patches and the deletion of repeated sentences."""
+from collections import Counter
 from copy import deepcopy
 from decimal import Decimal
 import re
@@ -130,16 +131,56 @@ def sentences(drafts):
     return rows
 
 
+def places_of(draft):
+    """(block number, claim, block, sentence) of everything that can hold covers; claim None is the block itself."""
+    for number, block in enumerate(draft["blocks"]):
+        for claim, (group, position) in enumerate(claim_slots(block) or ()):
+            yield number, claim, block, group[position]
+        yield number, None, block, block
+
+
 def duplicate_places(drafts):
     """Evidence ID of each deleted repeated sentence -> (section, block, claim) of the sentence kept for it."""
     places = {}
     for section, draft in drafts.items():
-        for number, block in enumerate(draft["blocks"]):
-            held = [(claim, group[position]) for claim, (group, position) in enumerate(claim_slots(block) or ())]
-            for claim, sentence in [*held, (None, block)]:
-                for eid in (sentence.get("covers", {}).get("evidence_ids", ()) if isinstance(sentence, dict) else ()):
-                    places.setdefault(eid, (section, number, claim))
+        for number, claim, _, sentence in places_of(draft):
+            for eid in sentence.get("covers", {}).get("evidence_ids", ()):
+                places.setdefault(eid, (section, number, claim))
     return places
+
+
+def add_covers(sentence, evidence_ids, numbers):
+    covers = sentence.get("covers", dict(evidence_ids=[], numbers=[]))
+    sentence["covers"] = dict(evidence_ids=merged(covers["evidence_ids"], evidence_ids),
+                              numbers=merged(covers["numbers"], numbers))
+
+
+def lost_numbers(covers, block, sentence):
+    """The numbers of the deleted repeats that the sentence no longer prints."""
+    printed = document.amount_tokens(sentence_text(block, sentence))
+    return [number for number in covers["numbers"] if Decimal(number) not in printed]
+
+
+def carry_covers(old, new):
+    """Give a rewritten draft the covers its predecessor's kept sentences held.
+
+    A record moves to the first sentence (a block note to a block note) that cites the same evidence and still
+    prints its numbers. Without one it is dropped, so the deleted evidence reads as unwritten.
+    """
+    def cited(claim, block, sentence):
+        return draft_mod.block_evidence(block) if claim is None else set(sentence["evidence_ids"])
+
+    carried = deepcopy(new)
+    for _, claim, block, sentence in places_of(old):
+        if not (covers := sentence.get("covers")):
+            continue
+        wanted = set(covers["evidence_ids"]) | cited(claim, block, sentence)
+        for _, at, held, target in places_of(carried):
+            if ((at is None) == (claim is None) and (at is not None or nonempty(held.get("note")))
+                    and wanted & cited(at, held, target) and not lost_numbers(covers, held, target)):
+                add_covers(target, covers["evidence_ids"], covers["numbers"])
+                break
+    return carried
 
 
 def merged(*groups):
@@ -148,6 +189,12 @@ def merged(*groups):
 
 def squashed(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
+
+
+def columns(block, row):
+    """A table row as its label and the (column header, cell) pairs; the label column's heading does not matter."""
+    label, *cells = map(squashed, row["cells"])
+    return Counter([(None, label), *zip(map(squashed, block["headers"][1:]), cells)])
 
 
 def deletion_check(drafts, place, keep, deleted):
@@ -169,10 +216,9 @@ def deletion_check(drafts, place, keep, deleted):
     if keep[2] is None and all((keep[0], keep[1], claim) in deleted or (keep[0], keep[1], claim) == place
                                for claim in range(len(claim_slots(kept[0])))):
         return None, "保留附注所在正文块将消失"
-    if "cells" in sentence:
-        cells = iter(map(squashed, kept[1].get("cells", ())))
-        if (keep[0], keep[1]) == (place[0], place[1]) or not all(squashed(cell) in cells for cell in sentence["cells"]):
-            return None, "表格行只有在另一张表已有同一行时才能删除"
+    if "cells" in sentence and ((keep[0], keep[1]) == (place[0], place[1]) or "cells" not in kept[1]
+                                or columns(*target) - columns(*kept)):
+        return None, "表格行只有在另一张表的相同列头下已有同一行时才能删除"
     text, kept_text = sentence_text(*target), sentence_text(*kept)
     held = document.amount_tokens(kept_text)
     required = merged(document.amount_tokens(text),
@@ -221,10 +267,8 @@ def delete_duplicates(drafts, deletions):
             refused[number] = reason
             continue
         sentence, kept = sentence_at(revised, place)[1], sentence_at(revised, keep)[1]
-        covers = kept.get("covers", dict(evidence_ids=[], numbers=[]))
         passed = sentence.get("covers", {}).get("evidence_ids", [])
-        kept["covers"] = dict(evidence_ids=merged(covers["evidence_ids"], passed, sentence["evidence_ids"]),
-                              numbers=merged(covers["numbers"], map(str, found)))
+        add_covers(kept, merged(passed, sentence["evidence_ids"]), map(str, found))
         draft = revised[place[0]]
         draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), sentence["evidence_ids"])
         deleted.add(place)
@@ -246,6 +290,9 @@ def delete_duplicates(drafts, deletions):
                 blocks.append(block)
         if any(place[0] == section for place in deleted):
             blocks = without_empty_headings(blocks)
+        for old, block in enumerate(draft["blocks"]):
+            if (number := next((index for index, row in enumerate(blocks) if row is block), None)) is not None:
+                moved[(section, old, None)] = (section, number, None)
         draft["blocks"] = blocks
         for old, block, sentence in holders:
             number = next(index for index, row in enumerate(blocks) if row is block)
@@ -253,6 +300,13 @@ def delete_duplicates(drafts, deletions):
                          if group[position] is sentence)
             moved[old] = (section, number, claim)
     return revised, refused, moved
+
+
+def relocate(issue, section, moved):
+    """Point an issue at where its sentence or block stands after deletions; one whose target is gone keeps none."""
+    if issue.get("block") is not None:
+        _, block, claim = moved.get((section, issue["block"], issue.get("claim")), (section, None, None))
+        issue.update(block=block, claim=claim)
 
 
 def deletion_row(row):
@@ -286,8 +340,7 @@ def patched_claim(old, patch, headers=()):
         claim["note"] = old["note"]
     if covers := old.get("covers"):
         # Sentences were deleted because this one prints their numbers; a rewrite keeps them.
-        printed = document.amount_tokens(sentence_text(dict(headers=headers), claim))
-        if lost := [number for number in covers["numbers"] if Decimal(number) not in printed]:
+        if lost := lost_numbers(covers, dict(headers=headers), claim):
             raise ValueError("patch must keep the numbers of the repeated sentences deleted in favour of this one: "
                              + ", ".join(lost))
         claim["covers"] = covers
@@ -490,12 +543,9 @@ class ReviewPatch:
                 f"deletion {removals[number]['section']}:{removals[number]['block']}:{removals[number]['claim']} "
                 f"refused: {reason}" for number, reason in refused.items()))
         for issue in issues.values():
-            place = (issue.get("section") if self.section_evidence is not None else None,
-                     issue.get("block"), issue.get("claim"))
-            if place in moved:
-                issue.update(block=moved[place][1], claim=moved[place][2])
-            elif any(place == (row["section"], row["block"], row["claim"]) for row in removals):
-                issue.update(block=None, claim=None)  # its sentence is gone, so nothing is left to patch
+            section = issue.get("section") if self.section_evidence is not None else None
+            if section in drafts:
+                relocate(issue, section, moved)
         if self.section_evidence is None:
             return drafts[None]
         return dict(draft, sections=[drafts[row["index"]] for row in draft["sections"]])

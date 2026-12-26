@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from research_app import calls as calls_mod
+from research_core import common
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
@@ -103,6 +104,17 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(refused, {})
         self.assertEqual(len(revised[0]["blocks"][0]["rows"]), 1)
 
+    def test_a_table_row_is_the_same_only_under_the_same_column_headers(self):
+        drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "5.6"))]),
+                  1: dict(blocks=[table(["机构", "2025年", "2026年"], (1, "机构A", "5.6", "7")),
+                                  table(["来源", "2025年", "2026年"], (2, "机构A", "7", "5.6"))])}
+        revised, refused = self.delete(drafts, deletion(0, 0, 0, 1, 0, 0))
+        self.assertEqual(revised, drafts)
+        self.assertEqual(list(refused), [0])
+        # The column order and the heading of the row label do not matter.
+        _, refused = self.delete(drafts, deletion(0, 0, 0, 1, 1, 0))
+        self.assertEqual(refused, {})
+
     def test_text_may_repeat_a_table_row_or_a_table_note(self):
         drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "6.7%"), note="各级财政口径应分别核对。"),
                                   paragraph(claim("机构A预测2026年为6.7%。", 1), claim("各级口径应分别核对。", 2),
@@ -138,12 +150,29 @@ class DeleteDuplicatesTests(unittest.TestCase):
         patched = patch_mod.apply_patches(revised[0], [rewrite], {0: {0}})
         self.assertEqual(patched["blocks"][0]["claims"][0]["covers"], kept["covers"])
 
+    def test_a_rewrite_takes_over_covers_only_where_the_record_still_holds(self):
+        record = dict(evidence_ids=[eid(9)], numbers=["6.5"])
+        old = dict(blocks=[paragraph(dict(claim("机构A预计增长6.5%。"), covers=record)),
+                           table(["机构", "2026年"], (1, "机构A", "7"), note="口径应核对。",
+                                 covers=dict(evidence_ids=[eid(8)], numbers=[]))])
+        new = dict(blocks=[paragraph(claim("机构B预计增长6.5%。", 2), claim("机构A预计增长。"),
+                                     claim("机构A认为将增长6.5%。")),
+                           table(["机构", "2026年"], (1, "机构A", "7"), note="各口径应分别核对。")])
+        carried = patch_mod.carry_covers(old, new)
+        self.assertEqual([row.get("covers") for row in carried["blocks"][0]["claims"]], [None, None, record])
+        self.assertEqual(carried["blocks"][1]["covers"], old["blocks"][1]["covers"])
+        lost = patch_mod.carry_covers(old, dict(blocks=[paragraph(claim("机构A预计增长。"))]))
+        self.assertEqual(patch_mod.duplicate_places({0: lost}), {})
+
 
 class RevisionDeletionTests(unittest.TestCase):
     FACT = "机构A预计2026年石油GDP增长6.5%。"
     OTHER = "机构A认为石油增产是增长动力。"
 
-    def run_synthesis(self, *, repeated=FACT, review=False, audit=False):
+    def run_synthesis(self, *, repeated=FACT, review=False, audit=False, findings=None, patches=None,
+                      split=False, temp=None, revise=None):
+        """findings and patches replace the single global finding and its repair; split drafts one paragraph per
+        claim; revise=(paragraph, earlier run) revises that run's accepted candidate, kept under temp."""
         ids = [eid(number) for number in range(3)]
         texts = (self.FACT, repeated, self.OTHER)
         evidence = {key: dict(id=key, source="sources/a.txt", location=f"line {number}", quote=text, summary=text,
@@ -169,25 +198,38 @@ class RevisionDeletionTests(unittest.TestCase):
             if prompt.startswith("COLLABORATION targeted verification"):
                 return {"checks": {"A1": {"status": "resolved", "reason": "已删除"}}, "regressions": []}
             if prompt.startswith("Audit reviewed sections"):
-                return {"issues": [dict(sections=[1, 0], block=0, claim=0, type="repeated_fact",
-                                        problem="第二组重复第一组的预测")] if audit else []}
+                found = [dict(sections=[1, 0], block=0, claim=0, type="repeated_fact",
+                              problem="第二组重复第一组的预测")] if audit else []
+                return {"issues": deepcopy(findings) if findings else found}
             if prompt.startswith("Repair only the supplied failing blocks"):
-                return {"patches": [remove]}
+                if "sentences" not in data:  # drafting repair: nothing to add
+                    return {"additions": []}
+                return {"patches": deepcopy(patches) if patches else [remove]}
             if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [dict(text=self.OTHER, evidence_ids=[ids[2]])]}
-            return {"blocks": [paragraph(*(dict(text=row["quote"], evidence_ids=[key])
-                                           for key, row in data["evidence"].items()))]}
+            claims = [dict(text=row["quote"], evidence_ids=[key]) for key, row in data["evidence"].items()
+                      if "previous_candidate" not in data or len(data["evidence"]) == 1 or key != ids[1]]
+            return {"blocks": [paragraph(row) for row in claims] if split else [paragraph(*claims)]}
 
-        outline = patch.object(plan_mod, "synthesis_outline", lambda *args: dict(title="研究材料", sections=[
-            dict(title="第一组判断", items=[0]), dict(title="第二组判断", items=[1, 2])]))
-        with TemporaryDirectory() as temp, outline:
+        def stored_outline(ctx, path):
+            outline = dict(title="研究材料", sections=[dict(title="第一组判断", items=[0]),
+                                                       dict(title="第二组判断", items=[1, 2])])
+            common.save_record(path, outline, overwrite=True)
+            return outline
+
+        outline = patch.object(plan_mod, "synthesis_outline", stored_outline)
+        payload = dict(task=synthesis_fixture.TASK, scope="研究事项", evidence=evidence, feedback=[])
+        previous = None
+        if revise:
+            number, previous, accepted = revise
+            payload.update(previous_candidate=accepted, feedback=[dict(paragraph=number, comment="改写这一段")])
+        with TemporaryDirectory() as scratch, outline:
             candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(
                 task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
-                instructions="Synthesize all evidence",
-                payload=dict(task=synthesis_fixture.TASK, scope="研究事项", evidence=evidence, feedback=[]),
-                generate=calls_mod.bounded(model), root=Path(temp)))
+                instructions="Synthesize all evidence", payload=payload, generate=calls_mod.bounded(model),
+                root=Path(temp or scratch) / ("revision" if revise else "first"), previous_large=previous))
         return candidate, markdown, ids, requests
 
     def assert_recorded_as_duplicate(self, candidate, markdown, ids):
@@ -215,6 +257,51 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assert_recorded_as_duplicate(candidate, markdown, ids)
         sent, = [data for prompt, data in requests if prompt.startswith("COLLABORATION main")]
         self.assertIn(dict(section=0, block=0, claim=0, text=self.FACT), sent["focus"]["sentences"])
+
+    def test_open_findings_point_where_their_sentences_moved(self):
+        other = dict(block=0, claim=1, text=self.OTHER, evidence_ids=[eid(2)])
+        remove = dict(block=0, claim=0, delete=True, keep=dict(section=0, block=0, claim=0))
+        repeated = dict(sections=[1, 0], block=0, claim=0, type="repeated_fact", problem="第二组重复第一组的预测")
+        cases = {
+            # Deleting the first claim of the paragraph moves the second one up.
+            "sentence": (False, [(0, 1, "句子意见")], other,
+                         ["句子意见|「第二组判断」（第2节第2段第1句）"]),
+            # Deleting a whole paragraph moves the ones after it; a finding on the removed one keeps no position.
+            "paragraph": (True, [(1, 0, "句子意见"), (1, None, "段落意见"), (0, None, "已删段意见")],
+                          dict(other, block=1, claim=0),
+                          ["句子意见|「第二组判断」（第2节第2段第1句）", "段落意见|「第二组判断」（第2节第2段）",
+                           "已删段意见|「第二组判断」（第2节）"]),
+        }
+        for name, (split, extra, unchanged, expected) in cases.items():
+            with self.subTest(name):
+                findings = [repeated, *(dict(sections=[1], block=block, claim=claim, type="other", problem=problem)
+                                        for block, claim, problem in extra)]
+                candidate, _, _, _ = self.run_synthesis(findings=findings, patches=[remove, unchanged], split=split)
+                for row in expected:
+                    problem, position = row.split("|")
+                    note, = [text for text in candidate["limitations"] if problem in text]
+                    self.assertIn(position, note)
+
+    def revise_accepted(self, paragraph_id):
+        """Delete the repeat of the second section, then revise one paragraph of the accepted article."""
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        candidate, markdown, ids, _ = self.run_synthesis(audit=True, temp=temp.name)
+        revised = self.run_synthesis(temp=temp.name, revise=(
+            paragraph_id, Path(temp.name) / "first", dict(candidate=candidate, markdown=markdown)))
+        sent, = [data for prompt, data in revised[3] if "previous_candidate" in data]
+        self.assertNotIn("covers", str(sent["previous_candidate"]))
+        self.assertNotIn("duplicate_evidence", sent["previous_candidate"])
+        return revised
+
+    def test_revising_the_section_of_the_kept_sentence_keeps_the_duplicate_record(self):
+        candidate, markdown, ids, _ = self.revise_accepted("P001")
+        self.assert_recorded_as_duplicate(candidate, markdown, ids)
+
+    def test_revising_the_section_of_the_deleted_sentence_keeps_the_duplicate_record(self):
+        candidate, markdown, ids, _ = self.revise_accepted("P002")
+        self.assert_recorded_as_duplicate(candidate, markdown, ids)
+        self.assertFalse(any("未纳入重要证据" in text for text in candidate["limitations"]), candidate["limitations"])
 
 
 if __name__ == "__main__":
