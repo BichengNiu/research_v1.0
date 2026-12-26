@@ -5,7 +5,6 @@ from pathlib import Path
 
 from test_synthesize import project, retrieval, candidate, TASK, s
 
-ROOT = Path(__file__).resolve().parents[1]
 from research_core import analyze as a
 from research_core import common
 

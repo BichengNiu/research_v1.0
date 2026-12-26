@@ -203,37 +203,6 @@ class SharedProjects(unittest.TestCase):
         _, _, evidence, _ = projects.read_selection(self.root, self.project, run)
         self.assertEqual(len(evidence), 2)
 
-    def test_compare_selections_names_gained_dropped_and_reclassified_evidence(self):
-        run_a, _ = projects.select(self.root, self.project, {}, "确认全部资料", self.model)
-        other = projects.create(self.root, "石油（对照）", "石油GDP预测", provider="chatgpt")
-        def decide(row):
-            if "机构B" in row["summary"]:
-                return dict(role="exclude", reason="只保留机构A")
-            if "动力" in row["summary"]:
-                return dict(role="indirect", reason="增长动力只是背景")
-            return dict(role="direct", reason="直接预测")
-        run_b, _ = projects.select(self.root, other, {}, "确认全部资料", self.reviewer(decide))
-        state = projects.read_state(self.db, other)
-        self.assertEqual(state["selection_services"], {run_b: dict(provider="chatgpt", ai_settings=state["ai_settings"])})
-        choices = projects.selection_choices(self.root, other)
-        self.assertEqual([(row["project_id"], row["run"], row["number"], row["current"], row["service"]["provider"])
-                          for row in choices], [(self.project, run_a, 1, True, "deepseek")])
-        diff, atoms, books = projects.compare_selections(self.root, (self.project, run_a), (other, run_b))
-        self.assertEqual({key: value for key, value in diff.items() if key != "rows"},
-                         dict(base_included=4, current_included=2, shared=2, added=0, removed=2, role=1))
-        changes = {atoms[row["id"]]["summary"]: (row["change"], row["base"]["reason"], row["current"]["reason"])
-                   for row in diff["rows"]}
-        self.assertEqual(changes, {
-            "机构B预计2026年石油GDP增长7.2%。": ("removed", "测试选证", "只保留机构A"),
-            "机构B认为生产配额放宽促进产出增长。": ("removed", "测试选证", "只保留机构A"),
-            "机构A认为石油增产是增长动力。": ("role", "测试选证", "增长动力只是背景")})
-        html = selection.render_diff("DeepSeek", "ChatGPT", diff, atoms, books).decode("utf-8")
-        self.assertIn("DeepSeek 选入 4 条，ChatGPT 选入 2 条，共有 2 条。相对前者，后者新增 0 条、减少 2 条、相关性改变 1 条。", html)
-        self.assertIn("<h2>减少（2 条）</h2>", html)
-        self.assertIn("ChatGPT：</span>排除：只保留机构A", html)
-        self.assertIn("DeepSeek：</span>直接相关：测试选证", html)
-        self.assertNotIn("<h2>新增", html)
-
     def test_forecast_coverage_groups_years_and_marks_wholly_excluded_cells(self):
         def atom(eid, **fields):
             return dict(dict(information_type="预测/估计数据", original_institution="IMF", indicator="实际GDP增速",
@@ -409,7 +378,6 @@ class SharedProjects(unittest.TestCase):
             head = library_changes.head(self.db)
             self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(first,verified))
             self.assertEqual(library_changes.head(self.db),head)
-        self.assertEqual(projects.runs(self.db,self.project),[first])
         self.assertEqual(list(self.db.execute("SELECT path,hash FROM project_files WHERE project_id=?",(self.project,))),files)
         for job in reused[0]["jobs"]:
             source = next(row for row in reused[0]["inventory"] if row["source"]==job["source"])
@@ -434,7 +402,6 @@ class SharedProjects(unittest.TestCase):
         self.assertNotEqual(updated[0]["verification"],verified[0]["verification"])
         self.assertEqual(updated[0]["review_receipts"],verified[0]["review_receipts"])
         self.assertEqual(projects.select(self.root,self.project,{"query":"预计"},"确认",unavailable),(third,verified))
-        self.assertEqual(projects.runs(self.db,self.project),[first,second,third])
 
     def test_changed_candidate_set_reuses_unchanged_first_decisions(self):
         first, original = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
@@ -514,7 +481,6 @@ class SharedProjects(unittest.TestCase):
             return self.model(prompt,payload)
         with self.assertRaisesRegex(ValueError,"changed"):
             projects.select(self.root,self.project,{},"确认全库",changed)
-        self.assertEqual(projects.runs(self.db,self.project),[])
 
     def test_project_independent_and_tamper_detection(self):
         second = projects.create(self.root,"第二项目","石油GDP预测")

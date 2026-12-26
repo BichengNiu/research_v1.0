@@ -5,7 +5,7 @@ import tempfile
 import re
 
 from research_core.common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
-                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, file_digest, run_paths, save_record, seal, write_json, write_jsonl)
+                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, run_paths, save_record, seal, write_json, write_jsonl)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -249,7 +249,7 @@ def selection_audit(plan, upstream, chosen, files):
 
 
 def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, review_receipts=None,
-            return_publication=False, policy=None):
+            policy=None):
     final, _ = run_paths(project, run, 'retrieve')
     plan, audit, atoms, current_hash = catalog(project, catalog_run)
     if current_hash != catalog_hash:
@@ -259,8 +259,8 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
     if final.exists():
         if load_record(final / 'plan.json') != snapshot:
             raise ValueError('selection run already belongs to a different request')
-        from research_core.retrieve import read_publication, verify_run
-        return read_publication(project, run) if return_publication else verify_run(project, run)
+        from research_core.retrieve import verify_run
+        return verify_run(project, run)
     ensure_available(project, run)
     chosen = selected_atoms(atoms, decisions)
     if not chosen:
@@ -273,9 +273,6 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
         result = selection_audit(snapshot, audit, chosen, publication_files(staged))
         write_json(staged / 'audit.json', seal(result))
         staged.rename(final)
-    if return_publication:
-        # This publication was just validated and atomically written by the same writer.
-        return dict(plan, selection=snapshot), result, chosen, file_digest(final / 'audit.json')[0]
     return result
 
 

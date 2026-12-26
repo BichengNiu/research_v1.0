@@ -1,5 +1,4 @@
 """Shared SQLite search: exact semantics, derived index and replay."""
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -81,11 +80,6 @@ class LibraryQuery(unittest.TestCase):
         self.assertFalse(search.query_library(self.db, query="Oil production"))
         self.assertFalse(search.query_library(self.db, query="Oil output"))
         self.assertEqual(len(search.query_library(self.db, query="Artificial intelligence")), 1)
-        snapshot = storage.backup_library(self.db, self.root / "restored.db")
-        with closing(storage.open_library(snapshot)) as restored:
-            self.assertEqual(search.query_library(restored, query="Artificial intelligence"),
-                             search.query_library(self.db, query="Artificial intelligence"))
-            self.assertEqual(restored.execute("SELECT count(*) FROM atom_search").fetchone(), (1,))
 
     def test_indexed_lookup_profile(self):
         with storage.transaction(self.db):

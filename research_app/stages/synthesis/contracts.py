@@ -28,11 +28,6 @@ OMISSION_COVERED = {True: "正文已由等价事实覆盖，未重复引用。",
                     False: "An equivalent fact already covers this item in the body."}
 
 
-# Retained for the evidence payload contract; omission judgments are now program-only.
-OMISSION_FIELDS = ("quote", "summary", "source", "original_institution", "value", "unit",
-                   "reference_period", "qualifier", "information_type", "relevance", "relation_anchors")
-
-
 REVIEW_CANDIDATE_FIELDS = ("summary", "source", "original_institution", "indicator", "value", "unit",
                            "reference_period", "geography", "publication_date")
 
@@ -66,11 +61,6 @@ PARAGRAPH_CONTEXT_RULE = (
     "take the scope the same paragraph last states before that quote, not the report's country by default. "
     "Read a table-row quote by the verbatim column header row in its relation_anchors; a value's column "
     "header defines what the value is.")
-ATTRIBUTION_REVIEW_RULE = (
-    "Attribution given by original_institution or stated in the same source paragraph in paragraphs is "
-    "identified; do not report it as unnamed. ")
-
-
 SOURCE_CONTEXT_RULE = (
     "Anchored source_context title, author, publisher and date describe only the corresponding document. "
     "A citation to an atom includes the frozen source_context for that same document. "

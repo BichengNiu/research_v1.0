@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT=Path(__file__).resolve().parents[1]
 from research_core.retrieve import plan, commit, finish as retrieve_finish
 from research_core.common import read_record, RETRIEVE_VERSION
 from research_core.validate import ATOM_VERSION, evidence_id

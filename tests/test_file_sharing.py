@@ -13,7 +13,6 @@ from research_app import host
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
 
-ROOT = Path(__file__).resolve().parents[1]
 from research_core import common
 
 REAL_REPLACE = os.replace

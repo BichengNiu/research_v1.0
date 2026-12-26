@@ -1,5 +1,4 @@
 """Shared data management and explicit verification with real accepted Retrieve atoms."""
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -116,9 +115,6 @@ class SharedAdministration(unittest.TestCase):
         self.assertEqual(len(context["origins"]), 2)
         with self.assertRaises(ValueError):
             admin.record_verification(self.db, first, "verified", [second], [], "同源不应独立证实")
-        snapshot = storage.backup_library(self.db, self.root / "restored.db")
-        with closing(storage.open_library(snapshot)) as restored:
-            self.assertEqual(admin.verification_context(restored, [first, second]), context)
 
 
 if __name__ == "__main__":

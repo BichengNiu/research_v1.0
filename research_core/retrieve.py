@@ -54,7 +54,7 @@ def read_parse(lib,j):
     # The plan freezes a fully validated parse checksum; no second structure scan.
     return doc
 
-def prepare_parse(lib,row,source_file,adapter,metrics,*,retry_parse=False):
+def prepare_parse(lib,row,source_file,adapter,metrics):
     backend=parser_backend(row['source'])
     version=PARSE_VERSIONS[backend]
     selected=key([row['source'],row['source_hash'],version])
@@ -71,8 +71,7 @@ def prepare_parse(lib,row,source_file,adapter,metrics,*,retry_parse=False):
             prior=None
         if prior is not None:
             changed=adapter is not None and prior['adapter_hash']!=key(adapter)
-            retry=retry_parse and prior['parse_status']!='parsed' and not (backend=='pdf-local' and prior['parse_status']=='partial')
-            if not changed and not retry:
+            if not changed:
                 metrics['parse_reused']+=1
                 return selected,prior,checksum,None
     doc=ingest.parse_document(source_file.read_bytes(),row['source'],adapter)
@@ -123,7 +122,7 @@ def reusable(lib,j,doc,required,metrics):
         return 'scan'
 
 
-def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=False,correct=()):
+def plan(project,run_id,*,adapter_path=None,required='same_context',correct=()):
     root,lib,final,out=roots(project,run_id)
     if required not in ('same_context','independent_context'): raise ValueError('invalid review requirement')
     provided=read_json(adapter_path) if adapter_path else {}
@@ -136,14 +135,14 @@ def plan(project,run_id,*,adapter_path=None,required='same_context',retry_parse=
     jobs=[]
     metrics=dict(inventory_passes=1,files_hashed=0,parsed=0,parse_reused=0,quarantined=0)
     # Validate every supplied visual adapter against its document before any cache write.
-    staged={row['source']:prepare_parse(lib,row,path,provided[row['source']],metrics,retry_parse=retry_parse)
+    staged={row['source']:prepare_parse(lib,row,path,provided[row['source']],metrics)
             for row,path in entries if row['source'] in provided}
     for row,source_file in entries:
         if source_file is None:
             jobs.append(dict(row,action='blocked',reason=row['error']))
             continue
         metrics['files_hashed']+=1
-        prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics,retry_parse=retry_parse)
+        prepared=staged.pop(row['source']) if row['source'] in staged else prepare_parse(lib,row,source_file,None,metrics)
         pk,doc,checksum=publish_parse(lib,prepared,metrics)
         j=dict(row,parse_key=pk,parse_checksum=checksum,parse_status=doc['parse_status'],backend=doc['backend'],parse_version=doc['parse_version'])
         if 'confirmation' in doc: j['confirmation']=doc['confirmation']

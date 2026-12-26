@@ -12,16 +12,6 @@ from research_core import information
 from research_core import validate
 
 
-def sources(db, *, include_inactive=False):
-    sql = ("SELECT s.source_id,s.hash,s.path,s.metadata,d.current_hash FROM source_versions s "
-           "JOIN sources d ON s.source_id=d.id")
-    if not include_inactive:
-        sql += " WHERE s.hash=d.current_hash"
-    return [dict(source_id=sid, hash=digest, path=path, metadata=json.loads(metadata),
-                 active=digest == current) for sid, digest, path, metadata, current in
-            db.execute(sql + " ORDER BY s.path")]
-
-
 def source_version(db, digest):
     row = db.execute("SELECT source_id,path,metadata FROM source_versions WHERE hash=?", (digest,)).fetchone()
     if not row:

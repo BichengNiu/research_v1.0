@@ -224,36 +224,6 @@ def reviewed_candidates(root, plan):
         return candidate_atoms(db, plan["candidate_versions"])
 
 
-def selection_choices(root, project_id):
-    """Frozen selections in this library that the project's current selection can be compared with."""
-    with closing(storage.open_library(Path(root)/"research.db")) as db:
-        choices = []
-        for item in list_projects(db):
-            state = read_state(db, item["id"])
-            for number, run in reversed(list(enumerate(runs(db, item["id"]), 1))):
-                if item["id"] == project_id and run == state.get("catalog_run"):
-                    continue
-                choices.append(dict(project_id=item["id"], name=item["name"], run=run, number=number,
-                                    current=run == state.get("catalog_run"),
-                                    service=state.get("selection_services", {}).get(run)))
-    return choices
-
-
-def compare_selections(root, base, current):
-    """Diff two frozen selections given as (project_id, run): what the current one added, dropped or re-classified."""
-    plans = [read_selection(root, project_id, run)[0]["selection"] for project_id, run in (base, current)]
-    versions = {**plans[0]["candidate_versions"], **plans[1]["candidate_versions"]}
-    with closing(storage.open_library(Path(root)/"research.db")) as db:
-        candidates = candidate_atoms(db, versions)
-    return selection.selection_diff(*plans, candidates), candidates, {**plans[0]["books"], **plans[1]["books"]}
-
-
-def runs(db,project_id):
-    project(db,project_id)
-    return [run for (run,) in db.execute("SELECT run_id FROM selection_runs WHERE project_id=? ORDER BY rowid",
-                                        (project_id,))]
-
-
 def read_selection(root,project_id,run):
     with closing(storage.open_library(Path(root)/"research.db")) as db:
         project(db,project_id)

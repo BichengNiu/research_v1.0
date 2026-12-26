@@ -212,27 +212,3 @@ def selected_atoms(db, project_id, run_id):
         "WHERE s.project_id=? AND s.run_id=? ORDER BY v.claim_id", (project_id, run_id)
     )
     return [json.loads(row[0]) for row in rows]
-
-
-def backup_library(db, target):
-    """Produce a consistent standalone SQLite snapshot, not a copy of a live WAL file."""
-    if db.in_transaction:
-        raise ValueError("cannot back up an uncommitted library transaction")
-    target = Path(target)
-    if target.exists():
-        raise FileExistsError(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    copy = sqlite3.connect(target)
-    try:
-        db.backup(copy)
-        if copy.execute("PRAGMA integrity_check").fetchone() != ("ok",):
-            raise ValueError("database backup failed integrity check")
-        if copy.execute("PRAGMA foreign_key_check").fetchone() is not None:
-            raise ValueError("database backup contains broken references")
-    except BaseException:
-        copy.close()
-        target.unlink(missing_ok=True)
-        raise
-    else:
-        copy.close()
-    return target

@@ -371,7 +371,7 @@ class AtomWorkflow(unittest.TestCase):
             def publish(request, model):
                 decisions, receipts = selection_mod.review_selection(folder,request,model,atoms,{},policy)
                 return selection.publish(folder,request["run"],"catalog",request["objective"],decisions,
-                    catalog_hash=catalog_hash,review_receipts=receipts,policy=policy,return_publication=True)
+                    catalog_hash=catalog_hash,review_receipts=receipts,policy=policy)
             first = dict(run="oil-selection",objective="Compare oil growth")
             publish(first, select)
             second = dict(run="oil-tourism-selection",objective="Compare growth in oil and tourism")
