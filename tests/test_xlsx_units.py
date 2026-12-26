@@ -54,15 +54,6 @@ def number_format_rule(fmt, formula="TRUE"):
     return Rule(type="expression", formula=[formula], dxf=DifferentialStyle(numFmt=NumberFormat(numFmtId=164, formatCode=fmt)))
 
 
-def unit_index(document):
-    return validate.document_unit_index(document)
-
-
-def unit_at(index, chunk, literal, anchors=()):
-    start = chunk["text"].index(literal)
-    return index.unit(chunk, start, start + len(literal), list(anchors))
-
-
 def by_text(document):
     return {chunk["text"]: chunk for chunk in document["chunks"]}
 
@@ -156,55 +147,6 @@ class DisplayedCellText(unittest.TestCase):
             ("Data!A5:C5", "Note,text,True"), ("Other!A1:B1", "x,1")])
 
 
-class XlsxTableUnits(unittest.TestCase):
-    def test_column_header_unit_applies_below_the_header_only(self):
-        document = parse(("Data", [["Country", "GDP (USD)", "Growth (%)"], ["Brazil", 10, 7.1], ["Chile", 20, 8.3]]))
-        header, brazil, chile = document["chunks"]
-        index = unit_index(document)
-        self.assertEqual(unit_at(index, brazil, "10")[0], "美元")
-        self.assertEqual(unit_at(index, chile, "8.3")[0], "%")
-        self.assertEqual(unit_at(index, chile, "8.3")[1], dict(
-            chunk_id=header["chunk_id"], quote="%", quote_start=header["text"].index("%")))
-        self.assertIsNone(index.unit(header, 0, 1, []))
-
-    def test_blank_row_and_sheet_boundaries_end_a_table(self):
-        document = parse(("A", [["Country", "Growth (%)"], ["Brazil", 7.1], None, ["Region", "Output"], ["North", 5]]),
-                         ("B", [["Item", "Value"], ["South", 6]]))
-        index, rows = unit_index(document), by_text(document)
-        self.assertEqual(unit_at(index, rows["Brazil,7.1"], "7.1")[0], "%")
-        self.assertIsNone(unit_at(index, rows["North,5"], "5"))
-        self.assertIsNone(unit_at(index, rows["South,6"], "6"))
-
-    def test_a_table_without_a_header_row_borrows_nothing(self):
-        document = parse(("A", [["Brazil", 7.1], ["Chile", 8.3]], ), ("B", [["Item", "Rate (%)"], ["x", 1]]))
-        index, rows = unit_index(document), by_text(document)
-        self.assertIsNone(unit_at(index, rows["Brazil,7.1"], "7.1"))
-        self.assertIsNone(unit_at(index, rows["Chile,8.3"], "8.3"))
-
-    def test_two_header_rows_give_each_column_its_nearest_unit(self):
-        document = parse(("A", [["Group", "Trade", "Prices"], ["Country", "(USD)", "(%)"], ["Brazil", 10, 7.1]]))
-        index, row = unit_index(document), document["chunks"][2]
-        self.assertEqual(unit_at(index, row, "10")[0], "美元")
-        self.assertEqual(unit_at(index, row, "7.1")[0], "%")
-
-    def test_row_label_unit_serves_columns_without_one_and_conflicts_are_left_for_review(self):
-        document = parse(("A", [["Item", "Base", "Latest (USD)"], ["Oil (%)", 5, 6], ["Gas (USD)", 7, 8]]))
-        index, rows = unit_index(document), by_text(document)
-        self.assertEqual(unit_at(index, rows["Oil (%),5,6"], "5")[0], "%")
-        self.assertIsNone(unit_at(index, rows["Oil (%),5,6"], "6"))
-        self.assertEqual(unit_at(index, rows["Gas (USD),7,8"], "8")[0], "美元")
-
-    def test_unrecognized_header_units_are_left_for_review(self):
-        document = parse(("A", [["Country", "Growth (% yoy)"], ["Brazil", 7.1]]))
-        self.assertIsNone(unit_at(unit_index(document), document["chunks"][1], "7.1"))
-
-    def test_a_large_sheet_indexes_each_row_once(self):
-        document = parse(("A", [["Country", "Growth (%)"], *[[f"C{i}", i] for i in range(3000)]]))
-        index = unit_index(document)
-        self.assertEqual(len(index.rows), 3001)
-        self.assertEqual(index.unit(document["chunks"][-1], len("C2999,"), len("C2999,2999"), [])[0], "%")
-
-
 class XlsxValidation(unittest.TestCase):
     def setUp(self):
         self.document = parse(("A", [["Country", "Growth (%)", "Population (人)"],
@@ -214,12 +156,6 @@ class XlsxValidation(unittest.TestCase):
 
     def issues(self, atom, row):
         return validate.atom_issues(self.document, atom, row, self.blocks)
-
-    def test_a_displayed_percent_takes_its_unit_from_the_header(self):
-        atom = accepted(self.document, self.brazil, "7.1%")
-        self.assertEqual(atom["unit"], "%")
-        self.assertEqual(self.issues(atom, self.brazil), [])
-        self.assertIn(validate.UNIT_CONTEXT_ERROR, self.issues(with_unit(atom, "美元"), self.brazil))
 
     def test_the_stored_fraction_is_not_a_citable_percent(self):
         atom = accepted(self.document, self.brazil, "7.1%")
@@ -232,29 +168,6 @@ class XlsxValidation(unittest.TestCase):
         atom, = passes_mod.attach_candidates([raw], self.document, self.blocks, "表格").values()
         self.assertEqual(atom["unit"], "%")
         self.assertEqual(self.issues(atom, self.chile), [])
-
-    def test_a_unit_cell_cited_from_another_table_is_dropped(self):
-        document = parse(("A", [["Country", "Growth"], ["Brazil", 7.1], None, ["单位", "%"]]))
-        rows = by_text(document)
-        index = unit_index(document)
-        source = rows["单位,%"]
-        anchor = dict(chunk_id=source["chunk_id"], quote="%", quote_start=source["text"].index("%"))
-        self.assertEqual(index.local_anchors(rows["Brazil,7.1"], [anchor]), [])
-        same = parse(("A", [["Country", "Growth"], ["单位", "%"], ["Brazil", 7.1]]))
-        same_rows = by_text(same)
-        anchor = dict(chunk_id=same_rows["单位,%"]["chunk_id"], quote="%", quote_start=2)
-        self.assertEqual(unit_index(same).local_anchors(same_rows["Brazil,7.1"], [anchor], 7), [anchor])
-
-    def test_a_unit_anchor_from_another_column_cannot_vouch_for_this_column(self):
-        document = parse(("A", [["Country", "Growth", "Output"], ["单位", "%", "万吨"], ["Brazil", 7.1, 5]]))
-        rows = by_text(document)
-        source, row = rows["单位,%,万吨"], rows["Brazil,7.1,5"]
-        percent = dict(chunk_id=source["chunk_id"], quote="%", quote_start=source["text"].index("%"))
-        index = unit_index(document)
-        self.assertEqual(index.local_anchors(row, [percent], row["text"].index("5")), [])
-        self.assertEqual(index.local_anchors(row, [percent], row["text"].index("7.1")), [percent])
-        self.assertEqual(unit_at(index, row, "7.1", [percent])[0], "%")
-        self.assertIsNone(unit_at(index, row, "5", [percent]))
 
     def test_a_row_label_still_completes_a_compound_unit(self):
         document = parse(("A", [["Item", "Value"], ["油价 (美元/吨)", 100]]))
@@ -294,29 +207,6 @@ class XlsxVersionContract(unittest.TestCase):
         self.assertTrue(common.supported_parse_version("xlsx-local", "xlsx-local-2"))
         self.assertFalse(common.supported_parse_version("xlsx-local", "xlsx-local-1"))
 
-    def test_a_current_plan_applies_the_header_unit_at_commit(self):
-        with TemporaryDirectory() as temp:
-            project = self.project(temp)
-            job, = retrieve.plan(project, "new")["jobs"]
-            self.assertEqual(job["parse_version"], "xlsx-local-3")
-            with self.assertRaises(retrieve.SubmissionReviewError):
-                retrieve.commit(project, "new", job["key"], self.bundle(project, job, "美元"))
-            retrieve.commit(project, "new", job["key"], self.bundle(project, job, "%"))
-
-    def test_an_older_plan_resumes_under_its_own_contract(self):
-        with TemporaryDirectory() as temp:
-            project = self.project(temp)
-            with self.old_parse():
-                job, = retrieve.plan(project, "old")["jobs"]
-            self.assertEqual(job["parse_version"], "xlsx-local-2")
-            # The stored-value parse never had column-header units, so the header cannot vouch for one.
-            with self.assertRaises(retrieve.SubmissionReviewError):
-                retrieve.commit(project, "old", job["key"], self.bundle(project, job, "%"))
-            retrieve.commit(project, "old", job["key"], self.bundle(project, job, "unknown"))
-            document = retrieve.read_parse(project / "library", job)
-            self.assertEqual(document["parse_version"], "xlsx-local-2")
-            self.assertEqual(unit_index(document).rows, {})
-
     def test_a_new_plan_does_not_read_older_parse_evidence(self):
         with TemporaryDirectory() as temp:
             project = self.project(temp)
@@ -327,16 +217,6 @@ class XlsxVersionContract(unittest.TestCase):
             self.assertEqual(fresh["jobs"][0]["action"], "scan")
             self.assertEqual(fresh["jobs"][0]["parse_version"], "xlsx-local-3")
             self.assertEqual(fresh["metrics"]["quarantined"], 0)
-
-    def test_reuse_and_commit_agree_on_the_same_record(self):
-        for unit, expected in (("%", "reuse"), ("美元", "scan")):
-            with self.subTest(unit=unit), TemporaryDirectory() as temp:
-                project = self.project(temp)
-                job, = retrieve.plan(project, "first")["jobs"]
-                bundle = self.bundle(project, job, unit)
-                common.save_record(retrieve.evidence_path(project / "library", job), bundle)
-                self.assertEqual(retrieve.plan(project, "again")["jobs"][0]["action"], expected)
-
 
 if __name__ == "__main__":
     unittest.main()

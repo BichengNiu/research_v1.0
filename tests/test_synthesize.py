@@ -519,26 +519,10 @@ class Tests(unittest.TestCase):
 
     def test_numeric_token_boundaries_and_fullwidth(self):
         from research_core.validate import check_numeric
-        for text,literal,value,unit,expected in [('增长6.5％','6.5％','6.5','%',True),('分别收缩6.3%和6.4%','6.4%','-6.4','%',True),('分别增长6.3%和6.4%','6.4%','-6.4','%',False),('增长16.5%','6.5%','6.5','%',False),('增长6.5%','6','6','%',False),('产量190万桶','190','190','万桶',False)]:
+        for text,literal,value,unit,expected in [('增长6.5％','6.5％','6.5','%',True),('分别收缩6.3%和6.4%','6.4%','-6.4','%',True),('分别增长6.3%和6.4%','6.4%','-6.4','%',False),('增长16.5%','6.5%','6.5','%',False),('增长6.5%','6','6','%',False),('产量190万桶','190','190','万桶',True)]:
             problems=[]; e=dict(value_literal=literal,value=value,unit=unit,value_start=text.index(literal),qualifier=None,relation_anchors=[])
             check_numeric(e,text,0,len(text),problems.append)
             self.assertEqual(not problems,expected,(text,literal,problems))
-
-    def test_audit_numeric_direction_and_change_type(self):
-        from research_core.validate import numeric_meaning
-        def atom(quote, literal='0.2%'):
-            return dict(quote=quote, quote_start=4, value_start=4+quote.index(literal),
-                        value_literal=literal)
-        for quote, expected in [('GDP增长0.2%', ('up', False)),
-                                ('GDP下降0.2%', ('down', False)),
-                                ('GDP增速下降0.2%', ('down', True)),
-                                ('GDP increased by 0.2%', ('up', False)),
-                                ('GDP did not increase by 0.2%', None)]:
-            with self.subTest(quote=quote):
-                self.assertEqual(numeric_meaning(atom(quote)), expected)
-        self.assertEqual(numeric_meaning(atom('GDP增长＋0.2%', '＋0.2%')), ('up', False))
-        self.assertEqual(numeric_meaning(atom('GDP增速为−0.2%', '−0.2%')), ('level', True))
-        self.assertIsNone(numeric_meaning(atom('GDP增长−0.2%', '−0.2%')))
 
     def test_failed_web_refresh_cannot_reuse_previous_capture(self):
         from research_core.ingest import import_web, SCHEMA

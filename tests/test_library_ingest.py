@@ -170,14 +170,8 @@ class SharedIntake(unittest.TestCase):
             details = [box for box in ui.expander if box.label == "技术细节"]
             self.assertEqual(len(details), 1)
             self.assertIn("partial numeric range", details[0].code[0].value)
-            state.pop("extraction_unit_sources")
-            state["error_detail"] += "\nunit not supported by literal/quoted unit context"
-            projects_mod.save(folder / "state.json", state)
-            ui.run()
-            self.assertIn("重试待处理资料", [button.label for button in ui.button])
             discard = next(button for button in ui.button if button.label == "只放弃失败文件")
             self.assertTrue(discard.proto.disabled)
-            self.assertTrue(any("上传订正版本" in caption.value for caption in ui.caption))
 
     def test_busy_write_lock_is_not_described_as_comparing_materials(self):
         from research_app import library_publish
@@ -194,7 +188,7 @@ class SharedIntake(unittest.TestCase):
         self.assertEqual(row(dict(kind="csv_row", location="page 2/table 1/row 4", page=2)), "")
         self.assertEqual(row(dict(kind="paragraph", location="line 7")), "")
 
-    def test_unit_pause_says_unit_to_verify_and_locates_rows(self):
+    def test_paused_page_locates_failed_rows_and_pages(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
@@ -204,14 +198,13 @@ class SharedIntake(unittest.TestCase):
             state["extraction_issues"][pdf] = [dict(page=None, row="工作表「经济」第 12 行", text="GDP 增长 5"),
                                                dict(page=None, row="第 7 行", text="出口 3"),
                                                dict(page=3, row="", text="进口 2")]
-            state["extraction_unit_sources"] = [pdf]
             projects_mod.save(folder / "state.json", state)
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
             ui.session_state["route"] = "intake/" + folder.name
             ui.run()
             self.assertFalse(ui.exception)
             visible = " ".join(item.proto.body for item in ui.get("html"))
-            for expected in ("单位待核对", "工作表「经济」第 12 行 · GDP 增长 5", "第 7 行 · 出口 3", "第 3 页 · 进口 2"):
+            for expected in ("以下原文未通过验收", "工作表「经济」第 12 行 · GDP 增长 5", "第 7 行 · 出口 3", "第 3 页 · 进口 2"):
                 self.assertIn(expected, visible)
 
     def test_failed_csv_and_xlsx_blocks_record_their_row(self):
@@ -222,7 +215,7 @@ class SharedIntake(unittest.TestCase):
             self.assertTrue(rows)
             self.assertTrue(all("row" in row for row in rows))
 
-    def test_single_model_unit_failure_can_be_retried(self):
+    def test_single_file_model_failure_can_be_retried(self):
         from streamlit.testing.v1 import AppTest
 
         with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
@@ -231,7 +224,7 @@ class SharedIntake(unittest.TestCase):
 
             def model(prompt, payload, **options):
                 if any(row["location"].startswith("page ") for row in payload.get("chunks", [])):
-                    raise host.InvalidModelOutput(validate.UNIT_CONTEXT_ERROR)
+                    raise host.InvalidModelOutput("模型响应缺少正文判断")
                 return intake_model(prompt, payload, **options)
 
             with self.assertRaises(passes.BatchReviewError) as failure:
@@ -239,54 +232,17 @@ class SharedIntake(unittest.TestCase):
             jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
             projects_mod.save(folder / "state.json", state)
             self.assertEqual(set(state["extraction_issues"]), {pdf})
-            self.assertEqual(state["extraction_unit_sources"], [pdf])
             ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
             ui.session_state["route"] = "intake/" + folder.name
             ui.run()
             self.assertFalse(ui.exception)
             self.assertIn("重试待处理资料", [button.label for button in ui.button])
             self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
-            self.assertTrue(any("若原文件缺少明确的单位" in caption.value and "通常可以直接点「重试待处理资料」" in caption.value
-                                for caption in ui.caption))
             state["phase"] = "retrieve_queued"
             with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
                 batches.retrieve_job(folder, state, intake_model)
             self.assertEqual([call.args[1]["source"] for call in work.call_args_list], [pdf])
             self.assertEqual(state["phase"], "evidence_review")
-
-    def test_mixed_unit_pause_keeps_retry_and_model_switch_for_other_files(self):
-        from streamlit.testing.v1 import AppTest
-
-        with TemporaryDirectory() as data, patch.dict("os.environ", {"RESEARCH_DATA_DIR": data, "RESEARCH_LOCAL_DEV": "1"}):
-            folder, state = mixed_intake(Path(data) / "unified")
-            paths = {row["label"]: row["source"] for row in state["sources"]}
-
-            def model(prompt, payload, **options):
-                for row in payload.get("chunks", []):
-                    if row["location"].startswith("page "):
-                        raise host.InvalidModelOutput(validate.UNIT_CONTEXT_ERROR)
-                    if row["location"].startswith("HTML block"):
-                        raise host.InvalidModelOutput("模型响应缺少正文判断")
-                return intake_model(prompt, payload, **options)
-
-            with self.assertRaises(passes.BatchReviewError) as failure:
-                batches.retrieve_job(folder, state, model)
-            jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
-            projects_mod.save(folder / "state.json", state)
-            self.assertEqual(set(state["extraction_issues"]), {paths["estimates.pdf"], paths["public.html"]})
-            self.assertEqual(state["extraction_unit_sources"], [paths["estimates.pdf"]])
-
-            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=60)
-            ui.session_state["route"] = "intake/" + folder.name
-            ui.run()
-            self.assertFalse(ui.exception)
-            retry = next((button for button in ui.button if button.label == "重试待处理资料"), None)
-            self.assertIsNotNone(retry)
-            self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
-            guidance = [item.value for item in ui.caption if "上传订正版本" in item.value]
-            self.assertEqual(len(guidance), 1)
-            self.assertIn("estimates.pdf", guidance[0])
-            self.assertNotIn("public.html", guidance[0])
 
     def test_discard_only_deletes_the_target_batch(self):
         old, _ = self.initialize([("old.txt", "机构A预计2026年石油GDP增长6.5%。".encode())])

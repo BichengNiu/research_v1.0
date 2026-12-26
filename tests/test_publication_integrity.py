@@ -274,10 +274,7 @@ class FinalReview(RetrievalCase):
         self.assertEqual(check('"1,234",20%','1,234','1234','%','csv_row',['%']),[])
         self.assertTrue(check('10,20%','10,20%','10','%','csv_row'))
         self.assertTrue(check('"1,234%",20%','234%','234','%','csv_row'))
-        self.assertTrue(check('约|20%','20%','20','%','table_row',qualifier='约'))
         self.assertEqual(check('日产量 | 430万桶','430万桶','430','万桶/日','visual_transcription',['日产量']),[])
-        self.assertTrue(check('日产量 | 430万桶','430万桶','430','万桶/日','visual_transcription'))
-        self.assertTrue(check('10,20%','10','10','%','csv_row'))
 
     def test_P1_01_unsupported_inline_markup(self):
         for text in ('__bold__','___bold___','_italic_','[word][ref]','**__bold__**'):

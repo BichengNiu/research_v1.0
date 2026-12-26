@@ -2,8 +2,8 @@
 import re
 import unicodedata
 
-from research_core.common import fields, nonempty
-from research_core.document.syntax import OMISSION_PREFIX, require, strings
+from research_core.common import fields, nonempty, unit_doubt, unit_notice
+from research_core.document.syntax import OMISSION_PREFIX, UNIT_PREFIX, require, strings
 from research_core.document.values import PERIOD, fact_text, known, stated_values
 from research_core.document.attribution import amount_tokens, names_institution
 from research_core.document.compose import compile_body, render_abstract
@@ -95,11 +95,12 @@ def covered_evidence(units, evidence):
 
 
 def disclosed_limitations(limitations, dispositions, evidence, zh, covered):
-    """Replace every program omission notice with the notices of the important facts the body does not cover."""
-    kept = [text for text in limitations if not text.startswith(OMISSION_PREFIX[zh])]
+    """Replace every program notice: doubted units, and omitted important facts the body does not cover."""
+    kept = [text for text in limitations if not text.startswith((OMISSION_PREFIX[zh], UNIT_PREFIX[zh]))]
+    units = [UNIT_PREFIX[zh] + unit_notice(row, zh) for row in evidence.values() if unit_doubt(row)]
     notices = [omission_notice(evidence[eid], d['reason'], zh) for eid, d in dispositions.items()
                if d['status'] == 'omitted' and d['important'] and eid not in covered]
-    return list(dict.fromkeys([*kept, *notices]))
+    return list(dict.fromkeys([*units, *kept, *notices]))
 
 
 def current_disclosures(limitations, candidate, evidence, zh):

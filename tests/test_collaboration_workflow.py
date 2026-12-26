@@ -343,7 +343,7 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertEqual(sum("extraction pass" in p for p in calls), 1)
             self.assertFalse(list((folder / "checkpoints" / "catalog").rglob("draft.json")))
 
-    def test_unmapped_numbers_block_if_direct_review_misses_them(self):
+    def test_unmapped_numbers_are_listed_if_direct_review_misses_them(self):
         fixture = atoms_fixture.AtomWorkflow()
         with TemporaryDirectory() as temp, patch.dict(os.environ, {"RESEARCH_DATA_DIR": temp}):
             folder = atoms_fixture.staged_project("alice", "Research", [("report.txt", b"Oil output increased 4%.")], False)
@@ -354,9 +354,11 @@ class CollaborationWorkflow(unittest.TestCase):
                 self.assertTrue(data["numeric_tokens"])
                 return fixture.extraction(prompt, data)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            with self.assertRaisesRegex(ValueError, "待解决原文块"):
-                batches_mod.retrieve_job(folder, state, model)
-            self.assertFalse((folder / "output" / "catalog").exists())
+            batches_mod.retrieve_job(folder, state, model)
+            _, audit, atoms, _ = retrieve.read_publication(folder, "catalog")
+            self.assertEqual(atoms, {})
+            notes = [row["reason"] for p in audit["profiles"] for row in p["coverage"]["unresolved"]]
+            self.assertTrue(any("原文数字「4%」未提取" in note for note in notes), notes)
 
     def test_synthesis_audit_records_actual_call_counts_by_category(self):
         with TemporaryDirectory() as temp:

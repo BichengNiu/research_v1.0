@@ -4,7 +4,7 @@ from collections import defaultdict, Counter
 from pathlib import Path
 from html.parser import HTMLParser
 from research_core.common import (TAXONOMY_VERSION, atomic, digest, figure_value, file_digest, institution_label, period_key,
-                    visual_location)
+                    unit_doubt, unit_notice, visual_location)
 from research_core.validate import locate, TAXONOMY
 
 def esc(v): return html.escape('未注明' if v is None else str(v), quote=True).replace('\r','&#13;')
@@ -95,6 +95,10 @@ CSS += """.filters{display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:1
 FILTER_JS = """<script>(()=>{const q=document.getElementById('search'),k=document.getElementById('kind'),o=document.getElementById('institution'),rows=[...document.querySelectorAll('#knowledge-table tbody tr')],c=document.getElementById('row-count');function filter(){let count=0;for(const r of rows){r.hidden=!(r.dataset.search.toLowerCase().includes(q.value.trim().toLowerCase())&&(!k.value||r.dataset.kind===k.value)&&(!o.value||r.dataset.institution===o.value));if(!r.hidden)count++}c.textContent=count+' 条'}q.addEventListener('input',filter);k.addEventListener('change',filter);o.addEventListener('change',filter);function reveal(){const hash=location.hash.slice(1),r=document.getElementById(hash);document.querySelectorAll('mark.focus-hit').forEach(m=>m.classList.remove('focus-hit'));if(r){for(let d=r.closest('details');d;d=d.parentElement.closest('details'))d.open=true}if(hash.startsWith('src-')&&r){const id=hash.slice(4),block=r.closest('[data-chunk]');if(block)block.querySelectorAll('mark').forEach(m=>{if(m.dataset.ids.split(' ').includes(id))m.classList.add('focus-hit')});r.scrollIntoView()}if(r&&r.closest('#knowledge-table')&&r.hidden){q.value=k.value=o.value='';filter();r.scrollIntoView()}}window.addEventListener('hashchange',reveal);window.addEventListener('beforeprint',()=>document.querySelectorAll('details').forEach(d=>d.open=true));reveal()})();</script>"""
 
 SEARCH_FIELDS=('summary','quote','indicator','geography','reference_period','value','unit','original_institution','attribution','report_title','publication_date','information_subtype')
+
+
+UNIT_MARK = '<br><strong class="unit-doubt">⚠ 单位待核</strong>'
+CSS += ".unit-doubt{color:#8a5a00;background:#fff0a0;padding:1px 4px}"
 
 
 def search_text(e):
@@ -246,6 +250,11 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
     counts=Counter(e['information_type'] for e in evidence.values())
     subtype_counts=Counter(e['information_subtype'] for e in evidence.values())
     institutions=Counter(esc(e.get('original_institution')) for e in evidence.values())
+    doubted={eid for eid,e in evidence.items() if unit_doubt(e)}
+    if doubted:
+        H.append(f'<div class="notice"><strong>单位待核 {len(doubted)} 条</strong>：单位未在原文引句或锚点中出现，请对照核对。<ul>'
+                 +''.join(f'<li><a href="#{esc(eid)}">{labels[eid]}</a> {esc(unit_notice(evidence[eid]))}</li>'
+                          for eid in evidence if eid in doubted)+'</ul></div>')
     H.append('<div class="filters"><label>搜索 <input id="search" type="search" placeholder="信息点、指标、时期、机构"></label><label>信息类型 <select id="kind"><option value="">全部</option>'+''.join(f'<option value="{esc(k)}">{esc(k)}</option>' for k in [k for k in TAXONOMY if k in counts])+'</select></label><label>原始机构 <select id="institution"><option value="">全部</option>'+''.join(f'<option value="{k}">{k}（{n}）</option>' for k,n in sorted(institutions.items(),key=lambda x:(-x[1],x[0])))+'</select></label><span id="row-count" aria-live="polite">'+str(len(evidence))+' 条</span></div>')
     H.append('<div class="table-wrap"><table id="knowledge-table"><thead><tr><th>编号</th><th>信息点</th><th>数值与时期</th><th>信息类型</th><th>原始机构</th><th>原文定位</th></tr></thead><tbody>')
     for eid,e in evidence.items():
@@ -253,7 +262,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
         other = parallel.get(eid)
         if other:
             link += f'<br><a href="#{esc(other)}">同一取值 · {labels[other]}</a>'
-        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-institution="{esc(e.get("original_institution"))}" data-search="{esc(labels[eid]+" "+search_text(e))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{html.escape(figure(e))}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(institution_label(e))}</td><td>{link}</td></tr>')
+        H.append(f'<tr id="{esc(eid)}" data-kind="{esc(e["information_type"])}" data-institution="{esc(e.get("original_institution"))}" data-search="{esc(labels[eid]+" "+search_text(e))}"><td>{labels[eid]}</td><td>{esc(e.get("summary"))}</td><td>{html.escape(figure(e))}{UNIT_MARK if eid in doubted else ""}</td><td>{esc(e["information_type"])}<br><small>{esc(e["information_subtype"])}</small></td><td>{esc(institution_label(e))}</td><td>{link}</td></tr>')
     H.append('</tbody></table></div>')
     H.append('<h2 id="appendix">2. 原文核验</h2>')
     if external: H.append('<p class="muted">移动报告时请同时保留 attachments/ 目录。</p>')
@@ -345,7 +354,7 @@ def render(docs, rows, raw_assets, retrieval_audit, output_dir=None, *, source_h
 
 def evidence_report(atoms, titles, status):
     """A portable report of accepted evidence, without embedding original files."""
-    from research_core.common import reader_location
+    from research_core.common import reader_location, unit_doubt, unit_notice
     from research_core.validate import display_quote
 
     labels = {"passed": "通过", "provisional": "暂定通过"}
@@ -354,12 +363,18 @@ def evidence_report(atoms, titles, status):
     rows = ['<h1>信息提取报告</h1>',
             '<p>验收状态：' + labels[status] + '；来源未独立核查。</p>',
             f'<p>{len(atoms)} 条信息</p>']
+    doubted = [atom for atom in atoms if unit_doubt(atom)]
+    if doubted:
+        rows.append(f'<p><strong>单位待核 {len(doubted)} 条</strong></p><ul>'
+                    + ''.join('<li>' + esc(unit_notice(atom)) + '</li>' for atom in doubted) + '</ul>')
     for index, atom in enumerate(atoms, 1):
         rows.append(f'<h2>{index}. {esc(atom["summary"])}</h2>')
         rows.append('<p>来源：' + esc(titles.get(atom["source"], atom["source"])) +
                     ' · ' + esc(reader_location(atom["location"])) + '</p>')
         rows.append('<p>证据标识：' + esc(atom["id"]) + ' · ' +
                     esc(atom["information_type"]) + '</p>')
+        if unit_doubt(atom):
+            rows.append('<p><strong style="background:#fff0a0">⚠ 单位待核：' + esc(atom["unit"]) + '</strong></p>')
         rows.append('<blockquote>' + esc(display_quote(atom)) + '</blockquote>')
     return ('<html lang="zh-CN"><body><main>' + ''.join(rows) + '</main></body></html>').encode("utf-8")
 

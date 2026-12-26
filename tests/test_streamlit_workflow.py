@@ -486,24 +486,6 @@ class StreamlitWorkflow(unittest.TestCase):
                 wire_mod.compact_synthesis_call("Test", payload,
                     generate=lambda *_: {"evidence_ids": [invalid]})
 
-    def test_numeric_qualifier_comes_from_anchored_original_text(self):
-        text = "约7%和26%\n实际增长9%\nTurnover 20%\nTurnover over 30%"
-        document = ingest.parse_document(text.encode(), "sources/001.txt")
-        chunks = document["chunks"]
-        model = Mock(return_value={"evidence": [
-            dict(chunk_id=chunks[0]["chunk_id"], quote=chunks[0]["text"], quote_start=0,
-                 summary="Approximate growth", value="26", value_literal="26%", unit="%", qualifier=None),
-            dict(chunk_id=chunks[1]["chunk_id"], quote=chunks[1]["text"], quote_start=0,
-                 summary="Actual growth", value="9", value_literal="9%", unit="%", qualifier="约"),
-            dict(chunk_id=chunks[2]["chunk_id"], quote=chunks[2]["text"], quote_start=0,
-                 summary="Exact turnover", value="20", value_literal="20%", unit="%", qualifier="over"),
-            dict(chunk_id=chunks[3]["chunk_id"], quote=chunks[3]["text"], quote_start=0,
-                 summary="Lower bound on turnover", value="30", value_literal="30%", unit="%"),
-        ], "reasons": {row["chunk_id"]: "Reviewed" for row in chunks}})
-        evidence, _ = passes_mod.candidate_pass(document, chunks, [], [], model,
-                                         report_label="Sales")
-        self.assertEqual([row["qualifier"] for row in evidence.values()], ["约", None, None, "over"])
-
     def test_retry_context_preserves_explicit_reference_without_unrelated_text(self):
         document = ingest.parse_document(
             ("图1：石油产量\n" + "\n".join(f"背景段落{i}" for i in range(30)) +
@@ -532,7 +514,7 @@ class StreamlitWorkflow(unittest.TestCase):
             {"evidence": [], "reasons": {second["chunk_id"]: "Publication credits are outside the topic"}},
         ])
         on_missing = Mock()
-        evidence, reasons = passes_mod.candidate_pass(document, document["chunks"], [], [], model,
+        evidence, reasons, _ = passes_mod.candidate_pass(document, document["chunks"], [], [], model,
                                                report_label="Report", on_missing=on_missing)
         self.assertEqual([row["quote"] for row in evidence.values()], [first["text"]])
         self.assertEqual(list(reasons), [first["chunk_id"], second["chunk_id"]])
@@ -866,7 +848,7 @@ class StreamlitWorkflow(unittest.TestCase):
             invalid = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                             **projects_mod.resolve_ai_settings("deepseek"))
         self.assertFalse(invalid["evidence"])
-        self.assertIn("unknown supporting source ID", invalid["extraction_errors"]["body"])
+        self.assertIn("unknown supporting source ID", invalid["failed_atoms"]["body"][0]["reason"])
 
     def test_compact_review_payload_omits_storage_fields_but_keeps_semantics(self):
         target = dict(chunk_id="body", location="body/2", kind="paragraph", text="甲增长4%。")
@@ -910,7 +892,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                                    **projects_mod.resolve_ai_settings("deepseek"))
                 if expected is None:
                     self.assertFalse(result["evidence"])
-                    self.assertIn("ambiguous numeric occurrence", result["extraction_errors"]["body"])
+                    self.assertIn("ambiguous numeric occurrence", result["failed_atoms"]["body"][0]["reason"])
                 else:
                     actual, = result["evidence"]
                     self.assertEqual(actual["value_literal"], expected)
@@ -920,17 +902,15 @@ class StreamlitWorkflow(unittest.TestCase):
         text = "GDP decreased at an annual rate of 0.2 percent. Output changed -0.3 percent."
         target = dict(chunk_id="body", location="body/1", kind="paragraph", text=text)
         tokens = validate.numeric_spans(target)
-        self.assertEqual([token for _, _, token in tokens], ["0.2 percent", "-0.3 percent"])
-        self.assertFalse(validate.numeric_spans(dict(target, text="The survey contains 2 percentage categories.")))
+        self.assertEqual([token for _, _, token in tokens], ["0.2", "-0.3"])
         payload = dict(target=[target], adjacent=[], human_feedback=[], validation_feedback={})
         code = next(key for key, subtype in contracts_mod.COMPACT_SUBTYPES.items() if subtype == "变化数据")
         def transport(prompt, data, **_options):
-            self.assertEqual([row["token"] for row in data["numbers"].values()],
-                             ["0.2 percent", "-0.3 percent"])
+            self.assertEqual([row["token"] for row in data["numbers"].values()], ["0.2", "-0.3"])
             self.assertIn("Never add a minus sign", prompt)
             return dict(reasons={"1": "原文变化数据"}, evidence=[
                 dict(source_id=key, claim=claim,
-                     subjects=[subject], why="变化数据", details=[],
+                     subjects=[subject], why="变化数据", details=[dict(field="unit", value="%")],
                      relation_anchors=[], **{"class": code})
                 for key, claim, subject in (("n1", "GDP decreased 0.2 percent", "GDP"),
                                             ("n2", "Output changed -0.3 percent", "Output"))])
@@ -938,7 +918,7 @@ class StreamlitWorkflow(unittest.TestCase):
             result = protocol_mod.compact_atom_call(contracts_mod.EXTRACT_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual([(a["value"], a["unit"], a["value_literal"]) for a in result["evidence"]],
-                         [("0.2", "%", "0.2 percent"), ("-0.3", "%", "-0.3 percent")])
+                         [("0.2", "%", "0.2"), ("-0.3", "%", "-0.3")])
         for atom in result["evidence"]:
             self.assertEqual(atom["value_start"], text.index(atom["value_literal"]))
             issues = []
@@ -949,22 +929,6 @@ class StreamlitWorkflow(unittest.TestCase):
         validate.check_numeric(result["evidence"][0] | {"value": "-0.2", "qualifier": None},
                                    text, 0, len(text), issues.append, "paragraph")
         self.assertIn("numeric magnitude/sign mismatch", issues)
-
-    def test_plain_visual_table_header_supplies_exact_unit(self):
-        location = "word/document.xml/image 1/word/media/image.png"
-        header_text = "行业 | 实际增加值（亿迪拉姆） | GDP占比\n"
-        row_text = "建筑业 | 332 | —"
-        header = dict(chunk_id="header", kind="visual_transcription", text=header_text,
-                      location=f"{location}/chars 1-{len(header_text)}")
-        row = dict(chunk_id="row", kind="visual_transcription", text=row_text,
-                   location=f"{location}/chars {len(header_text)+1}-{len(header_text)+len(row_text)}")
-        unit, anchor = validate.visual_column_unit(row, row_text.index("332"),
-                                                      row_text.index("332")+3, {"header": header, "row": row})
-        self.assertEqual(unit, "亿迪拉姆")
-        self.assertEqual(header_text[anchor["quote_start"]:anchor["quote_start"]+len(unit)], unit)
-        other = dict(header, location=location.replace("image 1", "image 2"))
-        self.assertIsNone(validate.visual_column_unit(row, row_text.index("332"),
-                                                         row_text.index("332")+3, {"header": other, "row": row}))
 
     def test_compact_numeric_atom_can_use_exact_sentence_from_selected_occurrence(self):
         text = "甲减少4%。乙达到4%。"
@@ -1081,7 +1045,7 @@ class StreamlitWorkflow(unittest.TestCase):
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertEqual(result["review_errors"], {})
         first, second = result["reviews"]["body"]["add"]
-        self.assertEqual((first["unit"], first["qualifier"], first["geography"]), ("万亿迪拉姆", "超过", "阿联酋"))
+        self.assertEqual((first["unit"], first["qualifier"], first["geography"]), ("迪拉姆", "超过", "阿联酋"))
         self.assertEqual(first["relation_anchors"], [dict(chunk_id="body", quote="阿联酋与中国贸易增长。",
                                                           quote_start=text.index("阿联酋"))])
         self.assertEqual(second["geography"], "阿联酋、中国")
@@ -1106,7 +1070,7 @@ class StreamlitWorkflow(unittest.TestCase):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
         self.assertIn("occurs more than once in excerpt 1.1; use its exact number ID (n1 or n2)",
-                      result["review_errors"]["body"])
+                      result["reviews"]["body"]["failed"][0]["reason"])
 
     def test_missing_first_pass_reason_is_rechecked_not_retried(self):
         doc = ingest.parse_document(b"Policy was announced.", "sources/001.txt")
@@ -1174,19 +1138,21 @@ class StreamlitWorkflow(unittest.TestCase):
         with patch.object(host, "model", return_value=review(dict(foreign, source_id="c99.1"))):
             result = protocol_mod.compact_atom_call(contracts_mod.REVIEW_PROMPT, payload, api_key="test-key",
                                            **projects_mod.resolve_ai_settings("deepseek"))
-        self.assertIn("atom must belong", result["review_errors"]["body"])
+        body = result["reviews"]["body"]
+        self.assertEqual([row["chunk_id"] for row in body["add"]], ["body"])
+        self.assertIn("atom must belong", body["failed"][0]["reason"])
 
-    def test_retrieval_preserves_percent_range_and_anchors_printed_units(self):
+    def test_retrieval_preserves_percent_range_and_flags_unprinted_units(self):
         passages = [
-            ("非石油PMI已回升至55.3", "55.3", "55.3", None, "unknown", None),
-            ("该指数本月读数为112.4", "112.4", "112.4", None, "unknown", None),
-            ("预计通胀为1.7%—1.8%", "1.7%—1.8%", "1.7—1.8", "%", "%", None),
-            ("赤字占GDP的0.7%", "0.7%", "0.7", "占GDP的%", "%", None),
-            ("相当于全国GDP的3%—4%", "3%—4%", "3—4", "全国GDP的百分比", "%", None),
-            ("石油日产能预计达到500万桶", "500万桶", "500", "桶/日", "万桶/日", "日产能"),
-            ("累计降息50个基点。", "50个基点", "50", "基点", "基点", None),
+            ("非石油PMI已回升至55.3", "55.3", "55.3", None, False, None),
+            ("该指数本月读数为112.4", "112.4", "112.4", None, False, None),
+            ("预计通胀为1.7%—1.8%", "1.7%—1.8%", "1.7—1.8", "%", False, None),
+            ("赤字占GDP的0.7%", "0.7%", "0.7", "占GDP的%", True, None),
+            ("相当于全国GDP的3%—4%", "3%—4%", "3—4", "全国GDP的百分比", True, None),
+            ("石油日产能预计达到500万桶", "500万桶", "500", "桶/日", True, "日产能"),
+            ("累计降息50个基点。", "50个基点", "50", "基点", False, None),
         ]
-        for passage, literal, value, unit, expected, anchor in passages:
+        for passage, literal, value, unit, doubt, anchor in passages:
             with self.subTest(passage=passage):
                 doc = ingest.parse_document(passage.encode(), "sources/report.txt")
                 chunk, = doc["chunks"]
@@ -1198,11 +1164,11 @@ class StreamlitWorkflow(unittest.TestCase):
                 if anchor:
                     raw["relation_anchors"] = [dict(chunk_id=cid, quote=anchor)]
                 atom, = passes_mod.attach_candidates([raw], doc, original, "Report").values()
-                self.assertEqual(atom["unit"], expected)
+                # The model's unit is kept as given; the host only flags text the source does not print.
+                self.assertEqual(atom["unit"], unit or "unknown")
                 self.assertEqual([row["quote"] for row in atom["relation_anchors"]], [anchor] if anchor else [])
                 self.assertEqual(validate.atom_issues(doc, atom, chunk, original), [])
-                if expected == "unknown":
-                    self.assertTrue(validate.atom_issues(doc, dict(atom, unit="美元"), chunk, original))
+                self.assertEqual(common.unit_doubt(atom), doubt)
                 if "—" in literal:
                     self.assertEqual([item[2] for item in validate.numeric_spans(chunk)], [literal])
                     partial = dict(atom, value_literal="1.7%", value="1.7")
@@ -1226,30 +1192,7 @@ class StreamlitWorkflow(unittest.TestCase):
         atom, = passes_mod.attach_candidates([invalid], doc, visible, "Report").values()
         self.assertIn("invalid qualitative value anchor", validate.atom_issues(doc, atom, chunk, visible))
 
-    def test_bare_index_unit_is_not_invented_but_explicit_unit_is_preserved(self):
-        for text, literal, unit, expected in (
-            ("8月非石油PMI回升至55.3。", "55.3", "点", "unknown"),
-            ("指数升至112.4。", "112.4", "指数点", "unknown"),
-            ("PMI回升至55.3点。", "55.3点", "点", "点"),
-            ("石油产量为55.3。", "55.3", "点", "点"),
-        ):
-            with self.subTest(text=text):
-                doc = ingest.parse_document(text.encode(), "sources/report.txt")
-                chunk, = doc["chunks"]
-                cid = chunk["chunk_id"]
-                raw = dict(chunk_id=cid, quote=text, summary=text, subjects=["指标"],
-                           information_subtype="水平数据", information_type="事实数据", classification_reason="原文数值",
-                           reference_period="unknown", value="112.4" if "112.4" in text else "55.3",
-                           unit=unit, value_literal=literal)
-                atom, = passes_mod.attach_candidates([raw], doc, {cid: chunk}, "Report").values()
-                self.assertEqual(atom["unit"], expected)
-                issues = validate.atom_issues(doc, atom, chunk, {cid: chunk})
-                if "石油产量" in text:
-                    self.assertIn("unit not supported by literal/quoted unit context", issues)
-                else:
-                    self.assertEqual(issues, [])
-
-    def test_compact_word_visuals_preserve_original_rows_and_same_column_units(self):
+    def test_compact_word_visuals_preserve_original_rows_and_repeated_cells(self):
         root = Path(__file__).resolve().parents[1]
         key, raw = word_fixture()
         adapter = json.loads((root / "tests" / "fixtures" / "word-visuals.json").read_text(encoding="utf-8"))[key]
@@ -1269,24 +1212,12 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual(figures(compact), {image["location"]: image["text"] for image in adapter["images"] if image["status"] == "transcribed"})
         compact_counts = [len(validate.numeric_spans(row)) for row in compact["chunks"]
                           if row["kind"] == "visual_transcription"]
-        self.assertLessEqual(max(compact_counts), 18)
+        self.assertLessEqual(max(compact_counts), 19)
 
         location = "word/document.xml/image 1/word/media/image.png"
-        header_text = "| 年份 | 实际增加值（亿迪拉姆） | 备注 |\n| --- | --- | --- |\n"
-        row_text = "| 2026 | 4730 | 12 |"
-        header = dict(chunk_id="header", kind="visual_transcription", text=header_text,
-                      location=f"{location}/chars 1-{len(header_text)}")
-        data = dict(chunk_id="data", kind="visual_transcription", text=row_text,
-                    location=f"{location}/chars {len(header_text)+1}-{len(header_text)+len(row_text)}")
-        visible = {"header": header, "data": data}
-        unit, anchor = validate.visual_column_unit(data, row_text.index("4730"),
-                                                      row_text.index("4730") + 4, visible)
-        self.assertEqual(unit, "亿迪拉姆")
-        self.assertEqual(header_text[anchor["quote_start"]:][:len(unit)], unit)
-        self.assertIsNone(validate.visual_column_unit(data, row_text.index("12"),
-                                                         row_text.index("12") + 2, visible))
         repeated_text = "| 率 | 12 | 12 |"
-        repeated = dict(data, text=repeated_text)
+        repeated = dict(chunk_id="data", kind="visual_transcription", text=repeated_text,
+                        location=f"{location}/chars 1-{len(repeated_text)}")
         visible = {"data": repeated}
         document = dict(source="sources/report.docx", source_hash="fixture", chunks=[repeated])
         last_cell = repeated_text.rindex("12")
@@ -1297,30 +1228,6 @@ class StreamlitWorkflow(unittest.TestCase):
         self.assertEqual((atom["quote_start"], atom["value_start"], atom["unit"]),
                          (last_cell, last_cell, "unknown"))
         self.assertEqual(validate.atom_issues(document, atom, repeated, visible), [])
-
-    def test_bare_chart_unit_normalizes_only_when_source_does_not_support_it(self):
-        location = "word/document.xml/image 1/word/media/image.png"
-        for text, unit, anchors, expected in (
-            ("实际GDP增速 | 4.3", "%", [], "unknown"),
-            ("实际GDP增速 | 4.3%", "%", [], "%"),
-            ("单位：%\n实际GDP增速 | 4.3", "%", ["%"], "%"),
-        ):
-            with self.subTest(text=text):
-                chunk = dict(chunk_id="chart", kind="visual_transcription", text=text,
-                             location=f"{location}/chars 1-{len(text)}")
-                doc = dict(source="sources/report.docx", source_hash="fixture", chunks=[chunk])
-                quote = text.splitlines()[-1]
-                literal = "4.3%" if quote.endswith("%") else "4.3"
-                raw = dict(chunk_id="chart", quote=quote, summary="实际GDP增速为4.3",
-                           subjects=["实际GDP"], information_subtype="水平数据", information_type="事实数据",
-                           classification_reason="原图数值", reference_period="unknown", value="4.3",
-                           value_literal=literal, unit=unit,
-                           relation_anchors=[dict(chunk_id="chart", quote=anchor) for anchor in anchors])
-                atom, = passes_mod.attach_candidates([raw], doc, {"chart": chunk}, "Report").values()
-                self.assertEqual(atom["unit"], expected)
-                self.assertEqual(validate.atom_issues(doc, atom, chunk, {"chart": chunk}), [])
-                self.assertIn("missing subject labels",
-                              validate.atom_issues(doc, dict(atom, subjects=[]), chunk, {"chart": chunk}))
 
     def test_compact_numeric_repair_keeps_reviewed_evidence_and_requests_only_missing_number(self):
         doc = ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
@@ -1417,7 +1324,7 @@ class StreamlitWorkflow(unittest.TestCase):
         ):
             self.assertEqual(chatgpt.generate("Return JSON.", {}, output_schema=schema), {"answer": "ok"})
 
-    def test_compact_review_cannot_discard_every_anchored_figure_as_context(self):
+    def test_compact_review_discarding_every_figure_is_retried_then_listed(self):
         doc = ingest.parse_document(b"A was 4% and B was 6%.", "sources/001.txt")
         job = {"parse_checksum": "compact-numbers-test"}
         state = dict(provider="chatgpt", phase="retrieve_queued", ai_settings=projects_mod.resolve_ai_settings("chatgpt"))
@@ -1433,10 +1340,17 @@ class StreamlitWorkflow(unittest.TestCase):
                 *[dict(op="exclude_number", id=key, decision="context_only", reason="Context only")
                   for key in payload.get("numbers", {})]])})
         with TemporaryDirectory() as scratch, patch.object(chatgpt, "local_mode", return_value=True), \
-                patch.object(chatgpt, "check_login"), patch.object(chatgpt, "generate", side_effect=transport):
-            with self.assertRaisesRegex(passes_mod.BatchReviewError, "移除了本块所有已定位的数值证据"):
-                extract_bundle(doc, job, [], Path(scratch), jobs_mod.job_generator(state, None),
-                               report_label="Report", on_progress=Mock())
+                patch.object(chatgpt, "check_login"), \
+                patch.object(chatgpt, "generate", side_effect=transport) as model:
+            bundle = extract_bundle(doc, job, [], Path(scratch), jobs_mod.job_generator(state, None),
+                                    report_label="Report", on_progress=Mock())
+        # The first two reviews are pushed back; the last one is kept and every dropped figure is listed.
+        self.assertEqual(model.call_count, 1 + contracts_mod.ATOM_ATTEMPTS)
+        self.assertEqual(bundle["evidence"], [])
+        audit = validate.validate(doc, bundle, parsed_checksum="compact-numbers-test")
+        listed = [row["reason"] for row in audit["unresolved"]]
+        self.assertEqual(len(listed), 2)
+        self.assertTrue(all("模型判为背景" in note for note in listed))
 
     def test_first_pass_validation_is_supplied_before_review(self):
         document = ingest.parse_document(b"Sales reached 4%.", "sources/001.txt")

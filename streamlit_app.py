@@ -1463,6 +1463,34 @@ def source_titles(state):
             or row["label"] for row in state["sources"]}
 
 
+UNIT_MARK = "⚠ 单位待核"
+
+
+def unit_mark(atom):
+    return UNIT_MARK if common.unit_doubt(atom) else ""
+
+
+def unit_doubt_notice(atoms, titles):
+    """A list of evidence opens with every item whose unit its source does not print."""
+    doubted = [atom for atom in atoms if common.unit_doubt(atom)]
+    if not doubted:
+        return
+    st.warning(f"**{UNIT_MARK} {len(doubted)} 条**：以下数值的单位未在原文引句或锚点中出现，请对照原文核对。")
+    st.dataframe([{"信息": atom["summary"], "数值": atom["value"], "单位": atom["unit"],
+                   "原文引句": validate.display_quote(atom), "来源": titles.get(atom["source"], atom["source"])}
+                  for atom in doubted], hide_index=True, width="stretch")
+
+
+def pending_items(profiles, titles):
+    """Withheld and unextracted items and open review notes; doubted units are listed by unit_doubt_notice."""
+    rows = [{"来源": titles.get(profile["source"], profile["source"]), "事项": note["reason"]}
+            for profile in profiles for note in profile["coverage"].get("unresolved", [])
+            if "evidence_id" not in note]
+    if rows:
+        with st.expander(f"待核清单 {len(rows)} 条（未入库、未提取的数值与复查意见）"):
+            st.dataframe(rows, hide_index=True, width="stretch")
+
+
 def show_quote(row, chunks, label=None):
     st.caption(f"{label or row['source']} · {row['location']}")
     if web := row.get("web_source"):
@@ -1660,6 +1688,7 @@ def draft_view(folder, state, *, current=None):
         if diagnostics:
             with st.expander("复核技术细节"):
                 st.code("\n".join(map(without_review_locations, diagnostics)), language=None)
+    unit_doubt_notice(by_id.values(), dict(library_source_titles(folder.parents[1])))
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
@@ -2448,16 +2477,6 @@ def paused_intake_review(folder, state, committed):
     except (ValueError, OSError):
         st.warning("暂时无法读取已验收的资料。请查看技术细节，保留原件和当前批次。")
     else:
-        failed = labels.keys() - profiles.keys()
-        if "extraction_unit_sources" in state:
-            unit_sources = failed.intersection(state["extraction_unit_sources"])
-        elif len(failed) == 1 and (state.get("extraction_unit_issue") or validate.UNIT_CONTEXT_ERROR in diagnostic):
-            unit_sources = failed
-        else:
-            # Older pauses only have source-prefixed diagnostic lines. A batch flag alone
-            # cannot identify a failed file when there is more than one.
-            unit_sources = {line.split(":", 1)[0] for line in diagnostic.splitlines()
-                            if validate.UNIT_CONTEXT_ERROR in line} & failed
         for source, label in labels.items():
             if source in profiles and source not in issues:
                 continue
@@ -2468,18 +2487,14 @@ def paused_intake_review(folder, state, committed):
                 lines.append(html.escape(page + excerpt[:140] + ("…" if len(excerpt) > 140 else "")))
             if len(issues.get(source, [])) > 4:
                 lines.append(f"还有 {len(issues[source]) - 4} 处待核对，可展开技术细节。")
-            reason = "单位待核对：需要核对以下原文中的数值和单位" if source in unit_sources else "以下原文未通过验收"
-            st.html(f"<div><strong>{html.escape(label)}</strong>：{reason}" +
+            st.html(f"<div><strong>{html.escape(label)}</strong>：以下原文未通过验收" +
                     "".join(f"<br><span>{line}</span>" for line in lines) + "</div>")
-        if unit_sources:
-            names = "、".join(label for source, label in labels.items() if source in unit_sources)
-            st.caption(f"「{names}」中 AI 写的单位与原文印刷的单位不一致，通常可以直接点「重试待处理资料」（不保证每次通过）。"
-                       "若重试仍失败，请核对原文单位：若原文件缺少明确的单位，"
-                       "可补齐数值旁或表头的单位。确认已验收资料入库后，可放弃失败文件并上传订正版本。")
         if issues:
             st.caption("「重试待处理资料」只会重新处理未通过的文件。")
         if committed:
             st.caption(f"本批已入库 {len(committed)} 份资料。")
+        unit_doubt_notice(atoms.values(), labels)
+        pending_items(profiles.values(), labels)
         ready = [source for source in labels if source in profiles and source not in committed]
         if ready:
             picked = st.multiselect("已验收，可确认入库的资料", ready, default=ready, format_func=labels.__getitem__,
@@ -2522,8 +2537,10 @@ def intake_batch_page(folder):
         st.markdown(f"**{len(state['sources'])} 份资料 · {len(atoms)} 条信息**")
         st.caption("新增 / 补充 / 重复数量将在入库时计算。")
         titles = source_titles(state)
-        st.dataframe([{"信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
+        unit_doubt_notice(atoms.values(), titles)
+        st.dataframe([{"标记": unit_mark(a), "信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
+        pending_items(audit["profiles"], titles)
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center",
                           gap="small", key="intake-publish-actions"):
             with st.popover("下载"):
@@ -2785,14 +2802,20 @@ def add_material(pid, label="补充研究资料", key="project-add-material", bu
         st.rerun()
 
 
+def library_source_titles(root):
+    """(path, title) of each current library source: bibliography title, else the uploaded label."""
+    with closing(storage.open_library(root / "research.db")) as db:
+        return db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
+                          "nullif(json_extract(s.metadata,'$.label'),''),s.path) FROM source_versions s "
+                          "JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
+
+
 def project_selection(root, folder, state, step_key):
     phase = state["phase"]
     pid = folder.name
     with closing(storage.open_library(root / "research.db")) as db:
         total = db.execute("SELECT count(*) " + search.CURRENT).fetchone()[0]
-        sources = db.execute("SELECT s.path,coalesce(nullif(json_extract(s.metadata,'$.bibliography.title.value'),''),"
-                             "nullif(json_extract(s.metadata,'$.label'),''),s.path) FROM source_versions s "
-                             "JOIN sources d ON d.current_hash=s.hash ORDER BY s.path").fetchall()
+    sources = library_source_titles(root)
     if not total:
         st.info("资料库暂无有效信息。请先添加资料，再查找相关信息。"
                 if not state.get("catalog_run") else "当前资料库没有有效信息，已选定的研究信息仍可使用。")
@@ -2844,7 +2867,8 @@ def project_selection(root, folder, state, step_key):
         if execution.get("run") == run:
             show_service_changes(execution.get("service_changes", []))
         titles = dict(sources)
-        rows = [{"信息": a["summary"], "分类": a.get("information_type", ""),
+        unit_doubt_notice(atoms.values(), titles)
+        rows = [{"标记": unit_mark(a), "信息": a["summary"], "分类": a.get("information_type", ""),
                  "来源": titles.get(a["source"], a["source"])}
                 for a in atoms.values()]
         atom_list = list(atoms.values())
@@ -2853,6 +2877,7 @@ def project_selection(root, folder, state, step_key):
         if picked:
             st.caption("原文")
             st.text(validate.display_quote(atom_list[picked[0]]))
+        pending_items(audit["profiles"], titles)
         with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
             with st.popover("下载"):
                 report_downloads((folder / "output" / run / "report.html").read_bytes(),

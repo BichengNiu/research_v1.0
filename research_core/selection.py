@@ -5,7 +5,7 @@ import tempfile
 import re
 
 from research_core.common import (VERSION, atomic, decode, digest, ensure_available, fields, figure_value,
-                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, run_paths, save_record, seal, write_json, write_jsonl)
+                    institution_label, key, load_record, nonempty, period_key, publication_files, reader_location, record_payload, run_paths, save_record, seal, write_json, write_jsonl, unit_doubt, unit_notice)
 
 VERSION_SELECTION = 'selection-2'
 SHARED_SELECTION = 'shared-selection-1'
@@ -159,14 +159,29 @@ def page(title, body):
             + body + '</main></body></html>').encode('utf-8')
 
 
+def unit_marks(chosen):
+    """The doubted units frozen with a selection. Its report re-renders from the plan, so one published without
+    marks stays byte-identical."""
+    doubted = sorted(eid for eid, atom in chosen.items() if unit_doubt(atom))
+    return {'unit_doubts': doubted} if doubted else {}
+
+
+def check_unit_marks(plan, chosen):
+    if not set(plan.get('unit_doubts', ())) <= chosen.keys():
+        raise ValueError('unit marks must name selected evidence')
+
+
 def render(plan, chosen, candidates):
     """Selected evidence with reasons, the forecast coverage of all candidates, and every exclusion with its reason."""
     decisions = plan['decisions']
+    marked = set(plan.get('unit_doubts', ()))
     rows = []
     for atom in chosen.values():
         rows.append('<li><strong>' + escape(atom['summary']) + '</strong><p class="meta"><span class="role">'
                     + ROLE_LABELS[atom['relevance']] + '</span> ' + atom_meta(plan, atom) + '</p><blockquote>'
-                    + escape(atom['quote']) + '</blockquote><p class="reason"><span>选入理由：</span>'
+                    + escape(atom['quote']) + '</blockquote>'
+                    + ('<p class="meta"><strong>⚠ 单位待核：' + escape(atom['unit']) + '</strong></p>' if atom['id'] in marked else '')
+                    + '<p class="reason"><span>选入理由：</span>'
                     + escape(atom['relevance_reason']) + '</p></li>')
     excluded = [eid for eid in candidates if decisions[eid]['role'] == 'exclude']
     dropped = ''.join('<li><strong>' + escape(candidates[eid]['summary']) + '</strong><p class="meta">'
@@ -176,6 +191,10 @@ def render(plan, chosen, candidates):
     summary = (f'逐项审查 {len(decisions)} 条，选入 {len(chosen)} 条（'
                + '、'.join(f'{label} {count} 条' for label, count in counts.items() if count)
                + f'），未选入 {len(excluded)} 条。来源未独立核查。')
+    doubted = [atom for atom in chosen.values() if atom['id'] in marked]
+    if doubted:
+        summary += (f'</p><p class="summary"><strong>单位待核 {len(doubted)} 条</strong></p><ul>'
+                    + ''.join('<li>' + escape(unit_notice(atom)) + '</li>' for atom in doubted) + '</ul><p class="summary">')
     return page('相关信息选取', '<p class="question">' + escape(plan['objective']) + '</p><p class="summary">' + summary
                 + '</p><h2>核心预测覆盖</h2>' + render_coverage(forecast_coverage(candidates, decisions))
                 + f'<h2>选入的信息（{len(chosen)} 条）</h2><ol>' + ''.join(rows) + '</ol>'
@@ -257,7 +276,9 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
     validate_decisions(decisions, atoms)
     snapshot = selection_plan(catalog_run, catalog_hash, plan, objective, decisions, review_receipts=review_receipts, policy=policy)
     if final.exists():
-        if load_record(final / 'plan.json') != snapshot:
+        published = load_record(final / 'plan.json')
+        published.pop('unit_doubts', None)
+        if published != snapshot:
             raise ValueError('selection run already belongs to a different request')
         from research_core.retrieve import verify_run
         return verify_run(project, run)
@@ -265,6 +286,7 @@ def publish(project, run, catalog_run, objective, decisions, *, catalog_hash, re
     chosen = selected_atoms(atoms, decisions)
     if not chosen:
         raise ValueError('no evidence matched the research question')
+    snapshot.update(unit_marks(chosen))
     with tempfile.TemporaryDirectory(prefix='.selection-', dir=final.parent) as area:
         staged = Path(area)
         save_record(staged / 'plan.json', snapshot)
@@ -286,15 +308,17 @@ def read_selection(project, run, final, audit, audit_bytes):
     if snapshot.get('selection_version') == SHARED_SELECTION:
         return read_shared(snapshot, captured, audit, audit_bytes, files)
     fields(snapshot, ('selection_version', 'catalog_run', 'catalog_audit_hash', 'atom_version',
-                      'objective', 'method', 'decisions'), ('review_receipts','policy'), label='selection plan')
+                      'objective', 'method', 'decisions'), ('review_receipts','policy','unit_doubts'), label='selection plan')
     if snapshot['catalog_run'] == run:
         raise ValueError('selection cannot reference itself')
     plan, upstream, atoms, catalog_hash = catalog(project, snapshot['catalog_run'])
-    if snapshot != selection_plan(snapshot['catalog_run'], catalog_hash, plan,
+    requested = {name: value for name, value in snapshot.items() if name != 'unit_doubts'}
+    if requested != selection_plan(snapshot['catalog_run'], catalog_hash, plan,
                                   snapshot['objective'], snapshot['decisions'], review_receipts=snapshot.get('review_receipts'), policy=snapshot.get('policy')):
         raise ValueError('selection catalog or schema mismatch')
     validate_decisions(snapshot['decisions'], atoms)
     chosen = selected_atoms(atoms, snapshot['decisions'])
+    check_unit_marks(snapshot, chosen)
     if not chosen or list(chosen.values()) != [decode(line) for line in captured['evidence.jsonl'].splitlines()]:
         raise ValueError('selection evidence differs from frozen catalog')
     if audit != selection_audit(snapshot, upstream, chosen, files):
@@ -312,7 +336,7 @@ def check_shared(plan, chosen):
     from research_core.information import evidence_version, validate_context
     fields(plan, ('selection_version','atom_version','objective','method','scope','scope_confirmation',
                   'candidate_versions','decisions','review_receipts','policy','inventory','jobs','profiles',
-                  'web_captures','books','verification','increments'), label='shared selection')
+                  'web_captures','books','verification','increments'), ('unit_doubts',), label='shared selection')
     if (plan['selection_version'] != SHARED_SELECTION or plan['method'] != 'shared_scope'
             or not nonempty(plan['objective']) or not nonempty(plan['scope_confirmation'])
             or not isinstance(plan['scope'],dict)):
@@ -326,6 +350,7 @@ def check_shared(plan, chosen):
     included = {eid for eid,row in plan['decisions'].items() if row['role'] != 'exclude'}
     if not included or chosen.keys() != included:
         raise ValueError('shared selection coverage mismatch')
+    check_unit_marks(plan, chosen)
     for eid,atom in chosen.items():
         bare = {k:v for k,v in atom.items() if k not in {'relevance','relevance_reason'}}
         if (atom['id'] != eid or key([atom['source_hash'],bare]) != versions[eid]

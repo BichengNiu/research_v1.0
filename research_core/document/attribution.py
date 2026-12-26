@@ -44,7 +44,7 @@ def validate_claim_support(text, refs, evidence, label):
         require(claimed <= names, label + ': cited material institution does not match cited evidence')
     # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
     supported = {number for row in rows
-                 for source in (row.get('quote'), row.get('value_literal'), row.get('reference_period'),
+                 for source in (row.get('quote'), row.get('value_literal'), row.get('value'), row.get('reference_period'),
                                 row.get('report_title'), *(a['quote'] for a in row.get('relation_anchors', ())))
                  for number in amount_tokens(source or '')}
     supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}

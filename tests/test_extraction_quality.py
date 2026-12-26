@@ -1,13 +1,10 @@
 """Extraction data quality: section context, table headers, provenance, duplicates and numeric bounds."""
 import io
-import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from research_core import common, information, retrieve
+from research_core import common, retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts, passes as passes_mod, protocol
 
@@ -67,60 +64,6 @@ def review_record(chunk, evidence):
 
 
 class ExtractionQuality(unittest.TestCase):
-    def test_compound_units_are_tokenized_whole(self):
-        cases = (
-            ("Super 98 从 4.40 迪拉姆/升降至 4.15 迪拉姆/升，", ["4.40 迪拉姆/升", "4.15 迪拉姆/升"]),
-            ("油价每桶约91美元/桶。", ["91美元/桶"]),
-            ("电价0.38元/千瓦时，日产380万桶／日。", ["0.38元/千瓦时", "380万桶／日"]),
-            ("占比5%/年，另有3亿美元/项目以外的支出。", ["5%/年", "3亿美元"]),
-        )
-        for text, expected in cases:
-            with self.subTest(text=text):
-                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
-                self.assertEqual([token for _start, _end, token in spans], expected)
-
-    def test_compound_unit_number_passes_extraction_with_its_printed_unit(self):
-        text = "Super 98 汽油价格降至 4.15 迪拉姆/升。"
-        document = ingest.parse_document(text.encode("utf-8"), "sources/price.txt")
-        chunk, = document["chunks"]
-        (start, _end, token), = [span for span in validate.numeric_spans(chunk) if "迪拉姆" in span[2]]
-        payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
-                       numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
-        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
-        # Live shape: the model writes only the numerator while the source prints a compound unit.
-        atom = dict(source_id="n1", claim="Super 98 汽油价格降至 4.15 迪拉姆/升", subjects=["Super 98 汽油"],
-                    why="价格水平", relation_anchors=[], details=[{"field": "unit", "value": "迪拉姆"}],
-                    **{"class": level})
-        response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
-        with patch.object(protocol.host, "model", return_value=response):
-            result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
-                                                model_name="deepseek-flash", reasoning_effort="none",
-                                                provider="deepseek")
-        self.assertEqual(result["review_errors"], {})
-        completed, = result["reviews"][chunk["chunk_id"]]["add"]
-        self.assertEqual((completed["value"], completed["unit"]), ("4.15", "迪拉姆/升"))
-        checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk}, "价格").values()
-        self.assertEqual((checked["unit"], checked["value_literal"]), ("迪拉姆/升", "4.15 迪拉姆/升"))
-
-    def test_magnitude_and_counted_word_are_one_printed_unit(self):
-        cases = (
-            ("远期规划吞吐能力 1500 万标准箱（TEU）。", ["1500 万标准箱"]),
-            ("货物总吞吐量突破 1.1 亿吨，人均GDP 为5.1万美元。", ["1.1 亿吨", "5.1万美元"]),
-            ("投资1.2万亿美元，接待2800万人次，发电3亿千瓦时。", ["1.2万亿美元", "2800万人次", "3亿千瓦时"]),
-            ("融资50亿人民币和30亿欧元，日产2万桶/日，建设4亿平方米。", ["50亿人民币", "30亿欧元", "2万桶/日", "4亿平方米"]),
-            ("新增5万个岗位、7万辆汽车、9亿度电。", ["5万", "7万", "9亿"]),
-            # The next word starts with a counted word; the magnitude stays alone.
-            ("由3万升至5万台阶，另有2万个体户和4万家电企业。", ["3万", "5万", "2万", "4万"]),
-            ("人口约1024 万，人均收入8万人均水平。", ["1024 万", "8万"]),
-            # In a denominator the magnitude always counts something, so its counted word belongs to the unit.
-            ("商业密度12家/万人，发案3次/万人。", ["12家/万人", "3次/万人"]),
-            ("每股分红折合5元/万股，费用2美元/万户。", ["5元/万股", "2美元/万户"]),
-        )
-        for text, expected in cases:
-            with self.subTest(text=text):
-                spans = validate.numeric_spans(dict(text=text, kind="paragraph"))
-                self.assertEqual([token for _start, _end, token in spans], expected)
-
     def test_listed_number_keeps_its_whole_magnitude_unit_through_extraction(self):
         level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
         cases = (("2025 年港口货物总吞吐量突破 1.1 亿吨。", "1.1", "亿吨", "1.1 亿吨"),
@@ -148,45 +91,6 @@ class ExtractionQuality(unittest.TestCase):
                 self.assertEqual((checked["value"], checked["unit"], checked["value_literal"]),
                                  (value, unit, literal))
 
-    def test_counted_character_after_a_magnitude_is_read_by_the_model_not_the_program(self):
-        level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
-
-        def extract(text, unit):
-            document = ingest.parse_document(text.encode("utf-8"), "sources/firm.txt")
-            chunk, = document["chunks"]
-            start, _end, token = validate.numeric_spans(chunk)[-1]
-            payload = dict(chunks=[chunk], adjacent=[], human_feedback=[], validation_feedback={}, first=[],
-                           numeric_tokens={"1": dict(chunk_id=chunk["chunk_id"], start=start, token=token)})
-            atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
-                        details=[{"field": "unit", "value": unit}], **{"class": level})
-            response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
-            with patch.object(protocol.host, "model", return_value=response):
-                result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
-                                                    model_name="deepseek-flash", reasoning_effort="none",
-                                                    provider="deepseek")
-            completed, = result["reviews"][chunk["chunk_id"]]["add"]
-            checked, = passes_mod.attach_candidates([completed], document, {chunk["chunk_id"]: chunk},
-                                                    "企业").values()
-            issues = validate.atom_issues(document, checked, chunk, {chunk["chunk_id"]: chunk})
-            return (checked["unit"], checked["value_literal"]), [issue for issue in issues if "unit" in issue]
-
-        # The next word starts with a counted character: the model's magnitude stays.
-        for text, unit, literal in (("公司完成超2亿股权融资。", "亿", "2亿"), ("公司服务超3万股东。", "万", "3万"),
-                                    ("大会接待2万台商。", "万", "2万"), ("累计引进5亿台资。", "亿", "5亿"),
-                                    ("项目投入2亿人工智能研发。", "亿", "2亿"),
-                                    ("当地投入3亿升级改造。", "亿", "3亿")):
-            with self.subTest(text=text):
-                self.assertEqual(extract(text, unit), ((unit, literal), []))
-        # A real counted character is kept when the model reads it and the source prints it right there.
-        for text, unit, literal in (("全年销售7万辆汽车。", "万辆", "7万"), ("改造惠及3万户居民。", "万户", "3万")):
-            with self.subTest(text=text):
-                self.assertEqual(extract(text, unit), ((unit, literal), []))
-        self.assertIn(validate.UNIT_CONTEXT_ERROR, extract("全年销售7万辆汽车。", "万户")[1])
-        # A compound unit keeps its whole denominator, even when the model copies a truncated one.
-        for unit in ("家/万人", "家/万"):
-            with self.subTest(unit=unit):
-                self.assertEqual(extract("当地商业密度为12家/万人。", unit), (("家/万人", "12家/万人"), []))
-
     def test_forecast_candidate_clues_are_limited_to_the_value_clause(self):
         quote = '预计 2027 年该行业贡献约 5 个百分点。'
         base = dict(quote=quote, value_literal='5 个百分点', quote_start=0,
@@ -203,87 +107,10 @@ class ExtractionQuality(unittest.TestCase):
         self.assertIn('will', validate.forecast_candidate_issue(dict(base, quote=english, value_literal='5%',
             value_start=english.index('5%'), summary='Output reaches 5%')))
 
-    def test_compact_pdf_review_includes_unit_source_outside_the_batch(self):
-        note, header, row = [
-            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
-            for i, (location, kind, text) in enumerate((
-                ("page 1/block 1", "text_block", "Units: %"),
-                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
-                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
-            ))
-        ]
-        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
-                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
-        cid = row["chunk_id"]
-        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%",
-                       reference_period="May")
-        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
-        self.assertEqual(atom["unit"], "%")
-        self.assertEqual(atom["relation_anchors"][0]["chunk_id"], note["chunk_id"])
-
-        def generate(prompt, payload, **options):
-            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
-                                              reasoning_effort="low", **options)
-
-        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
-
-        def respond(_prompt, request, **_options):
-            self.assertEqual(set(request["target"]), {"1"})
-            self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
-            self.assertEqual(request["first"][0]["relation_anchors"], [{"chunk_id": "c1", "quote": "%"}])
-            return {"reviews": {"1": {"reason": "原表及单位核对通过", "edits": []}}}
-
-        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
-                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
-                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
-        for candidate in (atom, dict(atom, unit="unknown", relation_anchors=[])):
-            with self.subTest(saved=candidate is not atom), patch.object(protocol.chatgpt, "generate", side_effect=respond):
-                accepted = passes_mod.review_atoms(doc, [row], [], {atom["id"]: candidate}, {cid: "原表"},
-                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
-                self.assertEqual(accepted[cid]["evidence"][0]["unit"], "%")
-
-    def test_legacy_unknown_unit_in_a_declared_pdf_table_stays_valid(self):
-        note, header, row = [
-            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
-            for i, (location, kind, text) in enumerate((
-                ("page 1/block 1", "text_block", "Units: %"),
-                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
-                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
-            ))
-        ]
-        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
-                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
-        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
-        raw = raw_atom(row, row["text"], "7.1", unit="unknown", summary="五月增长率为7.1%", reference_period="May")
-        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
-        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
-        for anchors in ([], [source]):
-            legacy = dict(atom, unit="unknown", relation_anchors=anchors)
-            legacy["id"] = validate.evidence_id(legacy)
-            self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
-        wrong = dict(atom, unit="美元", relation_anchors=[source])
-        wrong["id"] = validate.evidence_id(wrong)
-        self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(doc, wrong, row, blocks))
-
-    def test_english_printed_unit_still_rejects_translation_and_error_names_the_printed_unit(self):
-        text = "GDP reached 1.9 trillion dirhams in 2025."
-        doc = ingest.parse_document(f"<p>{text}</p>".encode(), "sources/gdp.html")
-        chunk, = doc["chunks"]
-        blocks = {chunk["chunk_id"]: chunk}
-        copied = raw_atom(chunk, text, "1.9 trillion dirhams", value="1.9", unit="trillion dirhams",
-                          summary="GDP reached 1.9 trillion dirhams", reference_period="2025")
-        atom, = passes_mod.attach_candidates([copied], doc, blocks, "HTML").values()
-        self.assertEqual(validate.atom_issues(doc, atom, chunk, blocks), [])
-        translated = dict(atom, unit="万亿迪拉姆")
-        translated["id"] = validate.evidence_id(translated)
-        issues = validate.atom_issues(doc, translated, chunk, blocks)
-        self.assertIn(validate.UNIT_CONTEXT_ERROR, issues)
-        self.assertTrue(any("trillion dirhams" in issue and "verbatim" in issue for issue in issues), issues)
-
-    def test_extraction_prompt_requires_printed_unit_without_teaching_normalization(self):
+    def test_extraction_prompt_requires_the_source_unit_without_teaching_normalization(self):
         fields = contracts.COMPACT_ATOM_FIELDS
-        self.assertIn("exactly as printed", fields)
-        self.assertIn("never translate, normalize or convert", fields)
+        self.assertIn("Give a unit for every numeric claim, in the source's own words", fields)
+        self.assertIn("Never translate or convert it", fields)
         self.assertNotIn('literal "0.2 percent", unit %', fields)
 
     def test_retry_request_asks_for_source_language_and_first_request_does_not_change(self):
@@ -312,142 +139,7 @@ class ExtractionQuality(unittest.TestCase):
                                            model_name="model", reasoning_effort="medium")
                 self.assertIn("Write claim in the source language", generate.call_args.args[0])
 
-    def test_review_request_carries_the_table_unit_text_when_the_first_unit_conflicts(self):
-        note, header, row = [
-            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
-            for i, (location, kind, text) in enumerate((
-                ("page 1/block 1", "text_block", "Units: %"),
-                ("page 1/table 1/row 1", "csv_row", "Month,Growth"),
-                ("page 1/table 1/row 2", "csv_row", "May,7.1"),
-            ))
-        ]
-        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
-                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
-        cid = row["chunk_id"]
-        raw = raw_atom(row, row["text"], "7.1", unit="美元", summary="五月增长率为7.1美元", reference_period="May")
-        atom, = passes_mod.attach_candidates([raw], doc, {cid: row}, "表格").values()
-        self.assertEqual(atom["unit"], "美元")
-        self.assertIn(note["chunk_id"], [a["chunk_id"] for a in atom["relation_anchors"]])
-
-        def generate(prompt, payload, **options):
-            return protocol.compact_atom_call(prompt, payload, model_name="gpt-6-luna",
-                                              reasoning_effort="low", **options)
-
-        generate.execution_identity = [contracts.COMPACT_ATOM_PROTOCOL]
-        seen = []
-
-        def respond(_prompt, request, **_options):
-            seen.append(request)
-            return {"reviews": {"1": {"reason": "单位与表注冲突，已核对", "edits": []}}}
-
-        bundle = dict(atom_version=validate.ATOM_VERSION, parse_checksum="fixture",
-                      retrieval_version=retrieve.RETRIEVE_VERSION, review_method="same_context",
-                      review_provenance=dict(origin="离线测试", protocol="direct-review"), evidence=[], reviews=[])
-        with patch.object(protocol.chatgpt, "generate", side_effect=respond):
-            try:
-                passes_mod.review_atoms(doc, [row], [], {atom["id"]: atom}, {cid: "原表"},
-                    bundle, [], generate, report_label="表格", show_stage=lambda *_args, **_kwargs: None)
-            except Exception:
-                pass
-        request = seen[0]
-        self.assertIn("Units: %", request["context"]["c1"]["excerpts"].values())
-        self.assertEqual(request["first"][0]["relation_anchors"][-1], {"chunk_id": "c1", "quote": "%"})
-
-    def test_percent_with_denominator_note_keeps_its_exact_percent_anchor(self):
-        note, header, row = [
-            dict(chunk_id=f"CH{i:024x}", location=location, kind=kind, text=text, page=1)
-            for i, (location, kind, text) in enumerate((
-                ("page 1/block 1", "text_block", "Units: % of GDP"),
-                ("page 1/table 1/row 1", "csv_row", "Year,Public debt"),
-                ("page 1/table 1/row 2", "csv_row", "2025,71.2"),
-            ))
-        ]
-        doc = dict(source="sources/grid.pdf", source_hash="sha256:" + "a" * 64,
-                   backend="pdf-local", parse_status="parsed", chunks=[note, header, row])
-        blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
-        source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
-        raw = raw_atom(row, row["text"], "71.2", unit="unknown", summary="2025年公共债务为71.2%",
-                       reference_period="2025")
-        atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
-        self.assertEqual(atom["unit"], "%")
-        self.assertIn(source, atom["relation_anchors"])
-        self.assertEqual(validate.atom_issues(doc, atom, row, blocks), [])
-        legacy = dict(atom, relation_anchors=[source])
-        legacy["id"] = validate.evidence_id(legacy)
-        self.assertEqual(validate.atom_issues(doc, legacy, row, blocks), [])
-
-    def test_grid_pdf_units_are_scoped_to_the_adjacent_table_and_keep_legacy_cache(self):
-        import pymupdf
-
-        with TemporaryDirectory() as temp, pymupdf.open() as pdf:
-            project = Path(temp)
-            (project / "sources").mkdir()
-            page = pdf.new_page()
-            page.insert_text((60, 53), "Units: %")
-            for y, value in ((60, "7.1"), (160, "100")):
-                for x in (60, 150, 240):
-                    page.draw_line((x, y), (x, y+40))
-                for edge in (y, y+20, y+40):
-                    page.draw_line((60, edge), (240, edge))
-                for x, row_y, content in ((64, y+14, "Month"), (154, y+14, "Value"),
-                                          (64, y+34, "May"), (154, y+34, value)):
-                    page.insert_text((x, row_y), content)
-            (project / "sources" / "grid.pdf").write_bytes(pdf.tobytes())
-            job, = retrieve.plan(project, "initial")["jobs"]
-            doc = retrieve.read_parse(project / "library", job)
-            self.assertEqual(doc["parse_status"], "parsed", doc["issues"])
-            note, first_header, first, second_header, second = doc["chunks"]
-            self.assertEqual([first["kind"], second["kind"]], ["csv_row", "csv_row"])
-            blocks = {chunk["chunk_id"]: chunk for chunk in doc["chunks"]}
-            source = dict(chunk_id=note["chunk_id"], quote="%", quote_start=note["text"].index("%"))
-            atoms = []
-            for chunk, literal, unit in ((first, "7.1", "%"), (second, "100", "unknown")):
-                raw = raw_atom(chunk, chunk["text"], literal, unit="unknown", reference_period="May",
-                               summary=f"五月结果为{literal}")
-                atom, = passes_mod.attach_candidates([raw], doc, blocks, "表格").values()
-                self.assertEqual(atom["unit"], unit)
-                self.assertEqual(validate.atom_issues(doc, atom, chunk, blocks), [])
-                if chunk is first:
-                    self.assertIn(source, atom["relation_anchors"])
-                    legacy = dict(atom, summary="五月结果为7.1%", relation_anchors=[source])
-                    legacy["id"] = validate.evidence_id(legacy)
-                    atom = legacy
-                else:
-                    self.assertIn(validate.UNIT_CONTEXT_ERROR, validate.atom_issues(
-                        doc, dict(atom, unit="%", relation_anchors=[source]), chunk, blocks))
-                atoms.append(atom)
-            reviews = [review_record(chunk, [atom for atom in atoms if atom["chunk_id"] == chunk["chunk_id"]])
-                       for chunk in (note, first_header, first, second_header, second)]
-            bundle = information.identify(dict(atom_version=validate.ATOM_VERSION,
-                parse_checksum=job["parse_checksum"], retrieval_version=retrieve.RETRIEVE_VERSION,
-                review_method="same_context", review_provenance=dict(origin="已验收 PDF"),
-                evidence=atoms, reviews=reviews))
-            cache = retrieve.evidence_path(project / "library", job)
-            common.save_record(cache, bundle)
-            before = cache.read_bytes()
-            plan = retrieve.plan(project, "cached")
-            self.assertEqual(plan["jobs"][0]["action"], "reuse")
-            self.assertEqual(plan["metrics"]["quarantined"], 0)
-            self.assertEqual(cache.read_bytes(), before)
-            # A table-wide unit applies to the first data column, but not to its year heading.
-            years = dict(first_header, text="2025,2026")
-            values = dict(first, text="7.1,8.3")
-            index = validate.TableUnitIndex([note, years, values])
-            self.assertIsNone(index.unit(years, 0, 4, [source]))
-            self.assertEqual(index.unit(values, 0, 3, [source]), ("%", source))
-            periods = dict(first_header, text="Year,Growth")
-            yearly = dict(first, text="2025,7.1")
-            index = validate.TableUnitIndex([note, periods, yearly])
-            self.assertIsNone(index.unit(yearly, 0, 4, [source]))
-            self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
-            old_note = {k: v for k, v in note.items() if k not in ("bbox", "page")}
-            index = validate.TableUnitIndex([old_note, periods, yearly])
-            self.assertEqual(index.unit(yearly, 5, 8, [source]), ("%", source))
-            other_page = dict(old_note, location="page 2/block 1")
-            index = validate.TableUnitIndex([other_page, periods, yearly])
-            self.assertIsNone(index.unit(yearly, 5, 8, [source]))
-
-    def test_saved_html_table_accepts_separately_quoted_unit(self):
+    def test_saved_html_table_unit_is_supported_only_by_its_quoted_anchor(self):
         document = ingest.parse_document(
             b"<p>Units: %</p><table><tr><th>Year</th><th>Growth</th></tr>"
             b"<tr><td>2025</td><td>7.1</td></tr></table>", "sources/table.html")
@@ -457,70 +149,8 @@ class ExtractionQuality(unittest.TestCase):
             dict(chunk_id=declaration["chunk_id"], quote="%", quote_start=declaration["text"].index("%"))])
         atom, = passes_mod.attach_candidates([raw], document, blocks, "HTML 表格").values()
         self.assertEqual(validate.atom_issues(document, atom, row, blocks), [])
-        self.assertIn(validate.UNIT_CONTEXT_ERROR,
-                      validate.atom_issues(document, dict(atom, relation_anchors=[]), row, blocks))
-
-    def test_pdf_table_percentages_use_the_separate_unit_line_and_keep_signed_cells(self):
-        import pymupdf
-
-        fixture = json.loads((Path(__file__).parent / "fixtures/batch-k-chart-periods.json").read_text(encoding="utf-8"))
-        units = "Source: engineering fixture, translated excerpt. Values are percentages."
-        # Market GDP's 2025/2026e/2027f observations are printed in the first chart block.
-        market = fixture["chunks"][0]["text"].splitlines()[-2].strip("|").split("|")[-4:-1]
-        emissions = fixture["chunks"][1]["text"].splitlines()[-1].strip("|").split("|")[-4:-1]
-        rows = ["Real GDP growth (market prices) " + " ".join(v.strip() for v in market),
-                "Greenhouse gas emissions growth " + " ".join(v.strip() for v in emissions)]
-        with TemporaryDirectory() as tmp, pymupdf.open() as pdf:
-            page = pdf.new_page()
-            for index, line in enumerate([units, "Indicator 2025 2026e 2027f", *rows, "Forecast spread 1.2 - 3.4 5.6 7.8"]):
-                page.insert_text((50, 50 + 36 * index), line)
-            project = Path(tmp)
-            (project / "sources").mkdir()
-            pdf.save(project / "sources" / "table.pdf")
-            job, = retrieve.plan(project, "pdf-fixture")["jobs"]
-            document = retrieve.read_parse(project / "library", job)
-            blocks = {chunk["chunk_id"]: chunk for chunk in document["chunks"]}
-
-            def issues(chunk, literal, *, context=None, unit="%"):
-                visible = blocks if context is None else context
-                raw = raw_atom(chunk, chunk["text"], literal, unit=unit)
-                atom, = passes_mod.attach_candidates(
-                    [raw], dict(document, chunks=list(visible.values())), visible, "table.pdf").values()
-                return validate.atom_issues(document, atom, chunk, visible), atom
-
-            declaration, _, *data = blocks.values()
-            for chunk, literals in zip(data, (market, emissions)):
-                for literal in map(str.strip, literals):
-                    with self.subTest(literal=literal, row=chunk["text"]):
-                        problems, atom = issues(chunk, literal)
-                        self.assertEqual(problems, [])
-                        self.assertTrue(any(a["chunk_id"] == declaration["chunk_id"] for a in atom["relation_anchors"]))
-            chunk = data[0]
-            without_unit = {key: row for key, row in blocks.items() if row is not declaration}
-            self.assertIn("unit not supported by literal/quoted unit context",
-                          issues(chunk, market[0].strip(), context=without_unit)[0])
-            self.assertIn("unit not supported by literal/quoted unit context",
-                          issues(chunk, market[0].strip(), unit="美元")[0])
-            other_page = blocks | {declaration["chunk_id"]: dict(declaration, page=2)}
-            self.assertIn("unit not supported by literal/quoted unit context",
-                          issues(chunk, market[0].strip(), context=other_page)[0])
-            points = blocks | {declaration["chunk_id"]: dict(declaration, text="Values are percentage points.")}
-            self.assertIn("unit not supported by literal/quoted unit context",
-                          issues(chunk, market[0].strip(), context=points)[0])
-            self.assertIn("partial numeric range", issues(data[-1], "1.2")[0])
-            self.assertEqual(issues(data[-1], "1.2 - 3.4")[0], [])
-
-    def test_pdf_table_unit_with_plain_year_header(self):
-        text = "Values are percentages.\nIndicator 2021 2022 2023\nReal GDP growth 1.5 2.5 3.5\nInflation 2.0 2.1 2.2"
-        chunk = dict(chunk_id="CH1", kind="text_block", page=1, text=text)
-        start = text.index("1.5")
-        unit = validate.pdf_table_unit(chunk, start, start + 3, [chunk])
-        self.assertEqual(unit["quote"], "Values are percentages")
-        start = text.index("2.1")
-        self.assertIsNotNone(validate.pdf_table_unit(chunk, start, start + 3, [chunk]))
-        bare = dict(chunk, text=text.split("\n", 1)[1])
-        start = bare["text"].index("1.5")
-        self.assertIsNone(validate.pdf_table_unit(bare, start, start + 3, [bare]))
+        self.assertFalse(common.unit_doubt(atom))
+        self.assertTrue(common.unit_doubt(dict(atom, relation_anchors=[])))
 
     def test_docx_visual_transcription_keeps_reading_position(self):
         from PIL import Image
@@ -611,7 +241,7 @@ class ExtractionQuality(unittest.TestCase):
                          dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0))
         self.assertIsNone(validate.table_header(top, 0, [top, table]))
 
-    def test_numbers_in_headed_table_data_cells_cannot_be_disposed(self):
+    def test_table_value_cells_are_headed_data_cells(self):
         first, second = visual_chunks()
         chunks = [first, second]
         self.assertTrue(validate.table_value_cell(second, ROWS.index("11.8"), chunks))
@@ -997,7 +627,7 @@ class ExtractionQuality(unittest.TestCase):
         record = validate.host_context(atom, body, [world_bank, imf, body])
         self.assertEqual((record["publication_date"], record["report_title"]), ("2026年10月", "2026年10月《世界经济展望》"))
         self.assertTrue(validate.anchored_source_field(record, "publication_date"))
-        self.assertEqual((record["value"], record["value_literal"], record["value_direction"]), ("3.9", "3.9%", "down"))
+        self.assertEqual((record["value"], record["value_literal"]), ("3.9", "3.9%"))
         for wrong in (world_bank["text"], "2026-02-29", "2026年13月"):
             self.assertFalse(validate.valid_publication_date(wrong))
         self.assertTrue(validate.valid_publication_date("2024-02-29"))
@@ -1020,8 +650,7 @@ class ExtractionQuality(unittest.TestCase):
         raw = dict(quote=chart["text"], quote_start=0, original_institution=None,
                    value="-2.3", value_literal="-2.3%", value_start=chart["text"].index("-2.3%"))
         record = validate.host_context(raw, chart, [heading, chart])
-        self.assertEqual((record["original_institution"], record["value"], record["value_direction"]),
-                         ("Public Debt Management Office", "-2.3", "down"))
+        self.assertEqual((record["original_institution"], record["value"]), ("Public Debt Management Office", "-2.3"))
         annotated = dict(chart, text=chart["text"] + "\n数据来源：迪拜数据与统计机构。")
         record = validate.host_context(raw, annotated, [heading, annotated])
         self.assertEqual(record["original_institution"], "迪拜数据与统计机构")
@@ -1048,7 +677,7 @@ class ExtractionQuality(unittest.TestCase):
         atom = dict(quote=row, quote_start=chart["text"].index(row), value="870", value_literal="870万桶",
                     value_start=chart["text"].index("870万桶"), unit="万桶", information_type="事实数据")
         record = validate.host_context(atom, chart, [heading, chart, body])
-        self.assertEqual((record["value"], record["unit"], record["information_subtype"]), ("870", "万桶/日", "预测数据"))
+        self.assertEqual((record["value"], record["unit"], record["information_subtype"]), ("870", "万桶", "预测数据"))
         self.assertIn(dict(chunk_id="body", quote=text, quote_start=0), record["relation_anchors"])
         errors = []
         validate.check_numeric(record, chart["text"], atom["quote_start"], len(chart["text"]),
@@ -1121,7 +750,6 @@ class ExtractionQuality(unittest.TestCase):
         result = validate.host_context(atom, chart, [title, body, chart])
         self.assertEqual((result["geography"], result["indicator"], result["reference_period"]),
                          ("阿联酋", "实际GDP", "2026e"))
-        self.assertEqual(result["value_direction"], "down")
         self.assertIn(dict(chunk_id="body", quote="阿联酋", quote_start=body["text"].index("阿联酋")),
                       result["relation_anchors"])
         ambiguous = dict(body, text=body["text"] + "沙特也出现经济收缩。")

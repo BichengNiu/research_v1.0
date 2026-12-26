@@ -166,7 +166,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                         scope_confirmation=confirmation,candidate_versions=versions,decisions=decisions,
                         review_receipts=receipts,policy=policy,inventory=inventory,jobs=jobs,
                         profiles=profiles,web_captures=captures,books=books,verification=verification,
-                        increments={"decisions":delta} if delta else {})
+                        increments={"decisions":delta} if delta else {},**selection.unit_marks(chosen))
             for index, row in enumerate(previous):
                 existing = old_verified if index == 0 else _read_selection(db,root,project_id,folder,*row)
                 if existing[0]["selection"] == plan and existing[2] == chosen:
