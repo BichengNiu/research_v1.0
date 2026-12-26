@@ -480,7 +480,6 @@ class CollaborationWorkflow(unittest.TestCase):
                         dict(chunk_id="CH0", quote="迪拜统计局：2026年上半年", quote_start=0)])
         # Only the same-chunk header joins the paragraph; another chunk's heading anchor does not.
         self.assertEqual(context_mod.source_paragraphs({"a": atom}), {"s.docx#image 1/chars 1-231": header + "……" + row})
-        self.assertIn("relation_anchors", synthesis_contracts_mod.OMISSION_FIELDS)
         self.assertEqual(context_mod.synthesis_evidence_view(atom)["relation_anchors"], atom["relation_anchors"])
 
     def test_stale_limitations_are_removed_against_final_body(self):

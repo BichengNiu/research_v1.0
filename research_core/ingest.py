@@ -352,7 +352,7 @@ def fetch(url):
 
 def clean_text(s): return re.sub(r'\s+',' ',s).strip()
 
-def parse_html(raw,url,*,allow_excerpt=False):
+def parse_html(raw,url):
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,'html.parser')
     def meta(*names):
@@ -419,15 +419,6 @@ def parse_html(raw,url,*,allow_excerpt=False):
     if re.search(r'captcha|verify you are human|access denied|enable javascript|subscribe to (?:read|continue)|sign in to continue',body,re.I): issues.append('access/interstitial or incomplete content suspected')
     if len(body)<80: issues.append('very short article; completeness uncertain')
     capture_kind='html'
-    excerpt_issues={'generic main container; article boundary needs review',
-                    'unmapped article text requires review', 'embedded visual/media requires inspection',
-                    'hidden article text requires review', 'complex table spans/nesting require review',
-                    'table nested within another text block; order needs review'}
-    if allow_excerpt and issues and set(issues)<=excerpt_issues:
-        prose=[unit for unit in units if unit['kind'] in ('heading','paragraph')]
-        if sum(len(unit['text']) for unit in prose if unit['kind']=='paragraph')>=80:
-            # Preserve only prose actually read from a bounded portion of the original HTML.
-            capture_kind,units,issues,assets='article_excerpt',prose,[],[]
     return dict(schema=SCHEMA,url=url_key(url),title=title,publisher=publisher,publication_date=pub,language=language,canonical_hint=canonical_hint,capture_kind=capture_kind,status='partial' if issues else 'parsed',issues=sorted(set(issues)),assets=assets,units=units)
 
 def parse_status(units,issues):
@@ -514,7 +505,7 @@ def capture_receipts(store,rows):
         result[source]=receipt
     return [dict(source=k,**v) for k,v in sorted(result.items())]
 
-def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch,allow_excerpt=False,path_prefix='web'):
+def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final_url=None,fetcher=fetch,path_prefix='web'):
     requested=url_key(requested)
     sources,store=safe_path(sources),safe_path(store)
     if sources==store or sources in store.parents or store in sources.parents: raise ValueError('web store must be separate from sources')
@@ -551,8 +542,7 @@ def import_web(requested,sources,store,*,refresh=False,html=None,host=None,final
                 raw,observed_url,http=fetcher(requested)
                 method='http'
             if len(raw)>MAX_BYTES: raise ValueError('capture exceeds limit')
-            d=parse_html(raw,observed_url,allow_excerpt=allow_excerpt)
-            if d['capture_kind']=='article_excerpt': method='article_excerpt'
+            d=parse_html(raw,observed_url)
         units,issues,_=snapshot_units(d)
         d['issues']=issues
         d['status']=parse_status(units,issues)

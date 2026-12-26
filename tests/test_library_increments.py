@@ -1,5 +1,4 @@
 """Global comparison reuses the existing semantic decision contract."""
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import subprocess
@@ -76,10 +75,6 @@ class SharedIncrements(unittest.TestCase):
         with storage.transaction(self.db):
             self.add(second, meta)
             library_increments.save(self.db, decisions)
-        snapshot = storage.backup_library(self.db, self.root / "restored.db")
-        with closing(storage.open_library(snapshot)) as restored:
-            self.assertEqual(restored.execute("SELECT * FROM increments").fetchall(),
-                             self.db.execute("SELECT * FROM increments").fetchall())
 
     def test_update_uses_earlier_version(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")

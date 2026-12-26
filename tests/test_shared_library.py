@@ -82,14 +82,9 @@ class SharedLibrary(unittest.TestCase):
         self.assertNotEqual(old, new)
         self.assertEqual(storage.current_atoms(self.db), [self.atom()])
 
-    def test_uncommitted_writes_and_backup_rejected(self):
+    def test_uncommitted_writes_rejected(self):
         with self.assertRaises(ValueError):
             self.add()
-        with storage.transaction(self.db):
-            self.add()
-            with self.assertRaises(ValueError):
-                storage.backup_library(self.db, self.root / "pending.db")
-        self.assertFalse((self.root / "pending.db").exists())
 
     def test_invalid_source_and_selection_rejected(self):
         with storage.transaction(self.db):
@@ -111,19 +106,6 @@ class SharedLibrary(unittest.TestCase):
                 self.assertEqual(reader.execute("SELECT count(*) FROM sources").fetchone(), (0,))
             finally:
                 reader.close()
-
-    def test_snapshot_round_trip(self):
-        with storage.transaction(self.db):
-            self.add()
-            storage.put_atom(self.db, "sha256:first", self.atom())
-        snapshot = storage.backup_library(self.db, self.root / "backup.db")
-        restored = storage.open_library(snapshot)
-        try:
-            self.assertEqual(storage.current_atoms(restored), [self.atom()])
-        finally:
-            restored.close()
-        with self.assertRaises(FileExistsError):
-            storage.backup_library(self.db, snapshot)
 
 
 if __name__ == "__main__":

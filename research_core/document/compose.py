@@ -111,7 +111,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
     return end.join(parts).rstrip() + end.rstrip()
 
 
-def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offset=0):
+def compile_block(block, evidence, zh, units, notes):
     """Create a single mapped block; each claim is used exactly once."""
     kind = block.get('kind') if isinstance(block, dict) else None
     def add_note(owner, text=None):
@@ -120,12 +120,12 @@ def compile_block(block, evidence, zh, units, notes, *, unit_offset=0, note_offs
         text = owner.get('note') if text is None else text
         if text is None:
             return ''
-        nid = f'N{note_offset + len(notes)+1:03}'
+        nid = f'N{len(notes)+1:03}'
         notes.append(dict(id=nid, text=draft_text(text, 'note')))
         return '[!' + nid + ']'
 
     def add_unit(claim, text, note=None):
-        uid = f'S{unit_offset + len(units)+1:03}'
+        uid = f'S{len(units)+1:03}'
         units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids']))
         return add_note(claim, note)
 
