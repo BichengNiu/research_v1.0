@@ -191,6 +191,19 @@ def squashed(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
 
 
+def restore_duplicates(old, elsewhere, new):
+    """The record of deleted repeats on a rewrite of ``old``, which the model never sees.
+
+    Kept sentences pass their covers on, and evidence deleted from ``old`` stays a duplicate while a sentence is
+    kept for it, in the rewrite or in ``elsewhere`` (the evidence IDs kept by other sections).
+    """
+    draft = carry_covers(old, new)
+    standing = elsewhere.keys() | duplicate_places({0: draft}).keys()
+    if removed := [eid for eid in old.get("duplicate_evidence", []) if eid in standing]:
+        draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), removed)
+    return draft
+
+
 def columns(block, row):
     """A table row as its label and the (column header, cell) pairs; the label column's heading does not matter."""
     label, *cells = map(squashed, row["cells"])

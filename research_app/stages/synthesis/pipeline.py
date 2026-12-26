@@ -68,9 +68,14 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             "\nEarlier parts of the same section already used the supplied prior_headings and stated the supplied "
             "prior_statements. Write a distinct subtheme: do not repeat or paraphrase those headings, and do not "
             "restate those facts.")
+    restore = None
     if affected == index:
         previous = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
-        # The records of deleted repeats are the program's: keep_duplicate_records restores them afterwards.
+        # Every other section is inherited unchanged, so the sentences it keeps for deleted repeats still stand.
+        restore = partial(patch_mod.restore_duplicates, previous, patch_mod.duplicate_places(
+            {number: previous_section(number, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
+             for number in range(len(outline["sections"])) if number != index}))
+        # The records of deleted repeats are the program's: the rewrite gets them back while it is validated.
         section_payload["previous_candidate"] = patch_mod.without_covers(
             {key: value for key, value in previous.items() if key != "duplicate_evidence"})
         section_payload["feedback"] = [dict(payload["feedback"][-1],
@@ -95,7 +100,7 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
     else:
         candidate, markdown, draft = draft_mod.draft_section(task, subset, books, section_instructions,
             context_mod.unit_scoped(section_payload, subset), generate, root / f"review-{index}",
-            section_title=section["title"], section_number=index + 1)
+            section_title=section["title"], section_number=index + 1, restore=restore)
         result = dict(candidate=candidate, draft=draft)
     if cached or inherited:
         candidate, markdown = document.compile_draft(result["draft"], subset, task,
@@ -392,30 +397,8 @@ def build_sections(ctx, outline, revision):
             groups[-1].append(item)
         else:
             groups.append([item])
-    sections = [section for group in calls.fan_out(groups, partial(build_group, ctx=ctx, outline=outline, revision=revision), ctx.generate)
-                for section in group]
-    if revision:
-        sections[revision.affected] = keep_duplicate_records(ctx, outline, sections, revision)
-    return sections
-
-
-def keep_duplicate_records(ctx, outline, sections, revision):
-    """The rewrite of the revised section knows nothing of deleted repeats, so the program restores their records.
-
-    Kept sentences pass theirs to the new sentences, and evidence deleted from this section stays a duplicate while
-    a sentence kept for it stands.
-    """
-    index = revision.affected
-    old = previous_section(index, previous_large=ctx.previous_large, previous_receipt=revision.receipt)["draft"]
-    section = sections[index]
-    draft = patch_mod.carry_covers(old, section["draft"])
-    places = patch_mod.duplicate_places({**{number: row["draft"] for number, row in enumerate(sections)},
-                                         index: draft})
-    if removed := [eid for eid in old.get("duplicate_evidence", []) if eid in places]:
-        draft["duplicate_evidence"] = patch_mod.merged(draft.get("duplicate_evidence", []), removed)
-    if draft == section["draft"]:
-        return section
-    return revalidated(ctx, draft, section, title=outline["sections"][index]["title"])
+    return [section for group in calls.fan_out(groups, partial(build_group, ctx=ctx, outline=outline, revision=revision), ctx.generate)
+            for section in group]
 
 
 def unbacked_deletions(sections, before):

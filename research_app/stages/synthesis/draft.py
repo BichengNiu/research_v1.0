@@ -118,8 +118,12 @@ def locate_defect(exc, draft, task, *, body=None, abstract=False):
 
 
 def validate_draft(draft, evidence, task, books, *, section_title=None, section_number=None, retained=None,
-                   importance=None, limitations=(), allow_open_omissions=True):
-    """Validate one draft entirely by program rules; raise a located SynthesisDefect on failure."""
+                   importance=None, limitations=(), allow_open_omissions=True, restore=None):
+    """Validate one draft entirely by program rules; raise a located SynthesisDefect on failure.
+
+    restore adds the records a rewrite of an accepted draft inherits, once its blocks are known to be sound and
+    before anything is judged missing.
+    """
     revision = deepcopy(draft)
     if section_title is not None:
         revision["title"] = section_title
@@ -157,14 +161,16 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
-    # Evidence of a deleted repeated sentence is stated by the sentence kept for it, so it is never missing.
-    duplicates = set(revision.get("duplicate_evidence", ())) & evidence.keys()
-    required = {eid for eid, row in evidence.items() if document.required_importance(row)} - duplicates
     try:
         body, markdown, used = document.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
     except (ValueError, KeyError, TypeError) as exc:
         raise locate_defect(exc, revision, task) from exc
+    if restore:
+        revision = restore(revision)
+    # Evidence of a deleted repeated sentence is stated by the sentence kept for it, so it is never missing.
+    duplicates = set(revision.get("duplicate_evidence", ())) & evidence.keys()
+    required = {eid for eid, row in evidence.items() if document.required_importance(row)} - duplicates
     if section_title is not None and required and not body["units"]:
         raise EmptySectionDraft(section_number if section_number is not None else section_title, required)
     if importance is None or not importance:
@@ -250,7 +256,7 @@ def save_rejected(checkpoint, stage, response, reason, request=None):
 
 
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title,
-               section_number=None, max_repairs=synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS):
+               section_number=None, max_repairs=synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS, restore=None):
     """Draft and validate within the shared repair bound, redrafting an empty section at most once."""
     expected = {"blocks": "list"}
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
@@ -262,7 +268,7 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
             candidate, markdown, normalized, importance, limitations = validate_draft(
                 draft, evidence, task, books, section_title=section_title, section_number=section_number,
                 importance=importance, limitations=limitations,
-                allow_open_omissions=attempt == max_repairs)
+                allow_open_omissions=attempt == max_repairs, restore=restore)
             return dict(candidate=candidate, markdown=markdown, draft=normalized,
                         importance=importance, limitations=limitations)
         except EmptySectionDraft as exc:
@@ -286,18 +292,18 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
                 # A missing-only repair that cannot produce a usable patch is disclosed, not hidden.
                 candidate, markdown, normalized, importance, limitations = validate_draft(
                     draft, evidence, task, books, section_title=section_title, section_number=section_number,
-                    importance=importance, limitations=limitations, allow_open_omissions=True)
+                    importance=importance, limitations=limitations, allow_open_omissions=True, restore=restore)
                 return dict(candidate=candidate, markdown=markdown, draft=normalized,
                             importance=importance, limitations=limitations)
     raise AssertionError("unreachable")
 
 
 def draft_section(task, evidence, books, instructions, payload, generate, checkpoint, *, section_title,
-                  section_number):
+                  section_number, restore=None):
     """Validate a section before the merged review."""
     if context := context_mod.synthesis_source_context(evidence, books):
         payload = dict(payload, source_context=context)
         instructions += "\n" + synthesis_contracts_mod.SOURCE_CONTEXT_RULE
     unit = build_unit(generate, checkpoint, task, evidence, books, instructions, payload,
-                      section_title=section_title, section_number=section_number)
+                      section_title=section_title, section_number=section_number, restore=restore)
     return unit["candidate"], unit["markdown"], unit["draft"]

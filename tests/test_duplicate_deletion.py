@@ -163,6 +163,12 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(carried["blocks"][1]["covers"], old["blocks"][1]["covers"])
         lost = patch_mod.carry_covers(old, dict(blocks=[paragraph(claim("机构A预计增长。"))]))
         self.assertEqual(patch_mod.duplicate_places({0: lost}), {})
+        # Evidence deleted from the section stays a duplicate only while a sentence is kept for it, here or elsewhere.
+        old["duplicate_evidence"] = [eid(9), eid(7), eid(6)]
+        restored = patch_mod.restore_duplicates(old, {eid(7): (1, 0, 0)}, new)
+        self.assertEqual(restored["duplicate_evidence"], [eid(9), eid(7)])
+        gone = patch_mod.restore_duplicates(old, {}, dict(blocks=[paragraph(claim("机构A预计增长。"))]))
+        self.assertNotIn("duplicate_evidence", gone)
 
 
 class RevisionDeletionTests(unittest.TestCase):
@@ -170,11 +176,11 @@ class RevisionDeletionTests(unittest.TestCase):
     OTHER = "机构A认为石油增产是增长动力。"
 
     def run_synthesis(self, *, repeated=FACT, review=False, audit=False, findings=None, patches=None,
-                      split=False, temp=None, revise=None):
+                      split=False, temp=None, revise=None, other=OTHER):
         """findings and patches replace the single global finding and its repair; split drafts one paragraph per
         claim; revise=(paragraph, earlier run) revises that run's accepted candidate, kept under temp."""
         ids = [eid(number) for number in range(3)]
-        texts = (self.FACT, repeated, self.OTHER)
+        texts = (self.FACT, repeated, other)
         evidence = {key: dict(id=key, source="sources/a.txt", location=f"line {number}", quote=text, summary=text,
                               original_institution="机构A", value=None, information_type="分析解释")
                     for number, (key, text) in enumerate(zip(ids, texts))}
@@ -208,7 +214,7 @@ class RevisionDeletionTests(unittest.TestCase):
             if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
-                return {"abstract": [dict(text=self.OTHER, evidence_ids=[ids[2]])]}
+                return {"abstract": [dict(text=other, evidence_ids=[ids[2]])]}
             claims = [dict(text=row["quote"], evidence_ids=[key]) for key, row in data["evidence"].items()
                       if "previous_candidate" not in data or len(data["evidence"]) == 1 or key != ids[1]]
             return {"blocks": [paragraph(row) for row in claims] if split else [paragraph(*claims)]}
@@ -282,16 +288,18 @@ class RevisionDeletionTests(unittest.TestCase):
                     note, = [text for text in candidate["limitations"] if problem in text]
                     self.assertIn(position, note)
 
-    def revise_accepted(self, paragraph_id):
+    def revise_accepted(self, paragraph_id, **setup):
         """Delete the repeat of the second section, then revise one paragraph of the accepted article."""
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        candidate, markdown, ids, _ = self.run_synthesis(audit=True, temp=temp.name)
-        revised = self.run_synthesis(temp=temp.name, revise=(
+        candidate, markdown, ids, _ = self.run_synthesis(temp=temp.name, **(setup or dict(audit=True)))
+        revised = self.run_synthesis(temp=temp.name, other=setup.get("other", self.OTHER), revise=(
             paragraph_id, Path(temp.name) / "first", dict(candidate=candidate, markdown=markdown)))
         sent, = [data for prompt, data in revised[3] if "previous_candidate" in data]
         self.assertNotIn("covers", str(sent["previous_candidate"]))
         self.assertNotIn("duplicate_evidence", sent["previous_candidate"])
+        # The deleted evidence is not missing, so nothing asks the model to write it back.
+        self.assertEqual([data for prompt, data in revised[3] if prompt.startswith("Repair only")], [])
         return revised
 
     def test_revising_the_section_of_the_kept_sentence_keeps_the_duplicate_record(self):
@@ -302,6 +310,15 @@ class RevisionDeletionTests(unittest.TestCase):
         candidate, markdown, ids, _ = self.revise_accepted("P002")
         self.assert_recorded_as_duplicate(candidate, markdown, ids)
         self.assertFalse(any("未纳入重要证据" in text for text in candidate["limitations"]), candidate["limitations"])
+
+    def test_revising_a_section_that_holds_both_sentences_keeps_the_duplicate_record(self):
+        kept = "机构A认为2026年石油GDP将增长6.5%。"
+        candidate, markdown, ids, _ = self.revise_accepted("P002", other=kept, findings=[
+            dict(sections=[1], block=0, claim=0, type="repeated_fact", problem="同节重复")], patches=[
+            dict(block=0, claim=0, delete=True, keep=dict(section=1, block=0, claim=1))])
+        self.assertEqual(candidate["dispositions"][ids[1]]["reason"],
+                         "重复内容：与「第二组判断」（第2节第2段第1句）重复。")
+        self.assertNotIn(self.FACT, "".join(unit["statement"] for unit in candidate["units"][1:]))
 
 
 if __name__ == "__main__":
