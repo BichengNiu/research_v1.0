@@ -16,6 +16,7 @@ from test_atom_workflow import extract_bundle, fixture_collaboration, staged_pro
 from test_shared_catalog_ui import UI_SECRET, run_inline
 from test_streamlit_workflow import intake_fixture
 from test_synthesize import candidate, model_draft, section_model
+from ui_fixture import LoggedInSubscriptions
 
 TEXT = "Output rose 4% in 2024.\n\nExports were 5 million barrels."
 
@@ -364,7 +365,7 @@ def selected_project():
         yield ui, root, pid
 
 
-class ProjectPages(unittest.TestCase):
+class ProjectPages(LoggedInSubscriptions):
     def test_selection_and_draft_review_open_with_the_doubted_units(self):
         def warned(ui):
             return any("单位待核 1 条" in warning.value for warning in ui.warning)

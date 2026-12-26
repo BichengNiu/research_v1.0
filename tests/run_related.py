@@ -22,6 +22,7 @@ WORKFLOW = COLLAB + ATOM + UI + ("test_library_projects", "test_initialization",
 BLOCKS = ("test_source_block_record",)
 ROUTES = {
     "tests/selection_fixture.py": ("test_atom_workflow", "test_business_profile", "test_library_projects", "test_library_transfer", "test_selection_groups", "test_shared_catalog_ui", "test_streamlit_workflow", "test_unit_by_model"),
+    "tests/ui_fixture.py": ("test_shared_catalog_ui", "test_streamlit_workflow", "test_unit_by_model"),
     ".gitattributes": ("test_checksum_checkout",),
     "SHA256SUMS.txt": ("test_checksum_checkout",),
     "tests/replay_checkpoints.py": ("test_checkpoint_identity",),
