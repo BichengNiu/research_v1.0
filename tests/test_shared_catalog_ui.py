@@ -172,7 +172,7 @@ class SharedCatalogUI(unittest.TestCase):
         lead = {"title": "公开资料", "url": "https://example.org/report", "reason": "示例搜索结果"}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
-                patch.object(chatgpt, "check_login", return_value=("fixture", {})), \
+                patch.object(claude, "check_login", return_value=("fixture", {})), \
                 patch.object(library_ingest, "initialize_web_batch", return_value=(None, [])) as web, \
                 patch.object(library_ingest, "initialize_batch") as upload:
             credentials = Path(scratch) / "unified" / ".credentials"
