@@ -72,9 +72,11 @@ def skip_repair(generate, checkpoint, identity, reason):
 
 def patch_key(row):
     """What a sentence holds after a patch: its text, the evidence it cites and its note."""
-    text = row["cells"] if "cells" in row else row.get("text")
+    text, note = row["cells"] if "cells" in row else row.get("text"), row.get("note")
+    # A draft sentence may hold a note of any JSON type; the key must stay hashable.
     return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
-            frozenset(row.get("evidence_ids") or ()), row.get("note"))
+            frozenset(row.get("evidence_ids") or ()),
+            note if note is None or isinstance(note, str) else json.dumps(note, ensure_ascii=False))
 
 
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,

@@ -210,6 +210,14 @@ class SentencePatch(unittest.TestCase):
                 self.assertEqual(patch_mod.failing_claims(repaired["blocks"][0], EVIDENCE, True), [])
                 self.assertIn(repair_mod.patch_key(expected), tried)
 
+    def test_a_draft_sentence_with_a_non_string_note_is_still_repaired(self):
+        defect = draft_mod.SynthesisDefect("block:0: x", blocks={0: ["block:0: invalid plain text: note"]})
+        for note in ([], {}, ["附注"]):
+            with self.subTest(note=note):
+                draft = {"blocks": [paragraph(claim(0, note=note))]}
+                repaired = self.repair(draft, defect, [{"patches": [sentence_fix(0, 0, 0, note="")]}])
+                self.assertEqual(repaired["blocks"][0]["claims"], [claim(0)])
+
     def test_patch_of_an_unnamed_sentence_is_rejected_and_requested_again(self):
         draft = {"blocks": [paragraph(claim(0), broken(1), claim(2))]}
         defect = draft_mod.SynthesisDefect("block:0: invalid string list: claim", blocks={0: ["block:0: x"]})
