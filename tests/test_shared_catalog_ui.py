@@ -252,10 +252,10 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("「新建研究项目」", ui.info[0].value)
             ui.button(key="nav-new").click().run()
             self.assertIn("新建研究项目", [heading.value for heading in ui.header])
-            self.assertEqual(ui.selectbox(key="shared-project-provider").value, "chatgpt")
-            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6.1-terra")
-            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").value, "medium")
-            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").options,
+            self.assertEqual(ui.selectbox(key="shared-project-provider").value, "claude")
+            self.assertEqual(ui.selectbox(key="shared-project-claude-model").value, "claude-sonnet-5-6")
+            self.assertEqual(ui.selectbox(key="shared-project-claude-effort").value, "medium")
+            self.assertEqual(ui.selectbox(key="shared-project-claude-effort").options,
                              ["低", "中", "高", "很高", "最高"])
             ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
             project = ui.selectbox(key="shared-project-deepseek-effort")
@@ -264,9 +264,9 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertEqual(project.options, ["关闭", "低", "高", "最高"])
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            self.assertEqual(ui.selectbox(key="new-ai-provider").value, "chatgpt")
-            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6.1-terra")
-            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "medium")
+            self.assertEqual(ui.selectbox(key="new-ai-provider").value, "claude")
+            self.assertEqual(ui.selectbox(key="new-ai-claude-model").value, "claude-sonnet-5-6")
+            self.assertEqual(ui.selectbox(key="new-ai-claude-effort").value, "medium")
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-model").value, "deepseek-flash")
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-effort").value, "none")
@@ -811,7 +811,7 @@ class SharedCatalogUI(unittest.TestCase):
 
     def shared_project(self, scratch, **state):
         root = Path(scratch) / "unified"
-        pid = library_projects.create(root, "稳健性", "阿联酋增长前景")
+        pid = library_projects.create(root, "稳健性", "阿联酋增长前景", provider="deepseek")
         folder = library_projects.folder_for(root, pid)
         (folder / "output").mkdir(parents=True)
         with closing(storage.open_library(root / "research.db")) as db, storage.transaction(db):
@@ -887,7 +887,7 @@ class SharedCatalogUI(unittest.TestCase):
             self.assertIn("Anthropic · Claude 订阅 · claude-sonnet-5-6 · 推理强度 中　更改", switch.label)
             service = next(box for box in ui.selectbox if box.label == "AI 服务")
             self.assertEqual(service.options,
-                             ["OpenAI · ChatGPT 订阅", "Anthropic · Claude 订阅", "DeepSeek API"])
+                             ["Anthropic · Claude 订阅", "OpenAI · ChatGPT 订阅", "DeepSeek API"])
         with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(claude, "check_login", return_value=(["fixture"], {})), \
                 patch.object(claude, "quota_available", return_value=True):
@@ -1059,6 +1059,7 @@ class SharedCatalogUI(unittest.TestCase):
             ui.button(key="nav-shared-library").click().run()
             with patch.object(chatgpt, "check_login", side_effect=ValueError("请在浏览器完成登录。")):
                 ui.button(key="nav-shared-intake").click().run()
+                ui.selectbox(key="new-ai-provider").set_value("chatgpt").run()
                 # Not logged in: the panel opens with the login warning only, no quota note.
                 self.assertTrue(next(panel for panel in ui.expander if panel.key == "intake-ai-settings").proto.expanded)
                 self.assertTrue(any("请在浏览器完成登录" in row.value for row in ui.warning))
@@ -1297,8 +1298,8 @@ class SharedCatalogUI(unittest.TestCase):
                 ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
                 ui.session_state["route"] = "shared-intake"
                 ui.run()
+                ui.selectbox(key="new-ai-provider").set_value(provider).run()
                 if provider == "deepseek":
-                    ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
                     next(f for f in ui.text_input if f.label == "DeepSeek API Key").set_value("fixture-key")
                 ui.file_uploader[0].upload("first.txt", b"Report", "text/plain").run()
                 next(b for b in ui.button if b.label == "开始处理").click().run()

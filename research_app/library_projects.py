@@ -16,7 +16,7 @@ from research_core import validate
 from research_core import selection
 
 
-def create(root, name, objective, *, provider="deepseek", ai_settings=None):
+def create(root, name, objective, *, provider="claude", ai_settings=None):
     if not common.nonempty(name) or not common.nonempty(objective):
         raise ValueError("请填写项目名称和研究问题")
     project_id = uuid4().hex
