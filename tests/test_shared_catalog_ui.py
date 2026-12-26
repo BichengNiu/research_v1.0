@@ -5,7 +5,6 @@ import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from research_app import library_projects, storage
@@ -18,6 +17,7 @@ from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import projects as projects_mod
 import streamlit as st
 from streamlit.testing.v1 import AppTest
+from ui_fixture import LoggedInSubscriptions
 
 # The UI protects project keys with DPAPI on Windows and RESEARCH_LOCAL_KEY elsewhere; store them the same way.
 UI_SECRET = None if sys.platform == "win32" else "fixture-secret"
@@ -28,10 +28,7 @@ def run_inline(worker, folder, work):
     work(progress=jobs_mod.JobProgress())
 
 
-class SharedCatalogUI(unittest.TestCase):
-    def setUp(self):
-        st.cache_data.clear()
-
+class SharedCatalogUI(LoggedInSubscriptions):
     def test_search_reads_shared_atoms_without_touching_unrelated_files(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
                 "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):

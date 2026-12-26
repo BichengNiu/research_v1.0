@@ -28,6 +28,7 @@ from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
 from research_app import intake as intake_mod, projects as projects_mod, references as references_mod
 from test_atom_workflow import extract_bundle, stage_fixture, staged_project
+from ui_fixture import LoggedInSubscriptions
 from word_fixture import word_fixture
 
 CREDENTIAL_SECRET = None if sys.platform == "win32" else "synthetic-test-deployment-secret"
@@ -54,8 +55,9 @@ def intake_paths():
     return sorted((projects_mod.data_root() / "unified" / ".intake").glob("*/state.json"))
 
 
-class StreamlitWorkflow(unittest.TestCase):
+class StreamlitWorkflow(LoggedInSubscriptions):
     def setUp(self):
+        super().setUp()
         # These fixtures test stage contracts; collaboration itself is exercised by dedicated integration tests.
         self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
         if CREDENTIAL_SECRET:
