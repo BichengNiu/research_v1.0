@@ -19,7 +19,9 @@ UPSTREAM = (
     "test_analyze.AnalyzeContracts.test_publish_verify_and_exact_reuse",
 )
 WORKFLOW = COLLAB + ATOM + UI + ("test_library_projects", "test_initialization", "test_business_profile", "test_information_verification", "test_library_ingest", "test_shared_catalog_ui", "test_file_sharing", "test_dependencies")
+BLOCKS = ("test_source_block_record",)
 ROUTES = {
+    "tests/selection_fixture.py": ("test_atom_workflow", "test_business_profile", "test_library_projects", "test_library_transfer", "test_selection_groups", "test_shared_catalog_ui", "test_streamlit_workflow", "test_unit_by_model"),
     ".gitattributes": ("test_checksum_checkout",),
     "SHA256SUMS.txt": ("test_checksum_checkout",),
     "tests/replay_checkpoints.py": ("test_checkpoint_identity",),
@@ -48,16 +50,18 @@ ROUTES = {
     "research_app/library_ingest.py": ("test_library_ingest", "test_library_increments", "test_file_sharing", "test_library_publish"),
     "research_app/library_increments.py": ("test_library_ingest", "test_library_increments", "test_library_publish"),
     "research_app/library_publish.py": ("test_library_publish", "test_library_ingest", "test_shared_catalog_ui"),
-    "research_app/library_projects.py": ("test_library_projects",),
+    "research_app/library_projects.py": ("test_library_projects", "test_library_transfer"),
     "research_app/library_artifacts.py": ("test_library_projects",),
     "research_app/library_admin.py": ("test_library_admin", "test_information_verification"),
     "research_app/stages/synthesis/collaboration.py": COLLAB,
-    "research_app/jobs.py": WORKFLOW,
+    "research_app/jobs.py": WORKFLOW + ("test_selection_groups",),
     "research_app/calls.py": WORKFLOW,
     "research_app/projects.py": WORKFLOW,
     "research_app/intake.py": WORKFLOW,
     "research_app/references.py": WORKFLOW,
     "research_app/stages/": WORKFLOW,
+    "research_app/stages/selection.py": WORKFLOW + ("test_selection_groups", "test_library_transfer"),
+    "research_app/stages/source_blocks.py": WORKFLOW + ("test_selection_groups",) + BLOCKS,
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "research_core/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_publish") + UPSTREAM,
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),
@@ -68,9 +72,10 @@ ROUTES = {
     "research_app/host.py": UI + COLLAB,
     "research_app/credentials.py": UI,
     "research_app/local.py": UI,
-    "research_core/selection.py": ATOM + COLLAB + UPSTREAM + ("test_library_projects",),
-    "research_core/information.py": ATOM + UPSTREAM + ("test_information_identity", "test_information_verification", "test_library_admin"),
-    "research_core/validate.py": ATOM + COLLAB + (
+    "research_core/selection.py": ATOM + COLLAB + UPSTREAM + ("test_library_projects", "test_library_transfer", "test_selection_groups"),
+    "research_core/information.py": ATOM + UPSTREAM + BLOCKS + ("test_information_identity", "test_information_verification", "test_library_admin"),
+    "research_core/validate.py": ATOM + COLLAB + BLOCKS + (
+        "test_library_transfer",
         "test_publication_integrity.FinalReview.test_second_review_receipt_wrong_run_or_mutated_record",
         "test_master_integration.MasterContracts.test_01_current_contract_fixture_chain",
         "test_master_integration.MasterContracts.test_02_current_inventory_reuses_valid_cache",
@@ -79,7 +84,7 @@ ROUTES = {
     "research_core/ingest.py": ATOM + ("test_master_integration", "test_publication_integrity"),
     "research_core/local_sources.py": ATOM + ("test_master_integration", "test_publication_integrity"),
     "research_core/report.py": ATOM + ("test_master_integration", "test_publication_integrity", "test_report_exports"),
-    "research_core/retrieve.py": ATOM + ("test_master_integration", "test_publication_integrity"),
+    "research_core/retrieve.py": ATOM + BLOCKS + ("test_master_integration", "test_publication_integrity"),
     "research_core/document/": UPSTREAM + ("test_synthesize", "test_collaboration_workflow", "test_checkpoint_identity"),
     "research_core/analyze.py": ("test_analyze", "test_analysis_word", "test_collaboration_workflow"),
     "research_core/__init__.py": ("test_dependencies",),

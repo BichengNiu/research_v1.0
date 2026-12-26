@@ -681,28 +681,30 @@ def citing_institution(value, issuer, cited):
 def chunk_blocks(doc):
     """{chunk_id: the parsed table or paragraph it belongs to}, from parse structure alone.
 
-    The parsers name the structure in each location and kind: Word and PDF rows carry their
-    table, an xlsx sheet and a delimited file are one table each, and HTML, web and Markdown
-    tables are uninterrupted runs of rows or | lines. Every other parsed unit is its own block."""
+    The parsers name the structure in each location and kind: Word and PDF rows carry their table.
+    Spreadsheet, delimited-file and Markdown table rows are a run of adjacent numbered lines, so a
+    blank row or line ends the table; HTML and web tables are uninterrupted runs of row units.
+    Every other parsed unit is its own block."""
     blocks = {}
-    run = None  # (table block, line number of its latest line) while a run of rows is open
+    run = None  # (table block, sheet or file kind, last row number) while a run of rows is open
     for chunk in doc['chunks']:
         location = re.sub(r'/chars \d+-\d+$', '', chunk['location'])
         kind = chunk['kind']
-        line = re.match(r'lines? (\d+)', location)
-        block, current = location, None
-        if match := (re.fullmatch(r'(.+)/row \d+', location)
-                     or re.fullmatch(r'(.+)![A-Z]+\d+:[A-Z]+\d+', location)):
+        block, current, row = location, None, None
+        if match := re.fullmatch(r'(.+)/row \d+', location):
             block = match[1]
-        elif kind in ('csv_row', 'tsv_row') and line:
-            block = 'table'
-        elif (kind == 'table_row' or kind == 'csv_row' and location.startswith('HTML block ')
-              or line and chunk['text'].lstrip().startswith('|')):
-            # Text lines are numbered, so a skipped blank line ends a Markdown table.
-            number = int(line[1]) if line else 0
-            if run and number - run[1] in (0, 1):
+        elif match := re.fullmatch(r'(.+)![A-Z]+(\d+):[A-Z]+\d+', location):
+            row = (match[1], int(match[2]), int(match[2]))
+        elif ((match := re.match(r'lines? (\d+)(?:-(\d+))?', location))
+              and (kind in ('csv_row', 'tsv_row') or chunk['text'].lstrip().startswith('|'))):
+            row = ('line', int(match[1]), int(match[2] or match[1]))
+        elif kind == 'table_row' or kind == 'csv_row' and location.startswith('HTML block '):
+            row = ('markup', 0, 0)
+        if row:
+            family, first, last = row
+            if run and run[1] == family and first - run[2] in (0, 1):
                 block = run[0]
-            current = (block, number)
+            current = (block, family, last)
         run = current
         blocks[chunk['chunk_id']] = block
     return blocks

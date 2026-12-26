@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import hashlib
 
-from research_app import host
+from research_app import host, jobs
 from research_app.stages import selection
 from research_app.stages.extraction import contracts
 from research_core import selection as core
@@ -107,6 +107,12 @@ class GroupSelection(TestCase):
                                        selection.selection_policy(None))
         self.assertIn("missing: 1", errors[1])
         self.assertIn("unknown: 7", errors[1])
+
+    def test_progress_names_the_group_and_classification_steps(self):
+        self.assertEqual(jobs.model_step("selection_queued", selection.SELECTION_PROMPT, {"groups": []}),
+                         "相关信息 · 整组判断")
+        self.assertEqual(jobs.model_step("selection_queued", selection.SELECTION_ROLES, {"atoms": []}),
+                         "相关信息 · 分类")
 
     def test_estimate_counts_group_judgments_and_classification(self):
         atoms = dict(atom(i, f"paragraph {i}") for i in range(1, 6))
