@@ -683,7 +683,8 @@ def chunk_blocks(doc):
 
     The parsers name the structure in each location and kind: Word and PDF rows carry their table.
     Spreadsheet, delimited-file and Markdown table rows are a run of adjacent numbered lines, so a
-    blank row or line ends the table; HTML and web tables are uninterrupted runs of row units.
+    blank row or line ends the table, including a delimited row holding only separators and spaces;
+    HTML and web tables are uninterrupted runs of row units.
     Every other parsed unit is its own block."""
     blocks = {}
     run = None  # (table block, sheet or file kind, last row number) while a run of rows is open
@@ -691,7 +692,9 @@ def chunk_blocks(doc):
         location = re.sub(r'/chars \d+-\d+$', '', chunk['location'])
         kind = chunk['kind']
         block, current, row = location, None, None
-        if match := re.fullmatch(r'(.+)/row \d+', location):
+        if kind in ('csv_row', 'tsv_row') and not chunk['text'].strip(' ,\t'):
+            pass  # Excel saves an empty row as separators only.
+        elif match := re.fullmatch(r'(.+)/row \d+', location):
             block = match[1]
         elif match := re.fullmatch(r'(.+)![A-Z]+(\d+):[A-Z]+\d+', location):
             row = (match[1], int(match[2]), int(match[2]))

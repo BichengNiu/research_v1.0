@@ -77,6 +77,12 @@ class ParseStructureBlocks(TestCase):
         self.assertEqual(blocks_of(doc), ["进口!A1:B1", "进口!A1:B1", "进口!A4:B4", "出口!A1:B1"])
         doc = ingest.parse_document(b'name,value\nx,"1\n2"\ny,2\n\nother,3\n', "sources/a.csv")
         self.assertEqual(blocks_of(doc), ["line 1", "line 1", "line 1", "line 6"])
+        # Excel saves an empty row of a CSV as delimiters only, with no gap in the line numbers.
+        for name, raw in (("a.csv", b"a,b,c\nx,1,2\n,,\nother,3,4\ny,5,6\n"),
+                          ("b.csv", b"a;b;c\nx;1;2\n ; ; \nother;3;4\ny;5;6\n")):
+            with self.subTest(name=name):
+                doc = ingest.parse_document(raw, "sources/" + name)
+                self.assertEqual(blocks_of(doc), ["line 1", "line 1", "line 3", "line 4", "line 4"])
 
     def test_html_and_web_rows_form_one_table_per_uninterrupted_run(self):
         doc = ingest.parse_document(
