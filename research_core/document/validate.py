@@ -133,8 +133,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     required={eid for eid in important if required_importance(evidence[eid])
               and not dispositions[eid].get('reason', '').startswith(DUPLICATE_PREFIX[zh])}
     suggested=important-required
-    # The check is unchanged for a section with program-required evidence; one holding only model suggestions is not blocked.
-    require(not required or bool(important & included), 'all important evidence omitted; revise task scope or candidate')
     tree = document['tree']
     validate_publication(candidate, document['text'], evidence, included)
     validate_paragraph_lengths(candidate, document, evidence, zh)

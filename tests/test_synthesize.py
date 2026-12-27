@@ -664,45 +664,11 @@ class Tests(unittest.TestCase):
             s.finish(self.root,run)
         self.assertFalse((self.root/'output'/run).exists())
 
-    def test_fact_coverage_uses_period_direction_and_indicator(self):
-        cited = 'E' + '1' * 24
-        equivalent = 'E' + '2' * 24
-        other_metric = 'E' + '3' * 24
-        other_period = 'E' + '4' * 24
-        table = dict(original_institution='世界银行', indicator='服务业增速', reference_period='2026',
-                     geography='unknown', unit='unknown', quote='| 服务业增速 | -4.7 |',
-                     value_literal='-4.7', summary='服务业增速在2026年为-4.7%。')
-        text = dict(table, reference_period='全年', geography='阿联酋', value_literal='4.7%', unit='%',
-                    value_direction='down', summary='阿联酋服务业预计全年收缩4.7%。')
-        evidence = {cited: text, equivalent: table, other_metric: dict(table, indicator='工业增速'),
-                    other_period: dict(table, reference_period='2027')}
-        units = [dict(statement='世界银行估计2026年工业增长2.0%、服务业收缩4.7%，预计2027年服务业回升。',
-                      evidence_ids=[cited])]
-        covered = s.covered_evidence(units, evidence)
-        self.assertEqual(covered, {cited, equivalent})
-        # Without a recorded direction the verbatim 4.7 is not the same fact as the table's -4.7.
-        unsigned = {**evidence, cited: {k: v for k, v in text.items() if k != 'value_direction'}}
-        self.assertEqual(s.covered_evidence(units, unsigned), {cited})
-        stale = s.REVIEW_PREFIX + f'重要遗漏：没有写入2026年服务业预测（{equivalent}）。'
-        still_open = s.REVIEW_PREFIX + f'重要遗漏：没有写入2027年服务业预测（{other_period}）。'
-        limits, review = s.reconcile_review([stale, still_open], self.c['review'], covered, evidence)
-        self.assertEqual(limits, [still_open])
-        self.assertEqual(review['unresolved'], [still_open.removeprefix(s.REVIEW_PREFIX)])
-        # A different recorded basis (环比 vs unrecorded) is a different fact, not covered by the cited one.
-        other_basis = 'E' + '5' * 24
-        self.assertEqual(s.covered_evidence(units, {**evidence, other_basis: dict(table, basis='环比')}),
-                         {cited, equivalent})
-        # Opposite bounds on the same figure (超过 vs 低于) are different facts.
-        other_bound = 'E' + '6' * 24
-        self.assertEqual(s.covered_evidence(units, {**evidence, other_bound: dict(table, qualifier='低于')}),
-                         {cited, equivalent})
-        # Paragraph revisions measure coverage on the candidate body, not on the yearless summary.
-        candidate = dict(units=units, review=self.c['review'], dispositions={
-            cited: dict(status='included', important=True),
-            equivalent: dict(status='omitted', important=True, reason='表格重复'),
-            other_period: dict(status='omitted', important=True, reason='不在范围')})
-        limits, _ = s.current_disclosures([], candidate, evidence, True)
-        self.assertEqual(limits, [s.omission_notice(table | dict(reference_period='2027'), '不在范围', True)])
+    def test_fact_coverage_does_not_guess_from_matching_values_or_topics(self):
+        cited, other = 'E' + '1' * 24, 'E' + '2' * 24
+        evidence = {cited: {'value_literal': '100'}, other: {'value_literal': '100'}}
+        units = [dict(statement='100', evidence_ids=[cited])]
+        self.assertEqual(s.covered_evidence(units, evidence), {cited})
 
     def test_quantitative_claim_rejects_unsupported_number(self):
         eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')

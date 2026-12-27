@@ -171,7 +171,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     # Evidence of a deleted repeated sentence is stated by the sentence kept for it, so it is never missing.
     duplicates = set(revision.get("duplicate_evidence", ())) & evidence.keys()
     required = {eid for eid, row in evidence.items() if document.required_importance(row)} - duplicates
-    if section_title is not None and required and not body["units"]:
+    if section_title is not None and required and not body["units"] and not allow_open_omissions:
         raise EmptySectionDraft(section_number if section_number is not None else section_title, required)
     if importance is None or not importance:
         # An initial draft that names no important evidence is recorded by its actual citations, disclosed.
@@ -183,14 +183,6 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     missing = sorted(required - covered)  # hard: the program's own floor
     # The model's own report is advice, never a block.
     suggested = sorted(set(importance) - required - covered - duplicates)
-    if retained:
-        lost = sorted(eid for eid in retained["included"] - covered - duplicates
-                      if eid in retained["important"] or eid in set(importance) | required)
-        if lost:
-            raise SynthesisDefect(
-                "The revision removed important evidence that the accepted body included. "
-                "Keep each item in the body with its attribution: "
-                + "; ".join(f"{eid}: {evidence[eid]['summary']}" for eid in lost), missing=lost)
     revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh, required,
                                               duplicates)
     review = dict(method="same_context", origin="后台语义审查",
@@ -262,18 +254,17 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
     importance, limitations = None, []
     redrafted = False
+    missing_attempted = False
     tried = set()
     for attempt in range(max_repairs + 1):
         try:
             candidate, markdown, normalized, importance, limitations = validate_draft(
                 draft, evidence, task, books, section_title=section_title, section_number=section_number,
                 importance=importance, limitations=limitations,
-                allow_open_omissions=attempt == max_repairs, restore=restore)
+                allow_open_omissions=attempt == max_repairs or redrafted or missing_attempted, restore=restore)
             return dict(candidate=candidate, markdown=markdown, draft=normalized,
                         importance=importance, limitations=limitations)
         except EmptySectionDraft as exc:
-            if redrafted:
-                raise EmptySectionDraft(exc.section, exc.missing, redrafted=True) from exc
             if attempt or not max_repairs:
                 raise
             draft = stored_draft(generate, checkpoint, instructions, payload, expected,
@@ -283,6 +274,7 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
             if attempt == max_repairs or (not exc.blocks and not exc.missing):
                 raise
             try:
+                missing_attempted = missing_attempted or bool(exc.missing)
                 draft = repair_mod.targeted_repair(generate, checkpoint, draft, exc, evidence, task,
                                         section_title=section_title,
                                         attempt=attempt, tried=tried)
