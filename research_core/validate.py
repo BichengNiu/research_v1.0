@@ -340,6 +340,21 @@ def numeric_cell_bounds(text,kind,start,end,*,cells=None):
                  if offset<=start and end<=offset+len(value)),None)
 
 
+def partial_ambiguous_coverage(token, evidence):
+    """An ordinary-space token has at least one, but not all, parts recorded."""
+    text = token['token']
+    if token['evidence_ids'] or not re.fullmatch(r'[+\-−]?\d{1,3}(?: \d{3})+(?:[.．]\d+)?%?', text):
+        return False
+    parts = list(re.finditer(r'\S+', text))
+    return any(e.get('chunk_id') == token['chunk_id'] and e.get('value') is not None
+               and type(e.get('value_start')) is int and nonempty(e.get('value_literal'))
+               and not (e['value_start'] <= token['start'] and
+                        token['end'] <= e['value_start'] + len(e['value_literal']))
+               and any(e['value_start'] <= token['start'] + part.start()
+                       and token['start'] + part.end() <= e['value_start'] + len(e['value_literal'])
+                       for part in parts) for e in evidence)
+
+
 def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     literal=e['value_literal']
     value=e['value']
@@ -573,6 +588,20 @@ def table_header(chunk, quote_start, chunks):
     return None
 
 
+def legacy_table_header(chunk, quote_start, chunks):
+    """Header scope historically used for host-owned semantic field inference."""
+    if chunk['kind'] == 'visual_transcription':
+        return table_header(chunk, quote_start, chunks)
+    if chunk['kind'] != 'table_row' or type(quote_start) is not int:
+        return None
+    match = re.fullmatch(r'(.+)/row (\d+)', chunk['location'])
+    if not match or match[2] == '1':
+        return None
+    first = next((c for c in chunks if c['kind'] == 'table_row'
+                  and c['location'] == match[1] + '/row 1'), None)
+    return None if first is None else dict(chunk_id=first['chunk_id'], quote=first['text'], quote_start=0)
+
+
 def table_value_cell(chunk, start, chunks):
     """Whether offset start lies in a data cell (not the row-label column) of a
     table row whose exact header is known; such a number is a reported value."""
@@ -797,6 +826,7 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     e = dict(e)
     header = (table_header(chunk, e.get('quote_start'), chunks)
               if table_header_anchor is _HEADER_UNSET else table_header_anchor)
+    legacy_header = legacy_table_header(chunk, e.get('quote_start'), chunks)
     anchors = list(e.get('relation_anchors', []))
     if header is not None and header not in anchors:
         anchors.append(header)
@@ -866,23 +896,24 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
         if e.get('reference_period') in (None, 'unknown'):
             if period := numeric_reference_period(e):
                 e['reference_period'] = period
-        if header:
+        if header or legacy_header:
             table_row = e['quote']
             row_label = table_row.strip().strip('|').split('|')[0].strip()
-            column = header_cell(header, table_row, e['value_start'] - e['quote_start'])
-            if column and e.get('indicator') in (None, 'unknown'):
-                if header['quote'].strip().strip('|').split('|')[0].strip() == '指标':
+            column = header_cell(header, table_row, e['value_start'] - e['quote_start']) if header else None
+            legacy_column = header_cell(legacy_header, table_row, e['value_start'] - e['quote_start']) if legacy_header else None
+            if legacy_column and e.get('indicator') in (None, 'unknown'):
+                if legacy_header['quote'].strip().strip('|').split('|')[0].strip() == '指标':
                     e['indicator'] = row_label
-                elif not re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
-                    e['indicator'] = column
+                elif not re.fullmatch(r'\d{4}年?[A-Za-z]?', legacy_column):
+                    e['indicator'] = legacy_column
             if column and e.get('reference_period') in (None, 'unknown') and re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
                 e['reference_period'] = column
-            marked_period = re.fullmatch(r'\d{4}年?([ef])', column or '', re.I)
+            marked_period = re.fullmatch(r'\d{4}年?([ef])', legacy_column or '', re.I)
             if marked_period and e.get('information_type') in ('事实数据', '预测/估计数据'):
                 subtype = '估计数据' if marked_period[1].lower() == 'e' else '预测数据'
-                e.update(reference_period=column, information_type='预测/估计数据',
-                         information_subtype=subtype, classification_reason=f'图表表头 {column} 标为{subtype}')
-            elif e.get('information_type') == '事实数据':
+                e.update(reference_period=legacy_column, information_type='预测/估计数据',
+                         information_subtype=subtype, classification_reason=f'图表表头 {legacy_column} 标为{subtype}')
+            elif legacy_header and e.get('information_type') == '事实数据':
                 forecast = forecast_row(row_label, table_row, chunk, chunks)
                 if '预测' in row_label or forecast:
                     e.update(information_type='预测/估计数据', information_subtype='预测数据',

@@ -285,7 +285,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 '"n2":{"claim":"source assertion","subjects":["subject"],"class":"t1","why":"brief reason",'
                 '"details":[{"field":"indicator","value":"source indicator"},{"field":"geography","value":"source place"}],"relation_anchors":[]}}}. Copy each requested n key exactly once. '
                 'For a substantive figure return the atom fields directly as in n2; the key supplies the source and printed value. '
-                'For an ordinary-space token read as separate values, return an array of atoms with exact value and value_literal details. '
+                'An ordinary-space token may be one number or multiple numbers; for multiple numbers, return an array of atoms with exact value and value_literal details. '
                 'For a non-substantive figure return decision metadata or context_only and a source-grounded reason. '
                 'Use decision unresolved with a reason if the source is genuinely unclear. '
                 'Dates and labels may be metadata; reported measurements, estimates and thresholds are substantive. '
