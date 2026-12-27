@@ -28,9 +28,14 @@ def quantities(text):
     return values
 
 
-def registered(row, number):
+def holds(row, number):
     literal = row.get('value_literal') if known(row.get('value_literal')) else row.get('value')
-    if not known(literal) or scaled_amounts(str(literal), row.get('unit')) != [number]:
+    return known(literal) and scaled_amounts(str(literal), row.get('unit')) == [number]
+
+
+def registered(row, number):
+    """The evidence's own value, printed only once in its quote, so a sentence writing it states that fact."""
+    if not holds(row, number):
         return False
     quote = unicodedata.normalize('NFKC', row.get('quote') or '')
     occurrences = []
@@ -39,6 +44,20 @@ def registered(row, number):
         token = quote[match.start():magnitude.end() if magnitude else match.end()]
         occurrences.extend(scaled_amounts(token, row.get('unit')))
     return occurrences.count(number) == 1
+
+
+def base_unit(row):
+    unit = row.get('unit')
+    return MAGNITUDE.sub('', unicodedata.normalize('NFKC', unit)).strip().casefold() if known(unit) else ''
+
+
+def comparable(first, second, evidence, number):
+    """Sentences writing one number are compared unless their evidence records it in two different units."""
+    if set(first['evidence_ids']) & set(second['evidence_ids']):
+        return True
+    units = [{base_unit(evidence[eid]) for eid in claim['evidence_ids'] if holds(evidence[eid], number)}
+             for claim in (first, second)]
+    return not all(units) or '' in units[0] | units[1] or bool(units[0] & units[1])
 
 
 def same_fact(a, b, evidence, number):
@@ -95,10 +114,13 @@ def candidates(drafts, evidence):
         if current['place'] in removed:
             continue
         for later in entries[index + 1:]:
-            if later['place'] in removed or not current['facts'] & later['facts']:
+            if later['place'] in removed:
                 continue
-            if not all(matches(current['claim'], later['claim'], evidence, number)
-                       for number in current['facts'] & later['facts']):
+            shared = [number for number in current['facts'] & later['facts']
+                      if comparable(current['claim'], later['claim'], evidence, number)]
+            if not shared:
+                continue
+            if not all(matches(current['claim'], later['claim'], evidence, number) for number in shared):
                 if later['place'] not in reported:
                     unsure.append((later['place'], current['place'], later['text'],
                                    '数值相同但不能确认不同证据是同一事实'))

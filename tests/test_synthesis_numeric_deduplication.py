@@ -120,6 +120,15 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.assertFalse(deletions)
         self.assertEqual(unsure[0][0], (0, 0, 1))
 
+    def test_equal_numbers_in_different_units_are_not_compared(self):
+        evidence = {fixtures.IDS[0]: dict(fixtures.EVIDENCE[fixtures.IDS[0]], quote='37个国家', value='37',
+                                          value_literal='37', unit='个国家'),
+                    fixtures.IDS[1]: dict(fixtures.EVIDENCE[fixtures.IDS[1]], quote='37个政府', value='37',
+                                          value_literal='37', unit='个政府')}
+        claims = [dict(text='覆盖37个国家', evidence_ids=[fixtures.IDS[0]]),
+                  dict(text='资金来自37个政府', evidence_ids=[fixtures.IDS[1]])]
+        self.assertEqual(self.candidates(claims, evidence), ([], []))
+
     def test_a_clause_without_a_quantity_is_not_deleted(self):
         eid = fixtures.IDS[0]
         claims = [dict(text=text, evidence_ids=[eid]) for text in ('进口100 GWh', '进口100 GWh，显示供应压力上升')]
