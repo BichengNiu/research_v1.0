@@ -10,7 +10,7 @@ SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
 TAXONOMY = validate.TAXONOMY_PROMPT
 
 
-ATOM_CHECKPOINT_VERSION = "atom-direct-14"
+ATOM_CHECKPOINT_VERSION = "atom-direct-15"
 # Requests per block and stage before a single defective item is withheld.
 ATOM_ATTEMPTS = 3
 
