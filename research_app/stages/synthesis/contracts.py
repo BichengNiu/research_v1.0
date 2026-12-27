@@ -91,13 +91,16 @@ DUPLICATE_PROMPT = (
     "Each pair names two units of one draft article that print an equal number: a body sentence (正文句) or a table "
     "row (表格行). Judge every pair and return only "
     '{"verdicts":[{"pair":1,"verdict":"redundant"}]} with one entry per supplied pair. verdict is one of: '
-    '"redundant"（同一事实且多余）: both state the same fact and one merely repeats it — 正文同一个数字说两遍、'
-    "两张表里同一行（行名可以不同）、正文整句只是念表格数字，都算重复； "
-    '"analysis"（同一事实但用于比较或分析）: 正文引用表中关键数字做比较或判断，不算重复； '
-    '"different"（不是同一事实）: the numbers measure different indicators, periods, places, scopes or units. '
-    "For a sentence paired with a table row, judge the whole sentence against the whole table: when it only reads "
-    "that table's figures aloud, the pair is redundant although one row holds only some of its numbers. "
-    "Do not rewrite anything; the program chooses which side is removed and checks that no number is lost.")
+    '"redundant"（同一事实且多余）: 两句正文时，后一句把前一句给过的同一事实、同一数字又说一遍（它另带的数字和评语不影响，'
+    "除非它拿这个数字本身去比较或推出结论）；两个表格行时，是同一行（行名可以不同）；正文句与表格行时，整句除了念出表格里的"
+    "数字和增减之外没有别的话； "
+    '"analysis"（同一事实但用于比较或分析）: 正文句拿这个数字比较或下判断；或与表格行配对的句子在念数字之外还有归纳、主次、'
+    "差异、趋势、原因等判断，或它的主旨是别的事（定义、事件、目的）； "
+    '"different"（不是同一事实）: the numbers measure different indicators, periods, places, scopes or units, or the '
+    "shared number is only a label, code or ordinal. "
+    "For a sentence paired with a table row, judge the whole sentence against the whole table, although one row "
+    "holds only some of its numbers. The program keeps any sentence whose deletion would lose a number. "
+    "Do not rewrite anything.")
 # One verdict costs about twenty output tokens.
 DUPLICATE_PAIRS_PER_CALL = SYNTHESIS_OUTPUT_TOKENS // 20
 

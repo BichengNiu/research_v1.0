@@ -74,6 +74,32 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.assertEqual(refused, {})
         self.assertEqual(self.texts(revised), [[], ['合计 505.4', '废气 364.2']])
 
+    def test_a_sentence_using_the_same_fact_for_analysis_keeps_its_numbers(self):
+        proof = {**evidence(0, '505.4', '亿元'), **evidence(1, '364.2', '亿元')}
+        sections = [[fixtures.paragraph(sentence('投资505.4亿元'))],
+                    [fixtures.paragraph(sentence('投资505.4亿元，其中废气364.2亿元', 0, 1))],
+                    [fixtures.paragraph(sentence('废气364.2亿元，投向集中', 1))]]
+
+        def reply(payload):
+            texts = {unit['id']: unit['text'] for unit in payload['units']}
+            return {'verdicts': [dict(pair=row['pair'],
+                                      verdict='analysis' if '集中' in texts[row['b']] else 'redundant')
+                                 for row in payload['pairs']]}
+
+        revised, refused, _, _ = self.run_pass(sections, proof, reply=reply)
+        self.assertEqual(refused, {})
+        self.assertEqual(self.texts(revised), [['投资505.4亿元'], [], ['废气364.2亿元，投向集中']])
+
+    def test_a_footnote_neither_pairs_nor_keeps_a_body_sentence(self):
+        noted = dict(sentence('预算削减87百万元'), note='修订预算为528百万元')
+        blocks = [fixtures.paragraph(noted, sentence('预算下调至528百万元'))]
+        revised, _, _, requests = self.run_pass([blocks], evidence(0))
+        self.assertEqual((requests, len(self.texts(revised)[0])), ([], 2))
+        # The deleted sentence's own note still counts: its number must stand in a kept body.
+        blocks = [fixtures.paragraph(sentence('进口100 GWh'), dict(sentence('进口量为100 GWh'), note='出口20 GWh'))]
+        revised, refused, _, _ = self.run_pass([blocks], evidence(0))
+        self.assertIn('20', refused[0])
+
     def test_a_number_the_kept_places_lack_keeps_the_sentence(self):
         sections = [[table(['类别', '投资额（亿元）'], (0, '合计', '505.4'))],
                     [fixtures.paragraph(sentence('投资505.4亿元，占比6.0%'))]]

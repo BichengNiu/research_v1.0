@@ -47,8 +47,6 @@ def numbered_units(drafts, titles, evidence):
                 row = 'cells' in sentence
                 text = ('；'.join(f'{header}：{cell}' for header, cell in zip(block['headers'], cells))
                         if row else cells[0])
-                if note := sentence.get('note'):
-                    text += f'（附注：{note}）'
                 found.append(dict(place=(section, number, claim), title=titles[section], row=row, text=text,
                                   numbers=numbers, evidence_ids=sentence['evidence_ids']))
     return found
@@ -140,11 +138,13 @@ def deduplicate(ctx, drafts, titles, judged):
     for (a, b), key in zip(pairs, keys):
         if judged[key] is None:
             unanswered.append((found[b]['place'], found[a]['place'], found[b]['text'], 'AI 未返回判断'))
-        elif judged[key] == 'redundant':
+        elif judged[key] != 'different':
+            # Either verdict names one fact, so either unit keeps its numbers; only a redundant pair removes one.
             partners[a].append(b)
             partners[b].append(a)
-            # Text repeating a table goes; between two texts or two rows the later one goes.
-            targets.add(a if found[b]['row'] and not found[a]['row'] else b)
+            if judged[key] == 'redundant':
+                # Text repeating a table goes; between two texts or two rows the later one goes.
+                targets.add(a if found[b]['row'] and not found[a]['row'] else b)
 
     def location(index):
         return dict(zip(PLACE, found[index]['place']))

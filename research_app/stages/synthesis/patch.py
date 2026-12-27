@@ -190,10 +190,15 @@ def quantities(text, column=None):
 
 
 def printed(block, sentence, evidence=None):
-    """The quantities a sentence prints: a row's cells under their column headers, or a claim, with its note."""
+    """The quantities a sentence states in the body: a row's cells under their column headers, or a claim.
+
+    A footnote is not the body; only a block note kept as a sentence of its own states its note.
+    """
+    if sentence is block:
+        return quantities(block.get("note") or "")
     headers = block.get("headers", ()) if "cells" in sentence else [None]
     found = [quantities(str(cell), header) for cell, header in zip(rendered(sentence, evidence), headers)]
-    return set().union(quantities(sentence.get("note") or ""), *found)
+    return set().union(*found)
 
 
 def lost_numbers(covers, block, sentence):
@@ -254,8 +259,9 @@ def columns(block, row):
 def deletion_check(drafts, place, keeps, deleted, evidence=None):
     """({kept location: the numbers it holds}, None) for an allowed deletion, else (None, reason).
 
-    Only mechanical facts: kept sentences exist and stay, and together they print every number of the deleted one
-    (a sentence writing "下降7%" prints a row's -7%). Whether they state one fact is the model's call.
+    Only mechanical facts: kept sentences exist and stay, and in their body they print every number of the deleted
+    one and of its note (a sentence writing "下降7%" prints a row's -7%). Whether they state one fact is the model's
+    call.
     """
     target = sentence_at(drafts, place)
     if target is None or place[2] is None or place in deleted:
@@ -276,7 +282,8 @@ def deletion_check(drafts, place, keeps, deleted, evidence=None):
     if "covers" in block and all((place[0], place[1], claim) in deleted
                                  for claim in range(len(claim_slots(block))) if claim != place[2]):
         return None, "删除后承载保留附注的正文块将消失"
-    required = printed(block, sentence, evidence) | set(map(Decimal, sentence.get("covers", {}).get("numbers", ())))
+    required = (printed(block, sentence, evidence) | quantities(sentence.get("note") or "")
+                | set(map(Decimal, sentence.get("covers", {}).get("numbers", ()))))
     if not required and "cells" in sentence and not any(
             "cells" in kept and keep[:2] != place[:2] and not columns(block, sentence) - columns(held, kept)
             for keep, (held, kept) in standing.items()):

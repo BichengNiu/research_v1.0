@@ -517,15 +517,21 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
     except ValueError as exc:
         reason = "删除后未通过程序校验：" + str(exc)[:200]
         return sections, merged, set(), {}, {number: refused.get(number, reason) for number in range(len(deletions))}
-    deleted = set()
+    stood = {}  # deleted location -> the kept sentences still standing when it went
     for number, row in enumerate(deletions):
-        if number in refused:
-            continue
-        place = (row["section"], row["block"], row["claim"])
-        deleted.add(place)
+        if number not in refused:
+            stood[row["section"], row["block"], row["claim"]] = [
+                keep for keep in patch_mod.kept_places(row) if keep not in stood]
+
+    def remaining(place):
+        """The kept sentences of a deletion that survive all of them, following one deleted afterwards."""
+        return dict.fromkeys(found for keep in stood[place]
+                             for found in (remaining(keep) if keep in stood else [keep]) if found != place)
+
+    for place in stood:
         review_notes.append(f"删重：{place_name(place)}：{quoted(drafts, place)}；"
-                            f"保留{kept_text(drafts, patch_mod.kept_places(row))}")
-    return trial, trial_merged, deleted, moved, refused
+                            f"保留{kept_text(drafts, remaining(place))}")
+    return trial, trial_merged, set(stood), moved, refused
 
 
 def remove_duplicates(ctx, outline, sections, merged, judged, review_notes, uncertain):
