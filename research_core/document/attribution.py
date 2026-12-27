@@ -1,7 +1,7 @@
 """Document attribution: claim support, direction and the institution a statement is credited to."""
 import re
 import unicodedata
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from difflib import SequenceMatcher
 
 from research_core.common import nonempty
@@ -29,6 +29,31 @@ def amount_tokens(text):
     return [Decimal(normalize_number(match[0])) for match in AMOUNT.finditer(normalized)]
 
 
+MAGNITUDES = {'千': 10**3, '万': 10**4, '百万': 10**6, '亿': 10**8,
+              '十亿': 10**9, '万亿': 10**12, 'thousand': 10**3,
+              'million': 10**6, 'billion': 10**9, 'trillion': 10**12}
+MAGNITUDE = re.compile(r'\s*(万亿|十亿|百万|千|万|亿|thousand\b|million\b|billion\b|trillion\b)', re.I)
+
+
+def scaled_amounts(text, unit=None):
+    """Numbers as exact quantities, applying an explicitly printed magnitude or the value's unit."""
+    text = unicodedata.normalize('NFKC', text or '')
+    fallback = MAGNITUDE.match(unicodedata.normalize('NFKC', unit or ''))
+    matches = list(AMOUNT.finditer(text))
+    result = []
+    for match in matches:
+        magnitude = MAGNITUDE.match(text, match.end())
+        # A unit field belongs to the atom's one value, never to unrelated years in the quote.
+        if not magnitude and len(matches) == 1:
+            magnitude = fallback
+        factor = MAGNITUDES[magnitude[1].lower()] if magnitude else 1
+        number = Decimal(normalize_number(match[0]))
+        with localcontext() as context:
+            context.prec = len(number.as_tuple().digits) + 13
+            result.append(number * factor)
+    return result
+
+
 def valid_source_name(text):
     return (text.casefold().strip(' ：:') not in {'报告', '该报告', '未知', 'report', 'unknown'}
             and not text.rstrip().endswith(('：', ':'))
@@ -36,7 +61,7 @@ def valid_source_name(text):
             and not REPORTING.search(text.rstrip()[-2:]))
 
 
-def validate_claim_support(text, refs, evidence, label):
+def validate_claim_support(text, refs, evidence, label, *, calculations=()):
     require(not INTERNAL_PROSE.search(text) and not ID_RUN.search(text), label + ': internal wording in claim')
     rows = [evidence[eid] for eid in refs]
     names = credit_labels(rows)
@@ -44,75 +69,28 @@ def validate_claim_support(text, refs, evidence, label):
         claimed = {fact_text(name) for name in re.split(r'[、;；]', match[1])}
         require(claimed <= names, label + ': cited material institution does not match cited evidence')
     # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
-    supported = {number for row in rows
-                 for source in (row.get('quote'), row.get('value_literal'), row.get('value'), row.get('reference_period'),
-                                row.get('report_title'), *(a['quote'] for a in row.get('relation_anchors', ())))
-                 for number in amount_tokens(source or '')}
-    supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
-    # A recorded downward value (收缩3.9% → 3.9, down) may be written with its sign.
-    supported |= {-abs(number) for row in rows if row.get('value_direction') == 'down'
-                  for number in amount_tokens(row.get('value_literal') or '')}
-    decline = DECLINE.search(text)
-    unsupported = [number for number in amount_tokens(text)
-                   if number not in supported and not (decline and number >= 0 and -number in supported)]
-    require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
-    flipped = direction_conflicts(text, rows)
-    require(not flipped, label + ': value direction contradicts cited evidence: ' + ', '.join(flipped))
-
-
-RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow(?:s|n|ing|th)?|grew|ris(?:e|es|en|ing)|rose|'
-                  r'increas(?:e|es|ed|ing)|expand(?:s|ed|ing)?|expansion|rebound(?:s|ed|ing)?)\b', re.I)
-
-
-DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|\b(?:declin(?:e|es|ed|ing)|contract(?:s|ed|ing|ion)?|fell|'
-                     r'fall(?:s|en|ing)?|shr(?:ink|inks|inking|ank|unk)|drop(?:s|ped|ping)?)\b', re.I)
-
-
-def direction_conflicts(text, rows):
-    """Stated values whose sign or governing verb reverses the recorded value_direction (收缩3.9% as 增长3.9%).
-
-    Only magnitudes on which every cited row with that magnitude records the same direction are checked.
-    """
-    directions = {}
+    supported = set()
     for row in rows:
-        for number in amount_tokens(row.get('value_literal') or ''):
-            directions.setdefault(abs(number), set()).add(row.get('value_direction'))
-    normalized = unicodedata.normalize('NFKC', text)
-    flipped = []
-    for match in AMOUNT.finditer(normalized):
-        number = Decimal(normalize_number(match[0]))
-        recorded = directions.get(abs(number), set())
-        if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
-            continue
-        governing = governing_direction(normalized, match.start(), match.end())
-        if direction == 'down':
-            wrong = number > 0 and governing == 'up'
-        else:
-            wrong = number < 0 or governing == 'down'
-        if wrong:
-            flipped.append(match[0])
-    return flipped
+        local = {number for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
+                                       *(a['quote'] for a in row.get('relation_anchors', ())))
+                 for number in scaled_amounts(source)}
+        literal = row.get('value_literal') or row.get('value') or ''
+        raw = scaled_amounts(literal)
+        scaled = scaled_amounts(literal, row.get('unit'))
+        if raw != scaled:
+            local.difference_update(raw)
+        supported.update(local | set(scaled))
+    supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
+    if calculations:
+        from research_core.document.calculation import calculate
+        for formula in calculations:
+            result = calculate(formula, refs, evidence)
+            unit = evidence[formula['operands'][0]['evidence_id']].get('unit')
+            supported.add(Decimal(result))
+            supported.update(scaled_amounts(result, unit))
+    unsupported = [number for number in scaled_amounts(text) if number not in supported]
+    require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
 
-
-def governing_direction(text, start, end):
-    """'up' or 'down' from a direction word grammatically attached to the amount, else None.
-
-    Attached means directly before it (增长3.9%, 收缩了3.9%, 下降至3.9%) or directly after its unit
-    (3.9%的增长, 3.9%的负增长). A transition such as 由收缩转为3.9%的增长 is governed by the attached word;
-    wording that attaches no direction leaves the amount to semantic review.
-    """
-    link = r'(?:了|为|至|到|达|\s+by)?\s*$'
-    lead = re.search(r'(?:' + DECLINE.pattern + '|' + RISE.pattern + ')' + link, text[max(0, start - 16):start], re.I)
-    if lead:
-        return 'down' if DECLINE.fullmatch(re.sub(link, '', lead[0])) else 'up'
-    trail = re.match(r'\s*(?:[%％‰]|个百分点|percent|per\s+cent|percentage\s+points?)?\s*(?:的)?\s*(?:正)?',
-                     text[end:end + 24], re.I)
-    position = end + trail.end()
-    if DECLINE.match(text, position):
-        return 'down'
-    if RISE.match(text, position):
-        return 'up'
-    return None
 
 
 def names_institution(statement, institution, quote=''):

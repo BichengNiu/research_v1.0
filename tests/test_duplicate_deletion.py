@@ -68,11 +68,11 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(revised, drafts)
         self.assertIn("2026", refused[0])
 
-    def test_a_decline_may_be_kept_with_its_sign(self):
+    def test_opposite_signs_do_not_prove_the_same_number(self):
         drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "−4.7"))]),
                   1: dict(blocks=[paragraph(claim("2026年服务业收缩4.7%。", 1))])}
         _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
-        self.assertEqual(refused, {})
+        self.assertIn("4.7", refused[0])
         drafts[1]["blocks"][0]["claims"][0]["text"] = "2026年服务业增长4.7%。"
         _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
         self.assertIn("4.7", refused[0])

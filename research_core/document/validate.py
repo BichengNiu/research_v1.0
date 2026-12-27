@@ -50,7 +50,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     statements = {}
     reverse = {eid: set() for eid in evidence}
     for u in sequence(candidate['units'], 'units'):
-        fields(u, ('id','statement','evidence_ids'), label='unit')
+        fields(u, ('id','statement','evidence_ids'), ('calculations',), label='unit')
         uid = u['id']
         require(isinstance(uid, str) and re.fullmatch(r'S[0-9]{3,}', uid) and uid not in units, 'invalid/duplicate unit ID')
         require(nonempty(u['statement']), 'missing unit statement')
@@ -115,7 +115,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     claim_errors = []
     for uid, refs in units.items():
         try:
-            validate_claim_support(statements[uid], refs, evidence, uid)
+            unit = next(u for u in candidate['units'] if u['id'] == uid)
+            validate_claim_support(statements[uid], refs, evidence, uid,
+                                   calculations=unit.get('calculations', ()))
         except ValueError as exc:
             claim_errors.append(str(exc))
     # Report every failing sentence together so one bounded repair can correct the whole section.
@@ -209,12 +211,12 @@ def validate_publication(candidate, markdown, evidence, included):
         mapped.update(refs)
         for eid in refs:
             row = evidence[eid]
+            if release := release_date(row.get('publication_date'), eid):
+                require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
             for key in ('original_institution', 'attribution'):
                 institution = known(row.get(key))
                 require(not institution or all(valid_source_name(name) for name in institution.split('、')),
                         'invalid cited institution in evidence: ' + eid)
-            if release := release_date(row.get('publication_date'), eid):
-                require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
         normalized=lambda v: re.sub(r'\s+','',v or '').strip('《》').casefold()
         ident = (normalized(r.get('author')),normalized(r.get('title') or r.get('description')),r.get('date'),normalized(r.get('container')),r.get('volume'),r.get('issue'),r.get('pages'),r.get('edition'))
         require(ident not in identities, 'duplicate bibliography work; merge evidence IDs')

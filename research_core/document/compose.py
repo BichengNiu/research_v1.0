@@ -6,6 +6,7 @@ from research_core.document.syntax import EID, INLINE, MARKER, chinese_number, c
 from research_core.document.values import claim_citations
 from research_core.document.attribution import attributed, attribution_targets, names_institution
 from research_core.document.claims import draft_fields, draft_text, markdown_text
+from research_core.document.calculation import calculate
 
 
 # Method narration about comparability, attribution reasoning or source gaps: notes, not findings.
@@ -90,8 +91,15 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
     parts = []
     for claim in sequence(claims, 'claims'):
         draft_fields(claim, ('text','evidence_ids'),
-               () if add_unit is None else ('note','covers'), label='claim')
+               () if add_unit is None else ('note','covers','calculations'), label='claim')
         statement = draft_text(claim['text'], 'claim')
+        formulas = claim.get('calculations', [])
+        require(isinstance(formulas, list), 'calculations must be a list')
+        for index, formula in enumerate(formulas):
+            placeholder = '{calc:' + str(index) + '}'
+            require(statement.count(placeholder) == 1, 'calculation placeholder must appear exactly once')
+            statement = statement.replace(placeholder, calculate(formula, claim['evidence_ids'], evidence))
+        require(not re.search(r'\{calc:[^}]*\}', statement), 'unknown calculation placeholder')
         statement, moved = split_meta(statement, cited_institutions_of(claim, evidence))
         # Method narration moves to the claim's note (never into the draft itself); the abstract omits it.
         note = ('；' if zh else '; ').join([*filter(None, [claim.get('note')]), *moved]) or None
@@ -102,7 +110,7 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence, zh)):
             # Body claims carry the attribution of every cited institution; the program supplies omissions.
             statement = text = attributed(text, targets, zh)
-        marker = add_unit(claim, statement, note) if add_unit is not None else ''
+        marker = add_unit(claim, statement, note, formulas) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
         return ''
@@ -124,9 +132,12 @@ def compile_block(block, evidence, zh, units, notes):
         notes.append(dict(id=nid, text=draft_text(text, 'note')))
         return '[!' + nid + ']'
 
-    def add_unit(claim, text, note=None):
+    def add_unit(claim, text, note=None, calculations=()):
         uid = f'S{len(units)+1:03}'
-        units.append(dict(id=uid, statement=text, evidence_ids=claim['evidence_ids']))
+        unit = dict(id=uid, statement=text, evidence_ids=claim['evidence_ids'])
+        if calculations:
+            unit['calculations'] = list(calculations)
+        units.append(unit)
         return add_note(claim, note)
 
     def render(claims):
@@ -155,7 +166,16 @@ def compile_block(block, evidence, zh, units, notes):
         require(bool(data_rows), 'table needs data rows')
         for row in data_rows:
             draft_fields(row, ('cells','evidence_ids'), ('note','covers'), label='table row')
-            cells = [draft_text(cell,'table cell') for cell in sequence(row['cells'],'table cells')]
+            formulas = []
+            cells = []
+            for cell in sequence(row['cells'], 'table cells'):
+                if isinstance(cell, dict):
+                    draft_fields(cell, ('calculation',), label='calculated cell')
+                    formula = cell['calculation']
+                    cells.append(calculate(formula, row['evidence_ids'], evidence))
+                    formulas.append(formula)
+                else:
+                    cells.append(draft_text(cell, 'table cell'))
             require(len(cells)==len(headers), 'table cells must match headers; evidence_ids is separate')
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
             # A complete row is the claim, not its last cell. A dash in a
@@ -168,7 +188,7 @@ def compile_block(block, evidence, zh, units, notes):
             if targets:
                 cells = attributed(cells, targets, zh)
                 statement = ' '.join(cells)
-            marker = add_unit(row, statement)
+            marker = add_unit(row, statement, calculations=formulas)
             rendered = [markdown_text(cell) for cell in cells]
             rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')
             rows.append(rendered)

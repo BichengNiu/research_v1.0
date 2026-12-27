@@ -76,7 +76,8 @@ def patch_key(row):
     # A draft sentence may hold a note of any JSON type; the key must stay hashable.
     return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
             frozenset(row.get("evidence_ids") or ()),
-            note if note is None or isinstance(note, str) else json.dumps(note, ensure_ascii=False))
+            note if note is None or isinstance(note, str) else json.dumps(note, ensure_ascii=False),
+            json.dumps(row.get("calculations", []), sort_keys=True, ensure_ascii=False))
 
 
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,

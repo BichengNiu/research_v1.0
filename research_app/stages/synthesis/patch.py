@@ -7,7 +7,6 @@ import unicodedata
 
 from research_core import document
 from research_core.common import nonempty
-from research_core.document.attribution import DECLINE
 from research_core.document.validate import unit_statement
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
@@ -52,6 +51,8 @@ def claim_view(block, claim):
             else dict(text=claim_sentence(claim)))
     if claim.get("note"):
         view["note"] = claim["note"]
+    if claim.get("calculations"):
+        view["calculations"] = claim["calculations"]
     return view
 
 
@@ -73,7 +74,7 @@ def claim_errors(block, evidence, zh):
             document.compile_block(trial, evidence, zh, units, [])
             for unit in units:  # the same number and direction support the merged draft must pass
                 document.validate_claim_support(unit_statement(unit["statement"]), set(unit["evidence_ids"]),
-                                                evidence, unit["id"])
+                                                evidence, unit["id"], calculations=unit.get("calculations", ()))
         except (ValueError, KeyError, TypeError) as exc:
             failed[ordinal] = str(exc)
     return failed
@@ -239,11 +240,8 @@ def deletion_check(drafts, place, keep, deleted):
                       map(Decimal, sentence.get("covers", {}).get("numbers", ())))
     found, lacking = [], []
     for number in required:
-        # A decline may be printed with or without its sign, as the claim support check allows.
         if number in held:
             found.append(number)
-        elif -number in held and DECLINE.search(text if number >= 0 else kept_text):
-            found.append(-number)
         else:
             lacking.append(number)
     if lacking:
@@ -337,13 +335,14 @@ def deletion_row(row):
 
 def patched_claim(old, patch, headers=()):
     """The replacement claim a patch describes, in the same shape as the claim it replaces."""
-    shape = ("cells", "evidence_ids", "note") if "cells" in old else ("text", "evidence_ids", "note")
+    shape = ("cells", "evidence_ids", "note") if "cells" in old else ("text", "evidence_ids", "note", "calculations")
     if set(patch) - {"block", "claim", *shape} or not {"evidence_ids", shape[0]} <= set(patch):
         raise ValueError("patch must contain block, claim, " + ", ".join(shape[:2]) + " and optionally note")
     claim = {key: patch[key] for key in shape if key in patch}
     valid = (isinstance(claim["evidence_ids"], list)
              and (isinstance(claim["cells"], list) if "cells" in claim else isinstance(claim["text"], str))
-             and isinstance(claim.get("note", ""), str))
+             and isinstance(claim.get("note", ""), str)
+             and isinstance(claim.get("calculations", []), list))
     if not valid:
         raise ValueError("patch field types are invalid")
     # Only "note": "" deletes a note; omitting it keeps the note of a sentence left as it was.

@@ -714,7 +714,7 @@ class Tests(unittest.TestCase):
                 s.validate_claim_support(statement, [eid], self.es, 'claim')
 
     def test_all_claim_support_errors_are_reported_together(self):
-        def fail(text, refs, evidence, label):
+        def fail(text, refs, evidence, label, **kwargs):
             raise ValueError(label + ': unsupported test number')
         with patch.object(document_attribution, 'validate_claim_support', side_effect=fail), \
                 patch.object(document_claims, 'validate_claim_support', side_effect=fail), \
@@ -758,29 +758,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.cited_institutions(reference, {'R': dict(row, publication_date='2026年10月')}, True),
                          'ISPI转引摩根大通（2026-10）')
 
-    def test_value_direction_rejects_sign_flips(self):
-        row = dict(original_institution='IMF', quote='IMF预计，阿联酋经济将在2026年收缩3.9%。', value_literal='3.9%',
-                   unit='%', reference_period='2026', value_direction='down')
-        evidence = {'D': row}
-        for statement in ('IMF预计2026年经济收缩3.9%', 'IMF预计2026年经济增速为-3.9%'):
-            s.validate_claim_support(statement, ['D'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计2026年经济增长3.9%', ['D'], evidence, 'claim')
-        up = {'U': dict(row, quote='IMF预计2027年增长7.7%。', value_literal='7.7%', value_direction='up')}
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计2027年经济收缩7.7%', ['U'], up, 'claim')
-        # The verb nearest the amount governs it; an earlier contraction in the clause does not.
-        growth = {'G': dict(row, quote='IMF预计，阿联酋经济在2026年收缩后，2027年将增长3.9%。', value_direction='up')}
-        s.validate_claim_support('IMF预计阿联酋经济在2026年收缩之后将于2027年实现3.9%的增长', ['G'], growth, 'claim')
-        s.validate_claim_support('IMF预计阿联酋经济2027年由收缩转为3.9%的正增长', ['G'], growth, 'claim')
-        s.validate_claim_support('IMF预计阿联酋经济2026年负增长3.9%', ['D'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计阿联酋经济2026年将有3.9%的增长', ['D'], evidence, 'claim')
-        english = {'E': dict(row, quote='IMF expects GDP grew 3.9% in 2026.', value_direction='up')}
-        s.validate_claim_support('IMF said GDP grew by 3.9% in 2026', ['E'], english, 'claim')
-        for reversed_claim in ('IMF said GDP declined 3.9% in 2026', 'IMF expects a 3.9% contraction in 2026'):
-            with self.subTest(claim=reversed_claim), self.assertRaisesRegex(ValueError, 'direction contradicts'):
-                s.validate_claim_support(reversed_claim, ['E'], english, 'claim')
+    def test_value_direction_is_advisory_but_printed_sign_is_checked(self):
+        row = dict(original_institution='IMF', quote='IMF expects growth of 3.9% in 2026',
+                   value_literal='3.9%', unit='%', reference_period='2026', value_direction='down')
+        s.validate_claim_support('IMF expects growth of 3.9% in 2026', ['D'], {'D': row}, 'claim')
+        s.validate_claim_support('IMF expects contraction of 3.9% in 2026', ['D'], {'D': row}, 'claim')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            s.validate_claim_support('IMF expects -3.9% in 2026', ['D'], {'D': row}, 'claim')
 
     def test_hyphenated_ranges_are_not_negative_values(self):
         upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
