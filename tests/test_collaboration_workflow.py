@@ -482,7 +482,8 @@ class CollaborationWorkflow(unittest.TestCase):
                         dict(chunk_id="CH0", quote="迪拜统计局：2026年上半年", quote_start=0)])
         # Only the same-chunk header joins the paragraph; another chunk's heading anchor does not.
         self.assertEqual(context_mod.source_paragraphs({"a": atom}), {"s.docx#image 1/chars 1-231": header + "……" + row})
-        self.assertEqual(context_mod.synthesis_evidence_view(atom)["relation_anchors"], atom["relation_anchors"])
+        self.assertEqual(context_mod.synthesis_evidence_view(atom)["relation_anchors"],
+                         [{"quote": anchor["quote"]} for anchor in atom["relation_anchors"]])
 
     def test_stale_limitations_are_removed_against_final_body(self):
         limitations = ["材料未覆盖财政赤字与政府债务。", "迪拜数据不能等同于全国。"]
@@ -503,6 +504,58 @@ class CollaborationWorkflow(unittest.TestCase):
         result = wire_mod.compact_synthesis_call("Write", {"evidence": {eid: {"summary": "s"}}},
                                             generate=lambda _prompt, _data: {"evidence_ids": ["@1"], "text": "@1 kept"})
         self.assertEqual(result, {"evidence_ids": [eid], "text": "@1 kept"})
+
+    def test_wire_hoists_source_and_preserves_semantic_context(self):
+        eid = "E" + "a" * 24
+        row = dict(id=eid, source="source.docx", report_label="Report", summary="An estimate",
+                   quote="4", value="4", unit="tonnes", qualifier="about", publication_date="2026",
+                   claim_id="C123", chunk_id="CH123", quote_start=7,
+                   relation_anchors=[dict(chunk_id="CH2", quote_start=0, quote="Header")])
+        captured = []
+        other = "E" + "c" * 24
+        wire_mod.compact_synthesis_call("Write", {"evidence": {eid: row, other: dict(row, id=other)},
+            "source_context": {"source.docx": {"title": {"value": "Report"}}},
+            "paragraphs": {"source.docx#body/1": "Header and 4"}},
+            generate=lambda _, data: captured.append(data) or {})
+        data, = captured
+        self.assertEqual(data["evidence_sources"], {"S1": {"source": "source.docx", "report_label": "Report"}})
+        self.assertEqual(data["source_context"]["S1"]["title"]["value"], "Report")
+        self.assertEqual(data["paragraphs"], {"S1#body/1": "Header and 4"})
+        view = data["evidence"]["@E1"]
+        self.assertEqual(view["relation_anchors"], [{"quote": "Header"}])
+        self.assertNotIn("unit_doubt", view)
+        self.assertEqual((view["quote"], view["qualifier"], view["publication_date"]), ("4", "about", "2026"))
+        self.assertFalse({"id", "claim_id", "chunk_id", "quote_start", "report_label"} & view.keys())
+        self.assertEqual(row["relation_anchors"][0]["chunk_id"], "CH2")
+
+    def test_wire_keeps_a_single_source_inline(self):
+        eid = "E" + "d" * 24
+        row = dict(id=eid, source="source.docx", report_label="Report", summary="Claim", quote="Claim")
+        captured = []
+        wire_mod.compact_synthesis_call("Write", {"evidence": {eid: row}},
+                                      generate=lambda _, data: captured.append(data) or {})
+        self.assertNotIn("evidence_sources", captured[0])
+        self.assertEqual(captured[0]["evidence"]["@E1"]["source"], "source.docx")
+        self.assertEqual(captured[0]["evidence"]["@E1"]["report_label"], "Report")
+
+    def test_audit_and_limitations_keep_their_original_field_scope(self):
+        eid = "E" + "b" * 24
+        row = dict(id=eid, source="source.docx", report_label="Report", summary="Estimate", quote="4",
+                   value="4", unit="tonnes", qualifier="about", original_institution="Office",
+                   publication_date="2026", geography="Dubai", event_time="2025",
+                   relation_anchors=[dict(chunk_id="CH2", quote_start=0, quote="Header")])
+        audit = context_mod.global_audit_evidence({eid: row}, {eid})[eid]
+        self.assertEqual(set(audit), {"summary", "source", "quote", "value", "unit", "qualifier",
+                                      "original_institution", "publication_date", "geography", "relation_anchors"})
+        statements = [dict(id="x", statement="Estimate", evidence_ids=[eid])]
+        _, evidence = context_mod.opinion_context(statements, {eid: row})
+        self.assertEqual(set(evidence[eid]), {"summary", "quote", "value", "unit",
+                                              "original_institution", "publication_date"})
+        captured = []
+        other = "E" + "e" * 24
+        wire_mod.compact_synthesis_call("Audit", {"evidence": {eid: audit, other: audit}},
+                                      generate=lambda _, data: captured.append(data) or {})
+        self.assertEqual(captured[0]["evidence"]["@E1"]["relation_anchors"], [{"quote": "Header"}])
 
     def test_section_request_carries_no_other_unit_evidence_ids(self):
         # Live repairs cited peer/increment IDs from other sections; the model must never see them.

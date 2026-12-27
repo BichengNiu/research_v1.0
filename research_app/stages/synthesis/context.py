@@ -116,10 +116,12 @@ def check_finding_disclosures(limitations, disclosures):
 
 
 def synthesis_evidence_view(row):
-    # Model input, not a storage schema. Keep original anchors and semantic fields.
-    return {key: item for key, item in row.items()
+    # Model input only: anchor wording is evidence; storage locators are not.
+    return {key: ([{k: v for k, v in anchor.items() if k not in {"chunk_id", "quote_start", "id"}}
+                   for anchor in item] if key == "relation_anchors" else item) for key, item in row.items()
             if key not in {"source_hash", "source_id", "claim_id", "chunk_id",
-                           "taxonomy_version", "classification_reason", "status"}
+                           "taxonomy_version", "classification_reason", "status", "quote_start", "value_start",
+                           "source_block"}
             and (item is not None or key == "value")}
 
 
@@ -182,7 +184,7 @@ def related_candidates(subset, evidence):
 
 
 def global_audit_evidence(evidence, cited_ids):
-    """All candidates as summaries; evidence the body cites also carries its (bounded) original quote."""
+    """All candidates as summaries; cited evidence also carries its bounded original quote."""
     return {eid: {k: row[k] for k in ("summary", "source", "original_institution", "value", "unit",
                   "reference_period", "qualifier", "information_type", "attribution", "relation_anchors",
                   "indicator", "subjects", "geography", "basis", "publication_date")

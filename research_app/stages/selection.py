@@ -10,11 +10,13 @@ SELECTION_PROMPT = (
     "Select each source group as a whole for the research question. Each group is one paragraph or "
     "a table (or a part of an oversized table). Include counterevidence and necessary context. "
     "Return {decisions:{group_id:{include:boolean,reason:string}}}; give one reason for each group. "
+    "Source labels refer to the sources lookup. "
     "Write reasons in the language of the research question. "
     "Do not edit or invent evidence.")
 SELECTION_ROLES = (
     "Classify every supplied selected evidence ID as direct, indirect or necessary_context for the "
-    "research question. Return {roles:{id:role}}. Do not exclude evidence or edit claims.")
+    "research question. Return {roles:{id:role}}. Source labels refer to the sources lookup. "
+    "Do not exclude evidence or edit claims.")
 
 def selection_batches(rows, *, max_bytes=None):
     """Budget the model input and expected output, not a fixed row count."""
@@ -32,16 +34,41 @@ def selection_batches(rows, *, max_bytes=None):
 
 
 def selection_policy(execution_identity):
-    return common.key(["selection-groups-1", SELECTION_PROMPT, SELECTION_ROLES,
+    return common.key(["selection-groups-2", SELECTION_PROMPT, SELECTION_ROLES,
                        execution_identity, contracts_mod.ATOM_INPUT_BYTES, contracts_mod.ATOM_OUTPUT_TOKENS])
 
 
 def selection_input_rows(atoms):
-    return [dict({key: value for key, value in atom.items()
-                  if key not in {"id", "source_hash", "status", "taxonomy_version", "quote_start",
-                                 "value_start", "report_label", "source_block"}
+    return [dict({key: ([{k: v for k, v in anchor.items() if k not in {"chunk_id", "quote_start", "id"}}
+                        for anchor in value] if key == "relation_anchors" else value)
+                  for key, value in atom.items()
+                  if key not in {"id", "claim_id", "source_id", "chunk_id", "source_hash", "status",
+                                 "taxonomy_version", "quote_start", "value_start", "source_block"}
                   and (value is not None or key == "value")},
-                 id=str(index)) for index, atom in enumerate(atoms)]
+                 id=str(index), **({"unit_doubt": True} if common.unit_doubt(atom) else {}))
+            for index, atom in enumerate(atoms)]
+
+
+def selection_batch_view(batch):
+    """Move repeated source names to a request-local lookup, retaining all semantic fields."""
+    sources = {}
+    def visit(value):
+        if isinstance(value, list):
+            return [visit(item) for item in value]
+        if isinstance(value, dict):
+            result = {key: visit(item) for key, item in value.items()
+                      if key != "source" and not (key == "report_label" and "source" in value)}
+            if "source" in value:
+                source = {key: value[key] for key in ("source", "report_label") if key in value}
+                alias = next((key for key, name in sources.items() if name == source), None)
+                if alias is None:
+                    alias = f"S{len(sources) + 1}"
+                    sources[alias] = source
+                result["source"] = alias
+            return result
+        return value
+    rows = visit(batch)
+    return rows, sources
 
 
 def selection_groups(atoms):
@@ -96,7 +123,8 @@ def review_selection(folder, request, generate, atoms, policy):
                     result = response[field]
                     validate(result, expected)
                     return result
-                return calls.checked_call(call, prompt, dict(context, **{stage: batch}),
+                shown, sources = selection_batch_view(batch)
+                return calls.checked_call(call, prompt, dict(context, sources=sources, **{stage: shown}),
                                           check, attempts=3, error_prefix="Selection validation failed: ")[1]
             try:
                 result = request_model()
@@ -136,8 +164,9 @@ def review_selection(folder, request, generate, atoms, policy):
                     validate(result, {group["id"]})
                     return result
                 try:
+                    shown, sources = selection_batch_view([child])
                     result = calls.checked_call(call, SELECTION_PROMPT,
-                        dict(context, groups=[child]), check,
+                        dict(context, sources=sources, groups=shown), check,
                         attempts=3, error_prefix="Selection validation failed: ")[1]
                 except host.OutputTruncated:
                     if len(part) < 2:

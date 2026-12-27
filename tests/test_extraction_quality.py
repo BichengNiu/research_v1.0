@@ -63,6 +63,10 @@ def review_record(chunk, evidence):
                 first_pass=decision, second_pass=decision)
 
 
+def compact_review_rows(rows):
+    return [dict(block=key, **row) for key, row in rows.items()]
+
+
 class ExtractionQuality(unittest.TestCase):
     def test_listed_number_keeps_its_whole_magnitude_unit_through_extraction(self):
         level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
@@ -80,7 +84,7 @@ class ExtractionQuality(unittest.TestCase):
                 atom = dict(source_id="n1", claim=text, subjects=["指标"], why="水平", relation_anchors=[],
                             details=[{"field": "unit", "value": unit}, {"field": "value_literal", "value": literal}],
                             **{"class": level})
-                response = {"reviews": {"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])}}
+                response = {"reviews": compact_review_rows({"1": dict(reason="Checked", edits=[dict(op="add", atom=atom)])})}
                 with patch.object(protocol.host, "model", return_value=response):
                     result = protocol.compact_atom_call(contracts.REVIEW_PROMPT, payload, api_key="test-key",
                                                         model_name="deepseek-flash", reasoning_effort="none",
