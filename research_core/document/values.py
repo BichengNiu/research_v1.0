@@ -4,6 +4,7 @@ import unicodedata
 from datetime import date
 
 from research_core.common import nonempty
+from research_core.numbers import NUM, normalize_number
 from research_core.document.syntax import EID, ids, require
 
 
@@ -21,7 +22,24 @@ def quote_span(row):
 
 def value_pattern(row):
     """The atom's complete value literal, not a substring of a longer number (5% inside 15%)."""
-    return re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
+    literal = row['value_literal']
+    def variants(match):
+        value = normalize_number(match.group())
+        sign = ''
+        if value[:1] in ('+', '-'):
+            sign, value = re.escape(value[0]), value[1:]
+        whole, dot, decimal = value.partition('.')
+        if len(whole) > 3:
+            first = len(whole) % 3 or 3
+            groups = [whole[:first], *(whole[i:i+3] for i in range(first, len(whole), 3))]
+            whole = r'[,， \u00a0\u202f\u2009]?'.join(groups)
+        return sign + whole + (r'[.．]' + decimal if dot else '')
+    pieces, end = [], 0
+    for match in re.finditer(NUM, literal):
+        pieces.extend((re.escape(literal[end:match.start()]), variants(match)))
+        end = match.end()
+    pieces.append(re.escape(literal[end:]))
+    return re.compile(r'(?<![\d.\-−])' + ''.join(pieces) + r'(?!\d|\.\d)')
 
 
 def known(value):

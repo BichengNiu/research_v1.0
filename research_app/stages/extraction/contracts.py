@@ -10,7 +10,7 @@ SCRIPTS = ROOT / "skills" / "research-retrieve" / "scripts"
 TAXONOMY = validate.TAXONOMY_PROMPT
 
 
-ATOM_CHECKPOINT_VERSION = "atom-direct-9"
+ATOM_CHECKPOINT_VERSION = "atom-direct-10"
 # Requests per block and stage before a single defective item is withheld.
 ATOM_ATTEMPTS = 3
 
@@ -47,7 +47,8 @@ COMPACT_SOURCE_FIELDS = (
     'The host restores the source location and printed value. '
     'Retain independent qualitative claims and exact numerical claims not listed under numbers, such as indices without a unit. '
     'For an unlisted numeric claim use an excerpt source_id and provide value, unit and exact printed value_literal in details. '
-    'Use the listed number ID whenever available. '
+    'Use the listed number ID whenever available. If ordinary spaces make one listed number ambiguous, '
+    'you may use that ID for separate claims and provide each exact value_literal and value in details. '
 )
 COMPACT_ATOM_FIELDS = (
     'Use listed excerpt or number IDs in relation_anchors for supporting facts; the host resolves both to source excerpts. '
@@ -114,6 +115,8 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
             number: {"anyOf": [
                 atom_schema(target_keys, [number], include_source=False),
                 closed({"decision": key_schema(["metadata", "context_only", "unresolved"]), "reason": string}),
+                *([items_schema(atom_schema(target_keys, [number], include_source=False))]
+                  if ' ' in number_keys[number].get('token', '') else []),
             ]} for number in number_keys})})
     if review_keys is not None:
         atom = atom_schema(target_keys, number_keys)

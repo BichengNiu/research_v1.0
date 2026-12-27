@@ -1,6 +1,7 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
 from research_core.information import IDENTITY_FIELDS, source_id
+from research_core.numbers import NUM, normalize_number
 from collections import defaultdict
 from decimal import Decimal
 from datetime import date
@@ -31,7 +32,6 @@ def taxonomy_table():
 
 TAXONOMY = taxonomy_table()
 # One numeric grammar for both audit and validation. Grouped thousands are indivisible.
-NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+(?!\d)|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
 NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
@@ -49,9 +49,6 @@ FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四�
 _FRACTION_DIGITS = r'\d零〇一二两三四五六七八九十百千万亿'
 FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re.escape, FRACTIONS))
                               + rf')(?![{_FRACTION_DIGITS}])')
-
-def normalize_number(value):
-    return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
 EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max', 'value_direction', 'report_title', 'source_block'}
 
@@ -325,6 +322,15 @@ def number_candidates(chunks,evidence,*,spans=None):
         cid=c['chunk_id']
         for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
             mapped=[eid for start,end,eid in by[cid] if start<=a and b<=end]
+            cell = numeric_cell_bounds(c['text'], c['kind'], a, b)
+            whole_cell = (c['kind'] in ('csv_row', 'tsv_row', 'table_row', 'visual_transcription') and cell
+                          and c['text'][cell[0]:cell[1]].strip() == token)
+            if (not mapped and not whole_cell and re.fullmatch(r'[+\-−]?\d{1,3}(?: \d{3})+(?:[.．]\d+)?%?', token)):
+                pieces = list(re.finditer(r'\S+', token))
+                covering = [[eid for start, end, eid in by[cid] if start <= a + part.start() and a + part.end() <= end]
+                            for part in pieces]
+                if pieces and all(covering):
+                    mapped = list(dict.fromkeys(eid for part in covering for eid in part))
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
 
@@ -345,6 +351,15 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     if cell is None:
         bad('numeric literal crosses cell boundary'); return
     lo,hi=cell
+    for token in TOKEN.finditer(text, lo, hi):
+        token_end = token.start() + len(token.group().rstrip(' %％'))
+        whole_cell = (kind in ('csv_row', 'tsv_row', 'table_row', 'visual_transcription')
+                      and text[lo:hi].strip() == token.group() and ' ' in token.group())
+        if ((whole_cell or any(separator in token.group() for separator in ('\u00a0', '\u202f', '\u2009')))
+                and token.start() < start + len(literal) and start < token_end
+                and not (start <= token.start() and token_end <= start + len(literal))):
+            bad('partial numeric token')
+            return
     # Keep lexical checks within the same cell.
     # No numeric conversions, except documented common exact Chinese fractions and explicit direction.
     if literal in FRACTIONS:
@@ -523,6 +538,8 @@ def table_header(chunk, quote_start, chunks):
     if type(quote_start) is not int:
         return None
     if chunk['kind'] != 'visual_transcription':
+        if not table_cells(chunk):
+            return None
         chunks = list(chunks)
         group = next((group for group in table_groups(chunks) if chunk['chunk_id'] in {c['chunk_id'] for c in group}), [])
         width = len(table_cells(chunk))
@@ -1208,7 +1225,15 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     numbers=(checked_numbers if checked_numbers is not None else
              number_candidates(list(chunks.values()),es))
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
-    if set(disposed)-need: add('extra numeric dispositions: '+str(len(set(disposed)-need)))
+    extra = set(disposed) - need
+    # Earlier reviews may have recorded each side of a space-grouped token separately.
+    # Preserve those exact historical source spans while still reporting an uncovered new token.
+    legacy = {item for item in extra if any(
+        item[0] == number['chunk_id'] and number['start'] <= item[1] < item[2] <= number['end']
+        and chunks[item[0]]['text'][item[1]:item[2]] == item[3]
+        and re.fullmatch(r'[+\-−]?\d+(?:[.．]\d+)?[%％]?', item[3])
+        and ' ' in number['token'] for number in numbers)}
+    if extra - legacy: add('extra numeric dispositions: '+str(len(extra - legacy)))
     status='blocked' if errs else ('passed' if method=='independent_context' and not open_questions else 'provisional')
     # Mechanical findings are listed for the researcher; they do not change the acceptance status.
     if not errs:

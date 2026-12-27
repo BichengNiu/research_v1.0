@@ -9,6 +9,7 @@ from research_core.common import reader_location
 from research_core.ingest import describe_issue
 from research_core.document.syntax import CITE, GROUP, INLINE, NOTE, block_lines, count_length, require
 from research_core.document.values import fact_text, known, md_literal, release_date
+from research_core.numbers import NUM, normalize_number
 from research_core.document.attribution import credit_labels, relay, relay_label, value_position
 from research_core.document.claims import render_logic_tree
 from research_core.document.compose import PARAGRAPH_LIMIT, prose_parts
@@ -64,10 +65,10 @@ def credited_growth_series(evidence):
     for eid, row in evidence.items():
         institution = row.get('original_institution')
         cells = row['quote'].strip().split('|')
-        number = re.fullmatch(r'([+\-−]?\d+(?:\.\d+)?)[%％]', row.get('value_literal') or '')
+        number = re.fullmatch(rf'({NUM})[%％]', row.get('value_literal') or '')
         if not institution or not number or not row.get('geography') or not row.get('reference_period'):
             continue
-        scope = (row['source'], row['geography'], row['reference_period'], Decimal(number[1].replace('−', '-')))
+        scope = (row['source'], row['geography'], row['reference_period'], Decimal(normalize_number(number[1])))
         subject = cells[1].strip() if len(cells) >= 4 and not cells[0] else ''
         table_growth = subject and re.fullmatch(r'实际(?:增速|增长率)(?:同比变化)?', row.get('indicator') or '')
         anchors = [anchor['quote'].strip() for anchor in row.get('relation_anchors', ())]

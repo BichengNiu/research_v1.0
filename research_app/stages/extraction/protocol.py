@@ -122,22 +122,30 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
         if token["chunk_id"] != cid:
             raise ValueError("numeric token belongs to a different block")
         literal = token["token"]
+        chosen = atom.get("value_literal")
+        selected_start = token["start"]
+        if common.nonempty(chosen) and chosen != literal and ' ' in literal and chosen in literal:
+            if (any(s in literal for s in ('\u00a0', '\u202f', '\u2009')) or literal.count(chosen) != 1):
+                raise ValueError("numeric literal does not identify a unique part of the source token")
+            selected_start += literal.index(chosen)
+            literal = chosen
         # The unit printed right after the number belongs to its literal anchor.
         unit = atom.get("unit")
-        if printed_after(source_blocks[cid], token, unit) and not validate.printed_value(literal)[1]:
+        if literal == token["token"] and printed_after(source_blocks[cid], token, unit) and not validate.printed_value(literal)[1]:
             literal = source_blocks[cid]["text"][token["start"]:source_blocks[cid]["text"].index(
                 unit, token["start"] + len(literal)) + len(unit)]
-        atom.update(value_literal=literal, value_start=token["start"])
+        atom.update(value_literal=literal, value_start=selected_start)
         # The selected numeric occurrence determines its exact source excerpt.
         matching = anchor_sources.get(number)
         if matching is not None and (excerpt is None or not excerpt["start"] <= token["start"] <=
                                      excerpt["start"] + len(excerpt["quote"]) - len(literal)):
             atom.update(quote=matching["quote"], quote_start=matching["start"])
-        fraction = token["token"] in validate.FRACTIONS
-        value = validate.FRACTIONS[token["token"]] if fraction else validate.printed_value(token["token"])[0]
+        fraction = literal in validate.FRACTIONS
+        value = validate.FRACTIONS[literal] if fraction else validate.printed_value(literal)[0]
         if value is None:
             raise ValueError("unsupported numeric token")
-        atom["value"] = value
+        if atom.get("value") is None:
+            atom["value"] = value
         # The unit is the model's reading; only a printed percent sign or a worded fraction fills a silent answer.
         if unit in (None, "", "unknown"):
             atom["unit"] = "比例" if fraction else "%" if token["token"].endswith(("%", "％")) else "unknown"
@@ -277,11 +285,12 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 '"n2":{"claim":"source assertion","subjects":["subject"],"class":"t1","why":"brief reason",'
                 '"details":[{"field":"indicator","value":"source indicator"},{"field":"geography","value":"source place"}],"relation_anchors":[]}}}. Copy each requested n key exactly once. '
                 'For a substantive figure return the atom fields directly as in n2; the key supplies the source and printed value. '
+                'For an ordinary-space token read as separate values, return an array of atoms with exact value and value_literal details. '
                 'For a non-substantive figure return decision metadata or context_only and a source-grounded reason. '
                 'Use decision unresolved with a reason if the source is genuinely unclear. '
                 'Dates and labels may be metadata; reported measurements, estimates and thresholds are substantive. '
                 'Details entries are {"field":"geography","value":"中国"}; allowed fields: ' + ", ".join(contracts.COMPACT_ATOM_DETAILS) + '. '
-                'Omit value and value_literal, since the host supplies them. '
+            'Omit value and value_literal unless ordinary spaces make the listed number ambiguous. '
                 'Do not repeat accepted claims. Address any fix. '
             )
     if numeric_tokens:
@@ -321,7 +330,7 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
             'Use empty arrays for absent details and relation_anchors; never use strings for arrays. '
             'Keep claim to one concise source-language assertion, why to one short phrase, '
             'and reasons to one short phrase. Do not repeat the original quotation or restate the entire source. '
-            'Supply every detail the source supports. With an n ID omit value and value_literal but give unit. '
+            'Supply every detail the source supports. With an n ID normally omit value and value_literal but give unit. '
             'With an excerpt ID for an unlisted numeric claim, exact value, unit and printed value_literal are required.'
         )
     prompt += ("" if numeric_only else contracts.COMPACT_SOURCE_FIELDS) + contracts.COMPACT_ATOM_FIELDS
@@ -353,9 +362,13 @@ def compact_atom_call(instructions, payload, *, model_name, reasoning_effort, ap
                 row = reviews[cid]
                 try:
                     result = rows[number]
-                    if not isinstance(result, dict):
+                    if isinstance(result, list) and ' ' in token['token'] and result:
+                        row["add"].extend([expand_atom(dict(item, source_id=number), short_ids[cid], anchor_sources=anchor_sources,
+                            compact=compact, excerpts=excerpts, numeric_tokens=numeric_tokens, original_ids=original_ids,
+                            short_ids=short_ids, source_blocks=source_blocks) for item in result])
+                    elif not isinstance(result, dict):
                         raise ValueError("answer must be an object")
-                    if set(result) == {"decision", "reason"}:
+                    elif set(result) == {"decision", "reason"}:
                         if result["decision"] not in ("metadata", "context_only") or not common.nonempty(result["reason"]):
                             raise ValueError("unresolved or invalid numeric exclusion: " + str(result.get("reason")))
                         row["numbers"][number_keys[number]] = result

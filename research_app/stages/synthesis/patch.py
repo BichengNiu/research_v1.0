@@ -158,7 +158,8 @@ def add_covers(sentence, evidence_ids, numbers):
 def lost_numbers(covers, block, sentence):
     """The numbers of the deleted repeats that the sentence no longer prints."""
     printed = document.amount_tokens(sentence_text(block, sentence))
-    return [number for number in covers["numbers"] if Decimal(number) not in printed]
+    from research_core.numbers import normalize_number
+    return [number for number in covers["numbers"] if Decimal(normalize_number(number)) not in printed]
 
 
 def carry_covers(old, new):
