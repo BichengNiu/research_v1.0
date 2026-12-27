@@ -290,6 +290,12 @@ def row_location(chunk):
     return ''
 
 
+def sheet_name(chunk):
+    """Worksheet title of a spreadsheet row, or None for every other parsed unit."""
+    match = XLSX_ROW.match(chunk['location'])
+    return match and match[1]
+
+
 CELL_NUMBER = re.compile(rf'{NUMBER}(?:\s*[%％])?')
 
 
