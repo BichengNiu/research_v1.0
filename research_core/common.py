@@ -85,7 +85,21 @@ def unit_doubt(atom):
     quotes = _printed(' '.join([atom['quote'], *(a['quote'] for a in atom.get('relation_anchors', []))]))
     # A percent sign and the word "percent" are the same printed unit.
     forms = ('%', 'percent', 'per cent') if _printed(unit) == '%' else (unit,)
-    return not any(_printed(form) in quotes for form in forms)
+    if any(_printed(form) in quotes for form in forms):
+        return False
+    parts = unit.split()
+    literal = atom.get('value_literal')
+    if len(parts) > 1 and isinstance(literal, str) and literal:
+        from research_core.numbers import NUM
+        number = re.search(rf'{NUM}(?:\s*[-—–]\s*{NUM})?', literal)
+        if number is None:
+            return True
+        texts = [atom['quote'], *(a['quote'] for a in atom.get('relation_anchors', []))]
+        for split in range(1, len(parts)):
+            pattern = re.escape(_printed(''.join(parts[:split]))) + re.escape(_printed(number.group())) + re.escape(_printed(''.join(parts[split:])))
+            if any(re.search(pattern, _printed(text)) for text in texts):
+                return False
+    return True
 
 
 def unit_notice(atom, zh=True):

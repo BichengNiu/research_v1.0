@@ -304,26 +304,31 @@ def attach_source_context(item, chunk, chunks, visible):
     Fills only fields the model left unknown; never invents source text."""
     ordered = (chunks if chunk["kind"] == "text_block"
                else [row for row in chunks if row["chunk_id"] in visible])
+    header = validate.table_header(chunk, item["quote_start"], chunks)
+    if header is not None and header['chunk_id'] not in visible:
+        header = None
     # host_context returns the complete record; fields it removes must not survive.
-    record = validate.host_context(item, chunk, ordered)
+    record = validate.host_context(item, chunk, ordered, table_header_anchor=header)
     item.clear()
     item.update(record)
-    header = validate.table_header(chunk, item["quote_start"], ordered)
     start = item.get("value_start")
     if item.get("value") is not None and type(start) is int:
         label = validate.header_cell(header, item["quote"], start - item["quote_start"]) if header else None
+        legacy_header = validate.legacy_table_header(chunk, item["quote_start"], ordered)
+        legacy_label = (validate.header_cell(legacy_header, item["quote"], start - item["quote_start"])
+                        if legacy_header else None)
         if item.get("reference_period") in (None, "unknown"):
             if label and YEAR_COLUMN.fullmatch(label):
                 item["reference_period"] = label
             elif period := clause_period(item):
                 item["reference_period"] = period
-        if label and item.get("indicator") in (None, "unknown"):
+        if legacy_label and item.get("indicator") in (None, "unknown"):
             # A header whose first column is 指标 lists indicators by row; otherwise a non-year
             # column names the indicator. Other row labels (地区, 行业) are not indicators.
-            if row_label(header["quote"]) == "指标":
+            if row_label(legacy_header["quote"]) == "指标":
                 item["indicator"] = row_label(item["quote"])
-            elif not YEAR_COLUMN.fullmatch(label):
-                item["indicator"] = label
+            elif not YEAR_COLUMN.fullmatch(legacy_label):
+                item["indicator"] = legacy_label
     for field in validate.SOURCE_TEXT_FIELDS:
         value = item.get(field)
         if common.nonempty(value) and not validate.anchored_source_field(item, field):
@@ -380,7 +385,7 @@ def inherit_document_context(document, bundle):
                 if anchor not in row["relation_anchors"]:
                     row["relation_anchors"].append(anchor)
         if row.get("geography") in (None, "unknown") and row.get("value") is not None and type(row.get("value_start")) is int:
-            header = validate.table_header(by_id[row["chunk_id"]], row["quote_start"], chunks)
+            header = validate.legacy_table_header(by_id[row["chunk_id"]], row["quote_start"], chunks)
             if header is not None:
                 text = validate.header_cell(header, row["quote"], row["value_start"] - row["quote_start"]) or ""
             elif validate.TABLE_LINE.fullmatch(row["quote"]):
@@ -501,14 +506,16 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
             numeric_errors, withheld = [], []
             if draft:
                 # Validate each requested occurrence independently; keep valid siblings.
-                target_positions = {tokens_by_chunk[cid][index]["start"]: index for index in number_ids[cid]}
+                targets = {index: tokens_by_chunk[cid][index] for index in number_ids[cid]}
                 numeric_errors = [
                     {"token": tokens_by_chunk[cid][index]["token"], "error": error}
                     for index, error in review.get("numeric_errors", {}).items()
                 ]
                 added = {}
                 for item in additions:
-                    index = target_positions.get(item.get("value_start"))
+                    start = item.get("value_start")
+                    index = next((index for index, token in targets.items()
+                                  if type(start) is int and token['start'] <= start < token['end']), None)
                     if index is None:
                         continue
                     try:
@@ -518,6 +525,18 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                         defects = validate.atom_issues(document, atom, chunk, anchor_chunks)
                         if defects:
                             raise ValueError("; ".join(defects))
+                        token = targets[index]
+                        if (atom['value_start'] <= token['start'] and
+                                atom['value_start'] + len(atom['value_literal']) >= token['end'] and
+                                validate.partial_ambiguous_coverage(dict(token, chunk_id=cid, evidence_ids=[]), retained.values())):
+                            for eid, previous in list(retained.items()):
+                                start = previous.get('value_start')
+                                end = start + len(previous['value_literal']) if type(start) is int and previous.get('value_literal') else None
+                                if (end is not None and token['start'] <= start < end <= token['end']
+                                        and (start, end) != (token['start'], token['end'])):
+                                    del retained[eid]
+                                    if eid in current:
+                                        reject[eid] = '已由完整原文数字替代'
                         if atom["id"] not in retained:
                             added.update(atoms)
                     except (KeyError, TypeError, ValueError) as exc:
@@ -553,6 +572,10 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
             spans = [(token["start"], token["end"], token["token"]) for token in tokens_by_chunk[cid].values()]
             numbers = validate.number_candidates([chunk], list(final.values()), spans={cid: spans})
             unmapped = {(token["start"], token["end"]) for token in numbers if not token["evidence_ids"]}
+            partial = {(token['start'], token['end']) for token in numbers
+                       if validate.partial_ambiguous_coverage(token, final.values())}
+            dispositions = {index: decision for index, decision in dispositions.items()
+                            if (tokens_by_chunk[cid][index]['start'], tokens_by_chunk[cid][index]['end']) not in partial}
             if compact and not last:
                 covered = {(token["start"], token["end"]) for token in tokens_by_chunk[cid].values()
                            if any(eid not in candidate_issues for eid in token["evidence_ids"])}
@@ -623,7 +646,8 @@ def review_evaluate(pending, done, errors, attempt, *, adjacent, anchor_chunks, 
                                             {k: v for k, v in dispositions.items() if k not in cells},
                                             open_numbers, model_unresolved, withheld)
                 raise ValueError(json.dumps({
-                    "issues": ["以下原文数字未提取或被排除的表格数值，请按原文提取为证据；确非实质数值才说明理由"],
+                    "issues": ["以下原文数字未提取或被排除的表格数值，请按原文提取为证据；确非实质数值才说明理由"
+                               + ("；普通空格分组可读为一个数或多个数，请覆盖所采用读法的全部数字" if partial else "")],
                     "unmapped": [dict(tokens_by_chunk[cid][index], evidence_ids=[]) for index in open_numbers],
                     **({"numeric_errors": numeric_errors} if numeric_errors else {}),
                 }, ensure_ascii=False))

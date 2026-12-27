@@ -4,6 +4,7 @@ import unicodedata
 from datetime import date
 
 from research_core.common import nonempty
+from research_core.numbers import literal_number_pattern
 from research_core.document.syntax import EID, ids, require
 
 
@@ -21,7 +22,7 @@ def quote_span(row):
 
 def value_pattern(row):
     """The atom's complete value literal, not a substring of a longer number (5% inside 15%)."""
-    return re.compile(r'(?<![\d.\-−])' + re.escape(row['value_literal']) + r'(?!\d|\.\d)')
+    return literal_number_pattern(row['value_literal'])
 
 
 def known(value):

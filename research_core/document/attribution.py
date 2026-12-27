@@ -5,6 +5,7 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 
 from research_core.common import nonempty
+from research_core.numbers import NUM, normalize_number
 from research_core.document.syntax import ID_RUN, require
 from research_core.document.values import VALUE_UNIT, fact_text, known, period_conflict, stated_values, states_period
 
@@ -13,7 +14,7 @@ REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强
 
 
 # A hyphen after a number or percent sign joins a range (3%-4%, 2026-2027); it is not a minus sign.
-AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?:(?<![\d.%％])[-+−])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?')
+AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?<![\d.%％])' + NUM)
 
 
 CITED_MATERIAL = re.compile(r'[（(](?:所引资料[：:]|cited material:)\s*([^）)]+)[）)]', re.I)
@@ -25,7 +26,7 @@ INTERNAL_PROSE = re.compile(r'短证据\s*ID|\bevidence_ids\b|(?:原句|原文)�
 
 def amount_tokens(text):
     normalized = unicodedata.normalize('NFKC', text)
-    return [Decimal(match[0].replace(',', '').replace('−', '-')) for match in AMOUNT.finditer(normalized)]
+    return [Decimal(normalize_number(match[0])) for match in AMOUNT.finditer(normalized)]
 
 
 def valid_source_name(text):
@@ -79,7 +80,7 @@ def direction_conflicts(text, rows):
     normalized = unicodedata.normalize('NFKC', text)
     flipped = []
     for match in AMOUNT.finditer(normalized):
-        number = Decimal(match[0].replace(',', '').replace('−', '-'))
+        number = Decimal(normalize_number(match[0]))
         recorded = directions.get(abs(number), set())
         if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
             continue

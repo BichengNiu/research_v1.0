@@ -1,6 +1,7 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
 from research_core.information import IDENTITY_FIELDS, source_id
+from research_core.numbers import LITERAL_NUM, NUM, normalize_number
 from collections import defaultdict
 from decimal import Decimal
 from datetime import date
@@ -31,7 +32,6 @@ def taxonomy_table():
 
 TAXONOMY = taxonomy_table()
 # One numeric grammar for both audit and validation. Grouped thousands are indivisible.
-NUM = r'[+\-−]?(?:\d{1,3}(?:[,，]\d{3})+(?!\d)|\d+)(?:[.．]\d+)?'
 NUMBER = rf'{NUM}(?:\s*[-—–]\s*{NUM})?'
 NUMBER_PARTS = re.compile(rf'({NUM})(?:\s*[-—–]\s*({NUM}))?')
 VALUE = re.compile(NUMBER)
@@ -49,9 +49,6 @@ FRACTIONS={'三分之一':'1/3','三分之二':'2/3','四分之一':'1/4','四�
 _FRACTION_DIGITS = r'\d零〇一二两三四五六七八九十百千万亿'
 FRACTION_PATTERN = re.compile(rf'(?<![{_FRACTION_DIGITS}])(?:' + '|'.join(map(re.escape, FRACTIONS))
                               + rf')(?![{_FRACTION_DIGITS}])')
-
-def normalize_number(value):
-    return unicodedata.normalize('NFKC',value).replace('−','-').replace(',','').replace(' ','')
 
 EVIDENCE_FIELDS={'location', 'publication_date', 'information_subtype', 'web_source', 'unit', 'value', 'basis', 'source', 'attribute_tags', 'quote', 'indicator', 'status', 'value_literal', 'chunk_id', 'qualifier', 'report_label', 'id', 'value_start', 'geography', 'classification_reason', 'original_institution', 'summary', 'relation_anchors', 'quote_start', 'source_hash', 'information_type', 'taxonomy_version', 'reference_period', 'event_time', 'value_min', 'value_max', 'value_direction', 'report_title', 'source_block'}
 
@@ -243,6 +240,7 @@ MONTH = r'(?:January|February|March|April|May|June|July|August|September|October
 YEAR = r'(?<![\d.,])(?:19|20)\d{2}(?![\d%％]|[.,]\d)'
 NON_QUANTITY_SPANS = re.compile(
     r'\]\([^()\s]*(?:\([^()]*\))?[^()\s]*\)|^[ \t]*[(（]?\d+(?:[)）、]|\.(?!\d))'
+    r'|\b(?i:page|p\.|no\.|number|id)\s*\d+(?:[ \u00a0\u202f\u2009]\d+)*'
     # Numeric and English dates, and years after a time preposition.
     r'|(?<![\d.])(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?![\d.])'
     rf'|(?:\b\d{{1,2}}(?:st|nd|rd|th)?\s+)?\b{MONTH}(?:\s*\d{{1,2}}(?:st|nd|rd|th)?(?![\d%％]|[.,]\d))?(?:,?\s*{YEAR})?'
@@ -325,12 +323,36 @@ def number_candidates(chunks,evidence,*,spans=None):
         cid=c['chunk_id']
         for a,b,token in (numeric_spans(c) if spans is None else spans[cid]):
             mapped=[eid for start,end,eid in by[cid] if start<=a and b<=end]
+            cell = numeric_cell_bounds(c['text'], c['kind'], a, b)
+            whole_cell = (c['kind'] in ('csv_row', 'tsv_row', 'table_row', 'visual_transcription') and cell
+                          and c['text'][cell[0]:cell[1]].strip() == token)
+            if (not mapped and not whole_cell and re.fullmatch(r'[+\-−]?\d{1,3}(?: \d{3})+(?:[.．]\d+)?%?', token)):
+                pieces = list(re.finditer(r'\S+', token))
+                covering = [[eid for start, end, eid in by[cid] if start <= a + part.start() and a + part.end() <= end]
+                            for part in pieces]
+                if pieces and all(covering):
+                    mapped = list(dict.fromkeys(eid for part in covering for eid in part))
             rows.append(dict(chunk_id=cid,start=a,end=b,token=token,evidence_ids=mapped))
     return rows
 
 def numeric_cell_bounds(text,kind,start,end,*,cells=None):
     return next(((offset,offset+len(value)) for offset,value in (numeric_cells(text,kind) if cells is None else cells)
                  if offset<=start and end<=offset+len(value)),None)
+
+
+def partial_ambiguous_coverage(token, evidence):
+    """An ordinary-space token has at least one, but not all, parts recorded."""
+    text = token['token']
+    if token['evidence_ids'] or not re.fullmatch(r'[+\-−]?\d{1,3}(?: \d{3})+(?:[.．]\d+)?%?', text):
+        return False
+    parts = list(re.finditer(r'\S+', text))
+    return any(e.get('chunk_id') == token['chunk_id'] and e.get('value') is not None
+               and type(e.get('value_start')) is int and nonempty(e.get('value_literal'))
+               and not (e['value_start'] <= token['start'] and
+                        token['end'] <= e['value_start'] + len(e['value_literal']))
+               and any(e['value_start'] <= token['start'] + part.start()
+                       and token['start'] + part.end() <= e['value_start'] + len(e['value_literal'])
+                       for part in parts) for e in evidence)
 
 
 def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
@@ -345,6 +367,15 @@ def check_numeric(e,text,a,b,bad,kind=None,*,cells=None):
     if cell is None:
         bad('numeric literal crosses cell boundary'); return
     lo,hi=cell
+    for token in TOKEN.finditer(text, lo, hi):
+        token_end = token.start() + len(token.group().rstrip(' %％'))
+        whole_cell = (kind in ('csv_row', 'tsv_row', 'table_row', 'visual_transcription')
+                      and text[lo:hi].strip() == token.group() and ' ' in token.group())
+        if ((whole_cell or any(separator in token.group() for separator in ('\u00a0', '\u202f', '\u2009')))
+                and token.start() < start + len(literal) and start < token_end
+                and not (start <= token.start() and token_end <= start + len(literal))):
+            bad('partial numeric token')
+            return
     # Keep lexical checks within the same cell.
     # No numeric conversions, except documented common exact Chinese fractions and explicit direction.
     if literal in FRACTIONS:
@@ -516,18 +547,37 @@ def _pipe_rows(text):
 def table_header(chunk, quote_start, chunks):
     """Exact header row anchor for a quoted table data row, or None.
 
-    DOCX table rows use row 1 of the same table. Transcribed tables use the
-    nearest preceding Markdown header (a row followed by a divider) of the same
-    image with the same number of columns.
+    Parsed tables use the first matching-width header before any numeric data
+    row. Transcribed tables use the nearest preceding Markdown header (a row
+    followed by a divider) of the same image with the same number of columns.
     """
     if type(quote_start) is not int:
         return None
-    if chunk['kind'] == 'table_row':
-        match = re.fullmatch(r'(.+)/row (\d+)', chunk['location'])
-        if not match or match[2] == '1':
+    if chunk['kind'] != 'visual_transcription':
+        if not table_cells(chunk):
             return None
-        header = next((c for c in chunks if c['kind'] == 'table_row' and c['location'] == match[1] + '/row 1'), None)
-        return None if header is None else dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
+        chunks = list(chunks)
+        group = next((group for group in table_groups(chunks) if chunk['chunk_id'] in {c['chunk_id'] for c in group}), [])
+        width = len(table_cells(chunk))
+        header = None
+        for candidate in group:
+            cells = table_cells(candidate)
+            def data_cell(cell):
+                value = cell.strip()
+                if re.fullmatch(r'\d{4}年?[A-Za-z]?', value):
+                    return False
+                if value.startswith(('(', '（')) and value.endswith((')', '）')):
+                    value = value[1:-1].strip()
+                return bool(re.fullmatch(rf'{LITERAL_NUM.pattern}\s*[%％]?', value))
+            if any(data_cell(cell) for cell in cells[1:]):
+                break
+            if (len(cells) == width and width > 1 and sum(bool(cell.strip()) for cell in cells) > 1
+                    and not all(DIVIDER_CELL.fullmatch(cell) for cell in cells)):
+                header = candidate
+                break
+        if header is None or group.index(header) >= next(i for i, c in enumerate(group) if c['chunk_id'] == chunk['chunk_id']):
+            return None
+        return dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
     if chunk['kind'] != 'visual_transcription':
         return None
     rows = _pipe_rows(chunk['text'])
@@ -551,6 +601,20 @@ def table_header(chunk, quote_start, chunks):
     return None
 
 
+def legacy_table_header(chunk, quote_start, chunks):
+    """Header scope historically used for host-owned semantic field inference."""
+    if chunk['kind'] == 'visual_transcription':
+        return table_header(chunk, quote_start, chunks)
+    if chunk['kind'] != 'table_row' or type(quote_start) is not int:
+        return None
+    match = re.fullmatch(r'(.+)/row (\d+)', chunk['location'])
+    if not match or match[2] == '1':
+        return None
+    first = next((c for c in chunks if c['kind'] == 'table_row'
+                  and c['location'] == match[1] + '/row 1'), None)
+    return None if first is None else dict(chunk_id=first['chunk_id'], quote=first['text'], quote_start=0)
+
+
 def table_value_cell(chunk, start, chunks):
     """Whether offset start lies in a data cell (not the row-label column) of a
     table row whose exact header is known; such a number is a reported value."""
@@ -558,6 +622,9 @@ def table_value_cell(chunk, start, chunks):
         return False
     if chunk['kind'] == 'table_row':
         return ' | ' in chunk['text'][:start]
+    if chunk['kind'] in ('csv_row', 'tsv_row'):
+        cells = numeric_cells(chunk['text'], chunk['kind'])
+        return any(offset <= start < offset + len(value) for offset, value in cells[1:])
     row = next(r for r in _pipe_rows(chunk['text']) if r[0] <= start < r[0] + len(r[1]))
     return chunk['text'][row[0]:start].count('|') > 1
 
@@ -713,6 +780,48 @@ def chunk_blocks(doc):
     return blocks
 
 
+def table_cells(chunk):
+    if chunk['kind'] in ('csv_row', 'tsv_row', 'table_row'):
+        return [value for _, value in numeric_cells(chunk['text'], chunk['kind'])]
+    if chunk['kind'] == 'line' and TABLE_LINE.fullmatch(chunk['text']):
+        return _row_cells(chunk['text'])
+    return []
+
+
+def table_groups(chunks):
+    """Table context groups; source block identities remain unchanged."""
+    blocks = chunk_blocks({'chunks': chunks})
+    groups = []
+    for chunk in chunks:
+        if not any(cell.strip() for cell in table_cells(chunk)):
+            continue
+        block = blocks[chunk['chunk_id']]
+        if groups and groups[-1][0] == block:
+            groups[-1][1].append(chunk)
+        else:
+            groups.append((block, [chunk]))
+    # A single blank numbered row can separate the preamble from its data.
+    def position(chunk):
+        location = chunk['location']
+        match = re.fullmatch(r'(.+)![A-Z]+(\d+):[A-Z]+\d+', location)
+        if match:
+            return match[1], int(match[2])
+        match = re.fullmatch(r'line (\d+)', location)
+        return ('line', int(match[1])) if match else None
+    indexes = {chunk['chunk_id']: i for i, chunk in enumerate(chunks)}
+    joined = []
+    for _, group in groups:
+        previous = position(joined[-1][-1]) if joined else None
+        current = position(group[0])
+        between = chunks[indexes[joined[-1][-1]['chunk_id']] + 1:indexes[group[0]['chunk_id']]] if joined else []
+        if (previous and current and previous[0] == current[0] and current[1] - previous[1] == 2
+                and all(not c['text'].strip(' ,\t|') for c in between)):
+            joined[-1].extend(group)
+        else:
+            joined.append(group)
+    return joined
+
+
 def block_issues(e, blocks):
     """A recorded block must be the one the parse gives; older records carry none."""
     if 'source_block' in e and e['source_block'] != blocks.get(e.get('chunk_id')):
@@ -720,12 +829,17 @@ def block_issues(e, blocks):
     return []
 
 
-def host_context(e, chunk, chunks):
+_HEADER_UNSET = object()
+
+
+def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
     only there, and numeric bounds. chunks are in reading order. Returns a new record."""
     e = dict(e)
-    header = table_header(chunk, e.get('quote_start'), chunks)
+    header = (table_header(chunk, e.get('quote_start'), chunks)
+              if table_header_anchor is _HEADER_UNSET else table_header_anchor)
+    legacy_header = legacy_table_header(chunk, e.get('quote_start'), chunks)
     anchors = list(e.get('relation_anchors', []))
     if header is not None and header not in anchors:
         anchors.append(header)
@@ -795,23 +909,24 @@ def host_context(e, chunk, chunks):
         if e.get('reference_period') in (None, 'unknown'):
             if period := numeric_reference_period(e):
                 e['reference_period'] = period
-        if header:
+        if header or legacy_header:
             table_row = e['quote']
             row_label = table_row.strip().strip('|').split('|')[0].strip()
-            column = header_cell(header, table_row, e['value_start'] - e['quote_start'])
-            if column and e.get('indicator') in (None, 'unknown'):
-                if header['quote'].strip().strip('|').split('|')[0].strip() == '指标':
+            column = header_cell(header, table_row, e['value_start'] - e['quote_start']) if header else None
+            legacy_column = header_cell(legacy_header, table_row, e['value_start'] - e['quote_start']) if legacy_header else None
+            if legacy_column and e.get('indicator') in (None, 'unknown'):
+                if legacy_header['quote'].strip().strip('|').split('|')[0].strip() == '指标':
                     e['indicator'] = row_label
-                elif not re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
-                    e['indicator'] = column
+                elif not re.fullmatch(r'\d{4}年?[A-Za-z]?', legacy_column):
+                    e['indicator'] = legacy_column
             if column and e.get('reference_period') in (None, 'unknown') and re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
                 e['reference_period'] = column
-            marked_period = re.fullmatch(r'\d{4}年?([ef])', column or '', re.I)
+            marked_period = re.fullmatch(r'\d{4}年?([ef])', legacy_column or '', re.I)
             if marked_period and e.get('information_type') in ('事实数据', '预测/估计数据'):
                 subtype = '估计数据' if marked_period[1].lower() == 'e' else '预测数据'
-                e.update(reference_period=column, information_type='预测/估计数据',
-                         information_subtype=subtype, classification_reason=f'图表表头 {column} 标为{subtype}')
-            elif e.get('information_type') == '事实数据':
+                e.update(reference_period=legacy_column, information_type='预测/估计数据',
+                         information_subtype=subtype, classification_reason=f'图表表头 {legacy_column} 标为{subtype}')
+            elif legacy_header and e.get('information_type') == '事实数据':
                 forecast = forecast_row(row_label, table_row, chunk, chunks)
                 if '预测' in row_label or forecast:
                     e.update(information_type='预测/估计数据', information_subtype='预测数据',
@@ -869,6 +984,14 @@ def display_quote(e):
 
 def header_cell(header, row, column_offset):
     """Header text of the column containing column_offset within an exact row string."""
+    if '|' not in row and ('\t' in row or ',' in row):
+        kind = 'tsv_row' if '\t' in row else 'csv_row'
+        cells = numeric_cells(row, kind)
+        labels = numeric_cells(header['quote'], kind)
+        for index, (offset, cell) in enumerate(cells):
+            if offset <= column_offset < offset + len(cell):
+                return labels[index][1].strip() if index < len(labels) else None
+        return None
     cells = _row_cells(row)
     lead = len(row) - len(row.lstrip().lstrip('|'))
     position = lead
@@ -1000,7 +1123,11 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
             except Exception: bad('invalid relation anchor')
         if ch is not None:
             header=table_header(ch,e.get('quote_start'),anchor_chunks.values())
-            if header is not None and header not in anchors: bad('table row evidence requires its exact header row anchor')
+            legacy = re.fullmatch(r'(.+)/row \d+', ch['location']) if ch['kind'] == 'table_row' else None
+            legacy_header = next((a for a in anchors if legacy and a.get('chunk_id') in anchor_chunks
+                                  and anchor_chunks[a['chunk_id']]['location'] == legacy[1] + '/row 1'), None)
+            if header is not None and header not in anchors and not legacy_header and ch['kind'] in ('table_row', 'visual_transcription'):
+                bad('table row evidence requires its exact header row anchor')
     if e.get('value') is not None:
         try:
             if {k:e.get(k) for k in ('value_min','value_max')}!=value_bounds(e['value']): bad('value_min/value_max must equal the bounds of value')
@@ -1147,7 +1274,15 @@ def validate(doc,bundle,*,parsed_checksum=None,anchor_chunks=None,checked_number
     numbers=(checked_numbers if checked_numbers is not None else
              number_candidates(list(chunks.values()),es))
     need={(n['chunk_id'],n['start'],n['end'],n['token']) for n in numbers if not n['evidence_ids']}
-    if set(disposed)-need: add('extra numeric dispositions: '+str(len(set(disposed)-need)))
+    extra = set(disposed) - need
+    # Earlier reviews may have recorded each side of a space-grouped token separately.
+    # Preserve those exact historical source spans while still reporting an uncovered new token.
+    legacy = {item for item in extra if any(
+        item[0] == number['chunk_id'] and number['start'] <= item[1] < item[2] <= number['end']
+        and chunks[item[0]]['text'][item[1]:item[2]] == item[3]
+        and re.fullmatch(r'[+\-−]?\d+(?:[.．]\d+)?[%％]?', item[3])
+        and ' ' in number['token'] for number in numbers)}
+    if extra - legacy: add('extra numeric dispositions: '+str(len(extra - legacy)))
     status='blocked' if errs else ('passed' if method=='independent_context' and not open_questions else 'provisional')
     # Mechanical findings are listed for the researcher; they do not change the acceptance status.
     if not errs:

@@ -190,7 +190,8 @@ def same_numeric_series(first, second, *, same_period=True):
 def different_printed_values(first, second):
     """Reject clear numeric differences, allowing consistent rounding."""
     try:
-        a, b = (Decimal(str(row["value"])) for row in (first, second))
+        from research_core.numbers import normalize_number
+        a, b = (Decimal(normalize_number(str(row["value"]))) for row in (first, second))
         if not a.is_finite() or not b.is_finite():
             return False
         precision = Decimal(1).scaleb(max(a.as_tuple().exponent, b.as_tuple().exponent))
@@ -219,7 +220,8 @@ def signed_value(atom):
     Atoms keep a verbal decrease as a positive value plus decline wording in the quote."""
     literal, quote = str(atom.get("value_literal") or ""), str(atom.get("quote") or "")
     try:
-        number = Decimal(str(atom.get("value")))
+        from research_core.numbers import normalize_number
+        number = Decimal(normalize_number(str(atom.get("value"))))
     except InvalidOperation:
         return None
     if not number.is_finite() or not literal or quote.count(literal) != 1:

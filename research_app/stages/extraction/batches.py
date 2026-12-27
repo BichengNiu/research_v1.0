@@ -16,11 +16,8 @@ from research_app.stages.extraction import contracts, protocol, passes
 
 
 def table_context(chunks):
-    tables = {}
-    for index, chunk in enumerate(chunks):
-        if chunk["kind"] == "table_row" and "/row " in chunk["location"]:
-            table = tables.setdefault(chunk["location"].rsplit("/row ", 1)[0], [])
-            table.append(index)
+    positions = {chunk['chunk_id']: index for index, chunk in enumerate(chunks)}
+    tables = [[positions[chunk['chunk_id']] for chunk in group] for group in validate.table_groups(chunks)]
     supplementary = {}
     visuals = defaultdict(list)
     for index, chunk in enumerate(chunks):
@@ -32,9 +29,9 @@ def table_context(chunks):
                 # Retain the shared header and immediately adjacent segments of
                 # the same image; never duplicate the entire transcription.
                 supplementary[index] = {indexes[0], *indexes[max(0, position-1):position+2]}
-    for indexes in tables.values():
+    for indexes in tables:
         first, end = indexes[0], indexes[-1] + 1
-        context = set(indexes[:2])
+        context = set(indexes[:8])
         if first:
             context.add(first - 1)
         context.update(range(end, min(end + 2, len(chunks))))

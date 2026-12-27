@@ -1481,6 +1481,19 @@ def unit_doubt_notice(atoms, titles):
                   for atom in doubted], hide_index=True, width="stretch")
 
 
+def unknown_unit_notice(atoms, titles):
+    unknown = [atom for atom in atoms if atom.get("value") is not None
+               and str(atom.get("unit") or "").strip().casefold() in ("", "unknown")]
+    with st.expander(f"未识别单位 {len(unknown)} 条 / Units not identified: {len(unknown)}"):
+        st.caption("这里也包括原文没有单位的指数、比率和计数；不影响入库。 "
+                   "This also includes indices, ratios and counts with no unit in the source; it does not block intake.")
+        if unknown:
+            st.dataframe([{"信息 / Claim": atom["summary"], "数值 / Value": atom["value"],
+                           "原文引句 / Source quote": validate.display_quote(atom),
+                           "来源 / Source": titles.get(atom["source"], atom["source"])}
+                          for atom in unknown], hide_index=True, width="stretch")
+
+
 def pending_items(profiles, titles):
     """Withheld and unextracted items and open review notes; doubted units are listed by unit_doubt_notice."""
     rows = [{"来源": titles.get(profile["source"], profile["source"]), "事项": note["reason"]}
@@ -2491,6 +2504,7 @@ def paused_intake_review(folder, state, committed):
         if committed:
             st.caption(f"本批已入库 {len(committed)} 份资料。")
         unit_doubt_notice(atoms.values(), labels)
+        unknown_unit_notice(atoms.values(), labels)
         pending_items(profiles.values(), labels)
         ready = [source for source in labels if source in profiles and source not in committed]
         if ready:
@@ -2535,6 +2549,7 @@ def intake_batch_page(folder):
         st.caption("新增 / 补充 / 重复数量将在入库时计算。")
         titles = source_titles(state)
         unit_doubt_notice(atoms.values(), titles)
+        unknown_unit_notice(atoms.values(), titles)
         st.dataframe([{"标记": unit_mark(a), "信息": a["summary"], "来源": titles.get(a["source"], a["source"]),
                        "原文": validate.display_quote(a)} for a in atoms.values()], hide_index=True, width="stretch")
         pending_items(audit["profiles"], titles)

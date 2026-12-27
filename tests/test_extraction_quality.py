@@ -245,6 +245,184 @@ class ExtractionQuality(unittest.TestCase):
                          dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0))
         self.assertIsNone(validate.table_header(top, 0, [top, table]))
 
+    def test_header_scan_stops_at_first_numeric_data_row(self):
+        formats = (('table_row', lambda n: f'word/document.xml/body/5/row {n}', ' | '),
+                   ('csv_row', lambda n: f'Sheet!A{n}:C{n}', ','),
+                   ('csv_row', lambda n: f'line {n}', ','),
+                   ('tsv_row', lambda n: f'line {n}', '\t'),
+                   ('csv_row', lambda n: f'page 1/table 1/row {n}', ','),
+                   ('line', lambda n: f'line {n}', '|'))
+        scenarios = (
+            ([['Item', 'Amount'], ['A', '1', '2'], ['B', '3', '4']], None),
+            ([['', '', ''], ['A', '1', '2'], ['B', '3', '4']], None),
+            ([['Title', '', ''], ['Item', 'Amount', 'Rate'], ['A', '1', '2']], 1),
+            ([['Item', '2025', '2026E'], ['A', '1', '2']], 0),
+            ([['Title', '', ''], ['Unit', '', ''], ['Item', '2025年', '2026E'], ['A', '1', '2']], 2),
+            ([['Group', 'Amount'], ['Item', 'North', 'South'], ['A', '1', '2']], 1),
+            ([['Item', 'Amount', 'Rate'], ['A', '1', '2']], 0),
+        )
+        for kind, location, sep in formats:
+            for entries, expected in scenarios:
+                with self.subTest(kind=kind, location=location(1), entries=entries):
+                    def render(cells):
+                        return '| ' + ' | '.join(cells) + ' |' if kind == 'line' else sep.join(cells)
+                    rows = [dict(chunk_id=f'c{i}', kind=kind, location=location(i + 1), text=render(cells))
+                            for i, cells in enumerate(entries)]
+                    header = validate.table_header(rows[-1], 0, rows)
+                    self.assertEqual(header and header['chunk_id'], None if expected is None else f'c{expected}')
+        for value in ('1,234', '1 234.5', '1\u00a0234', '-2.5%', '(1,234)', '５％'):
+            with self.subTest(value=value):
+                rows = [dict(chunk_id='h', kind='table_row', location='table/row 1', text='Item | Amount'),
+                        dict(chunk_id='a', kind='table_row', location='table/row 2', text=f'A | {value} | N/A'),
+                        dict(chunk_id='b', kind='table_row', location='table/row 3', text='B | 3 | 4')]
+                self.assertIsNone(validate.table_header(rows[-1], 0, rows))
+
+        rows = [dict(chunk_id=f'c{i}', kind='table_row', location=f'table/row {i+1}',
+                     text='Item | Amount' if i == 0 else f'Product {i} | {i} | {i+1}')
+                for i in range(30)]
+        self.assertIn(0, batches_mod.table_context(rows)[29])
+        self.assertIsNone(validate.table_header(rows[-1], 0, rows))
+
+    def test_missing_reliable_header_does_not_require_anchor(self):
+        rows = [dict(chunk_id='h', kind='table_row', location='table/row 1', text='Item | Amount'),
+                dict(chunk_id='a', kind='table_row', location='table/row 2', text='A | 1 | 2'),
+                dict(chunk_id='b', kind='table_row', location='table/row 3', text='B | 3 | 4')]
+        document = dict(source='sources/report.docx', source_hash='sha256:' + '0' * 64, chunks=rows)
+        visible = {row['chunk_id']: row for row in rows}
+        atom, = passes_mod.attach_candidates([raw_atom(rows[-1], rows[-1]['text'], '3', unit='unknown')],
+                                             document, visible, 'Report').values()
+        for anchors in ([], [dict(chunk_id='h', quote=rows[0]['text'], quote_start=0)]):
+            issues = validate.atom_issues(document, dict(atom, relation_anchors=anchors), rows[-1], visible)
+            self.assertNotIn('table row evidence requires its exact header row anchor', issues)
+        self.assertEqual(atom['relation_anchors'], [])
+
+    def test_batch_table_context_keeps_preamble_across_formats_and_blank_rows(self):
+        formats = (
+            ("table_row", lambda n: f"word/document.xml/body/5/row {n}", " | "),
+            ("csv_row", lambda n: f"Sheet!A{n}:B{n}", ","),
+            ("csv_row", lambda n: f"line {n}", ","),
+            ("csv_row", lambda n: f"page 1/table 1/row {n}", ","),
+            ("line", lambda n: f"line {n}", " | "),
+            ("csv_row", lambda n: f"HTML block {n} (tr)", ","),
+        )
+        for kind, location, separator in formats:
+            with self.subTest(kind=kind, location=location(1)):
+                texts = ["Table title", "Unit: tonnes", separator.join(["Item", "Amount"])]
+                texts += [separator.join([f"Product {n}", str(n)]) for n in range(5, 35)]
+                rows = [dict(chunk_id=f"c{i}", kind=kind, location=location(n),
+                             text=(f"| {text} |" if kind == "line" else text))
+                        for i, (n, text) in enumerate(zip([1, 2, 3, *range(5, 35)], texts))]
+                context = batches_mod.table_context(rows)
+                self.assertTrue({0, 1, 2} <= context[len(rows)-1])
+                self.assertLess(len(context[len(rows)-1]), 12)
+                self.assertEqual(validate.table_header(rows[-1], 0, rows)["chunk_id"], "c2")
+                batches = list(batches_mod.batch_context(rows, output_limit=250))
+                self.assertGreater(len(batches), 1)
+                last = next(group + adjacent for _, _, group, adjacent in batches if rows[-1] in group)
+                self.assertTrue({"c0", "c1", "c2"} <= {row["chunk_id"] for row in last})
+
+    def test_sparse_batch_uses_complete_table_identity_for_header(self):
+        formats = (("csv_row", lambda n: f"line {n}", ","),
+                   ("tsv_row", lambda n: f"line {n}", "\t"),
+                   ("csv_row", lambda n: f"Sheet!A{n}:B{n}", ","),
+                   ("line", lambda n: f"line {n}", " | "))
+        for kind, location, sep in formats:
+            with self.subTest(kind=kind, location=location(1)):
+                rows = [dict(chunk_id=f"c{i}", kind=kind, location=location(i + 1),
+                             text=(f"| {a} | {b} |" if kind == 'line' else f"{a}{sep}{b}"))
+                        for i, (a, b) in enumerate([('Item', 'Amount')] +
+                                                   [(f'Product {n}', str(100+n)) for n in range(1, 31)])]
+                visible = {r['chunk_id']: r for r in rows[:8] + rows[23:]}
+                target = rows[-1]
+                atom = dict(quote=target['text'], quote_start=0, value='130',
+                            value_start=target['text'].index('130'), value_literal='130',
+                            indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, target, rows, visible)
+                self.assertEqual(atom['indicator'], 'unknown')
+                self.assertEqual(atom['relation_anchors'][0]['chunk_id'], 'c0')
+                atom.update(indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, target, rows, {r['chunk_id']: r for r in rows[23:]})
+                self.assertEqual(atom['indicator'], 'unknown')
+                self.assertEqual(atom['relation_anchors'], [])
+
+    def test_header_indicator_inference_keeps_main_scope(self):
+        formats = (
+            ('csv_row', lambda n: f'Sheet!A{n}:B{n}', ',', 'Q1'),
+            ('csv_row', lambda n: f'line {n}', ',', 'Category'),
+            ('tsv_row', lambda n: f'line {n}', '\t', 'Q1'),
+            ('csv_row', lambda n: f'page 1/table 1/row {n}', ',', 'Category'),
+            ('line', lambda n: f'line {n}', '|', 'Q1'),
+        )
+        for kind, location, sep, label in formats:
+            with self.subTest(kind=kind, location=location(1)):
+                fmt = lambda a, b: f'| {a} | {b} |' if kind == 'line' else f'{a}{sep}{b}'
+                rows = [dict(chunk_id='h', kind=kind, location=location(1), text=fmt('Item', label)),
+                        dict(chunk_id='d', kind=kind, location=location(2), text=fmt('Oil', '130'))]
+                atom = dict(quote=rows[1]['text'], quote_start=0, value='130',
+                            value_start=rows[1]['text'].index('130'), value_literal='130',
+                            indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, rows[1], rows, {r['chunk_id']: r for r in rows})
+                self.assertEqual(atom['indicator'], 'unknown')
+                self.assertEqual(atom['relation_anchors'][0]['chunk_id'], 'h')
+                self.assertIn(0, batches_mod.table_context(rows)[1])
+
+        for title, header, expected in (('Item | Amount', None, 'Amount'),
+                                        ('Year | ', 'Item | Dubai', 'unknown')):
+            with self.subTest(title=title):
+                rows = [dict(chunk_id='h', kind='table_row', location='word/document.xml/body/1/row 1', text=title)]
+                if header:
+                    rows.append(dict(chunk_id='h2', kind='table_row', location='word/document.xml/body/1/row 2', text=header))
+                rows.append(dict(chunk_id='d', kind='table_row', location=f'word/document.xml/body/1/row {len(rows)+1}', text='Oil | 130'))
+                atom = dict(quote=rows[-1]['text'], quote_start=0, value='130', value_start=6,
+                            value_literal='130', indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, rows[-1], rows, {r['chunk_id']: r for r in rows})
+                self.assertEqual(atom['indicator'], expected)
+                self.assertEqual(atom['relation_anchors'][0]['chunk_id'], 'h2' if header else 'h')
+
+        text = '| Item | Amount |\n| --- | --- |\n| Oil | 130 |'
+        chunk = dict(chunk_id='v', kind='visual_transcription', location='image 1', text=text)
+        quote = '| Oil | 130 |'
+        atom = dict(quote=quote, quote_start=text.index(quote), value='130', value_start=text.index('130'),
+                    value_literal='130', indicator='unknown', relation_anchors=[])
+        passes_mod.attach_source_context(atom, chunk, [chunk], {'v': chunk})
+        self.assertEqual(atom['indicator'], 'Amount')
+        self.assertEqual(atom['relation_anchors'][0]['quote'], '| Item | Amount |')
+
+    def test_new_header_formats_do_not_infer_geography(self):
+        for kind, locations, separator in (
+            ('csv_row', ('line 1', 'line 2'), ','),
+            ('table_row', ('word/document.xml/body/1/row 2', 'word/document.xml/body/1/row 3'), ' | '),
+        ):
+            with self.subTest(kind=kind):
+                preamble = ([dict(chunk_id='top', kind='table_row', location='word/document.xml/body/1/row 1',
+                                  text='Region | ')] if kind == 'table_row' else [])
+                head = dict(chunk_id='h', kind=kind, location=locations[0], text='Item' + separator + 'Dubai')
+                data = dict(chunk_id='d', kind=kind, location=locations[1], text='Oil' + separator + '130')
+                seed = dict(chunk_id='s', kind='paragraph', location='line 9', text='Dubai is a place.')
+                atoms = [dict(id='seed', chunk_id='s', quote=seed['text'], quote_start=0,
+                              summary='Dubai', geography='Dubai', value=None, relation_anchors=[]),
+                         dict(id='data', chunk_id='d', quote=data['text'], quote_start=0,
+                              summary='Oil', geography='unknown', value='130',
+                              value_start=data['text'].index('130'), value_literal='130', relation_anchors=[])]
+                result = passes_mod.inherit_document_context(dict(chunks=preamble + [head, data, seed]),
+                                                              dict(evidence=atoms, reviews=[]))
+                self.assertEqual(result['evidence'][1]['geography'], 'unknown')
+
+    def test_new_headers_keep_literal_year_but_do_not_classify_forecasts(self):
+        for label, period in (('2026', '2026'), ('2027f', '2027f')):
+            with self.subTest(label=label):
+                head = dict(chunk_id='h', kind='csv_row', location='line 1', text='Item,' + label)
+                data = dict(chunk_id='d', kind='csv_row', location='line 2', text='Oil,130')
+                atom = dict(quote=data['text'], quote_start=0, value='130', value_start=4,
+                            value_literal='130', indicator='unknown', reference_period='unknown',
+                            information_type='事实数据', information_subtype='水平数据',
+                            classification_reason='Printed value', relation_anchors=[])
+                passes_mod.attach_source_context(atom, data, [head, data], {'h': head, 'd': data})
+                self.assertEqual(atom['indicator'], 'unknown')
+                self.assertEqual(atom['reference_period'], period)
+                self.assertEqual(atom['information_type'], '事实数据')
+                self.assertEqual(atom['relation_anchors'][0]['chunk_id'], 'h')
+
     def test_table_value_cells_are_headed_data_cells(self):
         first, second = visual_chunks()
         chunks = [first, second]

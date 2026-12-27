@@ -64,6 +64,12 @@ def compact_review_rows(rows):
 
 
 class UnitDoubt(unittest.TestCase):
+    def test_compound_unit_surrounding_its_number(self):
+        atom = dict(value="9.8", value_literal="9.8", unit="USD billion", relation_anchors=[])
+        self.assertFalse(common.unit_doubt(dict(atom, quote="Revenue was USD 9.8 billion.")))
+        self.assertFalse(common.unit_doubt(dict(atom, value_literal="9.8 billion", quote="Revenue was USD 9.8 billion.")))
+        self.assertTrue(common.unit_doubt(dict(atom, quote="USD 9.8 million and 3 billion people.")))
+
     def test_unit_printed_in_quote_or_anchor_is_not_doubted(self):
         base = dict(value="5", value_literal="5", quote="Exports were 5 million barrels.", relation_anchors=[])
         self.assertFalse(common.unit_doubt(dict(base, unit="million barrels")))
@@ -209,10 +215,12 @@ class ExtractionKeepsAndLists(unittest.TestCase):
             self.assertTrue(any("表格数值" in row["reason"] and "4%" in row["reason"] for row in notes), notes)
 
 
-def compact_extract(name, data, extraction, supplement=None):
+def compact_extract(name, data, extraction, supplement=None, seen=None):
     """Run both passes over the compact transport: `extraction` atoms first, then `supplement` per asked number."""
     def transport(_prompt, payload, **_options):
         if "numeric_only" in payload:
+            if seen is not None:
+                seen.append((_prompt, payload))
             return {"numbers": {key: supplement() for key in payload["numbers"]}}
         if "first" not in payload:
             return dict(reasons={"1": "Reported figures"}, evidence=extraction)
@@ -239,6 +247,34 @@ BROKEN = {"field": "not allowed", "value": "x"}
 
 
 class NumbersByPosition(unittest.TestCase):
+    def test_compact_supplement_resolves_both_readings_of_partial_group(self):
+        first = compact_atom('n1', 'First number', {'field': 'value', 'value': '202'},
+                             {'field': 'value_literal', 'value': '202'})
+        second = compact_atom('n1', 'Second number', {'field': 'value', 'value': '100'},
+                              {'field': 'value_literal', 'value': '100'})
+        whole = compact_atom('n1', 'Combined number', {'field': 'value', 'value': '202100'},
+                             {'field': 'value_literal', 'value': '202 100'})
+        for initial, supplement, expected in ((first, second, {'202', '100'}),
+                                               (second, first, {'202', '100'}),
+                                               (first, whole, {'202 100'}),
+                                               (second, whole, {'202 100'})):
+            with self.subTest(initial=initial['claim'], expected=expected):
+                evidence, notes = compact_extract('sources/001.txt', b'X 202 100 Y', [initial],
+                                                   lambda: {k: v for k, v in supplement.items() if k != 'source_id'})
+                self.assertEqual({atom['value_literal'] for atom in evidence}, expected)
+                self.assertFalse(notes, notes)
+
+    def test_compact_supplement_cannot_hide_partial_as_metadata(self):
+        first = compact_atom('n1', 'First number', {'field': 'value', 'value': '202'},
+                             {'field': 'value_literal', 'value': '202'})
+        seen = []
+        evidence, notes = compact_extract('sources/001.txt', b'X 202 100 Y', [first],
+                                           lambda: {'decision': 'metadata', 'reason': 'label'}, seen)
+        self.assertTrue(evidence)
+        self.assertTrue(any('202 100' in note for note in notes), notes)
+        self.assertEqual(seen[0][1]['numbers']['n1']['token'], '202 100')
+        self.assertIn('one number or multiple numbers', seen[0][0])
+
     def test_unit_is_never_read_from_the_next_cell_or_line(self):
         evidence, notes = compact_extract(
             "sources/001.tsv", b"item\tvalue\tunit\nOil\t5\tmbd\n",
@@ -297,6 +333,83 @@ class Disclosure(unittest.TestCase):
 class ExtractionPage(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
+
+    def test_incomplete_ambiguous_number_is_not_silently_published(self):
+        from streamlit.testing.v1 import AppTest
+
+        for literal in ('202', '100'):
+            with self.subTest(literal=literal), TemporaryDirectory() as scratch, patch.dict(
+                    os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+                text = 'X 202 100 Y'
+                folder = intake_fixture('numbers', [('report.txt', text.encode())], False)
+                state = projects_mod.read_project(folder)
+                intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+                projects_mod.save(folder / 'state.json', dict(state, phase='retrieve_queued'))
+                item = (text, 'X value', dict(value=literal, value_literal=literal, unit='unknown'))
+                first = fake_model([item])
+                reviews = []
+                def generator(prompt, payload):
+                    if 'extraction pass' in prompt:
+                        return first(prompt, payload)
+                    reviews.append(payload)
+                    return {'reviews': {chunk['chunk_id']: dict(reason='Checked', reject={}, add=[],
+                        numbers={key: dict(decision='metadata', reason='label')
+                                 for key, token in payload['numeric_tokens'].items()
+                                 if token['chunk_id'] == chunk['chunk_id']}) for chunk in payload['chunks']}}
+                _, atoms, notes = extracted(folder, generator)
+                self.assertTrue(not atoms or any('202 100' in note['reason'] for note in notes),
+                                (atoms, notes))
+                self.assertGreaterEqual(len(reviews), 2)
+                ui = AppTest.from_file(str(jobs_mod.ROOT / 'streamlit_app.py'), default_timeout=20)
+                ui.session_state['route'] = 'intake/' + folder.name
+                ui.run()
+                self.assertFalse(ui.exception)
+                self.assertTrue(any('待核清单' in section.label and
+                                    '202 100' in str(section.dataframe[0].value)
+                                    for section in ui.expander if section.dataframe))
+
+    def test_complete_ambiguous_readings_and_nonbreaking_spaces(self):
+        cases = (('X 202 100 Y', ('202 100',), True),
+                 ('X 202 100 Y', ('202', '100'), True),
+                 ('X 202\u00a0100 Y', ('202\u00a0100',), True),
+                 ('X 202\u00a0100 Y', ('202',), False))
+        for text, literals, valid in cases:
+            with self.subTest(text=text, literals=literals), TemporaryDirectory() as scratch, patch.dict(
+                    os.environ, {'RESEARCH_DATA_DIR': scratch, 'RESEARCH_LOCAL_DEV': '1'}):
+                folder = intake_fixture('numbers', [('report.txt', text.encode())], False)
+                state = projects_mod.read_project(folder)
+                intake_mod.bibliography(folder, state, lambda *_: {'fields': {}})
+                projects_mod.save(folder / 'state.json', dict(state, phase='retrieve_queued'))
+                items = [(text, 'value ' + literal, dict(value=literal, value_literal=literal, unit='unknown'))
+                         for literal in literals]
+                _, atoms, notes = extracted(folder, fake_model(items))
+                if valid:
+                    self.assertEqual({atom['value_literal'] for atom in atoms}, set(literals))
+                    self.assertFalse(notes)
+                else:
+                    self.assertFalse(atoms)
+                    self.assertTrue(notes)
+
+    def test_unrecognized_units_are_listed_separately_without_blocking(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+                os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            folder = intake_fixture("units", [("report.txt", TEXT.encode())], False)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(folder / "state.json", dict(state, phase="retrieve_queued"))
+            extracted(folder, fake_model([(GOOD[0], GOOD[1], dict(GOOD[2], unit="tonnes")),
+                                          (EXPORTS[0], EXPORTS[1], dict(EXPORTS[2], unit="unknown"))]))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=20)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("单位待核 1 条" in w.value for w in ui.warning))
+            section, = [e for e in ui.expander if "未识别单位 1 条" in e.label]
+            self.assertIn("Units not identified", section.label)
+            self.assertIn("Exports were 5 million barrels.", section.dataframe[0].value["原文引句 / Source quote"].tolist())
+            self.assertFalse(next(b for b in ui.button if b.label == "确认入库").disabled)
 
     def test_result_page_opens_with_the_doubted_units_and_withheld_items(self):
         from streamlit.testing.v1 import AppTest
