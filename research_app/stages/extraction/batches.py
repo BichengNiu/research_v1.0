@@ -15,6 +15,12 @@ from research_app import calls, host, projects
 from research_app.stages.extraction import contracts, protocol, passes
 
 
+def same_sheet(chunks, index, indexes):
+    """Context never crosses a worksheet; other formats have no sheets and keep every row."""
+    sheet = validate.sheet_name(chunks[index])
+    return {i for i in indexes if validate.sheet_name(chunks[i]) == sheet}
+
+
 def table_context(chunks):
     positions = {chunk['chunk_id']: index for index, chunk in enumerate(chunks)}
     tables = [[positions[chunk['chunk_id']] for chunk in group] for group in validate.table_groups(chunks)]
@@ -112,8 +118,8 @@ def required_context(chunks):
             heading = index
         if heading is not None:
             headings[index] = heading
-    return [tables.get(index, set()) | captions.get(index, set()) |
-            ({headings[index]} if index in headings else set()) for index in range(len(chunks))]
+    return [same_sheet(chunks, index, tables.get(index, set()) | captions.get(index, set()) |
+                       ({headings[index]} if index in headings else set())) for index in range(len(chunks))]
 
 
 def pending_context(chunks, required, ids, linked=()):
@@ -123,7 +129,7 @@ def pending_context(chunks, required, ids, linked=()):
     for index, row in enumerate(chunks):
         if row["chunk_id"] in ids:
             nearby.update(required[index])
-            nearby.update(range(max(0, index - 1), min(len(chunks), index + 2)))
+            nearby.update(same_sheet(chunks, index, range(max(0, index - 1), min(len(chunks), index + 2))))
         elif row["chunk_id"] in linked:
             nearby.add(index)
     return [chunks[i] for i in sorted(nearby) if chunks[i]["chunk_id"] not in ids]
@@ -139,7 +145,8 @@ def batch_context(chunks, *, spans=None, output_limit=None, compact=False):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
-            nearby.update(index for index in (offset - 1, end) if 0 <= index < len(chunks)
+            nearby.update(index for index, edge in ((offset - 1, offset), (end, end - 1))
+                          if 0 <= index < len(chunks) and same_sheet(chunks, edge, [index])
                           and chunks[index]["kind"] != "visual_transcription")
         for index in range(offset, end):
             nearby.update(required[index])
@@ -192,7 +199,9 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
             targets = [row for row in group if row["chunk_id"] in affected]
             if not targets:
                 continue
-            adjacent = adjacent + [row for row in group if row["chunk_id"] not in affected]
+            sheets = {validate.sheet_name(row) for row in targets}
+            adjacent = [row for row in adjacent + [row for row in group if row["chunk_id"] not in affected]
+                        if validate.sheet_name(row) in sheets]
             existing = {row["chunk_id"] for row in targets + adjacent}
             target_ids = {row["chunk_id"] for row in targets}
             linked = {anchor["chunk_id"] for item in previous["evidence"] if item["chunk_id"] in target_ids
