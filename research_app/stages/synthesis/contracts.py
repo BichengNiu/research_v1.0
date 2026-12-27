@@ -59,7 +59,6 @@ SYNTHESIS_ABSTRACT_REPAIRS = 1  # bounded: one evidence-bearing patch call beyon
 
 
 SYNTHESIS_MAX_REPAIRS = 3
-MERGE_HEADING_REPAIRS = 0
 
 
 PARAGRAPH_CONTEXT_RULE = (
@@ -127,7 +126,8 @@ SEMANTIC_CHECKS = (
     "or value whose evidence is not cited (candidate evidence with the same value may support another source). "
     "(2) Versions: two different values for the same institution, indicator and period need the body to say they "
     "are different versions, scopes or releases and to say when the evidence gives no report date. (3) Repetition: "
-    "report only repeated assertions that contain no numbers. (4) Do not report "
+    "report only repeated assertions that contain no numbers. (4) Correspondence: each year or period, indicator "
+    "and institution must be matched to its value as the cited evidence gives it. (5) Do not report "
     "a defect that the supplied evidence or accepted body already resolves. State the sentence location and the "
     "evidence IDs relied on. A revision may cite only the evidence of its own section.")
 SEMANTIC_ISSUE_TYPES = {"multi_source_citation", "forecast_versions", "repeated_fact", "other"}
