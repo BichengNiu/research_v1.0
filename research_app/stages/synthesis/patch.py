@@ -550,7 +550,12 @@ class ReviewPatch:
 
     def delete(self, draft, removals, issues):
         """Delete the repeated sentences and move the issue locations with the sentences that shifted."""
-        drafts, refused, moved = delete_duplicates(self.drafts(draft), removals)
+        drafts = self.drafts(draft)
+        for row in removals:
+            found = sentence_at(drafts, (row['section'], row['block'], row['claim']))
+            if found and document.amount_tokens(claim_sentence(found[1])):
+                raise ValueError('numeric duplicates are handled by the program before review')
+        drafts, refused, moved = delete_duplicates(drafts, removals)
         if refused:
             raise ValueError("; ".join(
                 f"deletion {removals[number]['section']}:{removals[number]['block']}:{removals[number]['claim']} "

@@ -16,8 +16,6 @@ def md_literal(text):
     return MARKDOWN_LITERAL.sub(r'\\\1', str(text))
 
 
-def quote_span(row):
-    return row['source'], row['location'], row.get('quote_start'), row['quote']
 
 
 def value_pattern(row):
@@ -86,16 +84,8 @@ def periods(text):
     return found
 
 
-def states_period(text, row):
-    """The text names every year, quarter, month and half of the row's reference period."""
-    return periods(row.get('reference_period')) <= periods(text)
 
 
-def period_conflict(text, row):
-    """The text names another period of a kind the row specifies (2026 for a 2027 row) but not the row's own."""
-    named = periods(text)
-    kinds = {kind for kind, _ in named}
-    return any(mark not in named and mark[0] in kinds for mark in periods(row.get('reference_period')))
 
 
 def stated_values(text, row):
@@ -104,43 +94,13 @@ def stated_values(text, row):
             if unit_compatible(VALUE_UNIT.match(text, match.end()), row)]
 
 
-def states_value(statement, row):
-    """The statement names the atom's value with a compatible unit and its whole reference period."""
-    return bool(stated_values(statement, row)) and states_period(statement, row)
 
 
-def cite_quoted_values(claim, statement, evidence):
-    """Cite the atoms of an already cited quote whose literal value the body claim states.
-
-    Atoms split from one quoted sentence share its span; stating one of their values (with its
-    period) for the same institution as a cited sibling is the same supported use, not an omission
-    of that atom. A sibling of another indicator qualifies only when its value occurs once in the
-    quote and no cited evidence already supplies that value, so the stated number cannot belong to
-    a different measure (headline vs core 2.0%, or another year's 2.0% forecast).
-    """
-    sibling = lambda row: (quote_span(row), row.get('original_institution'))
-    cited = {sibling(evidence[eid]) for eid in claim['evidence_ids']}
-    measures = {(*sibling(evidence[eid]), evidence[eid].get('indicator')) for eid in claim['evidence_ids']}
-    values = {evidence[eid].get('value_literal') for eid in claim['evidence_ids']}
-    places = {known(evidence[eid].get('geography')) for eid in claim['evidence_ids']}
-    for eid, row in evidence.items():
-        if (eid in claim['evidence_ids'] or not nonempty(row.get('value_literal'))
-                or sibling(row) not in cited or not states_value(statement, row)):
-            continue
-        # Another geography of the same quote (UAE vs Dubai) must be named, not inferred from a shared number.
-        if (place := known(row.get('geography'))) and place not in places and place not in statement:
-            continue
-        if ((*sibling(row), row.get('indicator')) in measures
-                or (row['value_literal'] not in values and len(value_pattern(row).findall(row['quote'])) == 1)):
-            claim['evidence_ids'].append(eid)
-            values.add(row['value_literal'])
 
 
 def claim_citations(claim, evidence, statement=None):
     refs = ids(claim['evidence_ids'], EID, 'claim')
     require(refs <= evidence.keys(), 'unknown claim evidence')
-    if statement is not None:
-        cite_quoted_values(claim, statement, evidence)
     return ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
 
 

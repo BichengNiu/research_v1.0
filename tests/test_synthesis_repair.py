@@ -543,7 +543,8 @@ class GlobalReviewBlock(unittest.TestCase):
         for bad in (dict(sections=[0], block="3", problem="x"), dict(sections=[0])):
             with TemporaryDirectory() as temp:
                 run = Scripted(self, issues=lambda data: [bad]).attempt(temp)
-                self.assertIsInstance(run.error, ValueError)
+                self.assertIsNone(run.error)
+                self.assertTrue(any('全局审查输出未通过格式校验' in text for text in run.candidate['limitations']))
                 self.assertEqual(run.calls["audit"], 3)
                 records = run.rejected()
                 self.assertEqual(len(records), 1)
@@ -584,8 +585,9 @@ class AbstractRepair(unittest.TestCase):
                                                              evidence_ids=[IDS[0]])]}
         with TemporaryDirectory() as temp:
             run.attempt(temp)
-            self.assertIsInstance(run.error, ValueError)
-            self.assertIn("unsupported numbers", str(run.error))
+            self.assertIsNone(run.error)
+            self.assertEqual(run.candidate['abstract'], '')
+            self.assertTrue(any('88.8' in text and '扣下' in text for text in run.candidate['limitations']))
             self.assertLessEqual(run.calls["abstract_repair"], 1)
             self.assertEqual(run.calls["abstract"], 3)
             reasons = [row["reason"] for row in run.rejected() if row["stage"] == "abstract"]
@@ -599,7 +601,8 @@ class AbstractRepair(unittest.TestCase):
         run.abstract_repair = lambda data: {"patches": [dict(claim=0, **changed), dict(claim=1, **SUPPORTED)]}
         with TemporaryDirectory() as temp:
             run.attempt(temp)
-            self.assertIsInstance(run.error, ValueError)
+            self.assertIsNone(run.error)
+            self.assertIn(good['text'], run.candidate['abstract'])
             stages = [row["stage"] for row in run.rejected()]
             self.assertIn("abstract-repair", stages)
 
@@ -621,7 +624,8 @@ class RejectedLimitations(unittest.TestCase):
         run.issues = lambda data: [dict(sections=[0], problem="正文覆盖不足")]
         with TemporaryDirectory() as temp:
             run.attempt(temp)
-            self.assertIsInstance(run.error, ValueError)
+            self.assertIsNone(run.error)
+            self.assertTrue(any('局限一致性复核未完成' in text for text in run.candidate['limitations']))
             rows = [row for row in run.rejected() if row["stage"] == "limitations"]
             self.assertTrue(rows)
             self.assertEqual(rows[0]["response"], {"stale": {"99": "不存在的条目"}})

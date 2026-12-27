@@ -247,6 +247,57 @@ def save_rejected(checkpoint, stage, response, reason, request=None):
         common.save_record(path, record)
 
 
+def withhold_invalid(draft, evidence, task, section_title):
+    """Remove individually invalid claims after repair, recording their original text and position."""
+    from research_app.stages.synthesis import patch as patch_mod
+
+    revised = deepcopy(draft)
+    notices = []
+    zh = task["language"].lower().startswith("zh")
+    for block_index, block in enumerate(revised.get("blocks", [])):
+        slots = patch_mod.claim_slots(block)
+        if not slots:
+            continue
+        errors = patch_mod.claim_errors(block, evidence, zh)
+        for ordinal in reversed(list(errors)):
+            group, position = slots[ordinal]
+            claim = group[position]
+            original = patch_mod.claim_sentence(claim)
+            reason = errors[ordinal]
+            if block.get("kind") == "table" and isinstance(claim.get("cells"), list):
+                refs = claim.get("evidence_ids", [])
+                rejected = []
+                for cell_index, cell in enumerate(claim["cells"]):
+                    try:
+                        if isinstance(cell, dict):
+                            from research_core.document.calculation import calculate
+                            calculate(cell['calculation'], refs, evidence)
+                        else:
+                            document.validate_claim_support(cell, refs, evidence, "cell")
+                    except (ValueError, KeyError, TypeError) as exc:
+                        if isinstance(cell, dict) or "unsupported numbers" in str(exc):
+                            rejected.append((cell_index, cell, str(exc)))
+                if rejected:
+                    trial = deepcopy(block)
+                    trial["rows"] = [deepcopy(claim)]
+                    for cell_index, _, _ in rejected:
+                        trial["rows"][0]["cells"][cell_index] = "—"
+                    if not patch_mod.claim_errors(trial, evidence, zh):
+                        for cell_index, cell, error in rejected:
+                            claim["cells"][cell_index] = "—"
+                            notices.append(f"扣下：{section_title}，块 {block_index} 行 {ordinal} 列 {cell_index}：{cell}（{error}）")
+                        continue
+            del group[position]
+            notices.append(f"扣下：{section_title}，块 {block_index} 项 {ordinal}：{original}（{reason}）")
+        if block.get("kind") in {"ul", "ol"}:
+            block["items"] = [item for item in block["items"] if item]
+    revised["blocks"] = patch_mod.without_empty_headings([
+        block for block in revised["blocks"]
+        if block.get("kind") == "heading" or patch_mod.claim_slots(block)])
+    revised["limitations"] = list(dict.fromkeys([*revised.get("limitations", []), *reversed(notices)]))
+    return revised, notices
+
+
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title,
                section_number=None, max_repairs=synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS, restore=None):
     """Draft and validate within the shared repair bound, redrafting an empty section at most once."""
@@ -271,16 +322,34 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
                                  validation_feedback=str(exc))
             redrafted = True
         except SynthesisDefect as exc:
-            if attempt == max_repairs or (not exc.blocks and not exc.missing):
+            if attempt == max_repairs:
+                withheld, notices = withhold_invalid(draft, evidence, task, section_title)
+                if not notices:
+                    raise
+                candidate, markdown, normalized, importance, limitations = validate_draft(
+                    withheld, evidence, task, books, section_title=section_title, section_number=section_number,
+                    importance=importance, limitations=limitations, allow_open_omissions=True, restore=restore)
+                return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                            importance=importance, limitations=limitations)
+            if not exc.blocks and not exc.missing:
                 raise
             try:
                 missing_attempted = missing_attempted or bool(exc.missing)
                 draft = repair_mod.targeted_repair(generate, checkpoint, draft, exc, evidence, task,
                                         section_title=section_title,
                                         attempt=attempt, tried=tried)
+            except (host.ModelTransportError, host.OutputTruncated):
+                raise
             except ValueError:
                 if exc.blocks:
-                    raise
+                    withheld, notices = withhold_invalid(draft, evidence, task, section_title)
+                    if not notices:
+                        raise
+                    candidate, markdown, normalized, importance, limitations = validate_draft(
+                        withheld, evidence, task, books, section_title=section_title, section_number=section_number,
+                        importance=importance, limitations=limitations, allow_open_omissions=True, restore=restore)
+                    return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                                importance=importance, limitations=limitations)
                 # A missing-only repair that cannot produce a usable patch is disclosed, not hidden.
                 candidate, markdown, normalized, importance, limitations = validate_draft(
                     draft, evidence, task, books, section_title=section_title, section_number=section_number,

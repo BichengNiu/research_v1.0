@@ -39,17 +39,24 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
     def read(record):
         if record["identity"] != identity:
             raise ValueError("限制说明一致性断点与当前稿件不一致")
-        return checked(record["result"])
+        return checked(record["result"]), record.get("failure")
 
     def check_limitations():
-        result, stale = calls.checked_call(
-            generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
-            error_prefix="限制说明一致性检查校验失败：",
-            reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
-        return dict(identity=identity, result=result), stale
+        try:
+            result, stale = calls.checked_call(
+                generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
+                error_prefix="限制说明一致性检查校验失败：",
+                reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except ValueError as exc:
+            message = '局限一致性复核未完成：' + str(exc)[:300]
+            return dict(identity=identity, result={"stale": {}}, failure=message), ({}, message)
+        return dict(identity=identity, result=result), (stale, None)
 
-    stale = calls.cached(path, check_limitations, read=read)
-    return [text for key, text in list(keys.items())[len(retained):] if key not in stale]
+    stale, failure = calls.cached(path, check_limitations, read=read)
+    return ([text for key, text in list(keys.items())[len(retained):] if key not in stale]
+            + ([collaboration.OPEN_PREFIX + failure] if failure else []))
 
 
 def review_unit_groups(sections):

@@ -17,6 +17,7 @@ from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod, repair as repair_mod, review as review_mod
+from research_app.stages.synthesis import deduplicate as deduplicate_mod
 
 
 def previous_section(index, *, previous_large, previous_receipt):
@@ -301,14 +302,18 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
             semantic_defect(index, issues=issues, located=located), subset, task, section_title=title, attempt=0,
             advisory=True, deletions=deletions,
             sentences=patch_mod.sentences({other: sections[other]["draft"] for other in named}))
+    except (host.ModelTransportError, host.OutputTruncated):
+        raise
     except ValueError as exc:
         return exc
     return repaired, [dict(row, section=index) for row in deletions]
 
 
-def check_abstract(result, *, ctx, abstract_repairs, included):
+def check_abstract(result, *, ctx, abstract_repairs, included, latest=None):
     evidence, generate, root, zh = ctx.evidence, ctx.generate, ctx.root, ctx.zh
     raw = deepcopy(result)
+    if latest is not None:
+        latest[:] = [raw]
     try:
         document.draft_fields(result, ("abstract",), label="global abstract")
         repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh)
@@ -471,9 +476,14 @@ def global_audit(ctx, outline, sections, merged):
         return record["issues"]
 
     def audit_global():
-        _, found = calls.checked_call(
-            generate, global_prompt, global_payload, validate_global, attempts=3, error_prefix="全局正文审查校验失败：",
-            reject=lambda response, exc: draft_mod.save_rejected(root, "global-audit", response, exc))
+        try:
+            _, found = calls.checked_call(
+                generate, global_prompt, global_payload, validate_global, attempts=3, error_prefix="全局正文审查校验失败：",
+                reject=lambda response, exc: draft_mod.save_rejected(root, "global-audit", response, exc))
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except ValueError as exc:
+            found = [dict(sections=[0], problem="全局审查输出未通过格式校验，待研究者复核：" + str(exc)[:300])]
         return dict(identity=identity, issues=found), found
 
     issues = calls.cached(issue_path, audit_global, read=read_global, reused=generate)
@@ -492,7 +502,7 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
         row = deletions[number]
         title = outline["sections"][row["section"]]["title"]
         found = patch_mod.sentence_at(drafts, (row["section"], row["block"], row["claim"]))
-        sentence = patch_mod.sentence_text(*found)[:80] if found else ""
+        sentence = patch_mod.sentence_text(*found) if found else ""
         review_notes.append(f"「{title}」重复句删除未通过程序检查，保留原稿：“{sentence}”（{reason}）")
     try:
         trial = [revalidated(ctx, revised[index], section, title=outline["sections"][index]["title"])
@@ -501,6 +511,16 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
     except ValueError as exc:
         review_notes.append("重复句删除后未通过程序校验，保留原稿：" + str(exc)[:200])
         return sections, merged, set(), {}
+    for number, row in enumerate(deletions):
+        if number in refused:
+            continue
+        place = (row['section'], row['block'], row['claim'])
+        keep = (row['keep']['section'] if row['keep']['section'] is not None else row['section'],
+                row['keep']['block'], row['keep']['claim'])
+        original = patch_mod.claim_sentence(patch_mod.sentence_at(drafts, place)[1])
+        retained = patch_mod.claim_sentence(patch_mod.sentence_at(drafts, keep)[1])
+        review_notes.append(f"删重：第 {place[0]+1} 节块 {place[1]+1} 项 {place[2]+1}：{original}；"
+                            f"保留第 {keep[0]+1} 节块 {keep[1]+1} 项 {keep[2]+1}：{retained}")
     return trial, trial_merged, {(row["section"], row["block"], row["claim"])
                                  for number, row in enumerate(deletions) if number not in refused}, moved
 
@@ -540,12 +560,20 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 sections = trial
             elif not removals:
                 raise ValueError("定向修改未改动任何正文块")
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
         except ValueError as exc:
             reason = (exc.diagnostic(200, section=diagnostic_section)
                       if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200])
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + reason)
             continue
-        deletions += removals
+        for removal in removals:
+            found = patch_mod.sentence_at({i: item['draft'] for i, item in enumerate(sections)},
+                                          (removal['section'], removal['block'], removal['claim']))
+            if found and document.amount_tokens(patch_mod.claim_sentence(found[1])):
+                review_notes.append('拿不准：审查建议删除带数字的句子，保留原文：' + patch_mod.claim_sentence(found[1]))
+            else:
+                deletions.append(removal)
         for number in located[index]:
             block, claim = (issues[number][field] for field in ("block", "claim"))
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
@@ -580,27 +608,49 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
     abstract_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries)
     abstract_repairs = [synthesis_contracts_mod.SYNTHESIS_ABSTRACT_REPAIRS]
+    latest_abstract = []
+    abstract_notices = []
     section_paths = [f"section-{index}.json" for index in range(len(outline["sections"]))]
     # The consistency check edits only draft limitations. Open findings are already the outcome of
     # bounded review and are retained individually, even when their text repeats another finding.
     statements, context = context_mod.opinion_context(body["units"], evidence)
     audit = {}
+    withheld = [text for text in draft["limitations"] if text.startswith("扣下：")]
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-limitations") as pool:
         # Unit notices are program-owned and re-derived at compilation, not judged for currency.
         limitations_check = pool.submit(review_mod.current_limitations, [
-            text for text in draft["limitations"] if not text.startswith(document.UNIT_PREFIX[zh])], statements, generate,
+            text for text in draft["limitations"] if not text.startswith((document.UNIT_PREFIX[zh], "扣下："))], statements, generate,
                                         root / "limitations.json", evidence=context)
-        result = collaboration.run(generate,
+        try:
+            result = collaboration.run(generate,
             "Synthesize global abstract from the accepted section bodies. Return only {abstract:[{text,evidence_ids}]}. "
             "Use only evidence actually supporting accepted body claims. No new facts or conclusions. "
             "If nothing was included, use []. " + synthesis_contracts_mod.ABSTRACT_CLAIMS_RULE,
             abstract_payload, stage="synthesis", checkpoint=root / "abstract-review",
-            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included),
+            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included, latest=latest_abstract),
             invalid_output=host.InvalidModelOutput,
             review_scope="Review only the abstract for fidelity to the accepted body, source attribution, "
                          "numerical accuracy, qualifications and exact included-evidence support. "
                          "Do not revise or reopen the accepted body.")
-    kept = limitations_check.result()
+        except collaboration.ReviewBlocked as exc:
+            raw = latest_abstract[-1].get('abstract', []) if latest_abstract else []
+            claims = raw if isinstance(raw, list) else []
+            accepted = []
+            for index, claim in enumerate(claims):
+                try:
+                    repair_mod.abstract_claim_errors([claim], evidence, included, zh)
+                except (ValueError, KeyError, TypeError) as error:
+                    abstract_notices.append(f'扣下：摘要第 {index + 1} 句：{claim}（{error}）')
+                else:
+                    accepted.append(claim)
+            if not accepted:
+                abstract_notices.append('摘要未能生成可核验的句子，留待研究者补充。')
+            abstract_notices.append(collaboration.OPEN_PREFIX + '摘要复核未完成：' + str(exc)[:300])
+            result = {'abstract': accepted}
+            audit['receipt_hash'] = '未完成'
+    if included and not result['abstract'] and not abstract_notices:
+        abstract_notices.append('摘要未能生成可核验的句子，留待研究者补充。')
+    kept = [*withheld, *abstract_notices, *limitations_check.result()]
     draft["abstract"] = result["abstract"]
     other_opinions = [*review_opinions, *collaboration.open_notes(audit)]
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + audit_key
@@ -647,10 +697,33 @@ def run(ctx):
     revision = revision_of(ctx)
     outline = plan_mod.synthesis_outline(ctx, ctx.root / "outline.json")
     sections = build_sections(ctx, outline, revision)
+    duplicate_path = ctx.root / 'numeric-duplicate-notices.json'
+    saved_notes = common.load_record(duplicate_path)['notes'] if duplicate_path.exists() else []
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    deletions, unsure = deduplicate_mod.candidates(drafts, ctx.evidence)
+    process_notes = [f"拿不准：第 {place[0]+1} 节块 {place[1]+1} 项 {place[2]+1}：{text}；{reason}；"
+                     f"对照第 {keep[0]+1} 节块 {keep[1]+1} 项 {keep[2]+1}"
+                     for place, keep, text, reason in unsure]
+    merged = merged_validation(ctx, sections, outline)
+    sections, _, _, _ = apply_deletions(ctx, outline, sections, merged, deletions, process_notes)
+    process_notes = list(dict.fromkeys([*saved_notes, *process_notes]))
+    common.save_record(duplicate_path, dict(notes=process_notes), overwrite=True)
     sections, merged, review_notes, review_opinions = review_and_merge(ctx, outline, sections)
+    review_notes = [*process_notes, *review_notes]
     save_sections(ctx, sections)
     issues, audit_key = global_audit(ctx, outline, sections, merged)
     sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes)
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    deletions, unsure = deduplicate_mod.candidates(drafts, ctx.evidence)
+    for place, keep, text, reason in unsure:
+        note = (f"拿不准：第 {place[0]+1} 节块 {place[1]+1} 项 {place[2]+1}：{text}；{reason}；"
+                f"对照第 {keep[0]+1} 节块 {keep[1]+1} 项 {keep[2]+1}")
+        if note not in review_notes:
+            review_notes.append(note)
+    sections, merged, _, _ = apply_deletions(ctx, outline, sections, merged, deletions, review_notes)
+    common.save_record(duplicate_path, dict(notes=list(dict.fromkeys(
+        note for note in review_notes if note.startswith(('删重：', '拿不准：'))))), overwrite=True)
+    save_sections(ctx, sections)
     return finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved)
 
 

@@ -58,13 +58,13 @@ def cited_institutions(r, evidence, zh):
 
 
 
-def publication_references(references):
+def publication_references(references, *, zh=False):
     refs = sorted(references, key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
     by_eid = {}
     groups = {}
     def citation_key(reference):
         author = reference['author'] or reference['title'] or reference.get('description')
-        year = (reference['date'] or 'n.d.')[:4]
+        year = reference['date'][:4] if reference['date'] else ('日期不详' if zh else 'n.d.')
         return author, year
     for r in refs:
         groups.setdefault(citation_key(r), []).append(r)
@@ -79,7 +79,7 @@ def publication_references(references):
     for i, r in enumerate(refs, 1):
         author, year = citation_key(r)
         if len(groups[author, year]) > 1:
-            year += ('-' if year == 'n.d.' else '') + suffix(positions[id(r)])
+            year += ('-' if year in {'n.d.', '日期不详'} else '') + suffix(positions[id(r)])
         item = {**r, 'number':i, 'anchor':f'ref-{i}', 'citation_year':year, 'citation_author':r.get('short_author') or author}
         published.append(item)
         for eid in r['evidence_ids']:
@@ -96,7 +96,7 @@ def citation_parts_for(by_eid, evidence, zh):
             works.setdefault(by_eid[eid]['number'], (by_eid[eid], {}))[1].setdefault(reader_location(evidence[eid]['location'], zh))
         rows = [(r, list(spots)) for _, (r, spots) in sorted(works.items(), key=lambda item: item[0])]
         def part(r, spots):
-            fields_ = [r['citation_author']] + ([] if r['citation_year'] == 'n.d.' and zh else [r['citation_year']])
+            fields_ = [r['citation_author']] + ([] if zh and r['citation_year'].startswith('日期不详') else [r['citation_year']])
             return ('，' if zh else ', ').join([*fields_, place_join.join(spots)])
         return eids, [(r, part(r, spots)) for r, spots in rows]
     return citation_parts
@@ -117,7 +117,7 @@ def publication_length(citation_parts, zh):
 def render_publication(candidate, document, evidence, task, snapshot, *, review_positions=None):
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
-    published, by_eid = publication_references(candidate['references'])
+    published, by_eid = publication_references(candidate['references'], zh=zh)
     citation_parts = citation_parts_for(by_eid, evidence, zh)
     published_length = publication_length(citation_parts, zh)
     def esc(s): return html.escape(html.unescape(str(s)), quote=True)

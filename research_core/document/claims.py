@@ -61,6 +61,8 @@ def block_claim_groups(block,label):
 def validate_abstract(text, included, evidence):
     """Abstract repeats body-supported claims; never contributes to body coverage."""
     require(isinstance(text, str), 'abstract must be a string')
+    if not text:
+        return  # A completely withheld abstract is disclosed in limitations.
     if not included:
         require(text == '', 'empty body requires empty abstract')
         return

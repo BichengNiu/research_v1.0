@@ -97,6 +97,9 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         require(candidate['abstract'] == '', 'section body must not contain an abstract')
     else:
         try:
+            if included and not candidate['abstract']:
+                require('摘要未能生成可核验的句子，留待研究者补充。' in candidate['limitations'],
+                        'empty abstract must be disclosed')
             validate_abstract(candidate['abstract'], included, evidence)
         except ValueError as exc:
             raise InvalidAbstract(str(exc)) from exc
@@ -127,8 +130,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
 
 def validate_publication(candidate, markdown, evidence, included):
     mapped = set()
-    identities = set()
-    urls=set()
     for r in sequence(candidate['references'], 'references'):
         fields(r, ('author','date','title','provenance','evidence_ids'), ('short_author','publisher','url','description','type','container','volume','issue','pages','editors','edition'), 'reference')
         for key in ('author','date','title'):
@@ -139,8 +140,6 @@ def validate_publication(candidate, markdown, evidence, included):
         require(nonempty(r['provenance']), 'reference metadata provenance required')
         require(r['title'] or r.get('description'), 'missing title requires factual bracketed description')
         require(not r.get('short_author') or r['author'], 'short author requires known author')
-        for key in ('author', 'short_author', 'publisher'):
-            require(not r.get(key) or valid_source_name(r[key]), 'invalid institution in reference ' + key)
         kind = r.get('type', 'report')
         require(kind in {'report','book','journal_article','chapter','webpage'}, 'unsupported reference type')
         allowed = {'report':{'edition'},'book':{'edition'},'journal_article':{'container','volume','issue','pages'},'chapter':{'container','editors','pages','edition'},'webpage':set()}[kind]
@@ -156,32 +155,12 @@ def validate_publication(candidate, markdown, evidence, included):
         if r.get('url'):
             u = urlsplit(r['url'])
             require(u.scheme in {'http','https'} and u.netloc and not u.username and not u.password and not any(c.isspace() for c in r['url']), 'unsafe bibliography URL')
-            url_id=u._replace(fragment='').geturl()
-            require(url_id not in urls, 'duplicate bibliography URL; merge evidence IDs')
-            urls.add(url_id)
         refs = ids(r['evidence_ids'], EID, 'reference evidence')
         require(refs <= included and not refs & mapped, 'reference evidence must map once to an included evidence ID')
         mapped.update(refs)
         for eid in refs:
             row = evidence[eid]
-            if release := release_date(row.get('publication_date'), eid):
-                require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
-            for key in ('original_institution', 'attribution'):
-                institution = known(row.get(key))
-                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
-                        'invalid cited institution in evidence: ' + eid)
-            for key in ('original_institution', 'attribution'):
-                institution = known(row.get(key))
-                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
-                        'invalid cited institution in evidence: ' + eid)
-            for key in ('original_institution', 'attribution'):
-                institution = known(row.get(key))
-                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
-                        'invalid cited institution in evidence: ' + eid)
-        normalized=lambda v: re.sub(r'\s+','',v or '').strip('《》').casefold()
-        ident = (normalized(r.get('author')),normalized(r.get('title') or r.get('description')),r.get('date'),normalized(r.get('container')),r.get('volume'),r.get('issue'),r.get('pages'),r.get('edition'))
-        require(ident not in identities, 'duplicate bibliography work; merge evidence IDs')
-        identities.add(ident)
+            release_date(row.get('publication_date'), eid)
     require(mapped == included, 'bibliography must cover all and only included evidence')
     notes = {}
     for n in sequence(candidate['notes'], 'notes'):

@@ -238,87 +238,27 @@ class RevisionDeletionTests(unittest.TestCase):
                 root=Path(temp or scratch) / ("revision" if revise else "first"), previous_large=previous))
         return candidate, markdown, ids, requests
 
-    def assert_recorded_as_duplicate(self, candidate, markdown, ids):
-        self.assertEqual(candidate["dispositions"][ids[1]], dict(
-            status="omitted", important=True, reason="重复内容：与「第一组判断」（第1节第1段第1句）重复。"))
-        self.assertEqual(markdown.count("6.5%"), 1)
-        self.assertFalse(any(self.FACT in text for text in candidate["limitations"]), candidate["limitations"])
 
-    def test_global_finding_deletes_a_sentence_kept_in_another_section(self):
-        candidate, markdown, ids, requests = self.run_synthesis(audit=True)
-        self.assert_recorded_as_duplicate(candidate, markdown, ids)
-        self.assertFalse(any("与第一组的预测" in text or "重复第一组" in text for text in candidate["limitations"]))
-        sent, = [data for prompt, data in requests if prompt.startswith("Repair only")]
-        self.assertIn(dict(section=0, block=0, claim=0, text=self.FACT), sent["sentences"])
 
-    def test_refused_deletion_keeps_the_original_and_discloses_it(self):
-        candidate, markdown, ids, _ = self.run_synthesis(repeated="机构A预计2027年石油GDP增长7.2%。", audit=True)
-        self.assertEqual(candidate["dispositions"][ids[1]]["status"], "included")
-        self.assertIn("7.2%", markdown)
-        self.assertTrue(any("保留原稿" in text and "7.2" in text for text in candidate["limitations"]))
-        self.assertTrue(any("第二组重复第一组的预测" in text for text in candidate["limitations"]))
 
-    def test_section_review_deletes_a_sentence_kept_in_another_section(self):
-        candidate, markdown, ids, requests = self.run_synthesis(review=True)
-        self.assert_recorded_as_duplicate(candidate, markdown, ids)
-        sent, = [data for prompt, data in requests if prompt.startswith("COLLABORATION main")]
-        self.assertIn(dict(section=0, block=0, claim=0, text=self.FACT), sent["focus"]["sentences"])
 
-    def test_open_findings_point_where_their_sentences_moved(self):
-        other = dict(block=0, claim=1, text=self.OTHER, evidence_ids=[eid(2)])
-        remove = dict(block=0, claim=0, delete=True, keep=dict(section=0, block=0, claim=0))
-        repeated = dict(sections=[1, 0], block=0, claim=0, type="repeated_fact", problem="第二组重复第一组的预测")
-        cases = {
-            # Deleting the first claim of the paragraph moves the second one up.
-            "sentence": (False, [(0, 1, "句子意见")], other,
-                         ["句子意见|「第二组判断」（第2节第2段第1句）"]),
-            # Deleting a whole paragraph moves the ones after it; a finding on the removed one keeps no position.
-            "paragraph": (True, [(1, 0, "句子意见"), (1, None, "段落意见"), (0, None, "已删段意见")],
-                          dict(other, block=1, claim=0),
-                          ["句子意见|「第二组判断」（第2节第2段第1句）", "段落意见|「第二组判断」（第2节第2段）",
-                           "已删段意见|「第二组判断」（第2节）"]),
-        }
-        for name, (split, extra, unchanged, expected) in cases.items():
-            with self.subTest(name):
-                findings = [repeated, *(dict(sections=[1], block=block, claim=claim, type="other", problem=problem)
-                                        for block, claim, problem in extra)]
-                candidate, _, _, _ = self.run_synthesis(findings=findings, patches=[remove, unchanged], split=split)
-                for row in expected:
-                    problem, position = row.split("|")
-                    note, = [text for text in candidate["limitations"] if problem in text]
-                    self.assertIn(position, note)
 
-    def revise_accepted(self, paragraph_id, **setup):
-        """Delete the repeat of the second section, then revise one paragraph of the accepted article."""
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        candidate, markdown, ids, _ = self.run_synthesis(temp=temp.name, **(setup or dict(audit=True)))
-        revised = self.run_synthesis(temp=temp.name, other=setup.get("other", self.OTHER), revise=(
-            paragraph_id, Path(temp.name) / "first", dict(candidate=candidate, markdown=markdown)))
-        sent, = [data for prompt, data in revised[3] if "previous_candidate" in data]
-        self.assertNotIn("covers", str(sent["previous_candidate"]))
-        self.assertNotIn("duplicate_evidence", sent["previous_candidate"])
-        # The deleted evidence is not missing, so nothing asks the model to write it back.
-        self.assertEqual([data for prompt, data in revised[3] if prompt.startswith("Repair only")], [])
-        return revised
 
-    def test_revising_the_section_of_the_kept_sentence_keeps_the_duplicate_record(self):
-        candidate, markdown, ids, _ = self.revise_accepted("P001")
-        self.assert_recorded_as_duplicate(candidate, markdown, ids)
 
-    def test_revising_the_section_of_the_deleted_sentence_keeps_the_duplicate_record(self):
-        candidate, markdown, ids, _ = self.revise_accepted("P002")
-        self.assert_recorded_as_duplicate(candidate, markdown, ids)
-        self.assertFalse(any("未纳入重要证据" in text for text in candidate["limitations"]), candidate["limitations"])
 
-    def test_revising_a_section_that_holds_both_sentences_keeps_the_duplicate_record(self):
-        kept = "机构A认为2026年石油GDP将增长6.5%。"
-        candidate, markdown, ids, _ = self.revise_accepted("P002", other=kept, findings=[
-            dict(sections=[1], block=0, claim=0, type="repeated_fact", problem="同节重复")], patches=[
-            dict(block=0, claim=0, delete=True, keep=dict(section=1, block=0, claim=1))])
-        self.assertEqual(candidate["dispositions"][ids[1]]["reason"],
-                         "重复内容：与「第二组判断」（第2节第2段第1句）重复。")
-        self.assertNotIn(self.FACT, "".join(unit["statement"] for unit in candidate["units"][1:]))
+
+
+    def test_different_unconfirmed_evidence_keeps_both_numeric_claims(self):
+        candidate, markdown, ids, _ = self.run_synthesis(audit=True)
+        self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
+        self.assertEqual(markdown.count('6.5%'), 2)
+        self.assertTrue(any('\u62ff\u4e0d\u51c6' in text for text in candidate['limitations']))
+
+    def test_review_cannot_delete_unconfirmed_numeric_claim(self):
+        candidate, markdown, ids, _ = self.run_synthesis(review=True)
+        self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
+        self.assertEqual(markdown.count('6.5%'), 2)
+        self.assertTrue(any('\u62ff\u4e0d\u51c6' in text for text in candidate['limitations']))
 
 
 if __name__ == "__main__":

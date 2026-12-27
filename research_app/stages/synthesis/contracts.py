@@ -123,13 +123,11 @@ STALE_LIMITATIONS_PROMPT = (
 # bounded revision and disclosure. Program validators stay mechanical and never apply these judgments.
 SEMANTIC_CHECKS = (
     "Semantic checks against the cited evidence, never by wording alone. (1) Attribution: a sentence that states "
-    "values for several institutions or sources must cite evidence supporting each of them; name any institution "
-    "or value whose evidence is not cited (candidate evidence with the same value may support another source); a "
-    "statement that its source paragraph or table row gives as an institution's figure or view must name that "
-    "institution, even when the cited item's original_institution is empty. "
+    "values for several institutions or sources must cite evidence supporting each of them; identify any institution "
+    "or value whose evidence is not cited (candidate evidence with the same value may support another source). "
     "(2) Versions: two different values for the same institution, indicator and period need the body to say they "
     "are different versions, scopes or releases and to say when the evidence gives no report date. (3) Repetition: "
-    "sentences that state the same fact, even with different evidence IDs, should be stated once. (4) Do not report "
+    "report only repeated assertions that contain no numbers. (4) Do not report "
     "a defect that the supplied evidence or accepted body already resolves. State the sentence location and the "
     "evidence IDs relied on. A revision may cite only the evidence of its own section.")
 SEMANTIC_ISSUE_TYPES = {"multi_source_citation", "forecast_versions", "repeated_fact", "other"}
@@ -140,7 +138,7 @@ RELATED_CANDIDATE_LIMIT = 30
 
 
 GLOBAL_AUDIT_PROMPT = (
-    "Audit reviewed sections for material cross-section contradictions, duplicate assertions, omissions, "
+    "Audit reviewed sections for material cross-section contradictions, nonnumeric duplicate assertions, omissions, "
     "logical coherence and scope. Each section has already been checked against its sources. "
     "Use the actual reviewed claims and structured evidence summaries for cross-section comparison; "
     "do not repeat the local quote-level fidelity review. "

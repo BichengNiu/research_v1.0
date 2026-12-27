@@ -1,6 +1,6 @@
 """Public API of the synthesis document: parsing, composition, validation, publication and reuse."""
 from research_core.document.syntax import CITE, EID, GROUP, OMISSION_PREFIX, SCHEMA, UNIT_PREFIX, block_lines, check_inline_syntax, chinese_number, count_length, parse_document, strings
-from research_core.document.values import cite_quoted_values, known, periods, release_date, stated_values
+from research_core.document.values import known, periods, release_date, stated_values
 from research_core.document.attribution import amount_tokens, names_institution, relay, validate_claim_support
 from research_core.document.claims import CLAIM_EDGE, InvalidAbstract, block_claim_groups, claim_groups, draft_fields, draft_text, markdown_text, validate_abstract, validate_review
 from research_core.document.compose import PARAGRAPH_LIMIT, balanced_groups, claim_breaks, compile_block, compile_body, paragraph_blocks, prose_parts, render_abstract, render_claims
@@ -30,7 +30,6 @@ __all__ = [
     "block_lines",
     "check_inline_syntax",
     "chinese_number",
-    "cite_quoted_values",
     "cited_institutions",
     "claim_breaks",
     "claim_groups",
