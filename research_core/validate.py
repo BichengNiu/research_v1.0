@@ -228,13 +228,14 @@ TOKEN = re.compile(rf'(?<![\d.．])(?<!\d[,，])(?:{PERCENT_RANGE.pattern}|{NUMB
 # Dates, year labels (2027f), page references, ordinals, list markers, link targets and letter labels (CO2, Q3)
 # are positions or names rather than quantities.
 SEPARATOR = r'\s*[／/、,，和与及—–-]\s*'
-DATE_WORD = r'\s*(?:年|月|日(?!元)|季度|世纪|年代|页)'
-CALENDAR_YEAR = r'(?:19|20)\d\d(?!\d)'
-# "8、9月" and "2024、2025年" enumerate dates. A year after the separator continues only a list of years,
+DATE_WORD = r'\s*(?:月|日(?!元)|季度|世纪|年代|页)'
+CALENDAR_YEAR = r'(?:[1１][9９]|[2２][0０])\d\d(?!\d)'
+# "8、9月" and "2024、2025年" enumerate dates. DATE_WORD dates any integer, but 年 dates only a calendar year,
+# so the 5 of "经过5年" is a quantity. A year after the separator continues only a list of years,
 # so the 4 of "增长4，2025年" stays a quantity.
 NON_QUANTITY_SUFFIX = re.compile(
     rf'(?:{SEPARATOR}(?!{CALENDAR_YEAR})\d+)*{DATE_WORD}'
-    rf'|(?<=(?<![\d.])(?:19|20)\d\d)(?:{SEPARATOR}{CALENDAR_YEAR})+{DATE_WORD}'
+    rf'|(?<=(?<![\d.]){CALENDAR_YEAR})(?:(?:{SEPARATOR}\d+)*\s*年|(?:{SEPARATOR}{CALENDAR_YEAR})+{DATE_WORD})'
     r'|(?<=[12]\d{3})[efEF](?![A-Za-z])')
 MONTH = r'(?:January|February|March|April|May|June|July|August|September|October|November|December|(?:Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.)'
 YEAR = r'(?<![\d.,])(?:19|20)\d{2}(?![\d%％]|[.,]\d)'
@@ -244,7 +245,10 @@ NON_QUANTITY_SPANS = re.compile(
     # Numeric and English dates, and years after a time preposition.
     r'|(?<![\d.])(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?![\d.])'
     rf'|(?:\b\d{{1,2}}(?:st|nd|rd|th)?\s+)?\b{MONTH}(?:\s*\d{{1,2}}(?:st|nd|rd|th)?(?![\d%％]|[.,]\d))?(?:,?\s*{YEAR})?'
-    rf'|\b(?:[Ii]n|[Ss]ince|[Dd]uring|[Uu]ntil|FY|Q[1-4])\s*{YEAR}(?:\s*[-—–/]\s*(?:19|20)?\d{{2}}(?![\d.,%％]))?', re.M)
+    rf'|\b(?:[Ii]n|[Ss]ince|[Dd]uring|[Uu]ntil|FY|Q[1-4])\s*{YEAR}(?:\s*[-—–/]\s*(?:19|20)?\d{{2}}(?![\d.,%％]))?'
+    # "2024—25年" abbreviates the closing year of a range; "第 5 年" and "第3、5年" are ordinals.
+    rf'|(?<![\d.]){CALENDAR_YEAR}\s*[-—–/／]\s*\d\d(?=\s*年)'
+    r'|第\s*\d+(?:\s*[、—–-]\s*\d+)*(?=\s*年)', re.M)
 LETTER_LABEL = re.compile(r'(?<=[A-Za-z])\d{1,2}(?![\d.,，．%％])')
 
 

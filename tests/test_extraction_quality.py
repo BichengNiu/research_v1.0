@@ -68,6 +68,21 @@ def compact_review_rows(rows):
 
 
 class ExtractionQuality(unittest.TestCase):
+    def test_only_a_calendar_year_before_nian_is_a_date(self):
+        cases = {
+            # An integer before 年 that is not a calendar year is a duration the model must judge.
+            "经过5年": ["5"], "经过5 年": ["5"], "为期 10 年": ["10"], "规划期限为15年": ["15"], "15年期限": ["15"],
+            "25年": ["25"], "经过3、5年": ["3", "5"], "周期为5—10年": ["5—10"], "投资300、5年内建成": ["300", "5"],
+            # Calendar years, year lists, year ranges, ordinals and the other date words stay positions.
+            "2025年": [], "2025 年": [], "２０２５年": [], "2024、2025年": [], "2021—2025年": [], "2024—25年": [],
+            "2024/25年": [], "第5年": [], "第 5 年": [], "第3、5年": [], "2025年5月": [], "8、9月": [],
+            "3、4季度": [], "90年代": [], "增长4，2025年": ["4"], "增长4，２０２５年": ["4"],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                spans = validate.numeric_spans({"kind": "paragraph", "text": text})
+                self.assertEqual([token for _, _, token in spans], expected)
+
     def test_listed_number_keeps_its_whole_magnitude_unit_through_extraction(self):
         level = next(key for key, subtype in contracts.COMPACT_SUBTYPES.items() if subtype == "水平数据")
         cases = (("2025 年港口货物总吞吐量突破 1.1 亿吨。", "1.1", "亿吨", "1.1 亿吨"),
