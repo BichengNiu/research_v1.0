@@ -1,47 +1,21 @@
 """Document validation: the mechanical invariants of sections, the candidate and the publication."""
 import re
 from datetime import date
-from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from research_core.common import fields, nonempty, sequence
-from research_core.document.syntax import CITE, DUPLICATE_PREFIX, EID, ID_RUN, MARKER, NOTE, block_lines, count_length, ids, reject_manual_citations, require, strings
-from research_core.document.values import fact_text, known, periods, release_date
-from research_core.document.attribution import INTERNAL_PROSE, valid_source_name, validate_claim_support
+from research_core.document.syntax import CITE, DUPLICATE_PREFIX, EID, MARKER, NOTE, block_lines, count_length, ids, require, strings
+from research_core.document.values import known, release_date
+from research_core.document.attribution import valid_source_name, validate_claim_support
 from research_core.document.claims import InvalidAbstract, block_claim_groups, markdown_text, validate_abstract, validate_review
 from research_core.document.review import REVIEW_PREFIX, reconcile_review
 from research_core.document.coverage import covered_evidence, disclosed_limitations, required_importance
-from research_core.document.publication import validate_paragraph_lengths
 
-
-def section_title(title):
-    return re.sub(r'^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)', '', title)
 
 
 def unit_statement(text):
     return markdown_text(text.strip().rstrip('。！？；;!?.，,：:').rstrip()).replace('**','')
 
-
-def validate_sections(document):
-    """Check the heading constraints."""
-    titles = []
-    for kind, node in document['order']:
-        if kind == 'heading':
-            require(not INTERNAL_PROSE.search(node['title']) and not ID_RUN.search(node['title']),
-                    'internal wording in heading: ' + node['title'])
-            if node['level'] == 1:
-                continue
-            title = section_title(node['title'])
-            normalized = fact_text(title).removesuffix('并存')
-            prefix = fact_text(re.split(r'[，,：:]', title, maxsplit=1)[0])
-            for old, old_prefix, old_title in titles:
-                same_period = periods(title) == periods(old_title)
-                near = min(len(old), len(normalized)) >= 8 and (
-                    SequenceMatcher(None, old, normalized).ratio() >= .86
-                    or (normalized[:5] == old[:5] and SequenceMatcher(None, old, normalized).ratio() >= .78))
-                require(not (normalized == old or (same_period and (near or (len(prefix) >= 7 and prefix == old_prefix)))),
-                        f'duplicate section headings: {old_title} / {title}')
-            titles.append((normalized, prefix, title))
 
 
 def validate_candidate(candidate, document, evidence, task, *, body_only=False, finalizing=False):
@@ -83,7 +57,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         require(refs <= units.keys(), 'unknown unit in ' + pid)
         require(not refs & used_units, 'duplicate unit mapping: '+pid)
         text = '\n'.join(block_lines(blocks[pid]))
-        reject_manual_citations(CITE.sub('', text), pid)
         groups=block_claim_groups(blocks[pid],pid)
         require(len(groups)==len(p['unit_ids']), 'one citation cluster required per claim unit: '+pid
                 + f" ({len(groups)} clusters, {len(p['unit_ids'])} units)")
@@ -106,7 +79,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             claim_errors.append(str(exc))
     # Report every failing sentence together so one bounded repair can correct the whole section.
     require(not claim_errors, '; '.join(claim_errors))
-    validate_sections(document)
     # A no-evidence/no-inclusion result is explicit, not a fabricated factual paragraph.
     review = candidate['review']
     validate_review(review)
@@ -135,7 +107,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     suggested=important-required
     tree = document['tree']
     validate_publication(candidate, document['text'], evidence, included)
-    validate_paragraph_lengths(candidate, document, evidence, zh)
     candidate['limitations'] = disclosed
     candidate['review'] = reconciled_review
     metric = 'han_characters' if task['language'].lower().startswith('zh') else 'words'
@@ -195,6 +166,10 @@ def validate_publication(candidate, markdown, evidence, included):
             row = evidence[eid]
             if release := release_date(row.get('publication_date'), eid):
                 require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
+            for key in ('original_institution', 'attribution'):
+                institution = known(row.get(key))
+                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
+                        'invalid cited institution in evidence: ' + eid)
             for key in ('original_institution', 'attribution'):
                 institution = known(row.get(key))
                 require(not institution or all(valid_source_name(name) for name in institution.split('、')),

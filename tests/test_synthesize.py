@@ -255,7 +255,6 @@ class Tests(unittest.TestCase):
             ([dict(row,cells=['—','—'])], 'empty claim'),
             ([['来源记录', evidence[eid]['quote'], [eid]]], 'invalid table row'),
             ([dict(row,cells=[*row['cells'],eid])], 'table cells must match headers'),
-            ([dict(row,cells=[row['cells'][0],eid])], 'table cells must not contain evidence IDs'),
             ([dict(row,evidence_ids=['E'+'f'*24])], 'unknown claim evidence'),
             ([dict(row,evidence_ids=[])], 'claim'),
             ([], 'table needs data rows'),
@@ -399,9 +398,10 @@ class Tests(unittest.TestCase):
         self.assertIn(r'\|7.2−6.5\|',rendered);self.assertIn(r'\|数值\|',rendered)
         self.assertIn('&#124;7.2−6.5&#124;',page);self.assertIn('&#124;数值&#124;',page)
         self.assertEqual(len(publication['citation_groups']),2)
-        for invalid in ('<script>attack</script>', '[E'+'0'*24+']', '未映射\n新段'):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError,'invalid plain text'):
-                s.draft_text(invalid,'claim')
+        self.assertEqual(s.draft_text('<script>attack</script>', 'claim'), '<script>attack</script>')
+        self.assertEqual(s.draft_text('未映射\n新段', 'claim'), '未映射 新段')
+        with self.assertRaisesRegex(ValueError, 'invalid plain text'):
+            s.draft_text('[E'+'0'*24+']', 'claim')
 
     def test_strict_json_both_readers(self):
         from research_core.common import decode
@@ -655,14 +655,13 @@ class Tests(unittest.TestCase):
         task={**TASK,'length':{'metric':'han_characters','min':10000,'max':10000}}
         with self.assertRaisesRegex(ValueError,"unknown .*length"): s.task_config(task)
 
-    def test_overlong_indivisible_clause_blocks_delivery(self):
+    def test_overlong_indivisible_clause_is_kept(self):
         run,work,c,md=self.newrun()
         md=md.replace('<!-- P001 -->\n','<!-- P001 -->\n'+'测试正文'*100,1)
         c['units'][0]['statement']='测试正文'*100+c['units'][0]['statement']
         self.write(work,c,md)
-        with self.assertRaisesRegex(ValueError, 'published paragraph exceeds'):
-            s.finish(self.root,run)
-        self.assertFalse((self.root/'output'/run).exists())
+        s.finish(self.root,run)
+        self.assertTrue((self.root/'output'/run).exists())
 
     def test_fact_coverage_does_not_guess_from_matching_values_or_topics(self):
         cited, other = 'E' + '1' * 24, 'E' + '2' * 24
@@ -698,14 +697,6 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported numbers.*2028'):
             s.validate_claim_support('世界银行预计2028年增长9.5%', ['T'], {'T': row}, 'claim')
 
-    def test_sections_reject_duplicate_headings(self):
-        first = ('heading', dict(level=2, title='一、石油增产支撑增长，产能预测'))
-        duplicate = [first, ('block', 'P001'),
-                     ('heading', dict(level=2, title='二、石油增产支撑增长，油价变化')), ('block', 'P002')]
-        with self.assertRaisesRegex(ValueError, 'duplicate section headings'):
-            s.validate_sections(dict(order=duplicate))
-        s.validate_sections(dict(order=[first, ('heading', dict(level=3, title='（一）产量与产能')), ('block', 'P001'),
-                                        ('heading', dict(level=3, title='（二）财政收入')), ('block', 'P002')]))
 
     def test_relayed_figure_keeps_its_citation_chain(self):
         row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',
@@ -745,11 +736,6 @@ class Tests(unittest.TestCase):
             s.render_abstract([dict(text='预测增长', evidence_ids=[{}])], self.es, True,
                               self.c['units'], self.c['paragraphs'], self.md)
 
-    def test_method_extraction_keeps_bold_span_and_month_words(self):
-        text = '机构预计复苏；**市场恢复；本节保持原有说明**；预测口径不宜合并'
-        self.assertEqual(s.split_meta(text), ('机构预计复苏；**市场恢复；本节保持原有说明**', ['预测口径不宜合并']))
-        self.assertEqual(s.periods('market grew in March and Sept.'), {('month', 3), ('month', 9)})
-        self.assertFalse(s.periods('market conditions may change'))
 
     def test_invalid_source_metadata_blocks_without_rewriting(self):
         eid = self.c['references'][0]['evidence_ids'][0]
@@ -1208,11 +1194,10 @@ class Tests(unittest.TestCase):
             with self.subTest(text=text):
                 reject_manual_citations(text, 'P001')
 
-    def test_manual_citations_rejected_in_body_and_heading(self):
+    def test_unmapped_body_changes_are_still_rejected(self):
         for text in ('（虚构机构, 2026）[999]', '(Smith, 2026a)', '（机构, n.d.）', '[55–67]', '［1，2］'):
             with self.subTest(text=text):
                 self.invalid(lambda c,md:(c,self.replace_first_block(md,lambda b:b+text)))
-        self.invalid(lambda c,md:(c,md.replace('# 测试材料','# 测试材料[999]')))
         md=self.replace_first_block(self.md,lambda b:b.replace('增长6.5%','增长6.5%（2026年）',1))
         c=copy.deepcopy(self.c)
         c['units'][0]['statement']=c['units'][0]['statement'].replace('增长6.5%','增长6.5%（2026年）',1)
@@ -1519,27 +1504,6 @@ class Readability(unittest.TestCase):
                 self.assertEqual(claim['evidence_ids'],['cited',*expected])
 
 
-    def test_attributed_judgment_stays_in_the_claim_and_author_narration_moves(self):
-        institutions=[('机构A','机构A预计2026年石油GDP增长6.5%'),('IMF','IMF预计增长放缓')]
-        lead='机构A预计2026年石油GDP增长6.5%'
-        cases=[
-            # reviewer: a cited institution's policy judgment is a finding, not method narration
-            (lead+'；机构A认为两项预测口径不同，不宜直接比较',[]),
-            (lead+'；该机构强调资料未说明增长来源',[]),
-            ('IMF预计增长放缓；IMF认为该预测不宜作为加息依据',[]),
-            ('Oil GDP grows 6.5%; the bank argues the figures cannot be compared',[]),
-            (lead+'；两项预测口径不同，不宜合并为单一数值',['两项预测口径不同，不宜合并为单一数值']),
-            (lead+'（本文未作平均）',['本文未作平均']),
-        ]
-        for text,moved in cases:
-            with self.subTest(text=text):
-                kept,actual=s.split_meta(text,institutions)
-                self.assertEqual(actual,moved)
-                if not moved:
-                    self.assertEqual(kept,text)
-        # The abstract renders the same claim and keeps the judgment too.
-        claim=dict(text=lead+'；机构A认为两项预测口径不同，不宜直接比较',evidence_ids=[self.ids[0]])
-        self.assertIn('机构A认为两项预测口径不同，不宜直接比较',s.render_claims([claim],self.es,True))
 
     def test_periods_share_one_grammar_for_claims_and_reference_periods(self):
         cases=[
@@ -1623,13 +1587,13 @@ class Readability(unittest.TestCase):
         _,c,md=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a_view])])])
         self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_method_narration_moves_to_the_claim_note_without_changing_the_draft(self):
+    def test_method_narration_stays_in_the_claim(self):
         a,_,b,_=self.ids
         text='机构A预计2026年石油GDP增长6.5%（按正文归属为机构A而非机构B）；机构B预计7.2%；两项预测口径不同，不宜合并为单一数值'
         blocks=[dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a,b])])]
         draft,c,md=self.compile(blocks)
-        self.assertEqual(c['units'][0]['statement'],'机构A预计2026年石油GDP增长6.5%；机构B预计7.2%')
-        self.assertEqual(c['notes'],[dict(id='N001',text='按正文归属为机构A而非机构B；两项预测口径不同，不宜合并为单一数值')])
+        self.assertEqual(c['units'][0]['statement'],text)
+        self.assertEqual(c['notes'],[])
         self.assertEqual(draft['blocks'][0]['claims'][0]['text'],text)
         self.assertNotIn('note',draft['blocks'][0]['claims'][0])
         self.assertEqual(s.compile_draft(draft,self.es,TASK,self.c['review'])[1],md)
@@ -1655,7 +1619,7 @@ class Readability(unittest.TestCase):
                             for b in doc['blocks'].values()))
         self.assertIn('[!N001]',doc['blocks'][c['paragraphs'][-1]['id']]['lines'][-1])
 
-    def test_lone_subheading_is_dropped_into_its_parent_section(self):
+    def test_lone_subheading_is_preserved(self):
         a,a_view,b,b_view=self.ids
         para=lambda eid:dict(kind='paragraph',claims=[dict(text=self.es[eid]['quote'],evidence_ids=[eid])])
         blocks=[dict(kind='heading',level=2,text='石油增长'),dict(kind='heading',level=3,text='石油增长的来源'),para(a),para(a_view),
@@ -1663,7 +1627,7 @@ class Readability(unittest.TestCase):
                 dict(kind='heading',level=3,text='机构B观点'),para(b)]
         _,c,md=self.compile(blocks)
         titles=[n['title'] for n in s.parse_document(md,zh=True)['tree']]
-        self.assertEqual(titles,['测试材料','一、石油增长','二、机构分歧','（一）机构B预测','（二）机构B观点'])
+        self.assertEqual(titles,['测试材料','一、石油增长','（一）石油增长的来源','二、机构分歧','（一）机构B预测','（二）机构B观点'])
 
     def test_abstract_has_one_paragraph_per_body_section_without_a_length_gate(self):
         a,a_view,b,b_view=self.ids

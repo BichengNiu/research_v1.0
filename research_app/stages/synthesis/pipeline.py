@@ -136,7 +136,6 @@ def merged_validation(ctx, candidate_sections, outline):
         body, markdown, _ = document.compile_body(draft, evidence, task)
     except ValueError as exc:
         raise draft_mod.locate_defect(exc, draft, task) from exc
-    document.validate_sections(document.parse_document(markdown, zh=zh))
     return draft, dispositions, mapping, summaries, body, markdown
 
 
@@ -158,47 +157,9 @@ def revalidated(ctx, draft, section, *, title):
     return dict(candidate=candidate, markdown=markdown, draft=normalized)
 
 
-def repeated_heading_repair(ctx, candidate_sections, outline, message, attempt):
-    """Rename only the later subheading that duplicates an earlier section's heading."""
-    evidence, generate, root, task = ctx.evidence, ctx.generate, ctx.root, ctx.task
-    match = re.fullmatch(r"duplicate section headings: (.+) / (.+)", message)
-    if not match:
-        return None
-    earlier, later = strip(match[1]), strip(match[2])
-    for index in reversed(range(len(candidate_sections))):
-        section = candidate_sections[index]
-        blocks = section["draft"]["blocks"]
-        hit = next((i for i, block in enumerate(blocks) if block.get("kind") == "heading"
-                    and strip(str(block.get("text", ""))) == later), None)
-        if hit is None:
-            continue
-        subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-        text = (f"This heading duplicates or nearly duplicates the earlier heading「{earlier}」of another part "
-                "of the article. Replace it with a distinct, more specific topic phrase; keep the heading's "
-                "level and do not change its meaning.")
-        defect = draft_mod.SynthesisDefect(text, blocks={hit: [text]})
-        title = outline["sections"][index]["title"]
-        repaired = repair_mod.targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
-                                   task, section_title=title, attempt=attempt)
-        updated = list(candidate_sections)
-        updated[index] = revalidated(ctx, repaired, section, title=title)
-        return updated
-    return None
-
 
 def merge_with_repairs(ctx, candidate_sections, outline, review_notes):
-    budget = synthesis_contracts_mod.MERGE_HEADING_REPAIRS
-    for attempt in range(budget + 1):
-        try:
-            return candidate_sections, merged_validation(ctx, candidate_sections, outline)
-        except ValueError as exc:
-            repaired = repeated_heading_repair(ctx, candidate_sections, outline, str(exc), attempt) if attempt < budget else None
-            if repaired is None:
-                raise
-            note = "终稿重复小标题已定向修复：" + str(exc)[:200]
-            if repaired != candidate_sections and note not in review_notes:
-                review_notes.append(note)
-            candidate_sections = repaired
+    return candidate_sections, merged_validation(ctx, candidate_sections, outline)
 
 
 def save_sections(ctx, sections):

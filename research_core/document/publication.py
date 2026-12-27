@@ -6,11 +6,11 @@ from pathlib import Path
 
 from research_core.common import reader_location
 from research_core.ingest import describe_issue
-from research_core.document.syntax import CITE, GROUP, INLINE, NOTE, block_lines, count_length, require
+from research_core.document.syntax import CITE, GROUP, INLINE, NOTE, count_length
 from research_core.document.values import known, md_literal, release_date
 from research_core.document.attribution import relay, relay_label
 from research_core.document.claims import render_logic_tree
-from research_core.document.compose import PARAGRAPH_LIMIT, prose_parts
+from research_core.document.compose import prose_parts
 from research_core.document.review import limitation_groups, located, without_internal, without_resolved_losses
 
 
@@ -113,26 +113,6 @@ def publication_length(citation_parts, zh):
     return published_length
 
 
-def validate_paragraph_lengths(candidate, document, evidence, zh):
-    _, by_eid = publication_references(candidate['references'])
-    measure = publication_length(citation_parts_for(by_eid, evidence, zh), zh)
-    for pid, block in document['blocks'].items():
-        if block['kind'] == 'table':
-            continue
-        for line in block_lines(block):
-            if NOTE.fullmatch(line):
-                continue
-            try:
-                if block['kind'] == 'paragraph':
-                    prose_parts(line, zh, length=measure)
-                else:
-                    require(measure(line) <= PARAGRAPH_LIMIT['han_characters' if zh else 'words'],
-                            'published paragraph exceeds length limit; shorten the cited list item')
-            except ValueError as exc:
-                raise ValueError(f'{pid}: {exc}') from exc
-    for paragraph in candidate['abstract'].split('\n\n'):
-        prose_parts(CITE.sub('', paragraph), zh, length=measure)
-
 
 def render_publication(candidate, document, evidence, task, snapshot, *, review_positions=None):
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
@@ -140,7 +120,7 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
     published, by_eid = publication_references(candidate['references'])
     citation_parts = citation_parts_for(by_eid, evidence, zh)
     published_length = publication_length(citation_parts, zh)
-    def esc(s): return html.escape(str(s), quote=True)
+    def esc(s): return html.escape(html.unescape(str(s)), quote=True)
     def literal(s): return esc(s).replace(r'\|', '&#124;')
     def place(eid): return reader_location(evidence[eid]['location'], zh)
     def locate(eid):

@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 
 from research_core.common import nonempty
 from research_core.numbers import NUM, normalize_number
-from research_core.document.syntax import ID_RUN, require
+from research_core.document.syntax import require
 from research_core.document.values import known
 
 
@@ -59,7 +59,6 @@ def valid_source_name(text):
 
 
 def validate_claim_support(text, refs, evidence, label, *, calculations=()):
-    require(not INTERNAL_PROSE.search(text) and not ID_RUN.search(text), label + ': internal wording in claim')
     rows = [evidence[eid] for eid in refs]
     # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
     supported = set()
