@@ -90,9 +90,13 @@ def unit_doubt(atom):
     parts = unit.split()
     literal = atom.get('value_literal')
     if len(parts) > 1 and isinstance(literal, str) and literal:
+        from research_core.numbers import NUM
+        number = re.search(rf'{NUM}(?:\s*[-—–]\s*{NUM})?', literal)
+        if number is None:
+            return True
         texts = [atom['quote'], *(a['quote'] for a in atom.get('relation_anchors', []))]
         for split in range(1, len(parts)):
-            pattern = re.escape(_printed(''.join(parts[:split]))) + re.escape(_printed(literal)) + re.escape(_printed(''.join(parts[split:])))
+            pattern = re.escape(_printed(''.join(parts[:split]))) + re.escape(_printed(number.group())) + re.escape(_printed(''.join(parts[split:])))
             if any(re.search(pattern, _printed(text)) for text in texts):
                 return False
     return True
