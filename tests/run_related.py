@@ -65,6 +65,7 @@ ROUTES = {
     "research_app/stages/source_blocks.py": WORKFLOW + ("test_selection_groups",) + BLOCKS,
     "research_app/search.py": UI + ("test_information_search", "test_information_increments", "test_library_query"),
     "research_core/increments.py": ("test_information_increments", "test_library_increments", "test_library_ingest", "test_library_query", "test_library_publish") + UPSTREAM,
+    "research_core/numbers.py": ATOM + ("test_space_grouped_numbers", "test_synthesize", "test_information_increments"),
     "streamlit_app.py": UI + ("test_shared_catalog_ui",),
     "research_app/transcription.py": UI,
     "research_app/chatgpt.py": UI + COLLAB + ("test_claude_provider", "test_model_cassette"),
