@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 
 from research_core.common import nonempty
 from research_core.numbers import NUM, normalize_number
-from research_core.document.syntax import require
+from research_core.document.syntax import CELL_SEPARATOR, require
 from research_core.document.values import known
 
 
@@ -32,10 +32,38 @@ MAGNITUDES = {'千': 10**3, '万': 10**4, '百万': 10**6, '亿': 10**8,
 MAGNITUDE = re.compile(r'\s*(万亿|十亿|百万|千|万|亿|thousand\b|million\b|billion\b|trillion\b)', re.I)
 
 
+# Sources spell out cardinals and months that a Chinese sentence writes in digits.
+ONES = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine')
+TEENS = ('ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen')
+TENS = ('twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety')
+CARDINAL = re.compile(rf'\b(?:({"|".join(TENS)})(?:[- ]({"|".join(ONES)}))?|({"|".join(TEENS + ONES[1:])}))\b', re.I)
+MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+          'November', 'December')
+# Accounting tables print a negative number in parentheses.
+BRACKETED = re.compile(r'\(\s*(' + NUM + r')\s*[%％]?\s*\)')
+
+
+def digits(match):
+    tens, unit, single = (word.casefold() if word else None for word in match.groups())
+    if single:
+        return str((('zero', *ONES, *TEENS)).index(single))
+    return str((TENS.index(tens) + 2) * 10 + (ONES.index(unit) + 1 if unit else 0))
+
+
+def printed_amounts(text):
+    """The quantities a source prints, including spelled-out cardinals and bracketed negatives."""
+    text = CARDINAL.sub(digits, unicodedata.normalize('NFKC', text or ''))
+    negatives = (-value for match in BRACKETED.finditer(text) for value in scaled_amounts(match[1]))
+    return set(scaled_amounts(text)) | set(negatives)
+
+
 def scaled_amounts(text, unit=None):
     """Numbers as exact quantities, applying an explicitly printed magnitude or the value's unit."""
     text = unicodedata.normalize('NFKC', text or '')
-    fallback = MAGNITUDE.match(unicodedata.normalize('NFKC', unit or ''))
+    unit = unicodedata.normalize('NFKC', unit or '')
+    # "USD million" states the magnitude after the currency; "per thousand" is a rate, not a magnitude.
+    fallback = next((found for found in MAGNITUDE.finditer(unit)
+                     if not re.search(r'(?:per|每)\s*$', unit[:found.start(1)], re.I)), None)
     matches = list(AMOUNT.finditer(text))
     result = []
     for match in matches:
@@ -58,20 +86,27 @@ def valid_source_name(text):
             and not REPORTING.search(text.rstrip()[-2:]))
 
 
-def validate_claim_support(text, refs, evidence, label, *, calculations=()):
+def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None):
+    tabular = CELL_SEPARATOR in text if tabular is None else tabular
     rows = [evidence[eid] for eid in refs]
     # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
-    supported = set()
+    sources, supported = [], set()
     for row in rows:
-        local = {number for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
-                                       *(a['quote'] for a in row.get('relation_anchors', ())))
-                 for number in scaled_amounts(source)}
-        literal = row.get('value_literal') or row.get('value') or ''
-        raw = scaled_amounts(literal)
-        scaled = scaled_amounts(literal, row.get('unit'))
-        if raw != scaled:
-            local.difference_update(raw)
-        supported.update(local | set(scaled))
+        context = [source for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
+                                         *(a['quote'] for a in row.get('relation_anchors', ()))) if source]
+        sources.extend(context)
+        local = set().union(*map(printed_amounts, context))
+        literal = str(row.get('value_literal') or row.get('value') or '')
+        raw, scaled = printed_amounts(literal), set(scaled_amounts(literal, row.get('unit')))
+        # A sentence states the magnitude itself; a table cell's magnitude stands in its column header.
+        if raw != scaled and not tabular:
+            local -= raw
+        elif tabular:
+            local |= raw
+        supported |= local | scaled
+        # "下降15%" is recorded as -15, so the signed form states the same value.
+        if (value := str(row.get('value'))).startswith(('-', '−')):
+            supported.update(scaled_amounts(value, row.get('unit')))
     supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
     if calculations:
         from research_core.document.calculation import calculate
@@ -80,7 +115,13 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=()):
             unit = evidence[formula['operands'][0]['evidence_id']].get('unit')
             supported.add(Decimal(result))
             supported.update(scaled_amounts(result, unit))
-    unsupported = [number for number in scaled_amounts(text) if number not in supported]
+    # An unsigned number may state a decline ("下降11%" for -11.0); the direction is the review's to judge.
+    supported |= {-number for number in supported if number < 0}
+    months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS
+              if re.search(rf'\b{name}\b', source)}
+    unsupported = [number for number in scaled_amounts(text)
+                   if number not in supported
+                   and not (number in months and re.search(rf'(?<![\d.]){number}\s*月', text))]
     require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
 
 

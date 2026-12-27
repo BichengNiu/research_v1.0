@@ -2,7 +2,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from research_app.stages.synthesis import context, deduplicate, draft, pipeline
+from research_app.stages.synthesis import context, deduplicate, draft, patch, pipeline
 import test_synthesis_repair as fixtures
 import test_synthesize as synthesis
 
@@ -79,6 +79,53 @@ class NumericDeduplicationTests(unittest.TestCase):
             {0: {'blocks': [fixtures.paragraph(*claims)]}}, self.evidence())
         self.assertEqual(deletions[0]['claim'], 1)
         self.assertFalse(unsure)
+
+    def candidates(self, claims, evidence):
+        return deduplicate.candidates({0: {'blocks': [fixtures.paragraph(*claims)]}}, evidence)
+
+    def test_a_year_is_a_date_and_does_not_block_or_trigger_deletion(self):
+        eid = fixtures.IDS[0]
+        claim = {'text': '2024年进口100 GWh', 'evidence_ids': [eid]}
+        deletions, unsure = self.candidates([claim, dict(claim)], self.evidence('2024年进口100 GWh'))
+        self.assertEqual(deletions[0]['claim'], 1)
+        self.assertFalse(unsure)
+        other = [{'text': '2024年进口增加', 'evidence_ids': [eid]},
+                 {'text': '2024年出口下降', 'evidence_ids': [fixtures.IDS[1]]}]
+        self.assertEqual(self.candidates(other, {**self.evidence(), fixtures.IDS[1]: fixtures.EVIDENCE[fixtures.IDS[1]]}),
+                         ([], []))
+        later = {'text': '2025年进口100 GWh', 'evidence_ids': [eid]}
+        deletions, unsure = self.candidates([claim, later], self.evidence('2024年进口100 GWh'))
+        self.assertFalse(deletions)
+        self.assertEqual(unsure[0][0], (0, 0, 1))
+
+    def test_a_magnitude_conversion_of_the_registered_value_is_the_same_fact(self):
+        eid = fixtures.IDS[0]
+        evidence = {eid: dict(fixtures.EVIDENCE[eid], quote='人口1.24亿人', value='1.24', value_literal='1.24亿',
+                              unit='亿人')}
+        claims = [dict(text=text, evidence_ids=[eid]) for text in ('人口1.24亿人', '人口为124百万人')]
+        deletions, unsure = self.candidates(claims, evidence)
+        self.assertEqual(deletions[0]['claim'], 1)
+        revised, refused, _ = patch.delete_duplicates({0: {'blocks': [fixtures.paragraph(*claims)]}},
+                                                      [dict(row, section=0) for row in deletions])
+        self.assertEqual(refused, {})
+        self.assertEqual(len(revised[0]['blocks'][0]['claims']), 1)
+
+    def test_a_sentence_keeps_a_second_fact_with_the_same_number(self):
+        evidence = {fixtures.IDS[0]: dict(self.evidence()[fixtures.IDS[0]]),
+                    fixtures.IDS[1]: dict(fixtures.EVIDENCE[fixtures.IDS[1]], quote='出口100 GWh', value='100',
+                                          value_literal='100', unit='GWh')}
+        claims = [dict(text='进口100 GWh', evidence_ids=[fixtures.IDS[0]]),
+                  dict(text='进口100 GWh，出口100 GWh', evidence_ids=list(fixtures.IDS[:2]))]
+        deletions, unsure = self.candidates(claims, evidence)
+        self.assertFalse(deletions)
+        self.assertEqual(unsure[0][0], (0, 0, 1))
+
+    def test_a_clause_without_a_quantity_is_not_deleted(self):
+        eid = fixtures.IDS[0]
+        claims = [dict(text=text, evidence_ids=[eid]) for text in ('进口100 GWh', '进口100 GWh，显示供应压力上升')]
+        deletions, unsure = self.candidates(claims, self.evidence())
+        self.assertFalse(deletions)
+        self.assertEqual(unsure[0][0], (0, 0, 1))
 
 
 if __name__ == '__main__':

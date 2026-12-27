@@ -273,7 +273,7 @@ def withhold_invalid(draft, evidence, task, section_title):
                             from research_core.document.calculation import calculate
                             calculate(cell['calculation'], refs, evidence)
                         else:
-                            document.validate_claim_support(cell, refs, evidence, "cell")
+                            document.validate_claim_support(cell, refs, evidence, "cell", tabular=True)
                     except (ValueError, KeyError, TypeError) as exc:
                         if isinstance(cell, dict) or "unsupported numbers" in str(exc):
                             rejected.append((cell_index, cell, str(exc)))

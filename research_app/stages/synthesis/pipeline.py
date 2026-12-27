@@ -302,8 +302,6 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
             semantic_defect(index, issues=issues, located=located), subset, task, section_title=title, attempt=0,
             advisory=True, deletions=deletions,
             sentences=patch_mod.sentences({other: sections[other]["draft"] for other in named}))
-    except (host.ModelTransportError, host.OutputTruncated):
-        raise
     except ValueError as exc:
         return exc
     return repaired, [dict(row, section=index) for row in deletions]
@@ -560,8 +558,6 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 sections = trial
             elif not removals:
                 raise ValueError("定向修改未改动任何正文块")
-        except (host.ModelTransportError, host.OutputTruncated):
-            raise
         except ValueError as exc:
             reason = (exc.diagnostic(200, section=diagnostic_section)
                       if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200])
@@ -756,8 +752,8 @@ def synthesis_job(folder, state, generate):
                 or frozen.get("source_context", {}) != source_context):
             raise ValueError("综合所用的输入、任务或来源上下文已变化，请重新发起。")
     instructions = (
-        "Synthesize all evidence under this task. Return the structured draft defined below. "
-        "The host derives numbering, citation markers, mappings, bibliography and review receipt.\n" + synthesis_contracts_mod.SYNTHESIS
+        "Synthesize all evidence under this task. Return the structured draft defined below.\n"
+        + synthesis_contracts_mod.SYNTHESIS
         + "\n" + synthesis_contracts_mod.PARAGRAPH_CONTEXT_RULE)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}

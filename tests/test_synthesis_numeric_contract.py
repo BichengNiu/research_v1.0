@@ -29,11 +29,42 @@ class NumericContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
             validate_claim_support('人口124人', ['e'], evidence, 'claim')
 
+    def test_a_unit_stated_after_the_currency_scales_and_a_table_cell_may_print_the_bare_value(self):
+        evidence = {'e': {'quote': 'Total | 7 187 | 811.4', 'value_literal': '7 187', 'unit': 'USD million'}}
+        validate_claim_support('总支出71.87亿美元', ['e'], evidence, 'claim')
+        validate_claim_support('总支出\t7 187\t811.4', ['e'], evidence, 'claim')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            validate_claim_support('总支出7187美元', ['e'], evidence, 'claim')
+
+    def test_adjacent_table_cells_are_separate_numbers(self):
+        a = 'E' + '1' * 24
+        evidence = {a: {'quote': 'IRA | 98 | 672', 'value_literal': '98', 'unit': 'USD million'}}
+        units = []
+        compile_block({'kind': 'table', 'headers': ['项目', '应急', '软性'],
+                       'rows': [{'cells': ['资金', '98', '672'], 'evidence_ids': [a]}]}, evidence, True, units, [])
+        validate_claim_support(units[0]['statement'], [a], evidence, 'claim')
+
+    def test_spelled_numbers_months_and_accounting_negatives_are_printed_numbers(self):
+        evidence = {'e': {'quote': 'Fifty-nine initiatives and ten projects; in June the fund fell (87.1)',
+                          'unit': 'USD million'}}
+        validate_claim_support('59项举措、10个项目', ['e'], evidence, 'claim')
+        validate_claim_support('6月下降87.1', ['e'], evidence, 'claim')
+        validate_claim_support('变动为-87.1', ['e'], evidence, 'claim')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            validate_claim_support('6个项目', ['e'], evidence, 'claim')
+
+    def test_a_decline_may_be_written_unsigned(self):
+        evidence = {'e': {'quote': 'Losses,-7.2', 'value_literal': '-7.2', 'unit': '%'},
+                    'f': {'quote': '产量下降15%', 'value_literal': '下降15%', 'value': -15, 'unit': '%'}}
+        validate_claim_support('损耗下降7.2%', ['e'], evidence, 'claim')
+        validate_claim_support('产量增速约-15%', ['f'], evidence, 'claim')
+
     def test_signed_values_must_match_the_printed_sign(self):
         evidence = {'e': {'quote': '变动为-4.7%', 'value_literal': '-4.7%', 'unit': '%'}}
         validate_claim_support('变动为-4.7%', ['e'], evidence, 'claim')
+        positive = {'e': {'quote': '变动为4.7%', 'value_literal': '4.7%', 'unit': '%'}}
         with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
-            validate_claim_support('变动为4.7%', ['e'], evidence, 'claim')
+            validate_claim_support('变动为-4.7%', ['e'], positive, 'claim')
 
     def test_explicit_subtraction_uses_cited_operands_and_preserves_precision(self):
         evidence = {'a': {'quote': '进口 43,733.0 GWh', 'value_literal': '43,733.0', 'unit': 'GWh'},

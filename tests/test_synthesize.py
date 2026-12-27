@@ -211,7 +211,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(compiled['abstract'].count('。'),2)  # each claim is its own sentence
         self.assertEqual([refs for _,refs in s.block_claim_groups(doc['blocks']['P001'],'P001')],[[first],[second]])
         self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
-        self.assertEqual(compiled['units'][2]['statement'],'第二项 '+claim(second)['text'])
+        self.assertEqual(compiled['units'][2]['statement'],'第二项\t'+claim(second)['text'])
         self.assertEqual([refs for _,refs in s.block_claim_groups(doc['blocks']['P002'],'P002')],[[second]])
         self.assertEqual(len(doc['blocks']['P002']['rows'][2]),2)
         bad = copy.deepcopy(draft)
@@ -248,7 +248,7 @@ class Tests(unittest.TestCase):
                          rows=[dict(row,cells=[*row['cells'],'—'])])])
         gap_candidate, gap_md = s.compile_draft(with_gap,evidence,TASK,self.c['review'])
         gap_candidate['references'] = self.c['references']
-        self.assertEqual(gap_candidate['units'][0]['statement'], ' '.join([*row['cells'],'—']))
+        self.assertEqual(gap_candidate['units'][0]['statement'], '\t'.join([*row['cells'],'—']))
         self.assertEqual(s.block_claim_groups(s.parse_document(gap_md,zh=True)['blocks']['P001'],'P001'),
                          [(gap_candidate['units'][0]['statement'],[eid])])
         invalid_rows = [
@@ -594,7 +594,7 @@ class Tests(unittest.TestCase):
 
     def test_table_label_is_part_of_mapped_claim(self):
         c=copy.deepcopy(self.c)
-        c['units'][0]['statement']='增长 '+c['units'][0]['statement']
+        c['units'][0]['statement']='增长\t'+c['units'][0]['statement']
         md=self.replace_first_block(self.md,lambda b:'| 指标 | 数值 |\n| --- | --- |\n| 增长 | '+b+' |')
         validate(c,md,self.es,TASK)
         with self.assertRaisesRegex(ValueError,'claim text mismatch'):
@@ -1100,7 +1100,7 @@ class Tests(unittest.TestCase):
         md=self.replace_first_block(self.md,lambda b:'| 指标 | 数值 |\n| --- | --- |\n| 增长 | '+b+' |')
         md=md.replace('<!-- P002 -->\n','<!-- P002 -->\n1. ')
         c=copy.deepcopy(self.c)
-        c['units'][0]['statement']='增长 '+c['units'][0]['statement']
+        c['units'][0]['statement']='增长\t'+c['units'][0]['statement']
         stats=validate(c,md,self.es,TASK)
         m,h,p=render(c,md,self.es,TASK,self.snap)
         self.assertEqual(stats['paragraph_count'],2)
@@ -1303,7 +1303,7 @@ class OmissionAndAttribution(unittest.TestCase):
         def table(headers):
             return dict(draft,blocks=[dict(kind='table',headers=headers,
                 rows=[dict(cells=['2026年石油GDP增长','6.5%','7.2%'],evidence_ids=ids)]),*draft['blocks'][1:]])
-        for headers,attribution in ((['指标','机构A','机构B'],' 6.5% 7.2%'),(['指标','甲','乙'],' 6.5% 7.2%')):
+        for headers,attribution in ((['指标','机构A','机构B'],'\t6.5%\t7.2%'),(['指标','甲','乙'],'\t6.5%\t7.2%')):
             c,md=s.compile_draft(table(headers),self.es,TASK,self.c['review'])
             c['references']=self.c['references']
             validate(c,md,self.es,TASK)

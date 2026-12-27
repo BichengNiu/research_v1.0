@@ -7,6 +7,8 @@ import unicodedata
 
 from research_core import document
 from research_core.common import nonempty
+from research_core.document.attribution import scaled_amounts
+from research_core.document.syntax import CELL_SEPARATOR
 from research_core.document.validate import unit_statement
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
@@ -90,7 +92,7 @@ def sentence_text(block, sentence):
     if sentence is block:
         return str(block["note"])
     parts = ([*block.get("headers", ()), *sentence["cells"]] if "cells" in sentence else [sentence.get("text")])
-    return " ".join(str(part) for part in (*parts, sentence.get("note")) if part)
+    return CELL_SEPARATOR.join(str(part) for part in (*parts, sentence.get("note")) if part)
 
 
 def without_covers(value):
@@ -158,9 +160,8 @@ def add_covers(sentence, evidence_ids, numbers):
 
 def lost_numbers(covers, block, sentence):
     """The numbers of the deleted repeats that the sentence no longer prints."""
-    printed = document.amount_tokens(sentence_text(block, sentence))
-    from research_core.numbers import normalize_number
-    return [number for number in covers["numbers"] if Decimal(normalize_number(number)) not in printed]
+    printed = scaled_amounts(sentence_text(block, sentence))
+    return [number for number in covers["numbers"] if Decimal(number) not in printed]
 
 
 def carry_covers(old, new):
@@ -235,8 +236,8 @@ def deletion_check(drafts, place, keep, deleted):
                                 or columns(*target) - columns(*kept)):
         return None, "表格行只有在另一张表的相同列头下已有同一行时才能删除"
     text, kept_text = sentence_text(*target), sentence_text(*kept)
-    held = document.amount_tokens(kept_text)
-    required = merged(document.amount_tokens(text),
+    held = scaled_amounts(kept_text)
+    required = merged(scaled_amounts(text),
                       map(Decimal, sentence.get("covers", {}).get("numbers", ())))
     found, lacking = [], []
     for number in required:
@@ -245,7 +246,7 @@ def deletion_check(drafts, place, keep, deleted):
         else:
             lacking.append(number)
     if lacking:
-        return None, "保留句缺少数字 " + "、".join(map(str, lacking))
+        return None, "保留句缺少数字 " + "、".join(format(number, "f") for number in lacking)
     return found, None
 
 
@@ -280,7 +281,7 @@ def delete_duplicates(drafts, deletions):
             continue
         sentence, kept = sentence_at(revised, place)[1], sentence_at(revised, keep)[1]
         passed = sentence.get("covers", {}).get("evidence_ids", [])
-        add_covers(kept, merged(passed, sentence["evidence_ids"]), map(str, found))
+        add_covers(kept, merged(passed, sentence["evidence_ids"]), (format(number, "f") for number in found))
         draft = revised[place[0]]
         draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), sentence["evidence_ids"])
         deleted.add(place)
@@ -402,8 +403,7 @@ class ReviewPatch:
         "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
         "same block only when the issue requires it), with the new text, its evidence_ids and an optional note. A claim "
         "shown with cells is a table row: its patch gives cells, a list of one string per header, instead of text. "
-        + NOTE_RULE + " The host replaces only the named sentences and keeps everything else exactly as it is, so "
-        "never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
+        + NOTE_RULE + " Never repeat an unnamed sentence. Fully correct every issue by revising the sentences it concerns; cite only "
         "evidence IDs listed in the block's citable_evidence_ids (its own section) and add no new fact. focus.evidence is the evidence the blocks "
         "cite or the issues name; focus.candidates are the other evidence of the same sections, summarized; "
         "focus.sentences lists every sentence of the supplied sections. " + synthesis_contracts_mod.DELETION_RULE +

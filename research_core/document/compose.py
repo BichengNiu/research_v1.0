@@ -2,7 +2,8 @@
 import re
 
 from research_core.common import nonempty, sequence
-from research_core.document.syntax import EID, INLINE, MARKER, chinese_number, count_length, ids, require, substantive
+from research_core.document.syntax import (CELL_SEPARATOR, EID, INLINE, MARKER, chinese_number, count_length, ids, require,
+                                           substantive)
 from research_core.document.values import claim_citations
 from research_core.document.claims import draft_fields, draft_text, markdown_text
 from research_core.document.calculation import calculate
@@ -97,7 +98,7 @@ def compile_block(block, evidence, zh, units, notes):
             require(not any(re.search(EID,cell) for cell in cells), 'table cells must not contain evidence IDs')
             # A complete row is the claim, not its last cell. A dash in a
             # nonapplicable column must not invalidate other supported cells.
-            statement = ' '.join(cells)
+            statement = CELL_SEPARATOR.join(cells)
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
             marker = add_unit(row, statement, calculations=formulas)

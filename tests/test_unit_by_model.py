@@ -124,8 +124,7 @@ class DirectionAndNumbers(unittest.TestCase):
 
     def test_signed_record_value_supports_the_same_cited_number(self):
         row = dict(quote="产量下降15%。", value="-15", value_literal="15%", value_direction=None)
-        with self.assertRaisesRegex(ValueError, "unsupported numbers"):
-            attribution.validate_claim_support("产量增速为-15%", ["E1"], {"E1": row}, "S1")
+        attribution.validate_claim_support("产量增速为-15%", ["E1"], {"E1": row}, "S1")
         with self.assertRaisesRegex(ValueError, "unsupported numbers"):
             attribution.validate_claim_support("产量增速为-16%", ["E1"], {"E1": row}, "S1")
 

@@ -3,7 +3,7 @@ import html
 import re
 
 from research_core.common import distinct_contexts, fields, nonempty
-from research_core.document.syntax import CITE, EID, GROUP, NOTE, check_inline_syntax, require, strings, substantive
+from research_core.document.syntax import CELL_SEPARATOR, CITE, EID, GROUP, NOTE, check_inline_syntax, require, strings, substantive
 from research_core.document.attribution import validate_claim_support
 
 
@@ -46,7 +46,7 @@ def block_claim_groups(block,label):
             pending=[]
             for cell in row:
                 if GROUP.search(cell):
-                    rows.append(' '.join([*pending,cell]))
+                    rows.append(CELL_SEPARATOR.join([*pending,cell]))
                     pending=[]
                 elif cell.strip():
                     pending.append(cell)
