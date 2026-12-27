@@ -1,5 +1,6 @@
 """Regression cases for numbers printed with space grouping."""
 import unittest
+from itertools import product
 
 from research_core import validate
 from research_core.document import attribution, values
@@ -82,6 +83,71 @@ class SpaceGroupedNumbers(unittest.TestCase):
         pattern = values.value_pattern(dict(value_literal='−5%'))
         self.assertTrue(pattern.search('−5%'))
         self.assertTrue(pattern.search('-5%'))
+
+    def test_width_sign_decimal_group_and_percent_variants(self):
+        def render(width, sign, decimal, grouping, percent):
+            digits = '1234' if grouping == '' else '1' + grouping + '234'
+            digits += decimal + '5'
+            if width:
+                digits = digits.translate(str.maketrans('0123456789', '０１２３４５６７８９'))
+            return sign + digits + percent
+
+        for signs in (('',), ('+', '＋'), ('-', '−', '－')):
+            forms = [render(*args) for args in product((False, True), signs, ('.', '．'),
+                                                        ('', ',', '，', ' ', '\u00a0', '\u202f', '\u2009'),
+                                                        ('%', '％'))]
+            for literal in forms:
+                with self.subTest(literal=literal):
+                    pattern = values.value_pattern(dict(value_literal=literal))
+                    for form in forms:
+                        match = pattern.search('前' + form + '后')
+                        self.assertIsNotNone(match, form)
+                        self.assertEqual(match.span(), (1, 1 + len(form)))
+
+    def test_numeric_boundaries_include_fullwidth_forms(self):
+        pattern = values.value_pattern(dict(value_literal='5%'))
+        for text in ('15%', '１５％', '－5%', '2.5%', '２．５％'):
+            with self.subTest(text=text):
+                self.assertIsNone(pattern.search(text))
+        self.assertIsNone(values.value_pattern(dict(value_literal='5')).search('5．3'))
+        for text in ('5,000', '５，０００', '15,005', '5\u00a0000', '5\u202f000', '5\u2009000'):
+            with self.subTest(text=text):
+                self.assertIsNone(values.value_pattern(dict(value_literal='5')).search(text))
+        self.assertIsNotNone(pattern.search('2026,5%'))
+        self.assertIsNone(values.value_pattern(dict(value_literal='500')).search('1,500'))
+
+    def test_literal_matches_itself_including_fullwidth_forms(self):
+        for literal in ('５％', '５%', '１２．５％', '１，２３４', '－５％', '−5%'):
+            with self.subTest(literal=literal):
+                match = values.value_pattern(dict(value_literal=literal)).fullmatch(literal)
+                self.assertIsNotNone(match)
+
+    def test_match_offsets_refer_to_original_text(self):
+        text = '㍿：５％'
+        match, = values.stated_values(text, dict(value_literal='5%', unit='%'))
+        self.assertEqual((match.span(), text[match.start():match.end()]), ((2, 4), '５％'))
+
+    def test_citations_accept_fullwidth_numeric_forms(self):
+        for literal, text in (('５％', '5%'), ('１２．５％', '12.5%'),
+                              ('１，２３４', '1,234'), ('－５％', '-5%')):
+            with self.subTest(literal=literal):
+                row = dict(quote=literal, value_literal=literal, value=literal.rstrip('%％'),
+                           unit='%' if literal.endswith(('%', '％')) else 'unknown', relation_anchors=[])
+                attribution.validate_claim_support(text, ['e'], {'e': row}, 'claim')
+                self.assertTrue(values.stated_values(text, row))
+
+    def test_sibling_citation_uses_equivalent_printed_number(self):
+        quote = 'Output was ４％ and balance was －５％.'
+        base = dict(source='source', location='line 1', quote_start=0, quote=quote,
+                    original_institution='Issuer', reference_period='unknown', geography='unknown',
+                    relation_anchors=[], unit='%')
+        evidence = {'a': dict(base, indicator='output', value='4', value_literal='４％'),
+                    'b': dict(base, indicator='balance', value='-5', value_literal='－５％')}
+        claim = dict(evidence_ids=['a'])
+        statement = 'Output was 4% and balance was -5%.'
+        values.cite_quoted_values(claim, statement, evidence)
+        self.assertEqual(claim['evidence_ids'], ['a', 'b'])
+        attribution.validate_claim_support(statement, claim['evidence_ids'], evidence, 'claim')
 
 
 if __name__ == '__main__':
