@@ -240,6 +240,7 @@ MONTH = r'(?:January|February|March|April|May|June|July|August|September|October
 YEAR = r'(?<![\d.,])(?:19|20)\d{2}(?![\d%％]|[.,]\d)'
 NON_QUANTITY_SPANS = re.compile(
     r'\]\([^()\s]*(?:\([^()]*\))?[^()\s]*\)|^[ \t]*[(（]?\d+(?:[)）、]|\.(?!\d))'
+    r'|\b(?i:page|p\.|no\.|number|id)\s*\d+(?:[ \u00a0\u202f\u2009]\d+)*'
     # Numeric and English dates, and years after a time preposition.
     r'|(?<![\d.])(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?![\d.])'
     rf'|(?:\b\d{{1,2}}(?:st|nd|rd|th)?\s+)?\b{MONTH}(?:\s*\d{{1,2}}(?:st|nd|rd|th)?(?![\d%％]|[.,]\d))?(?:,?\s*{YEAR})?'

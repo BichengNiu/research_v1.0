@@ -45,6 +45,12 @@ class SpaceGroupedNumbers(unittest.TestCase):
                                'x,6 550,y', 0, 9, found.append, 'csv_row')
         self.assertIn('partial numeric token', found)
 
+    def test_page_and_identifier_numbers_are_not_joined(self):
+        for text in ('Page 1 200', 'No. 12 345', '第1 200页'):
+            with self.subTest(text=text):
+                tokens = [token for _, _, token in validate.numeric_spans(dict(kind='paragraph', text=text))]
+                self.assertFalse(any(' ' in token for token in tokens))
+
     def test_model_reading_is_preserved_during_number_id_expansion(self):
         text = 'Values: 100 200'
         token = dict(chunk_id='x', start=8, token='100 200')
