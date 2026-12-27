@@ -90,13 +90,17 @@ def review_sections(ctx, sections):
     """
     task, evidence, books, payload, generate, root = ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root
     notes, opinions, material = [], [], []
+    # A unit holds some sections only; the whole article's headings show what the others cover.
+    article = [dict(index=index, title=section["draft"]["title"],
+                    subheadings=[block["text"] for block in section["draft"]["blocks"] if block.get("kind") == "heading"])
+               for index, section in enumerate(sections)]
 
     def review_unit(item, generate):
         unit_index, group = item
         subset = {eid: evidence[eid] for index in group for eid in sections[index]["candidate"]["dispositions"]}
         unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
                               blocks=deepcopy(sections[index]["draft"]["blocks"])) for index in group]
-        unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections,
+        unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections, article_outline=article,
                             evidence={eid: context_mod.synthesis_evidence_view(row) for eid, row in subset.items()})
         if paragraphs := context_mod.source_paragraphs(subset):
             unit_payload["paragraphs"] = paragraphs
@@ -130,6 +134,8 @@ def review_sections(ctx, sections):
             "multiple evidence IDs; preserve each value, unit, date, attribution and qualification. Do not hide "
             "unsupported claims in notes, headings or abstracts. Disclose gaps in limitations without inferring "
             "facts about unseen source content. A supported partial answer with explicit limits is valid. "
+            "article_outline lists every section title and subheading of the whole article: content that belongs under "
+            "another of its sections is written there, so do not report it as missing from the supplied sections. "
             "Do not review publication formatting or rewrite valid wording. " + synthesis_contracts_mod.SEMANTIC_CHECKS)
         audit = {}
         try:

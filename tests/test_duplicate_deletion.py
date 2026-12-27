@@ -8,6 +8,7 @@ from unittest.mock import patch
 from research_app import calls as calls_mod
 from research_core import common
 from research_app.stages.synthesis import context as context_mod
+from research_app.stages.synthesis import contracts as contracts_mod
 from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import plan as plan_mod
@@ -36,8 +37,8 @@ def heading(text, level=2):
 
 
 def deletion(section, block, at, keep_section, keep_block, keep_at):
-    return dict(section=section, block=block, claim=at, delete=True,
-                keep=dict(section=keep_section, block=keep_block, claim=keep_at))
+    return dict(section=section, block=block, claim=at,
+                keeps=[dict(section=keep_section, block=keep_block, claim=keep_at)])
 
 
 class DeleteDuplicatesTests(unittest.TestCase):
@@ -59,14 +60,14 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(self.texts(revised[1]), ["机构A认为增产是动力。"])
         self.assertEqual(revised[1]["duplicate_evidence"], [eid(2)])
         self.assertEqual(revised[0]["blocks"][0]["claims"][0]["covers"],
-                         dict(evidence_ids=[eid(2)], numbers=["2026", "6.5"]))
+                         dict(evidence_ids=[eid(2)], numbers=["6.5"]))
 
     def test_a_number_missing_from_the_kept_sentence_keeps_the_original(self):
         drafts = {0: dict(blocks=[paragraph(claim("机构A预计增长6.5%。"))]),
-                  1: dict(blocks=[paragraph(claim("2026年将增长6.5%。", 1))])}
+                  1: dict(blocks=[paragraph(claim("2026年将增长6.5%，规模12亿元。", 1))])}
         revised, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
         self.assertEqual(revised, drafts)
-        self.assertIn("2026", refused[0])
+        self.assertIn("1200000000", refused[0])
 
     def test_opposite_signs_do_not_prove_the_same_number(self):
         drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "−4.7"))]),
@@ -81,7 +82,7 @@ class DeleteDuplicatesTests(unittest.TestCase):
         drafts = {0: dict(blocks=[heading("甲"), paragraph(claim("相同判断。"), claim("相同判断。", 1))])}
         for row in (deletion(0, 1, 0, 0, 1, 0), deletion(0, 1, 0, 0, 1, 2), deletion(0, 1, 0, 0, 0, 0),
                     deletion(0, 1, 0, 3, 0, 0), deletion(0, 1, 0, 0, 1, None)):
-            with self.subTest(keep=row["keep"]):
+            with self.subTest(keeps=row["keeps"]):
                 revised, refused = self.delete(drafts, row)
                 self.assertEqual(revised, drafts)
                 self.assertEqual(list(refused), [0])
@@ -89,12 +90,12 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(list(refused), [1])
         self.assertEqual(self.texts(revised[0]), ["相同判断。"])
 
-    def test_a_table_row_needs_the_same_row_in_another_table(self):
-        headers = ["机构", "2026年", "2027年"]
-        drafts = {0: dict(blocks=[table(headers, (0, "机构A", "5.6", "7"), (1, "机构A", "5.6", "7")),
-                                  paragraph(claim("机构A预计2026年5.6%、2027年7%。", 2))]),
-                  1: dict(blocks=[table(headers, (3, "机构A", "5.6", "7")),
-                                  table(headers, (4, "机构A", "7", "5.6"))])}
+    def test_a_row_without_numbers_needs_the_same_row_in_another_table(self):
+        headers = ["机构", "判断", "依据"]
+        drafts = {0: dict(blocks=[table(headers, (0, "机构A", "增长", "增产"), (1, "机构A", "增长", "增产")),
+                                  paragraph(claim("机构A认为增产带来增长。", 2))]),
+                  1: dict(blocks=[table(headers, (3, "机构A", "增长", "增产")),
+                                  table(headers, (4, "机构A", "增产", "增长"))])}
         for keep in ((0, 1, 0), (0, 0, 1), (1, 1, 0)):
             with self.subTest(keep=keep):
                 revised, refused = self.delete(drafts, deletion(0, 0, 0, *keep))
@@ -104,16 +105,14 @@ class DeleteDuplicatesTests(unittest.TestCase):
         self.assertEqual(refused, {})
         self.assertEqual(len(revised[0]["blocks"][0]["rows"]), 1)
 
-    def test_a_table_row_is_the_same_only_under_the_same_column_headers(self):
+    def test_a_numeric_row_needs_only_its_numbers_in_the_kept_places(self):
         drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "5.6"))]),
-                  1: dict(blocks=[table(["机构", "2025年", "2026年"], (1, "机构A", "5.6", "7")),
-                                  table(["来源", "2025年", "2026年"], (2, "机构A", "7", "5.6"))])}
+                  1: dict(blocks=[table(["来源", "预测值", "区间"], (1, "甲机构", "5.6", "7"))])}
         revised, refused = self.delete(drafts, deletion(0, 0, 0, 1, 0, 0))
-        self.assertEqual(revised, drafts)
-        self.assertEqual(list(refused), [0])
-        # The column order and the heading of the row label do not matter.
-        _, refused = self.delete(drafts, deletion(0, 0, 0, 1, 1, 0))
         self.assertEqual(refused, {})
+        self.assertEqual(revised[0]["blocks"], [])
+        _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
+        self.assertIn("7", refused[0])
 
     def test_text_may_repeat_a_table_row_or_a_table_note(self):
         drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "6.7%"), note="各级财政口径应分别核对。"),
@@ -176,7 +175,7 @@ class RevisionDeletionTests(unittest.TestCase):
     OTHER = "机构A认为石油增产是增长动力。"
 
     def run_synthesis(self, *, repeated=FACT, review=False, audit=False, findings=None, patches=None,
-                      split=False, temp=None, revise=None, other=OTHER):
+                      split=False, temp=None, revise=None, other=OTHER, verdict=None):
         """findings and patches replace the single global finding and its repair; split drafts one paragraph per
         claim; revise=(paragraph, earlier run) revises that run's accepted candidate, kept under temp."""
         ids = [eid(number) for number in range(3)]
@@ -189,6 +188,8 @@ class RevisionDeletionTests(unittest.TestCase):
         remove = dict(block=0, claim=0, delete=True, keep=dict(section=0, block=0, claim=0))
 
         def model(prompt, data):
+            if prompt == contracts_mod.DUPLICATE_PROMPT:
+                return {"verdicts": [dict(pair=row["pair"], verdict=verdict) for row in data["pairs"]] if verdict else []}
             requests.append((prompt, data))
             if prompt.startswith("Plan one coherent"):
                 return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
@@ -248,17 +249,25 @@ class RevisionDeletionTests(unittest.TestCase):
 
 
 
-    def test_different_unconfirmed_evidence_keeps_both_numeric_claims(self):
-        candidate, markdown, ids, _ = self.run_synthesis(audit=True)
+    def test_an_unjudged_pair_is_recorded_in_the_run_directory_only(self):
+        with TemporaryDirectory() as temp:
+            candidate, markdown, ids, _ = self.run_synthesis(audit=True, temp=temp)
+            record = common.load_record(Path(temp) / "first" / "numeric-duplicate-notices.json")
         self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
         self.assertEqual(markdown.count('6.5%'), 2)
-        self.assertTrue(any('\u62ff\u4e0d\u51c6' in text for text in candidate['limitations']))
+        self.assertTrue(any('拿不准' in note for note in record['notes']))
+        self.assertFalse(any('拿不准' in text for text in candidate['limitations']))
 
-    def test_review_cannot_delete_unconfirmed_numeric_claim(self):
-        candidate, markdown, ids, _ = self.run_synthesis(review=True)
+    def test_a_repeat_the_model_judges_redundant_is_deleted_before_review(self):
+        candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='redundant')
+        self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'omitted')
+        self.assertEqual(markdown.count('6.5%'), 1)
+        self.assertTrue(any(text.startswith('删重：') for text in candidate['limitations']))
+
+    def test_review_cannot_delete_a_numeric_claim(self):
+        candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='analysis')
         self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
         self.assertEqual(markdown.count('6.5%'), 2)
-        self.assertTrue(any('\u62ff\u4e0d\u51c6' in text for text in candidate['limitations']))
 
 
 if __name__ == "__main__":

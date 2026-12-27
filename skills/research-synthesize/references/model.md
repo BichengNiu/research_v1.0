@@ -39,14 +39,14 @@
 - 完全重复或同义：统一表达，保留全部支持来源；必要时指出转载关系。
 - 互补：组合成可独立表达的综合信息单元，不漏掉条件、限定、反例及必要背景。
 - 差异：先核对来源、统计对象、指标、期间、单位、口径、估计/预测性质及发布时间；不可比不计算平均或排名。真实矛盾并列呈现，不擅自裁决。
-- 关系：明确时间、并列、递进、对比、条件、转折、原因、机制及限定关系。来源观点归属于来源；综合判断区分于来源直接陈述。允许不同数值、观点和来源共同支持比较或综合主张；保留各自对象、口径、期间、单位、方向、归属和限定，不把不同值混为同一事实。加减差值只能按第4节的算式字段给出，不引入外部事实；不自行计算比率、增速、占比等其他派生值。顺序或可比性不明时中性并列，不推断修订或方向。
+- 关系：明确时间、并列、递进、对比、条件、转折、原因、机制及限定关系。来源观点归属于来源；综合判断区分于来源直接陈述。允许不同数值、观点和来源共同支持比较或综合主张；保留各自对象、口径、期间、单位、方向、归属和限定，不把不同值混为同一事实。加减差值和占比只能按第4节的算式字段给出，不引入外部事实；不自行计算增速等其他派生值。顺序或可比性不明时中性并列，不推断修订或方向。
 - 重要性：依据目标判断核心事实、主要数值、重大差异、关键限定、反例及理解核心内容所需的背景。不得为提高纳入率而事后调低重要性。归并重复表达；不得以篇幅为由省略重要证据。仅在明确范围收窄或其他有据的实质原因下记录遗漏理由，不能隐藏改变结论的证据。
 
 ## 4. 分节输出契约
 Return only {"blocks":[body blocks],"important_evidence":[IDs],"limitations":[strings]}.
 ### 正文块契约
 
-- 对同单位、同口径的加减，正文以 `{calc:0}` 占位并提供 `calculations` 数组；表格单元格写 `{"calculation":{"operator":"-","operands":[{"evidence_id":"@E1"},{"evidence_id":"@E2"}]}}`。操作数须为本句或本行引用的证据，运算符仅限 `+`、`-`，不填写计算结果。正文注明“据此计算”，表格列名说明是计算值。允许精确换算量级，不得四舍五入。
+- 对同单位、同口径的加减和“部分÷总量”占比，正文以 `{calc:0}` 占位并提供 `calculations` 数组；表格单元格写 `{"calculation":{"operator":"-","operands":[{"evidence_id":"@E1"},{"evidence_id":"@E2"}]}}`。操作数须为本句或本行引用的证据，运算符仅限 `+`、`-`、`/`，不填写计算结果。占比写 `{"operator":"/","operands":[部分,总量],"decimals":1}`，`decimals` 取 0–2，结果由程序四舍五入并带 `%`。正文注明“据此计算”，表格列名说明是计算值。其他数字允许精确换算量级，不得四舍五入。
 - Order blocks as they appear. Heading levels are 2 or 3. Paragraphs use {"kind":"paragraph","claims":[{"text":"...","evidence_ids":["@E1"]}]}; each claim is one sentence with nonempty evidence_ids, and note is optional for a secondary qualification. If the institution is already named in the same paragraph or table, do not repeat it in each claim.
 - Lists use {"kind":"ul","items":[[claim,...]]} or ol. Tables use {"kind":"table","headers":[...],"rows":[{"cells":[...],"evidence_ids":[...]}]}; each row cites its evidence and has one cell per header. A row or table may have its own note.
 

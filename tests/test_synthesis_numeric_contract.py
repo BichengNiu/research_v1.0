@@ -89,8 +89,34 @@ class NumericContractTests(unittest.TestCase):
             calculate(formula, {'a', 'b'}, evidence)
         evidence['b']['quote'] = '出口 10,325.0'
         evidence['a']['unit'] = evidence['b']['unit'] = '%'
-        with self.assertRaisesRegex(ValueError, 'ratio'):
+        with self.assertRaisesRegex(ValueError, 'percentages'):
             calculate(formula, {'a', 'b'}, evidence)
+
+    def test_a_share_of_a_total_is_rounded_by_the_program_and_supports_the_sentence(self):
+        road, total = 'E' + '1' * 24, 'E' + '2' * 24
+        evidence = {road: {'quote': '道路用电 10,281 GWh', 'value_literal': '10,281', 'unit': 'GWh'},
+                    total: {'quote': '交通用电合计 15,627 GWh', 'value_literal': '15,627', 'unit': 'GWh'}}
+        formula = {'operator': '/', 'operands': [{'evidence_id': road}, {'evidence_id': total}], 'decimals': 1}
+        self.assertEqual(calculate(formula, {road, total}, evidence), '65.8%')
+        self.assertEqual(calculate(dict(formula, decimals=0), {road, total}, evidence), '66%')
+        self.assertEqual(calculate(dict(formula, decimals=2), {road, total}, evidence), '65.79%')
+        units = []
+        claim = {'text': '据此计算，道路用电占交通用电的{calc:0}', 'evidence_ids': [road, total],
+                 'calculations': [formula]}
+        for row in evidence.values():
+            row.update(source='sources/table.txt', location='table')
+        compile_block({'kind': 'paragraph', 'claims': [claim]}, evidence, True, units, [])
+        self.assertIn('65.8%', units[0]['statement'])
+        validate_claim_support(units[0]['statement'], [road, total], evidence, 'claim', calculations=[formula])
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            validate_claim_support(units[0]['statement'], [road, total], evidence, 'claim')
+        for bad in (dict(formula, decimals=3), {key: formula[key] for key in ('operator', 'operands')},
+                    dict(formula, operator='*')):
+            with self.assertRaises(ValueError):
+                calculate(bad, {road, total}, evidence)
+        evidence[total].update(value_literal='0', quote='合计 0 GWh')
+        with self.assertRaisesRegex(ValueError, 'zero'):
+            calculate(formula, {road, total}, evidence)
 
     def test_calculated_cell_is_printed_and_carried_to_validation(self):
         a, b = 'E' + '1' * 24, 'E' + '2' * 24

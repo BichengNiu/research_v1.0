@@ -87,6 +87,21 @@ SYNTHESIS_OUTPUT_TOKENS = 14000
 SYNTHESIS_INPUT_BYTES = 160000
 
 
+DUPLICATE_PROMPT = (
+    "Each pair names two units of one draft article that print an equal number: a body sentence (正文句) or a table "
+    "row (表格行). Judge every pair and return only "
+    '{"verdicts":[{"pair":1,"verdict":"redundant"}]} with one entry per supplied pair. verdict is one of: '
+    '"redundant"（同一事实且多余）: both state the same fact and one merely repeats it — 正文同一个数字说两遍、'
+    "两张表里同一行（行名可以不同）、正文整句只是念表格数字，都算重复； "
+    '"analysis"（同一事实但用于比较或分析）: 正文引用表中关键数字做比较或判断，不算重复； '
+    '"different"（不是同一事实）: the numbers measure different indicators, periods, places, scopes or units. '
+    "For a sentence paired with a table row, judge the whole sentence against the whole table: when it only reads "
+    "that table's figures aloud, the pair is redundant although one row holds only some of its numbers. "
+    "Do not rewrite anything; the program chooses which side is removed and checks that no number is lost.")
+# One verdict costs about twenty output tokens.
+DUPLICATE_PAIRS_PER_CALL = SYNTHESIS_OUTPUT_TOKENS // 20
+
+
 # Keep the section capacity reserve used to create existing outlines.
 SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES = 12354
 

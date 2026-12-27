@@ -1,153 +1,155 @@
-"""Conservative numeric duplicate candidates before semantic review."""
+"""Numeric duplicates: the program pairs equal numbers, the model judges each pair, the program deletes."""
+from collections import defaultdict
+import json
 import re
 import unicodedata
 
-from research_core.document.calculation import calculate
-from research_core.document.syntax import CELL_SEPARATOR
-from research_core.document.attribution import AMOUNT, MAGNITUDE, scaled_amounts
-from research_core.validate import numeric_spans
-from research_app.stages.synthesis import patch
+from research_app import calls, host
+from research_app.stages.synthesis import contracts as synthesis_contracts_mod, draft as draft_mod, patch
+from research_core import common
+from research_core.document.attribution import MAGNITUDE, scaled_amounts
 
-CLAUSES = re.compile(r'(?<!\d),|,(?!\d)|[，；;。]')
-
-
-def normalized(text):
-    return re.sub(r'[^\w]+', '', unicodedata.normalize('NFKC', text))
-
-
-def known(value):
-    return value is not None and str(value).strip().casefold() not in ('', 'unknown')
-
-
-def quantities(text):
-    """The scaled quantities a sentence states; dates, years and other labels are not facts."""
-    values = set()
-    for start, end, _ in numeric_spans(dict(text=text, kind='paragraph')):
-        magnitude = MAGNITUDE.match(text, end)
-        values.update(scaled_amounts(text[start:magnitude.end() if magnitude else end]))
-    return values
-
-
-def holds(row, number):
-    literal = row.get('value_literal') if known(row.get('value_literal')) else row.get('value')
-    return known(literal) and scaled_amounts(str(literal), row.get('unit')) == [number]
-
-
-def registered(row, number):
-    """The evidence's own value, printed only once in its quote, so a sentence writing it states that fact."""
-    if not holds(row, number):
-        return False
-    quote = unicodedata.normalize('NFKC', row.get('quote') or '')
-    occurrences = []
-    for match in AMOUNT.finditer(quote):
-        magnitude = MAGNITUDE.match(quote, match.end())
-        token = quote[match.start():magnitude.end() if magnitude else match.end()]
-        occurrences.extend(scaled_amounts(token, row.get('unit')))
-    return occurrences.count(number) == 1
+VERDICTS = ('redundant', 'analysis', 'different')
+PLACE = ('section', 'block', 'claim')
+PERCENT = re.compile(r'%|per ?cent(?:age)?|百分比?')
 
 
 def base_unit(row):
-    unit = row.get('unit')
-    return MAGNITUDE.sub('', unicodedata.normalize('NFKC', unit)).strip().casefold() if known(unit) else ''
+    """The evidence unit without its magnitude, '' when unrecorded; every spelling of percent is one unit."""
+    unit = MAGNITUDE.sub('', unicodedata.normalize('NFKC', str(row.get('unit') or ''))).strip().casefold()
+    return '' if unit == 'unknown' else '%' if PERCENT.fullmatch(unit) else unit
+
+
+def holds(row, number):
+    literal = str(row.get('value_literal') or row.get('value') or '')
+    return [abs(value) for value in scaled_amounts(literal, row.get('unit'))] == [abs(number)]
 
 
 def comparable(first, second, evidence, number):
     """Sentences writing one number are compared unless their evidence records it in two different units."""
     if set(first['evidence_ids']) & set(second['evidence_ids']):
         return True
-    units = [{base_unit(evidence[eid]) for eid in claim['evidence_ids'] if holds(evidence[eid], number)}
-             for claim in (first, second)]
+    units = [{base_unit(evidence[eid]) for eid in unit['evidence_ids'] if holds(evidence[eid], number)}
+             for unit in (first, second)]
     return not all(units) or '' in units[0] | units[1] or bool(units[0] & units[1])
 
 
-def same_fact(a, b, evidence, number):
-    """Whether evidence a and b record one fact with this value."""
-    x, y = evidence[a], evidence[b]
-    if not (registered(x, number) and registered(y, number)):
-        return False
-    position = ('source', 'chunk_id', 'value_start')
-    fields = ('indicator', 'reference_period', 'geography', 'unit', 'original_institution', 'basis', 'qualifier')
-    return a == b or any(all(known(x.get(k)) and x.get(k) == y.get(k) for k in group)
-                         for group in (position, fields))
+def numbered_units(drafts, titles, evidence):
+    """Every sentence and table row that prints a quantity, in reading order."""
+    found = []
+    for section, draft in sorted(drafts.items()):
+        for number, block in enumerate(draft['blocks']):
+            for claim, (group, position) in enumerate(patch.claim_slots(block) or ()):
+                sentence = group[position]
+                if not (numbers := patch.printed(block, sentence, evidence)):
+                    continue
+                cells = patch.rendered(sentence, evidence)
+                row = 'cells' in sentence
+                text = ('；'.join(f'{header}：{cell}' for header, cell in zip(block['headers'], cells))
+                        if row else cells[0])
+                if note := sentence.get('note'):
+                    text += f'（附注：{note}）'
+                found.append(dict(place=(section, number, claim), title=titles[section], row=row, text=text,
+                                  numbers=numbers, evidence_ids=sentence['evidence_ids']))
+    return found
 
 
-def matches(target, kept, evidence, number):
-    """The target's evidence whose fact with this number the kept sentence cites."""
-    return {a for a in target['evidence_ids']
-            if any(same_fact(a, b, evidence, number) for b in kept['evidence_ids'])}
+def candidates(found, evidence):
+    """Index pairs of units printing an equal quantity whose units can match; identical rows always pair."""
+    pairs = []
+    for first, a in enumerate(found):
+        for second in range(first + 1, len(found)):
+            b = found[second]
+            sizes = {abs(number) for number in b['numbers']}
+            if (a['row'] and b['row'] and a['numbers'] == b['numbers']
+                    or any(abs(number) in sizes and comparable(a, b, evidence, number) for number in a['numbers'])):
+                pairs.append((first, second))
+    return pairs
 
 
-def restated(target, kept, evidence):
-    """Every quantity and every cited evidence of the target stands in the kept sentence as the same fact."""
-    found = [matches(target['claim'], kept['claim'], evidence, number) for number in target['facts']]
-    return all(found) and set().union(*found) == set(target['claim']['evidence_ids'])
+def request(found, pairs):
+    """The judging payload of some pairs: each unit once, then the pairs naming them."""
+    shown = sorted({index for pair in pairs for index in pair})
+    return dict(units=[dict(id=f'U{index}', section=found[index]['title'],
+                            kind='表格行' if found[index]['row'] else '正文句', text=found[index]['text'])
+                       for index in shown],
+                pairs=[dict(pair=number, a=f'U{a}', b=f'U{b}') for number, (a, b) in enumerate(pairs, 1)])
 
 
-def adds_nothing(target, kept):
-    """A sentence repeated in other words has no clause without a quantity, which would state something more."""
-    return (normalized(target) in normalized(kept)
-            or all(quantities(clause) for clause in CLAUSES.split(target) if normalized(clause)))
+def batches(found, pairs):
+    """Split the pairs only when one request would exceed the input or output capacity."""
+    batch = []
+    for pair in pairs:
+        if batch and (len(batch) == synthesis_contracts_mod.DUPLICATE_PAIRS_PER_CALL
+                      or len(json.dumps(request(found, [*batch, pair]), ensure_ascii=False).encode('utf-8'))
+                      > synthesis_contracts_mod.SYNTHESIS_INPUT_BYTES):
+            yield batch
+            batch = []
+        batch.append(pair)
+    if batch:
+        yield batch
 
 
-def candidates(drafts, evidence):
-    """Return safe deletion proposals and uncertain pairs, with original zero-based locations."""
-    entries = []
-    for section, draft in drafts.items():
-        for block_index, block in enumerate(draft['blocks']):
-            for ordinal, (group, position) in enumerate(patch.claim_slots(block) or ()):
-                claim = group[position]
-                if 'cells' in claim:
-                    text = CELL_SEPARATOR.join(calculate(cell['calculation'], claim['evidence_ids'], evidence)
-                                    if isinstance(cell, dict) else cell for cell in claim['cells'])
-                else:
-                    text = claim['text']
-                    for i, formula in enumerate(claim.get('calculations', [])):
-                        text = text.replace('{calc:' + str(i) + '}', calculate(formula, claim['evidence_ids'], evidence))
-                if facts := quantities(text):
-                    headers = block['headers'] if 'cells' in claim else []
-                    entries.append(dict(place=(section, block_index, ordinal), block=block, claim=claim,
-                                        text=text, facts=facts, table=block['kind'] == 'table',
-                                        numbers=set(scaled_amounts(text)),
-                                        stated=set(scaled_amounts(CELL_SEPARATOR.join([*headers, text])))))
-    proposals, unsure, removed, reported = [], [], set(), set()
-    for index, current in enumerate(entries):
-        if current['place'] in removed:
-            continue
-        for later in entries[index + 1:]:
-            if later['place'] in removed:
-                continue
-            shared = [number for number in current['facts'] & later['facts']
-                      if comparable(current['claim'], later['claim'], evidence, number)]
-            if not shared:
-                continue
-            if not all(matches(current['claim'], later['claim'], evidence, number) for number in shared):
-                if later['place'] not in reported:
-                    unsure.append((later['place'], current['place'], later['text'],
-                                   '数值相同但不能确认不同证据是同一事实'))
-                    reported.add(later['place'])
-                continue
-            # A table wins over prose regardless of their order; otherwise keep the earlier item.
-            target, kept = (current, later) if later['table'] and not current['table'] else (later, current)
-            complete = (target['facts'] <= kept['facts'] and target['numbers'] <= kept['stated']
-                        and restated(target, kept, evidence))
-            if target['table']:
-                restates = (target['place'][:2] != kept['place'][:2] and kept['table']
-                            and patch.columns(target['block'], target['claim'])
-                            == patch.columns(kept['block'], kept['claim']))
-            elif kept['table']:
-                restates = normalized(target['text']) == normalized(kept['text'])
-            else:
-                restates = adds_nothing(target['text'], kept['text'])
-            if complete and restates and target['claim'].get('note') == kept['claim'].get('note'):
-                section, block, claim = target['place']
-                keep_section, keep_block, keep_claim = kept['place']
-                proposals.append(dict(section=section, block=block, claim=claim,
-                                      keep=dict(section=keep_section, block=keep_block, claim=keep_claim)))
-                removed.add(target['place'])
-                if target is current:
-                    break
-            elif target['place'] not in reported:
-                unsure.append((target['place'], kept['place'], target['text'],
-                               '数值或措辞含额外信息，无法机械确认重复及其分析作用'))
-                reported.add(target['place'])
-    return proposals, unsure
+def read_verdicts(response, count):
+    common.fields(response, ('verdicts',), label='duplicate judgement')
+    rows = common.sequence(response['verdicts'], 'verdicts')
+    if any(not isinstance(row, dict) or row.get('pair') not in range(1, count + 1)
+           or row.get('verdict') not in VERDICTS for row in rows):
+        raise ValueError('each verdict must be {pair, verdict} with a supplied pair number and a listed verdict')
+    return [[row['pair'], row['verdict']] for row in rows]
+
+
+def judge(ctx, found, pairs):
+    """The model's verdict for each pair, None where it gave none. Transport and quota errors pause the run."""
+    prompt, verdicts = synthesis_contracts_mod.DUPLICATE_PROMPT, []
+    for batch in batches(found, pairs):
+        payload = request(found, batch)
+        identity = common.key([prompt, payload])
+
+        def compute():
+            try:
+                _, rows = calls.checked_call(
+                    ctx.generate, prompt, payload, lambda response: read_verdicts(response, len(batch)),
+                    attempts=3, error_prefix='删重判断校验失败：',
+                    reject=lambda response, exc: draft_mod.save_rejected(ctx.root, 'duplicate', response, exc))
+            except (host.ModelTransportError, host.OutputTruncated):
+                raise
+            except ValueError:
+                rows = []  # every pair stays and is recorded as uncertain
+            return dict(identity=identity, verdicts=rows), rows
+
+        rows = calls.cached(ctx.root / f'duplicate-{identity[:16]}.json', compute,
+                            read=lambda record: record['verdicts'], reused=ctx.generate)
+        given = dict(rows)
+        verdicts += [given.get(number) for number in range(1, len(batch) + 1)]
+    return verdicts
+
+
+def deduplicate(ctx, drafts, titles, judged):
+    """Deletion proposals and unanswered pairs of {section: draft}.
+
+    ``judged`` maps the two texts of a pair to its verdict and is extended in place, so a later pass asks only about
+    sentences that changed.
+    """
+    found = numbered_units(drafts, titles, ctx.evidence)
+    pairs = candidates(found, ctx.evidence)
+    keys = [(found[a]['text'], found[b]['text']) for a, b in pairs]
+    new = {key: pair for key, pair in zip(keys, pairs) if key not in judged}
+    judged.update(zip(new, judge(ctx, found, list(new.values()))))
+    partners, targets, unanswered = defaultdict(list), set(), []
+    for (a, b), key in zip(pairs, keys):
+        if judged[key] is None:
+            unanswered.append((found[b]['place'], found[a]['place'], found[b]['text'], 'AI 未返回判断'))
+        elif judged[key] == 'redundant':
+            partners[a].append(b)
+            partners[b].append(a)
+            # Text repeating a table goes; between two texts or two rows the later one goes.
+            targets.add(a if found[b]['row'] and not found[a]['row'] else b)
+
+    def location(index):
+        return dict(zip(PLACE, found[index]['place']))
+
+    # Sentences go before rows, so a row is only dropped against what still stands.
+    deletions = [dict(location(target), keeps=[location(index) for index in sorted(partners[target])])
+                 for target in sorted(targets, key=lambda index: (found[index]['row'], -index))]
+    return deletions, unanswered

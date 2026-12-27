@@ -101,9 +101,9 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
         from research_core.document.calculation import calculate
         for formula in calculations:
             result = calculate(formula, refs, evidence)
-            unit = evidence[formula['operands'][0]['evidence_id']].get('unit')
-            supported.add(Decimal(result))
-            supported.update(scaled_amounts(result, unit))
+            supported.add(Decimal(result.rstrip('%')))
+            if not result.endswith('%'):  # a share has no unit, so no magnitude of the operands applies to it
+                supported.update(scaled_amounts(result, evidence[formula['operands'][0]['evidence_id']].get('unit')))
     # An unsigned number may state a decline ("下降11%" for -11.0); the direction is the review's to judge.
     supported |= {-number for number in supported if number < 0}
     months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS

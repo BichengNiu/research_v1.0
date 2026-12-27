@@ -7,9 +7,11 @@ import unicodedata
 
 from research_core import document
 from research_core.common import nonempty
-from research_core.document.attribution import scaled_amounts
+from research_core.document.attribution import MAGNITUDE, scaled_amounts
+from research_core.document.calculation import calculate
 from research_core.document.syntax import CELL_SEPARATOR
 from research_core.document.validate import unit_statement
+from research_core.validate import numeric_spans
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 
@@ -158,10 +160,46 @@ def add_covers(sentence, evidence_ids, numbers):
                               numbers=merged(covers["numbers"], numbers))
 
 
+def rendered(sentence, evidence=None):
+    """The cells of a row, or the text of a claim as one cell, with calculated values written out.
+
+    Without evidence a calculation stays unwritten, so it never counts as a printed number.
+    """
+    if "cells" in sentence:
+        return [cell if not isinstance(cell, dict)
+                else calculate(cell["calculation"], sentence["evidence_ids"], evidence) if evidence else ""
+                for cell in sentence["cells"]]
+    text = sentence.get("text") or ""
+    for index, formula in enumerate(sentence.get("calculations", ()) if evidence else ()):
+        text = text.replace("{calc:%d}" % index, calculate(formula, sentence["evidence_ids"], evidence))
+    return [text]
+
+
+def quantities(text, column=None):
+    """The quantities a text states, scaled by their own or the column header's magnitude.
+
+    Dates and year labels are not quantities.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    found = set()
+    for start, end, _ in numeric_spans(dict(text=text, kind="paragraph")):
+        magnitude = MAGNITUDE.match(text, end)
+        token = text[start:magnitude.end() if magnitude else end]
+        found.update(scaled_amounts(token, None if token.endswith("%") else column))
+    return found
+
+
+def printed(block, sentence, evidence=None):
+    """The quantities a sentence prints: a row's cells under their column headers, or a claim, with its note."""
+    headers = block.get("headers", ()) if "cells" in sentence else [None]
+    found = [quantities(str(cell), header) for cell, header in zip(rendered(sentence, evidence), headers)]
+    return set().union(quantities(sentence.get("note") or ""), *found)
+
+
 def lost_numbers(covers, block, sentence):
     """The numbers of the deleted repeats that the sentence no longer prints."""
-    printed = scaled_amounts(sentence_text(block, sentence))
-    return [number for number in covers["numbers"] if Decimal(number) not in printed]
+    held = printed(block, sentence)
+    return [number for number in covers["numbers"] if Decimal(number) not in held]
 
 
 def carry_covers(old, new):
@@ -213,41 +251,49 @@ def columns(block, row):
     return Counter([(None, label), *zip(map(squashed, block["headers"][1:]), cells)])
 
 
-def deletion_check(drafts, place, keep, deleted):
-    """(printed numbers the kept sentence holds, None) for an allowed deletion, else (None, reason).
+def deletion_check(drafts, place, keeps, deleted, evidence=None):
+    """({kept location: the numbers it holds}, None) for an allowed deletion, else (None, reason).
 
-    Only mechanical facts: the kept sentence exists and stays, it prints every number of the deleted one, and a
-    table row leaves only for the same row of another table. Whether the two state one fact is the model's call.
+    Only mechanical facts: kept sentences exist and stay, and together they print every number of the deleted one
+    (a sentence writing "下降7%" prints a row's -7%). Whether they state one fact is the model's call.
     """
-    target, kept = sentence_at(drafts, place), sentence_at(drafts, keep)
+    target = sentence_at(drafts, place)
     if target is None or place[2] is None or place in deleted:
         return None, "要删的句子不存在"
-    if kept is None or keep == place or keep in deleted:
+    gone = deleted | {place}
+    standing = {}
+    for keep in keeps:
+        found = sentence_at(drafts, keep)
+        # A kept note stays only while its block keeps a claim.
+        if (found is not None and keep not in gone
+                and (keep[2] is not None
+                     or any((keep[0], keep[1], claim) not in gone for claim in range(len(claim_slots(found[0])))))):
+            standing[keep] = found
+    if not standing:
         return None, "保留句不存在或已被删除"
     block, sentence = target
     # A block whose note is kept for a deleted sentence must not lose its last claim.
     if "covers" in block and all((place[0], place[1], claim) in deleted
                                  for claim in range(len(claim_slots(block))) if claim != place[2]):
         return None, "删除后承载保留附注的正文块将消失"
-    if keep[2] is None and all((keep[0], keep[1], claim) in deleted or (keep[0], keep[1], claim) == place
-                               for claim in range(len(claim_slots(kept[0])))):
-        return None, "保留附注所在正文块将消失"
-    if "cells" in sentence and ((keep[0], keep[1]) == (place[0], place[1]) or "cells" not in kept[1]
-                                or columns(*target) - columns(*kept)):
+    required = printed(block, sentence, evidence) | set(map(Decimal, sentence.get("covers", {}).get("numbers", ())))
+    if not required and "cells" in sentence and not any(
+            "cells" in kept and keep[:2] != place[:2] and not columns(block, sentence) - columns(held, kept)
+            for keep, (held, kept) in standing.items()):
         return None, "表格行只有在另一张表的相同列头下已有同一行时才能删除"
-    text, kept_text = sentence_text(*target), sentence_text(*kept)
-    held = scaled_amounts(kept_text)
-    required = merged(scaled_amounts(text),
-                      map(Decimal, sentence.get("covers", {}).get("numbers", ())))
-    found, lacking = [], []
-    for number in required:
-        if number in held:
-            found.append(number)
+    shown = {keep: printed(*found, evidence) for keep, found in standing.items()}
+    holders, lacking = {keep: [] for keep in standing}, []
+    for number in sorted(required):
+        for keep, (_, kept) in standing.items():
+            unsigned = number < 0 and "cells" not in kept and -number in shown[keep]
+            if number in shown[keep] or unsigned:
+                holders[keep].append(-number if number not in shown[keep] else number)
+                break
         else:
             lacking.append(number)
     if lacking:
         return None, "保留句缺少数字 " + "、".join(format(number, "f") for number in lacking)
-    return found, None
+    return holders, None
 
 
 def without_empty_headings(blocks):
@@ -261,27 +307,35 @@ def without_empty_headings(blocks):
         blocks = kept
 
 
-def delete_duplicates(drafts, deletions):
-    """Delete repeated sentences from {section: draft}; each deletion is {section, block, claim, keep}, and a keep
-    without a section names a sentence of the same section.
+def kept_places(row):
+    """(section, block, claim) of each sentence a deletion keeps; one without a section is in the same section."""
+    return [(row["section"] if keep["section"] is None else keep["section"], keep["block"], keep["claim"])
+            for keep in row["keeps"]]
+
+
+def delete_duplicates(drafts, deletions, evidence=None):
+    """Delete repeated sentences from {section: draft}; each deletion is {section, block, claim, keeps}.
 
     Returns the revised drafts, {deletion number: why it was refused and its sentence stays} and the new location of
-    every surviving sentence. The deleted side records its evidence as duplicate_evidence; the kept sentence records
-    that evidence and its numbers as covers, which later patches and deletions must preserve.
+    every surviving sentence. The deleted side records its evidence as duplicate_evidence; the kept sentences record
+    the numbers they hold as covers, which later patches and deletions must preserve, and the first of them records
+    that evidence.
     """
     revised = deepcopy(drafts)
     deleted, refused = set(), {}
     for number, row in enumerate(deletions):
         place = (row["section"], row["block"], row["claim"])
-        keep = (place[0] if row["keep"]["section"] is None else row["keep"]["section"],
-                row["keep"]["block"], row["keep"]["claim"])
-        found, reason = deletion_check(revised, place, keep, deleted)
+        holders, reason = deletion_check(revised, place, kept_places(row), deleted, evidence)
         if reason:
             refused[number] = reason
             continue
-        sentence, kept = sentence_at(revised, place)[1], sentence_at(revised, keep)[1]
-        passed = sentence.get("covers", {}).get("evidence_ids", [])
-        add_covers(kept, merged(passed, sentence["evidence_ids"]), (format(number, "f") for number in found))
+        sentence = sentence_at(revised, place)[1]
+        passed = merged(sentence.get("covers", {}).get("evidence_ids", []), sentence["evidence_ids"])
+        principal = next((keep for keep, held in holders.items() if held), next(iter(holders)))
+        for keep, held in holders.items():
+            if held or keep == principal:
+                add_covers(sentence_at(revised, keep)[1], passed if keep == principal else [],
+                           [format(value, "f") for value in held])
         draft = revised[place[0]]
         draft["duplicate_evidence"] = merged(draft.get("duplicate_evidence", []), sentence["evidence_ids"])
         deleted.add(place)
@@ -331,7 +385,7 @@ def deletion_row(row):
             or keep.get("section") is not None and type(keep["section"]) is not int):
         raise ValueError('a deletion must contain block, claim, "delete": true and keep {section, block, claim}')
     return dict(block=row["block"], claim=row["claim"],
-                keep=dict(section=keep.get("section"), block=keep["block"], claim=keep["claim"]))
+                keeps=[dict(section=keep.get("section"), block=keep["block"], claim=keep["claim"])])
 
 
 def patched_claim(old, patch, headers=()):

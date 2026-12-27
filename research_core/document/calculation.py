@@ -1,5 +1,5 @@
-"""Explicit, source-backed addition and subtraction of two quantities."""
-from decimal import Decimal, localcontext
+"""Explicit, source-backed addition, subtraction and part-of-total share of two quantities."""
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import unicodedata
 
 from research_core.common import fields, nonempty
@@ -8,9 +8,16 @@ from research_core.document.syntax import require
 
 
 def calculate(formula, refs, evidence):
-    """Return an exact decimal result from two cited, printed operands of the same unit."""
-    fields(formula, ('operator', 'operands'), label='calculation')
-    require(formula['operator'] in ('+', '-'), 'calculation operator must be + or -')
+    """Return the result of two cited, printed operands of the same unit.
+
+    A sum or difference is exact. ``/`` is part over total, written as a percentage with 0-2 ``decimals``.
+    """
+    operator = formula.get('operator') if isinstance(formula, dict) else None
+    ratio = operator == '/'
+    fields(formula, ('operator', 'operands', *(('decimals',) if ratio else ())), label='calculation')
+    require(operator in ('+', '-', '/'), 'calculation operator must be +, - or /')
+    if ratio:
+        require(type(formula['decimals']) is int and 0 <= formula['decimals'] <= 2, 'share decimals must be 0, 1 or 2')
     operands = formula['operands']
     require(isinstance(operands, list) and len(operands) == 2, 'calculation needs two operands')
     values, units = [], []
@@ -32,12 +39,16 @@ def calculate(formula, refs, evidence):
         require(nonempty(unit) and unit.strip().casefold() != 'unknown', 'calculation operand unit is missing')
         require('%' not in unit and '％' not in unit and '‰' not in unit and
                 'percent' not in unit.casefold() and '百分' not in unit,
-                'ratio calculations are not supported')
+                'calculation operands must not be percentages or rates')
         values.append(value)
         units.append(unicodedata.normalize('NFKC', unit).strip().casefold())
     require(units[0] == units[1], 'calculation operand units differ')
+    if ratio:
+        require(values[1] != 0, 'share total must not be zero')
+        share = (values[0] * 100 / values[1]).quantize(Decimal(1).scaleb(-formula['decimals']), ROUND_HALF_UP)
+        return format(share, 'f') + '%'
     precision = max(0, *(-value.as_tuple().exponent for value in values))
     with localcontext() as context:
         context.prec = max(value.adjusted() for value in values) + precision + 3
-        result = values[0] + values[1] if formula['operator'] == '+' else values[0] - values[1]
+        result = values[0] + values[1] if operator == '+' else values[0] - values[1]
         return format(result, f'.{precision}f')
