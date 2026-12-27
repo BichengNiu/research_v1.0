@@ -64,6 +64,11 @@ def compact_review_rows(rows):
 
 
 class UnitDoubt(unittest.TestCase):
+    def test_compound_unit_surrounding_its_number(self):
+        atom = dict(value="9.8", value_literal="9.8", unit="USD billion", relation_anchors=[])
+        self.assertFalse(common.unit_doubt(dict(atom, quote="Revenue was USD 9.8 billion.")))
+        self.assertTrue(common.unit_doubt(dict(atom, quote="USD 9.8 million and 3 billion people.")))
+
     def test_unit_printed_in_quote_or_anchor_is_not_doubted(self):
         base = dict(value="5", value_literal="5", quote="Exports were 5 million barrels.", relation_anchors=[])
         self.assertFalse(common.unit_doubt(dict(base, unit="million barrels")))
