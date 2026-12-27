@@ -131,17 +131,13 @@ def build_group(group, generate, *, ctx, outline, revision):
 
 
 def merged_validation(ctx, candidate_sections, outline):
-    evidence, task, zh = ctx.evidence, ctx.task, ctx.zh
+    evidence, task = ctx.evidence, ctx.task
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
     try:
         body, markdown, _ = document.compile_body(draft, evidence, task)
     except ValueError as exc:
         raise draft_mod.locate_defect(exc, draft, task) from exc
     return draft, dispositions, mapping, summaries, body, markdown
-
-
-def strip(text):
-    return re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
 
 
 def revalidated(ctx, draft, section, *, title):

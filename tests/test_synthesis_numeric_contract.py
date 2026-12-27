@@ -36,6 +36,13 @@ class NumericContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
             validate_claim_support('总支出7187美元', ['e'], evidence, 'claim')
 
+    def test_a_table_cell_may_print_the_bare_value_of_a_literal_that_carries_its_magnitude(self):
+        evidence = {'e': {'quote': '氮氧化物排放量为823.4万吨', 'value_literal': '823.4万吨', 'unit': '万吨'}}
+        validate_claim_support('氮氧化物\t823.4', ['e'], evidence, 'row')
+        for text in ('氮氧化物排放823.4吨', '氮氧化物\t82.34'):
+            with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+                validate_claim_support(text, ['e'], evidence, 'row')
+
     def test_adjacent_table_cells_are_separate_numbers(self):
         a = 'E' + '1' * 24
         evidence = {a: {'quote': 'IRA | 98 | 672', 'value_literal': '98', 'unit': 'USD million'}}

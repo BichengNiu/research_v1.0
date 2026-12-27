@@ -1,5 +1,4 @@
 import unittest
-from copy import deepcopy
 from pathlib import Path
 
 from research_app.stages.synthesis import context, deduplicate, draft, patch, pipeline

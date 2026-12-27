@@ -3,7 +3,6 @@ import re
 import unicodedata
 from decimal import Decimal, localcontext
 
-from research_core.common import nonempty
 from research_core.numbers import NUM, normalize_number
 from research_core.document.syntax import CELL_SEPARATOR, require
 from research_core.document.values import known
@@ -14,11 +13,6 @@ REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强
 
 # A hyphen after a number or percent sign joins a range (3%-4%, 2026-2027); it is not a minus sign.
 AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?<![\d.%％])' + NUM)
-
-
-
-INTERNAL_PROSE = re.compile(r'短证据\s*ID|\bevidence_ids\b|(?:原句|原文)未明示(?:地域|范围)|按正文归属为'
-                            r'|@E\d+\b|\bE[0-9a-f]{6,23}\b', re.I)
 
 
 def amount_tokens(text):
@@ -79,13 +73,6 @@ def scaled_amounts(text, unit=None):
     return result
 
 
-def valid_source_name(text):
-    return (text.casefold().strip(' ：:') not in {'报告', '该报告', '未知', 'report', 'unknown'}
-            and not text.rstrip().endswith(('：', ':'))
-            # A reporting verb left on the name (Emirates NBD认为) is quoted wording, not an institution.
-            and not REPORTING.search(text.rstrip()[-2:]))
-
-
 def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None):
     tabular = CELL_SEPARATOR in text if tabular is None else tabular
     rows = [evidence[eid] for eid in refs]
@@ -102,7 +89,9 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
         if raw != scaled and not tabular:
             local -= raw
         elif tabular:
-            local |= raw
+            # The bare digits too: "823.4万吨" fills a cell printed 823.4 under a 万吨 header.
+            local |= raw | {Decimal(normalize_number(match[0]))
+                            for match in AMOUNT.finditer(unicodedata.normalize('NFKC', literal))}
         supported |= local | scaled
         # "下降15%" is recorded as -15, so the signed form states the same value.
         if (value := str(row.get('value'))).startswith(('-', '−')):
@@ -123,7 +112,6 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
                    if number not in supported
                    and not (number in months and re.search(rf'(?<![\d.]){number}\s*月', text))]
     require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
-
 
 
 def names_institution(statement, institution, quote=''):
@@ -158,15 +146,3 @@ def relay_label(citing, original, zh):
     if zh:
         return citing + '转引' + original
     return f'{original}, cited by {citing}' if original else 'cited by ' + citing
-
-
-
-CLAUSE = re.compile(r'[，,；;：:。]')
-
-
-
-def clause_around(segment, start, end):
-    """The clause of a segment containing the span start..end."""
-    left = max((m.end() for m in CLAUSE.finditer(segment, 0, start)), default=0)
-    right = next((m.start() for m in CLAUSE.finditer(segment, end)), len(segment))
-    return segment[left:right]

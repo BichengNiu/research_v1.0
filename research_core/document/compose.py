@@ -1,7 +1,7 @@
 """Document composition: claim rendering, structured blocks and the compiled body and abstract."""
 import re
 
-from research_core.common import nonempty, sequence
+from research_core.common import sequence
 from research_core.document.syntax import (CELL_SEPARATOR, EID, INLINE, MARKER, chinese_number, count_length, ids, require,
                                            substantive)
 from research_core.document.values import claim_citations

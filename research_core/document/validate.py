@@ -5,8 +5,8 @@ from urllib.parse import urlsplit
 
 from research_core.common import fields, nonempty, sequence
 from research_core.document.syntax import CITE, DUPLICATE_PREFIX, EID, MARKER, NOTE, block_lines, count_length, ids, require, strings
-from research_core.document.values import known, release_date
-from research_core.document.attribution import valid_source_name, validate_claim_support
+from research_core.document.values import release_date
+from research_core.document.attribution import validate_claim_support
 from research_core.document.claims import InvalidAbstract, block_claim_groups, markdown_text, validate_abstract, validate_review
 from research_core.document.review import REVIEW_PREFIX, reconcile_review
 from research_core.document.coverage import covered_evidence, disclosed_limitations, required_importance

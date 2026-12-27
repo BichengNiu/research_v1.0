@@ -1,6 +1,5 @@
 """Document values: quoted values, periods, citations and release dates stated in claim text."""
 import re
-import unicodedata
 from datetime import date
 
 from research_core.common import nonempty
@@ -14,8 +13,6 @@ MARKDOWN_LITERAL = re.compile(r'([\\`*_\[\]<>|])')
 def md_literal(text):
     """External text (titles, authors, limitations, notes) as literal Markdown, safe inside table cells."""
     return MARKDOWN_LITERAL.sub(r'\\\1', str(text))
-
-
 
 
 def value_pattern(row):
@@ -84,28 +81,16 @@ def periods(text):
     return found
 
 
-
-
-
-
 def stated_values(text, row):
     """Occurrences of the row's complete value whose following unit suffix fits the row's unit."""
     return [match for match in value_pattern(row).finditer(text)
             if unit_compatible(VALUE_UNIT.match(text, match.end()), row)]
 
 
-
-
-
-
 def claim_citations(claim, evidence, statement=None):
     refs = ids(claim['evidence_ids'], EID, 'claim')
     require(refs <= evidence.keys(), 'unknown claim evidence')
     return ''.join('[' + eid + ']' for eid in claim['evidence_ids'])
-
-
-def fact_text(value):
-    return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', known(value) or '').casefold())
 
 
 VALUE_UNIT = re.compile(r'[%％‰]|/[^\s，,；;：:。（()）、]{1,4}')

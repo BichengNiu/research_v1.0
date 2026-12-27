@@ -18,7 +18,6 @@ class FormatContractTests(unittest.TestCase):
         document.parse_document(markdown, zh=True)
 
     def test_similar_headings_are_kept(self):
-        eid = fixtures.IDS[0]
         draft = {'title': '测试', 'blocks': [
             {'kind': 'heading', 'level': 2, 'text': '经济增长的趋势'},
             fixtures.paragraph(fixtures.claim(0)),

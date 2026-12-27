@@ -1,7 +1,7 @@
 """Document review: reconciliation of review findings with the draft and reader-facing finding text."""
 import re
 
-from research_core.common import key, load_record, nonempty
+from research_core.common import key, load_record
 from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, UNIT_PREFIX, strings
 
 

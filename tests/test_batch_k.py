@@ -68,7 +68,6 @@ class StepThreeRegressions(unittest.TestCase):
         self.assertTrue(tail["location"].endswith("/chars 683-783"))
         for atom in saved["atoms"]:
             with self.subTest(evidence=atom["id"], period=atom["reference_period"]):
-                expected = {"e": "估计数据", "f": "预测数据"}.get(atom["reference_period"][-1])
                 edited = validate.host_context(atom, tail, [header, tail])
                 self.assertEqual(edited["relation_anchors"][0]["chunk_id"], header["chunk_id"])
                 self.assertEqual(edited["reference_period"], atom["reference_period"])
