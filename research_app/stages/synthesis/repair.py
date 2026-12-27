@@ -183,12 +183,11 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
         "text and its evidence_ids, with an optional note. A claim shown with cells is a table row: its patch "
         "gives cells, a list of one string per header, instead of text. " + patch_mod.NOTE_RULE + " A patch "
-        "must name a claim listed in patchable_claims; the host replaces only that sentence and keeps every other "
-        "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
+        "must name a claim listed in patchable_claims; never repeat or rewrite an unnamed sentence. When the block has no "
         "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
         "one replacement for that block (the block itself is malformed). Do not replace a mode sentences block "
         "and do not patch a mode block block. A failing sentence marked previous_patch_failed was already rewritten "
-        "once and failed the same program check: do not write it again with the same text, citations and note. supporting_evidence "
+        "once and still fails: do not write it again with the same text, citations and note. supporting_evidence "
         "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
         "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
         "sentence must cite supplied evidence IDs. Use additions only to "
@@ -393,7 +392,7 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     prompt = (
         "Repair only the abstract sentences named in failing_sentences. Return only "
         '{"patches":[{"claim":0,"text":"","evidence_ids":[]}]}, one patch for every sentence in failing_sentences. '
-        "The host replaces only the named sentence and keeps every other sentence exactly as it is. "
+        "Leave every other sentence unchanged. "
         "supporting_evidence lists included body evidence IDs whose quote, value, period, title or date contains a "
         "reported unsupported number; when the number is factual, cite one of them, otherwise remove the number. "
         "Cite only supplied evidence IDs and add no new fact.")

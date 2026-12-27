@@ -7,9 +7,9 @@ from pathlib import Path
 from research_core.common import key, load_record, save_record, nonempty
 from research_app.host import ModelTransportError, OutputTruncated
 
-VERSION = 6
+VERSION = 7
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
-_PROTOCOL = "7a9da37cfd7ee180ece91deea61af5a85c279567e66aae0cddb457127248a522"
+_PROTOCOL = "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d"
 
 
 ROLES = {

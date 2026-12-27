@@ -122,9 +122,8 @@ def review_sections(ctx, sections):
 
         instructions = (
             "Review the supplied merged synthesis sections for material cross-section and within-section "
-            "defects: contradictions, duplicate assertions, attribution, coverage, logical support, scope and "
-            "uncertainty. Every section already passed program validation against its sources. Return findings "
-            "only; do not write or revise the draft.")
+            "defects: contradictions, nonnumeric duplicate assertions, attribution, coverage, logical support, scope and "
+            "uncertainty. Return findings only; do not write or revise the draft.")
         review_scope = (
             "Check material coverage, source fidelity, attribution, numbers, comparability, counterevidence, "
             "uncertainty and logical support across the supplied sections. Allow comparisons jointly supported by "

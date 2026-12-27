@@ -36,7 +36,7 @@ DELETION_RULE = (
     '"keep":{"section":0,"block":0,"claim":0}} (with its own section when the blocks carry one). keep names one of '
     "the listed sentences that stays (claim null: that block's note) and that prints every number of the deleted "
     "one. Delete running text rather than a table row; a table row may be deleted only when keep is the same row of "
-    "another table. Any other deletion is refused and the sentence stays.")
+    "another table.")
 
 
 REVIEW_CANDIDATE_FIELDS = ("summary", "source", "original_institution", "indicator", "value", "unit",
@@ -139,7 +139,7 @@ RELATED_CANDIDATE_LIMIT = 30
 
 GLOBAL_AUDIT_PROMPT = (
     "Audit reviewed sections for material cross-section contradictions, nonnumeric duplicate assertions, omissions, "
-    "logical coherence and scope. Each section has already been checked against its sources. "
+    "logical coherence and scope. "
     "Use the actual reviewed claims and structured evidence summaries for cross-section comparison; "
     "do not repeat the local quote-level fidelity review. "
     'Return only {"issues":[{"sections":[0],"problem":"specific defect and required repair",'

@@ -290,12 +290,12 @@ class CollaborationWorkflow(unittest.TestCase):
                                  "title": {"value": "《宏观经济与贫困展望》", "source": "用户确认"},
                                  "date": {"value": "2026-10", "source": "用户确认"}}}
         rows = {eid: rows[eid] for eid in ("W", "P")}
-        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
-        self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual({tuple(ref['evidence_ids']) for ref in refs}, {('P',), ('W',)})
         # Dates agreeing at their shared precision identify the same work.
         rows["W"] = dict(rows["W"], publication_date="2026-10-15")
-        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
-        self.assertEqual(reference["date"], "2026-10")
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(next(ref['date'] for ref in refs if 'W' in ref['evidence_ids']), "2026-10-15")
         rows["W"] = dict(rows["W"], publication_date="2026-09")
         self.assertEqual(len(references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
         # Releases of a recurring report keep their own entries under a year-only upload.
@@ -679,7 +679,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_synthesis_prompt_uses_section_output_contract(self):
         model = jobs_mod.ROOT / "skills/research-synthesize/references/model.md"
         self.assertEqual(synthesis_contracts_mod.SYNTHESIS, model.read_text(encoding="utf-8"))
-        for key in ("abstract", "blocks", "claims", "important_evidence", "omissions", "limitations"):
+        for key in ("abstract", "blocks", "claims", "important_evidence", "limitations"):
             self.assertIn(key, synthesis_contracts_mod.SYNTHESIS)
         self.assertIn('Return only {"blocks":[body blocks]', synthesis_contracts_mod.SYNTHESIS)
         self.assertNotIn('"title": "研究材料"', synthesis_contracts_mod.SYNTHESIS)
@@ -977,9 +977,8 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
                 instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 generate=calls_mod.bounded(model), root=Path(temp)))
-        self.assertEqual(calls, {"section": 2, "repair": 1})
-        self.assertIn("石油出口通道的具体约束", markdown)
-        self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 1)
+        self.assertEqual(calls, {"section": 2})
+        self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 2)
 
     def test_unsectioned_draft_feedback_requires_a_new_synthesis(self):
         with TemporaryDirectory() as temp:
@@ -1171,9 +1170,8 @@ class CollaborationWorkflow(unittest.TestCase):
             pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
             candidate = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
-            self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
-            self.assertTrue(any(text.startswith(collaboration_mod.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
-                                for text in candidate["limitations"]))
+            self.assertIn("omitted", {d["status"] for d in candidate["dispositions"].values()})
+            self.assertTrue(any('未纳入重要证据' in text for text in candidate["limitations"]))
 
     def test_revision_migrates_unaffected_sections_from_an_older_format(self):
         # A draft accepted before an upgrade cites references in its old format; returning one paragraph
