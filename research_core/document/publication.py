@@ -2,15 +2,13 @@
 import html
 import re
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 from research_core.common import reader_location
 from research_core.ingest import describe_issue
 from research_core.document.syntax import CITE, GROUP, INLINE, NOTE, block_lines, count_length, require
-from research_core.document.values import fact_text, known, md_literal, release_date
-from research_core.numbers import NUM, normalize_number
-from research_core.document.attribution import credit_labels, relay, relay_label, value_position
+from research_core.document.values import known, md_literal, release_date
+from research_core.document.attribution import relay, relay_label
 from research_core.document.claims import render_logic_tree
 from research_core.document.compose import PARAGRAPH_LIMIT, prose_parts
 from research_core.document.review import limitation_groups, located, without_internal, without_resolved_losses
@@ -59,64 +57,6 @@ def cited_institutions(r, evidence, zh):
                                       for name, dates in seen.items())
 
 
-def credited_growth_series(evidence):
-    """Find report rows that reproduce a companion chart's explicitly credited real growth data."""
-    reports, sources = {}, {}
-    for eid, row in evidence.items():
-        institution = row.get('original_institution')
-        cells = row['quote'].strip().split('|')
-        number = re.fullmatch(rf'({NUM})[%％]', row.get('value_literal') or '')
-        if not institution or not number or not row.get('geography') or not row.get('reference_period'):
-            continue
-        scope = (row['source'], row['geography'], row['reference_period'], Decimal(normalize_number(number[1])))
-        subject = cells[1].strip() if len(cells) >= 4 and not cells[0] else ''
-        table_growth = subject and re.fullmatch(r'实际(?:增速|增长率)(?:同比变化)?', row.get('indicator') or '')
-        anchors = [anchor['quote'].strip() for anchor in row.get('relation_anchors', ())]
-        if table_growth and any(re.search(r'数据来源[：:]\s*' + re.escape(institution) + r'(?:[。．.；;\s]|$)', text)
-                                for text in anchors):
-            sources.setdefault(scope, {}).setdefault(subject, {})[institution] = reader_location(row['location'], True)
-        elif any(text.rstrip('：:').strip() == institution for text in anchors):
-            prose_growth = not subject and re.search(r'实际(?:增加值)?(?:同比)?(?:增长|上升)\s*'
-                                                     + re.escape(row['value_literal']), row['quote'])
-            if table_growth or prose_growth:
-                reports[eid] = scope, subject, institution
-    credits = {}
-    for eid, (scope, subject, reporter) in reports.items():
-        matching = sources.get(scope, {})
-        if not subject:
-            subjects = [name for name in matching if name in evidence[eid]['quote']]
-            if len(subjects) != 1:
-                continue
-            subject = subjects[0]
-        producers = {name: place for name, place in matching.get(subject, {}).items() if name != reporter}
-        if len(producers) == 1:
-            producer, location = next(iter(producers.items()))
-            credits[eid] = reporter, producer, location
-    return credits
-
-
-def show_data_credits(text, evidence, credits):
-    """Distinguish the report from the data producer next to each matched numerical claim."""
-    def credit(match):
-        statement, citations = match.groups()
-        placed = {}
-        for eid in CITE.findall(citations):
-            if eid in credits and (position := value_position([statement], evidence[eid])):
-                placed.setdefault(position[1], set()).add(credits[eid])
-        for offset, pair in sorted(placed.items(), reverse=True):
-            if len(pair) != 1:
-                continue
-            reporter, producer, location = next(iter(pair))
-            repeats_reporter = statement[offset:].startswith('（' + reporter + '）')
-            rest = statement[offset + (len(reporter) + 2 if repeats_reporter else 0):]
-            statement = statement[:offset] + f'（{reporter}引用{producer}数据，见{location}）' + rest
-        for pairs in placed.values():
-            for reporter, _, _ in pairs:
-                statement = statement.replace(reporter + '数据显示', reporter + '列示')
-        return statement + citations
-
-    return re.sub(r'(.*?)(' + GROUP.pattern + r')', credit, text)
-
 
 def publication_references(references):
     refs = sorted(references, key=lambda r: ((r['author'] or r['title'] or r.get('description','')).casefold(), r['date'] or '', (r['title'] or r.get('description','')).casefold()))
@@ -162,16 +102,6 @@ def citation_parts_for(by_eid, evidence, zh):
     return citation_parts
 
 
-def adjoining_attribution(text, eids, evidence, zh):
-    """Identify a source-only parenthesis immediately before its own citation."""
-    match = re.search(r'（([^（）]+)）$' if zh else r' \(([^()]+)\)$', text)
-    if not match:
-        return text, ''
-    label = match[1].removeprefix('所引资料：' if zh else 'cited material: ')
-    if {fact_text(name) for name in re.split(r'[、;；]', label)} <= credit_labels(evidence[eid] for eid in eids):
-        return text[:match.start()], match[1] + ('；' if zh else '; ')
-    return text, ''
-
 
 def publication_length(citation_parts, zh):
     opening, closing, part_join = ('（', '）', '；') if zh else ('(', ')', '; ')
@@ -186,7 +116,6 @@ def publication_length(citation_parts, zh):
 def validate_paragraph_lengths(candidate, document, evidence, zh):
     _, by_eid = publication_references(candidate['references'])
     measure = publication_length(citation_parts_for(by_eid, evidence, zh), zh)
-    credits = credited_growth_series(evidence) if zh else {}
     for pid, block in document['blocks'].items():
         if block['kind'] == 'table':
             continue
@@ -195,7 +124,7 @@ def validate_paragraph_lengths(candidate, document, evidence, zh):
                 continue
             try:
                 if block['kind'] == 'paragraph':
-                    prose_parts(show_data_credits(line, evidence, credits) if credits else line, zh, length=measure)
+                    prose_parts(line, zh, length=measure)
                 else:
                     require(measure(line) <= PARAGRAPH_LIMIT['han_characters' if zh else 'words'],
                             'published paragraph exceeds length limit; shorten the cited list item')
@@ -209,7 +138,6 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
     published, by_eid = publication_references(candidate['references'])
-    data_credits = credited_growth_series(evidence) if zh else {}
     citation_parts = citation_parts_for(by_eid, evidence, zh)
     published_length = publication_length(citation_parts, zh)
     def esc(s): return html.escape(str(s), quote=True)
@@ -280,8 +208,6 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
         for match in INLINE.finditer(line):
             text = line[end:match.start()]
             attribution = ''
-            if not match[1] and not match[2]:
-                text, attribution = adjoining_attribution(text, CITE.findall(match[0]), evidence, zh)
             md.append(text); page.append(literal(text))
             if match[1]:
                 md.append(note_md(match[1])); page.append(note_html(match[1]))
@@ -333,8 +259,6 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
         else:
             lines = []
             for line in block['lines']:
-                if data_credits:
-                    line = show_data_credits(line, evidence, data_credits)
                 for part in prose_parts(line, zh, length=published_length):
                     md_part, html_part = inline(part.lstrip(' \t\u3000') if zh else part)
                     if lines:

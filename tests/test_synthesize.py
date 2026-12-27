@@ -704,11 +704,10 @@ class Tests(unittest.TestCase):
         limits, _ = s.current_disclosures([], candidate, evidence, True)
         self.assertEqual(limits, [s.omission_notice(table | dict(reference_period='2027'), '不在范围', True)])
 
-    def test_quantitative_claim_rejects_unsupported_number_and_wrong_cited_material(self):
+    def test_quantitative_claim_rejects_unsupported_number(self):
         eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')
         for statement, error in [
             ('机构A在2026年预计增长6.5%、7.2%', 'unsupported numbers'),
-            ('机构A在2026年预计增长6.5%（所引资料：机构B）', 'cited material institution'),
         ]:
             with self.subTest(statement=statement), self.assertRaisesRegex(ValueError, error):
                 s.validate_claim_support(statement, [eid], self.es, 'claim')
@@ -746,14 +745,8 @@ class Tests(unittest.TestCase):
         row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',
                    value_literal='9.5%', unit='%', reference_period='2027')
         evidence = {'R': row}
-        self.assertEqual(list(s.attribution_targets('预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引摩根大通'])
-        self.assertEqual(list(s.attribution_targets('摩根大通预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引'])
-        self.assertEqual(s.attributed('摩根大通预计2027年增长9.5%', s.attribution_targets(
-            '摩根大通预计2027年增长9.5%', ['R'], evidence, True), True), '摩根大通预计2027年增长9.5%（ISPI转引）')
-        self.assertFalse(s.attribution_targets('ISPI援引摩根大通预计2027年增长9.5%', ['R'], evidence, True))
         s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI转引摩根大通）', ['R'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'cited material institution'):
-            s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI）', ['R'], evidence, 'claim')
+        s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI）', ['R'], evidence, 'claim')
         reference = dict(evidence_ids=['R'])
         self.assertEqual(s.cited_institutions(reference, {'R': dict(row, publication_date='2026年10月')}, True),
                          'ISPI转引摩根大通（2026-10）')
@@ -842,7 +835,7 @@ class Tests(unittest.TestCase):
                             quote_start=0, value_start=10)}
         self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, cell)[0], [gap])
 
-    def test_publication_combines_adjacent_source_and_reference_labels(self):
+    def test_publication_preserves_source_text_before_reference(self):
         c, md = copy.deepcopy(self.c), self.md
         unit = c['units'][0]
         issuer = self.es[unit['evidence_ids'][0]]['original_institution']
@@ -851,8 +844,8 @@ class Tests(unittest.TestCase):
         unit['statement'] = old + label
         md = md.replace(old, unit['statement'], 1)
         published, _, details = render(c, md, self.es, TASK, self.snap)
-        self.assertNotIn(label + '（', published)
-        self.assertTrue(details['citation_groups'][0]['label'].startswith(f'（所引资料：{issuer}；'))
+        self.assertIn(label + '（', published)
+        self.assertNotIn('所引资料：', details['citation_groups'][0]['label'])
 
     def test_important_omission_disclosed(self):
         run,work,c,md=self.newrun()
@@ -1406,14 +1399,14 @@ class OmissionAndAttribution(unittest.TestCase):
         def table(headers):
             return dict(draft,blocks=[dict(kind='table',headers=headers,
                 rows=[dict(cells=['2026年石油GDP增长','6.5%','7.2%'],evidence_ids=ids)]),*draft['blocks'][1:]])
-        for headers,attribution in ((['指标','机构A','机构B'],' 6.5% 7.2%'),(['指标','甲','乙'],' 6.5%（机构A） 7.2%（机构B）')):
+        for headers,attribution in ((['指标','机构A','机构B'],' 6.5% 7.2%'),(['指标','甲','乙'],' 6.5% 7.2%')):
             c,md=s.compile_draft(table(headers),self.es,TASK,self.c['review'])
             c['references']=self.c['references']
             validate(c,md,self.es,TASK)
             # A header that names the institutions needs no program attribution; otherwise each value cell carries it.
             self.assertEqual(c['units'][0]['statement'],'2026年石油GDP增长'+attribution)
 
-    def test_program_attributes_institutions_a_claim_leaves_unnamed(self):
+    def test_program_preserves_unnamed_institutions_in_claim(self):
         draft=model_draft(self.c,self.md)
         claims=draft['blocks'][0]['claims']
         claims[0]['text']=claims[0]['text'].replace('机构A','一家机构')
@@ -1423,7 +1416,7 @@ class OmissionAndAttribution(unittest.TestCase):
         c,md=s.compile_draft(draft,self.es,TASK,self.c['review'])
         c['references']=self.c['references']
         validate(c,md,self.es,TASK)
-        self.assertEqual(c['units'][0]['statement'],'各机构预计2026年石油GDP增长6.5%（机构A）与7.2%（机构B）')
+        self.assertEqual(c['units'][0]['statement'],'各机构预计2026年石油GDP增长6.5%与7.2%。')
 
     def test_short_name_used_by_the_quote_names_the_institution(self):
         self.assertTrue(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉预计2026年迪拜经济收缩近5%。'))
@@ -1442,13 +1435,12 @@ class OmissionAndAttribution(unittest.TestCase):
                                             'IMF expects growth to slow in 2026.'))
         self.assertFalse(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉评级预计收缩近5%。'))
 
-    def test_claim_must_name_each_cited_institution(self):
+    def test_claim_does_not_have_to_name_each_cited_institution(self):
         c=copy.deepcopy(self.c); md=self.md
         for name in ('机构A','机构B'):
             md=md.replace(name+'预计','一家机构预计')
             for unit in c['units']: unit['statement']=unit['statement'].replace(name+'预计','一家机构预计')
-        with self.assertRaisesRegex(ValueError,'name the original institution'):
-            validate(c,md,self.es,TASK)
+        validate(c,md,self.es,TASK)
 
     def test_institution_name_or_bracketed_alias_is_accepted(self):
         self.assertTrue(s.names_institution('IMF预计2026年收缩3.9%','国际货币基金组织（IMF）'))
@@ -1503,20 +1495,13 @@ class Readability(unittest.TestCase):
         c['references']=[r for r in c['references'] if r['evidence_ids']]
         return draft,c,md
 
-    def test_unnamed_institution_is_named_beside_its_value_not_at_sentence_end(self):
+    def test_unnamed_institution_does_not_change_the_statement(self):
         a,_,b,_=self.ids
         text='一家机构预计2026年石油GDP增长6.5%，另一家机构预计7.2%，两者均高于上年'
         _,c,_=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a,b])])])
-        self.assertEqual(c['units'][0]['statement'],'一家机构预计2026年石油GDP增长6.5%（机构A），另一家机构预计7.2%（机构B），两者均高于上年')
+        self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_attribution_follows_a_per_unit_suffix_of_the_value(self):
-        row=dict(self.es[self.ids[0]],value_literal='190万桶',unit='万桶/日')
-        self.assertEqual(s.attributed('石油日产量为190万桶/日（产量）',{'机构A':[row]},True),'石油日产量为190万桶/日（机构A）（产量）')
 
-    def test_attribution_follows_a_percent_suffix_outside_the_literal(self):
-        row=dict(self.es[self.ids[0]],value_literal='25.0')
-        self.assertEqual(s.attributed('财政收入占GDP的25.0%',{'机构A':[row]},True),
-                         '财政收入占GDP的25.0%（机构A）')
 
     def test_markdown_escapes_source_metadata_and_external_text(self):
         a=self.ids[0]
@@ -1537,31 +1522,8 @@ class Readability(unittest.TestCase):
         self.assertIn('Trade | Outlook &lt;b&gt;',h)
         self.assertNotIn('<b>',h)
 
-    def test_count_evidence_is_not_attributed_beside_a_percentage(self):
-        # A "5 家" count shares the literal 5 with another institution's 5% forecast; the % suffix is not its unit.
-        count=dict(value_literal='5',unit='家',quote='机构A统计有5家银行参与',reference_period='2026年')
-        forecast=dict(value_literal='5%',unit='%',quote='机构B预计2026年增长5%',reference_period='2026年')
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[count],'机构B':[forecast]},True),
-                         '2026年经济增长5%（机构B）（所引资料：机构A）')
-        # A compatible unit, or none recorded, still places the name after the suffix.
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='%')]},True),'2026年经济增长5%（机构A）')
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='unknown')]},True),'2026年经济增长5%（机构A）')
-        self.assertEqual(s.attributed('日产量为190万桶/日',{'机构A':[dict(count,value_literal='190万桶',unit='万桶/日')]},True),
-                         '日产量为190万桶/日（机构A）')
 
-    def test_unstated_forecast_does_not_inherit_a_clause_with_shared_wording(self):
-        row=dict(self.es[self.ids[0]],value_literal='0.5%',quote='2026年阿联酋经济将增长0.5%')
-        self.assertEqual(s.attributed('2026年阿联酋经济将出现明显收缩',{'机构A':[row]},True),
-                         '2026年阿联酋经济将出现明显收缩（所引资料：机构A）')
 
-    def test_repeated_value_is_attributed_by_its_reference_year_or_left_to_the_citation(self):
-        def row(name,year): return dict(value_literal='3%',reference_period=year,quote=f'{name}预计{year}增长3%')
-        targets={'机构A':[row('机构A','2026年')],'机构B':[row('机构B','2027年')]}
-        self.assertEqual(s.attributed('一家机构预计2026年增长3%，另一家机构预计2027年增长3%',targets,True),
-                         '一家机构预计2026年增长3%（机构A），另一家机构预计2027年增长3%（机构B）')
-        # Neither clause names a year: guessing would credit one forecast to both institutions.
-        self.assertEqual(s.attributed('两家机构分别预计增长3%和3%',targets,True),
-                         '两家机构分别预计增长3%和3%（所引资料：机构A、机构B）')
 
     def test_sibling_atom_is_cited_only_when_the_statement_states_its_period_place_and_unit(self):
         quote='机构A数据显示，1月和2月CPI同比均为3%，迪拜为3%，Q1和Q2均增长3%，上半年和下半年均为3%，另有3家银行'
@@ -1590,25 +1552,6 @@ class Readability(unittest.TestCase):
                 s.cite_quoted_values(claim,statement,evidence)
                 self.assertEqual(claim['evidence_ids'],['cited',*expected])
 
-    def test_value_is_attributed_only_where_no_other_period_is_named(self):
-        def row(year): return dict(value_literal='3%',unit='%',reference_period=year,quote=f'预计{year}增长3%')
-        cases=[
-            # reviewer: the only 3% belongs to the 2026 forecast, not to B's 2027 one
-            ('2026年增长3%',{'机构A':[row('2026年')],'机构B':[row('2027年')]},'2026年增长3%（机构A）（所引资料：机构B）'),
-            ('2026年增长3%',{'机构B':[row('2027年')]},'2026年增长3%（所引资料：机构B）'),
-            ('2026年第一季度增长3%',{'机构B':[row('2026年第二季度')]},'2026年第一季度增长3%（所引资料：机构B）'),
-            ('2026年1月通胀为3%',{'机构B':[row('2026年2月')]},'2026年1月通胀为3%（所引资料：机构B）'),
-            ('上半年增长3%',{'机构B':[row('2026年下半年')]},'上半年增长3%（所引资料：机构B）'),
-            # no period named: the unique value is the row's
-            ('经济增长3%',{'机构B':[row('2027年')]},'经济增长3%（机构B）'),
-            # 2026亿元 is an amount, not a year
-            ('规模达2026亿元，增长3%',{'机构B':[row('2027年')]},'规模达2026亿元，增长3%（机构B）'),
-            # the clause names the row's own period even though the claim names another
-            ('2026年增长2%，2027年增长3%',{'机构B':[row('2027年')]},'2026年增长2%，2027年增长3%（机构B）'),
-        ]
-        for text,targets,expected in cases:
-            with self.subTest(text=text,targets=list(targets)):
-                self.assertEqual(s.attributed(text,targets,True),expected)
 
     def test_attributed_judgment_stays_in_the_claim_and_author_narration_moves(self):
         institutions=[('机构A','机构A预计2026年石油GDP增长6.5%'),('IMF','IMF预计增长放缓')]
@@ -1665,9 +1608,6 @@ class Readability(unittest.TestCase):
                 claim=dict(evidence_ids=['jan'])
                 s.cite_quoted_values(claim,statement,evidence)
                 self.assertEqual(claim['evidence_ids'],expected)
-        feb=dict(value_literal='3%',unit='%',reference_period='2026年二月',quote='机构B称2月CPI为3%')
-        self.assertEqual(s.attributed('2026年一月CPI同比为3%',{'机构B':[feb]},True),'2026年一月CPI同比为3%（所引资料：机构B）')
-        self.assertEqual(s.attributed('2026年二月CPI同比为3%',{'机构B':[feb]},True),'2026年二月CPI同比为3%（机构B）')
 
     def test_reflow_breaks_only_outside_inline_spans(self):
         a=self.ids[0]
@@ -1705,18 +1645,17 @@ class Readability(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'block:1: .*'+message):
                     self.compile(blocks)
 
-    def test_unnamed_institution_is_named_after_the_clause_restating_its_quote(self):
+    def test_unnamed_institution_does_not_change_clause(self):
         a_view=self.ids[1]
         text='该机构认为石油增产是增长动力，但机构B另有判断'
         _,c,_=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a_view])])])
-        self.assertEqual(c['units'][0]['statement'],'该机构认为石油增产是增长动力（机构A），但机构B另有判断')
+        self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_unlocatable_institution_is_marked_as_cited_material_not_as_author(self):
+    def test_unlocatable_institution_does_not_change_claim(self):
         a_view=self.ids[1]
         text='机构B强调需求端风险'
         _,c,md=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a_view])])])
-        self.assertEqual(c['units'][0]['statement'],'机构B强调需求端风险（所引资料：机构A）')
-        self.assertTrue(s.names_institution(c['units'][0]['statement'],'机构A'))
+        self.assertEqual(c['units'][0]['statement'],text)
 
     def test_method_narration_moves_to_the_claim_note_without_changing_the_draft(self):
         a,_,b,_=self.ids
@@ -1787,24 +1726,6 @@ class Readability(unittest.TestCase):
             with self.subTest(zh=zh):
                 self.assertEqual(s.prose_parts(text, zh), [text])
 
-    def test_display_credits_actual_growth_to_the_source_named_in_the_chart(self):
-        report, chart = self.ids[:2]
-        common_row = dict(source='同一材料', geography='某地', reference_period='2026年上半年')
-        evidence = {
-            report: dict(common_row, quote='| 建筑业 | 2.4% | 332 |', original_institution='报告机构',
-                         indicator='实际增速', value_literal='2.4%', relation_anchors=[{'quote': '报告机构：'}]),
-            chart: dict(common_row, quote='| 建筑业 | +2.4% |', original_institution='统计机构',
-                        location='word/document.xml/image 2/word/media/image2.png/chars 1-231',
-                        indicator='实际增长率同比变化', value_literal='+2.4%',
-                        relation_anchors=[{'quote': '同比增长率。数据来源：统计机构。'}]),
-        }
-        text = f'报告机构数据显示，建筑业增加值332亿元，实际增长2.4%（报告机构）[{report}]。'
-        expected = f'报告机构列示，建筑业增加值332亿元，实际增长2.4%（报告机构引用统计机构数据，见图片2）[{report}]。'
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
-        evidence[report].update(quote='建筑业实际增加值同比增长2.4%。', indicator='unknown')
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
-        evidence[chart]['reference_period'] = '2025年上半年'
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), text)
 
     def test_markdown_is_clean_and_html_keeps_links(self):
         a,a_view,b,b_view=self.ids

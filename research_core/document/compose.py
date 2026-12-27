@@ -4,7 +4,7 @@ import re
 from research_core.common import nonempty, sequence
 from research_core.document.syntax import EID, INLINE, MARKER, chinese_number, count_length, ids, require, substantive
 from research_core.document.values import claim_citations
-from research_core.document.attribution import attributed, attribution_targets, names_institution
+from research_core.document.attribution import names_institution
 from research_core.document.claims import draft_fields, draft_text, markdown_text
 from research_core.document.calculation import calculate
 
@@ -107,9 +107,6 @@ def render_claims(claims, evidence, zh, *, add_unit=None):
         require(substantive(text), 'empty claim')
         # Abstract citations must stay within included body evidence; only body claims gain siblings.
         citations = claim_citations(claim, evidence, statement if add_unit is not None else None)
-        if add_unit is not None and (targets := attribution_targets(text, claim['evidence_ids'], evidence, zh)):
-            # Body claims carry the attribution of every cited institution; the program supplies omissions.
-            statement = text = attributed(text, targets, zh)
         marker = add_unit(claim, statement, note, formulas) if add_unit is not None else ''
         parts.append(markdown_text(text) + citations + marker)
     if not parts:
@@ -183,11 +180,6 @@ def compile_block(block, evidence, zh, units, notes):
             statement = ' '.join(cells)
             require(substantive(statement), 'empty claim')
             citations = claim_citations(row, evidence, statement)
-            # A header row may name each column's institution; otherwise the last cell carries attribution.
-            targets = attribution_targets(' '.join(headers) + ' ' + statement, row['evidence_ids'], evidence, zh)
-            if targets:
-                cells = attributed(cells, targets, zh)
-                statement = ' '.join(cells)
             marker = add_unit(row, statement, calculations=formulas)
             rendered = [markdown_text(cell) for cell in cells]
             rendered[-1] = rendered[-1].rstrip('。！？；;!?.，,：:').rstrip() + citations + marker + ('。' if zh else '.')

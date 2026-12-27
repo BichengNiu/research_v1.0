@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from research_core.common import fields, nonempty, sequence
 from research_core.document.syntax import CITE, DUPLICATE_PREFIX, EID, ID_RUN, MARKER, NOTE, block_lines, count_length, ids, reject_manual_citations, require, strings
 from research_core.document.values import fact_text, known, periods, release_date
-from research_core.document.attribution import INTERNAL_PROSE, names_institution, relay, valid_source_name, validate_claim_support
+from research_core.document.attribution import INTERNAL_PROSE, valid_source_name, validate_claim_support
 from research_core.document.claims import InvalidAbstract, block_claim_groups, markdown_text, validate_abstract, validate_review
 from research_core.document.review import REVIEW_PREFIX, reconcile_review
 from research_core.document.coverage import covered_evidence, disclosed_limitations, required_importance
@@ -96,22 +96,6 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         used_units.update(refs)
     require(seen == blocks.keys() and used_units == units.keys(), 'unmapped paragraph or unused unit')
     require(list(blocks) == [p['id'] for p in candidate['paragraphs']], 'paragraph order mismatch')
-    # A table row is read with its header row, which may name the institution of each column.
-    naming = dict(statements)
-    for p in candidate['paragraphs']:
-        if blocks[p['id']]['kind'] == 'table':
-            header = ' '.join(blocks[p['id']]['rows'][0])
-            naming.update({uid: header + ' ' + statements[uid] for uid in p['unit_ids']})
-    unnamed = [f'{uid} cites {eid} from {evidence[eid]["original_institution"]}'
-               + (f' relayed by {relay(evidence[eid])}' if relay(evidence[eid]) else '')
-               for uid, refs in units.items() for eid in sorted(refs)
-               if nonempty(evidence[eid].get('original_institution'))
-               and not (names_institution(naming[uid], evidence[eid]['original_institution'], evidence[eid]['quote'])
-                        and (not relay(evidence[eid])
-                             or names_institution(naming[uid], relay(evidence[eid]), evidence[eid]['quote'])))]
-    require(not unnamed, 'each claim must name the original institution of its cited evidence and the citing '
-            'report of a relayed figure; keep different institutions in separately attributed claims: '
-            + '; '.join(unnamed))
     claim_errors = []
     for uid, refs in units.items():
         try:
@@ -213,6 +197,10 @@ def validate_publication(candidate, markdown, evidence, included):
             row = evidence[eid]
             if release := release_date(row.get('publication_date'), eid):
                 require(d and (d.startswith(release) or release.startswith(d)), 'reference date conflicts with evidence: ' + eid)
+            for key in ('original_institution', 'attribution'):
+                institution = known(row.get(key))
+                require(not institution or all(valid_source_name(name) for name in institution.split('、')),
+                        'invalid cited institution in evidence: ' + eid)
             for key in ('original_institution', 'attribution'):
                 institution = known(row.get(key))
                 require(not institution or all(valid_source_name(name) for name in institution.split('、')),

@@ -66,8 +66,6 @@ PARAGRAPH_CONTEXT_RULE = (
     "paragraphs maps source#location to the ordered selected quotes of one source paragraph. Use it only to "
     "resolve pronouns, omitted subjects and attribution that the same paragraph states elsewhere, and cite the "
     "atoms whose quotes jointly support the claim; it is context, not additional evidence. "
-    "A non-null original_institution is the institution the source attributes that atom to: name it in every "
-    "claim citing the atom and keep different institutions' forecasts in separately attributed claims. "
     "Keep each atom's own geography and scope (for example GCC versus UAE) in its claim; when it is unknown, "
     "take the scope the same paragraph last states before that quote, not the report's country by default. "
     "Read a table-row quote by the verbatim column header row in its relation_anchors; a value's column "
