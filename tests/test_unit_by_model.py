@@ -303,6 +303,27 @@ class ExtractionPage(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
 
+    def test_unrecognized_units_are_listed_separately_without_blocking(self):
+        from streamlit.testing.v1 import AppTest
+
+        with TemporaryDirectory() as scratch, patch.dict(
+                os.environ, {"RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}):
+            folder = intake_fixture("units", [("report.txt", TEXT.encode())], False)
+            state = projects_mod.read_project(folder)
+            intake_mod.bibliography(folder, state, lambda *_: {"fields": {}})
+            projects_mod.save(folder / "state.json", dict(state, phase="retrieve_queued"))
+            extracted(folder, fake_model([(GOOD[0], GOOD[1], dict(GOOD[2], unit="tonnes")),
+                                          (EXPORTS[0], EXPORTS[1], dict(EXPORTS[2], unit="unknown"))]))
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"), default_timeout=20)
+            ui.session_state["route"] = "intake/" + folder.name
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("单位待核 1 条" in w.value for w in ui.warning))
+            section, = [e for e in ui.expander if "未识别单位 1 条" in e.label]
+            self.assertIn("Units not identified", section.label)
+            self.assertIn("Exports were 5 million barrels.", section.dataframe[0].value["原文引句 / Source quote"].tolist())
+            self.assertFalse(next(b for b in ui.button if b.label == "确认入库").disabled)
+
     def test_result_page_opens_with_the_doubted_units_and_withheld_items(self):
         from streamlit.testing.v1 import AppTest
 
