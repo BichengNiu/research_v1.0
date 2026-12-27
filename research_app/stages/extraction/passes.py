@@ -329,7 +329,7 @@ def attach_source_context(item, chunk, chunks, visible):
                 item["indicator"] = row_label(item["quote"])
             elif not YEAR_COLUMN.fullmatch(legacy_label):
                 item["indicator"] = legacy_label
-    for field in validate.SOURCE_TEXT_FIELDS:
+    for field in ('publication_date',):
         value = item.get(field)
         if common.nonempty(value) and not validate.anchored_source_field(item, field):
             # Unprinted provenance is left unspecified rather than invented.

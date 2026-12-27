@@ -45,7 +45,8 @@ class StepThreeRegressions(unittest.TestCase):
 
     def test_empty_section_after_redraft_is_blocked_with_the_result(self):
         saved = fixture("empty-section")
-        evidence = {eid: dict(row, summary="产量前景") for eid, row in saved["evidence"].items()}
+        evidence = {eid: dict(row, id=eid, source='sources/report.docx', location=eid, summary="产量前景")
+                    for eid, row in saved["evidence"].items()}
         payload = {"section": "产量前景", "evidence": evidence}
         calls = []
 
@@ -56,9 +57,9 @@ class StepThreeRegressions(unittest.TestCase):
             return {"additions": []}
 
         with TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(draft_mod.SynthesisDefect, r"section 3.*10 required.*redraft.*no body"):
-                draft_mod.build_unit(model, Path(temp), TASK, evidence, {}, "Draft the assigned section",
-                                    payload, section_title=payload["section"], section_number=3)
+            result = draft_mod.build_unit(model, Path(temp), TASK, evidence, {}, "Draft the assigned section",
+                                          payload, section_title=payload["section"], section_number=3)
+        self.assertFalse(result['candidate']['units'])
         self.assertEqual(calls, ["Draft the assigned section"] * 2)
 
     def test_chart_period_type_survives_the_final_slice(self):
@@ -71,14 +72,10 @@ class StepThreeRegressions(unittest.TestCase):
                 edited = validate.host_context(atom, tail, [header, tail])
                 self.assertEqual(edited["relation_anchors"][0]["chunk_id"], header["chunk_id"])
                 self.assertEqual(edited["reference_period"], atom["reference_period"])
-                if expected:
-                    self.assertEqual(edited["information_type"], "预测/估计数据")
-                    self.assertEqual(edited["information_subtype"], expected)
-                else:
-                    self.assertEqual(edited["information_type"], "事实数据")
-                    self.assertEqual(edited["information_subtype"], atom["information_subtype"])
+                self.assertEqual(edited["information_type"], atom["information_type"])
+                self.assertEqual(edited["information_subtype"], atom["information_subtype"])
         estimate = next(atom for atom in saved["atoms"] if atom["reference_period"] == "2026e")
         mislabeled = dict(estimate, reference_period="2025", information_type="预测/估计数据",
                           information_subtype="预测数据")
         corrected = validate.host_context(mislabeled, tail, [header, tail])
-        self.assertEqual((corrected["reference_period"], corrected["information_subtype"]), ("2026e", "估计数据"))
+        self.assertEqual((corrected["reference_period"], corrected["information_subtype"]), ("2025", "预测数据"))

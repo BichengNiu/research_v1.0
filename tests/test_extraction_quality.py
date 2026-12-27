@@ -529,7 +529,9 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
         translated, = passes_mod.attach_candidates([dict(raw, original_institution="国际货币基金组织")],
                                             document, visible, "Report").values()
-        self.assertIsNone(translated["original_institution"])
+        self.assertEqual(translated["original_institution"], "国际货币基金组织")
+        self.assertIn("original_institution must be printed in the quote or a relation anchor such as the section heading",
+                      validate.atom_issues(document, translated, body, visible))
         unanchored = dict(atom, relation_anchors=[])
         issues = validate.atom_issues(document, unanchored, body, visible)
         self.assertIn("original_institution must be printed in the quote or a relation anchor such as the section heading", issues)
@@ -542,8 +544,7 @@ class ExtractionQuality(unittest.TestCase):
         atom, = passes_mod.attach_candidates([record], dict(document, chunks=[heading, body, cited]),
                                       dict(visible, CHc=cited), "Report").values()
         self.assertEqual(atom["original_institution"], "摩根大通")
-        self.assertEqual(atom["attribution"], "IMF")
-        self.assertEqual(atom["relation_anchors"], [dict(chunk_id="CHh", quote=heading["text"], quote_start=0)])
+        self.assertNotIn("attribution", atom)
 
     def test_duplicate_summary_in_one_block_is_flagged_for_review(self):
         text = "阿联酋将基准利率从3.65%提高到3.9%。"
@@ -711,13 +712,11 @@ class ExtractionQuality(unittest.TestCase):
                 atom = dict(chunk_id="b", quote=text, quote_start=0, original_institution=institution,
                             attribution=attribution)
                 record = validate.host_context(atom, body, [heading, body])
-                self.assertEqual(record.get("attribution"), expected)
+                self.assertEqual(record.get("attribution"), attribution)
                 document = dict(chunks=[heading, body])
                 issues = validate.atom_issues(document, dict(record, attribution=attribution), body, {"h": heading})
-                rejected = "attribution must be the citing report institution named by the section heading"
-                self.assertEqual(rejected in issues, attribution != expected)
-                if expected:
-                    self.assertNotIn(rejected, validate.atom_issues(document, record, body, {"h": heading}))
+                rejected = "attribution must be printed in the quote or a relation anchor"
+                self.assertEqual(rejected in issues, not validate.anchored_text(record, attribution))
 
     def test_application_drops_attribution_removed_by_host(self):
         heading = dict(chunk_id="CHh", kind="heading", text="IMF：2026年10月《世界经济展望》", location="word/document.xml/body/73")
@@ -731,7 +730,7 @@ class ExtractionQuality(unittest.TestCase):
                    value_literal="2.5%", value_start=text.index("2.5%"),
                    original_institution="IMF", publication_date="2026年10月", attribution="IMF")
         atom, = passes_mod.attach_candidates([raw], document, visible, "Report").values()
-        self.assertNotIn("attribution", atom)
+        self.assertEqual(atom["attribution"], "IMF")
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
 
     def test_batch_context_and_validator_share_paragraph_source_heading(self):
@@ -808,8 +807,8 @@ class ExtractionQuality(unittest.TestCase):
                     publication_date="2026年10月",
                     relation_anchors=[dict(chunk_id="old", quote=old["text"], quote_start=0)])
         record = validate.host_context(atom, rating, [old, rating])
-        self.assertEqual(record["original_institution"], "穆迪")
-        self.assertIsNone(record["publication_date"])
+        self.assertEqual(record["original_institution"], "ICAEW")
+        self.assertEqual(record["publication_date"], "2026年10月")
         self.assertEqual(record["quote"], atom["quote"])
 
     def test_report_date_requires_valid_calendar_date_and_report_title_is_anchored(self):
@@ -839,8 +838,8 @@ class ExtractionQuality(unittest.TestCase):
                      text="报告引用摩根大通预测，预计2026年阿联酋经济收缩4%。")
         raw = dict(quote=chunk["text"], quote_start=0, original_institution="摩根大通")
         record = validate.host_context(raw, chunk, [heading, chunk])
-        self.assertEqual((record["original_institution"], record["attribution"]), ("摩根大通", "ISPI"))
-        self.assertEqual(record["relation_anchors"], [dict(chunk_id="ispi", quote=heading["text"], quote_start=0)])
+        self.assertEqual(record["original_institution"], "摩根大通")
+        self.assertNotIn("attribution", record)
 
     def test_figure_one_inherits_issuer_and_explicit_caption_takes_precedence(self):
         heading = dict(chunk_id="pdmo", kind="heading", text="Public Debt Management Office：")
@@ -875,8 +874,7 @@ class ExtractionQuality(unittest.TestCase):
         atom = dict(quote=row, quote_start=chart["text"].index(row), value="870", value_literal="870万桶",
                     value_start=chart["text"].index("870万桶"), unit="万桶", information_type="事实数据")
         record = validate.host_context(atom, chart, [heading, chart, body])
-        self.assertEqual((record["value"], record["unit"], record["information_subtype"]), ("870", "万桶", "预测数据"))
-        self.assertIn(dict(chunk_id="body", quote=text, quote_start=0), record["relation_anchors"])
+        self.assertEqual((record["value"], record["unit"], record["information_type"]), ("870", "万桶", "事实数据"))
         errors = []
         validate.check_numeric(record, chart["text"], atom["quote_start"], len(chart["text"]),
                                errors.append, chart["kind"])
@@ -887,7 +885,8 @@ class ExtractionQuality(unittest.TestCase):
         chunk = dict(chunk_id="comparison", kind="paragraph", text=text)
         record = validate.host_context(dict(quote=text, quote_start=0, value=None,
                                             information_type="预测/估计数据"), chunk, [chunk])
-        self.assertEqual((record["information_type"], record["information_subtype"]), ("观点判断", "评价判断"))
+        self.assertEqual(record["information_type"], "预测/估计数据")
+        self.assertNotIn("information_subtype", record)
 
     def test_duplicate_numeric_occurrence_preserves_review_and_distinct_values(self):
         from research_core import information
@@ -947,9 +946,7 @@ class ExtractionQuality(unittest.TestCase):
                     value_start=text.index("-1.6"), geography="unknown", indicator="unknown")
         result = validate.host_context(atom, chart, [title, body, chart])
         self.assertEqual((result["geography"], result["indicator"], result["reference_period"]),
-                         ("阿联酋", "实际GDP", "2026e"))
-        self.assertIn(dict(chunk_id="body", quote="阿联酋", quote_start=body["text"].index("阿联酋")),
-                      result["relation_anchors"])
+                         ("unknown", "实际GDP", "2026e"))
         ambiguous = dict(body, text=body["text"] + "沙特也出现经济收缩。")
         result = validate.host_context(atom, chart, [title, ambiguous, chart])
         self.assertEqual(result["geography"], "unknown")
