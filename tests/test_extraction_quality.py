@@ -245,6 +245,57 @@ class ExtractionQuality(unittest.TestCase):
                          dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0))
         self.assertIsNone(validate.table_header(top, 0, [top, table]))
 
+    def test_header_scan_stops_at_first_numeric_data_row(self):
+        formats = (('table_row', lambda n: f'word/document.xml/body/5/row {n}', ' | '),
+                   ('csv_row', lambda n: f'Sheet!A{n}:C{n}', ','),
+                   ('csv_row', lambda n: f'line {n}', ','),
+                   ('tsv_row', lambda n: f'line {n}', '\t'),
+                   ('csv_row', lambda n: f'page 1/table 1/row {n}', ','),
+                   ('line', lambda n: f'line {n}', '|'))
+        scenarios = (
+            ([['Item', 'Amount'], ['A', '1', '2'], ['B', '3', '4']], None),
+            ([['', '', ''], ['A', '1', '2'], ['B', '3', '4']], None),
+            ([['Title', '', ''], ['Item', 'Amount', 'Rate'], ['A', '1', '2']], 1),
+            ([['Item', '2025', '2026E'], ['A', '1', '2']], 0),
+            ([['Title', '', ''], ['Unit', '', ''], ['Item', '2025年', '2026E'], ['A', '1', '2']], 2),
+            ([['Group', 'Amount'], ['Item', 'North', 'South'], ['A', '1', '2']], 1),
+            ([['Item', 'Amount', 'Rate'], ['A', '1', '2']], 0),
+        )
+        for kind, location, sep in formats:
+            for entries, expected in scenarios:
+                with self.subTest(kind=kind, location=location(1), entries=entries):
+                    def render(cells):
+                        return '| ' + ' | '.join(cells) + ' |' if kind == 'line' else sep.join(cells)
+                    rows = [dict(chunk_id=f'c{i}', kind=kind, location=location(i + 1), text=render(cells))
+                            for i, cells in enumerate(entries)]
+                    header = validate.table_header(rows[-1], 0, rows)
+                    self.assertEqual(header and header['chunk_id'], None if expected is None else f'c{expected}')
+        for value in ('1,234', '1 234.5', '1\u00a0234', '-2.5%', '(1,234)', '５％'):
+            with self.subTest(value=value):
+                rows = [dict(chunk_id='h', kind='table_row', location='table/row 1', text='Item | Amount'),
+                        dict(chunk_id='a', kind='table_row', location='table/row 2', text=f'A | {value} | N/A'),
+                        dict(chunk_id='b', kind='table_row', location='table/row 3', text='B | 3 | 4')]
+                self.assertIsNone(validate.table_header(rows[-1], 0, rows))
+
+        rows = [dict(chunk_id=f'c{i}', kind='table_row', location=f'table/row {i+1}',
+                     text='Item | Amount' if i == 0 else f'Product {i} | {i} | {i+1}')
+                for i in range(30)]
+        self.assertIn(0, batches_mod.table_context(rows)[29])
+        self.assertIsNone(validate.table_header(rows[-1], 0, rows))
+
+    def test_missing_reliable_header_does_not_require_anchor(self):
+        rows = [dict(chunk_id='h', kind='table_row', location='table/row 1', text='Item | Amount'),
+                dict(chunk_id='a', kind='table_row', location='table/row 2', text='A | 1 | 2'),
+                dict(chunk_id='b', kind='table_row', location='table/row 3', text='B | 3 | 4')]
+        document = dict(source='sources/report.docx', source_hash='sha256:' + '0' * 64, chunks=rows)
+        visible = {row['chunk_id']: row for row in rows}
+        atom, = passes_mod.attach_candidates([raw_atom(rows[-1], rows[-1]['text'], '3', unit='unknown')],
+                                             document, visible, 'Report').values()
+        for anchors in ([], [dict(chunk_id='h', quote=rows[0]['text'], quote_start=0)]):
+            issues = validate.atom_issues(document, dict(atom, relation_anchors=anchors), rows[-1], visible)
+            self.assertNotIn('table row evidence requires its exact header row anchor', issues)
+        self.assertEqual(atom['relation_anchors'], [])
+
     def test_batch_table_context_keeps_preamble_across_formats_and_blank_rows(self):
         formats = (
             ("table_row", lambda n: f"word/document.xml/body/5/row {n}", " | "),

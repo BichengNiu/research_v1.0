@@ -1,7 +1,7 @@
 """Deterministic quality gate; no inference of relevance, truth or model independence."""
 import re, unicodedata, math
 from research_core.information import IDENTITY_FIELDS, source_id
-from research_core.numbers import NUM, normalize_number
+from research_core.numbers import LITERAL_NUM, NUM, normalize_number
 from collections import defaultdict
 from decimal import Decimal
 from datetime import date
@@ -547,9 +547,9 @@ def _pipe_rows(text):
 def table_header(chunk, quote_start, chunks):
     """Exact header row anchor for a quoted table data row, or None.
 
-    DOCX table rows use row 1 of the same table. Transcribed tables use the
-    nearest preceding Markdown header (a row followed by a divider) of the same
-    image with the same number of columns.
+    Parsed tables use the first matching-width header before any numeric data
+    row. Transcribed tables use the nearest preceding Markdown header (a row
+    followed by a divider) of the same image with the same number of columns.
     """
     if type(quote_start) is not int:
         return None
@@ -559,9 +559,22 @@ def table_header(chunk, quote_start, chunks):
         chunks = list(chunks)
         group = next((group for group in table_groups(chunks) if chunk['chunk_id'] in {c['chunk_id'] for c in group}), [])
         width = len(table_cells(chunk))
-        header = next((c for c in group if len(table_cells(c)) == width and width > 1
-                       and sum(bool(cell.strip()) for cell in table_cells(c)) > 1
-                       and not all(DIVIDER_CELL.fullmatch(cell) for cell in table_cells(c))), None)
+        header = None
+        for candidate in group:
+            cells = table_cells(candidate)
+            def data_cell(cell):
+                value = cell.strip()
+                if re.fullmatch(r'\d{4}年?[A-Za-z]?', value):
+                    return False
+                if value.startswith(('(', '（')) and value.endswith((')', '）')):
+                    value = value[1:-1].strip()
+                return bool(re.fullmatch(rf'{LITERAL_NUM.pattern}\s*[%％]?', value))
+            if any(data_cell(cell) for cell in cells[1:]):
+                break
+            if (len(cells) == width and width > 1 and sum(bool(cell.strip()) for cell in cells) > 1
+                    and not all(DIVIDER_CELL.fullmatch(cell) for cell in cells)):
+                header = candidate
+                break
         if header is None or group.index(header) >= next(i for i, c in enumerate(group) if c['chunk_id'] == chunk['chunk_id']):
             return None
         return dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
