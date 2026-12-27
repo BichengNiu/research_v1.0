@@ -245,6 +245,31 @@ class ExtractionQuality(unittest.TestCase):
                          dict(chunk_id="CHt1", quote="Indicator | Change", quote_start=0))
         self.assertIsNone(validate.table_header(top, 0, [top, table]))
 
+    def test_batch_table_context_keeps_preamble_across_formats_and_blank_rows(self):
+        formats = (
+            ("table_row", lambda n: f"word/document.xml/body/5/row {n}", " | "),
+            ("csv_row", lambda n: f"Sheet!A{n}:B{n}", ","),
+            ("csv_row", lambda n: f"line {n}", ","),
+            ("csv_row", lambda n: f"page 1/table 1/row {n}", ","),
+            ("line", lambda n: f"line {n}", " | "),
+            ("csv_row", lambda n: f"HTML block {n} (tr)", ","),
+        )
+        for kind, location, separator in formats:
+            with self.subTest(kind=kind, location=location(1)):
+                texts = ["Table title", "Unit: tonnes", separator.join(["Item", "Amount"])]
+                texts += [separator.join([f"Product {n}", str(n)]) for n in range(5, 35)]
+                rows = [dict(chunk_id=f"c{i}", kind=kind, location=location(n),
+                             text=(f"| {text} |" if kind == "line" else text))
+                        for i, (n, text) in enumerate(zip([1, 2, 3, *range(5, 35)], texts))]
+                context = batches_mod.table_context(rows)
+                self.assertTrue({0, 1, 2} <= context[len(rows)-1])
+                self.assertLess(len(context[len(rows)-1]), 12)
+                self.assertEqual(validate.table_header(rows[-1], 0, rows)["chunk_id"], "c2")
+                batches = list(batches_mod.batch_context(rows, output_limit=250))
+                self.assertGreater(len(batches), 1)
+                last = next(group + adjacent for _, _, group, adjacent in batches if rows[-1] in group)
+                self.assertTrue({"c0", "c1", "c2"} <= {row["chunk_id"] for row in last})
+
     def test_table_value_cells_are_headed_data_cells(self):
         first, second = visual_chunks()
         chunks = [first, second]

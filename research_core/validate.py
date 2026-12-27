@@ -522,12 +522,16 @@ def table_header(chunk, quote_start, chunks):
     """
     if type(quote_start) is not int:
         return None
-    if chunk['kind'] == 'table_row':
-        match = re.fullmatch(r'(.+)/row (\d+)', chunk['location'])
-        if not match or match[2] == '1':
+    if chunk['kind'] != 'visual_transcription':
+        chunks = list(chunks)
+        group = next((group for group in table_groups(chunks) if chunk['chunk_id'] in {c['chunk_id'] for c in group}), [])
+        width = len(table_cells(chunk))
+        header = next((c for c in group if len(table_cells(c)) == width and width > 1
+                       and sum(bool(cell.strip()) for cell in table_cells(c)) > 1
+                       and not all(DIVIDER_CELL.fullmatch(cell) for cell in table_cells(c))), None)
+        if header is None or group.index(header) >= next(i for i, c in enumerate(group) if c['chunk_id'] == chunk['chunk_id']):
             return None
-        header = next((c for c in chunks if c['kind'] == 'table_row' and c['location'] == match[1] + '/row 1'), None)
-        return None if header is None else dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
+        return dict(chunk_id=header['chunk_id'], quote=header['text'], quote_start=0)
     if chunk['kind'] != 'visual_transcription':
         return None
     rows = _pipe_rows(chunk['text'])
@@ -558,6 +562,9 @@ def table_value_cell(chunk, start, chunks):
         return False
     if chunk['kind'] == 'table_row':
         return ' | ' in chunk['text'][:start]
+    if chunk['kind'] in ('csv_row', 'tsv_row'):
+        cells = numeric_cells(chunk['text'], chunk['kind'])
+        return any(offset <= start < offset + len(value) for offset, value in cells[1:])
     row = next(r for r in _pipe_rows(chunk['text']) if r[0] <= start < r[0] + len(r[1]))
     return chunk['text'][row[0]:start].count('|') > 1
 
@@ -711,6 +718,48 @@ def chunk_blocks(doc):
         run = current
         blocks[chunk['chunk_id']] = block
     return blocks
+
+
+def table_cells(chunk):
+    if chunk['kind'] in ('csv_row', 'tsv_row', 'table_row'):
+        return [value for _, value in numeric_cells(chunk['text'], chunk['kind'])]
+    if chunk['kind'] == 'line' and TABLE_LINE.fullmatch(chunk['text']):
+        return _row_cells(chunk['text'])
+    return []
+
+
+def table_groups(chunks):
+    """Table context groups; source block identities remain unchanged."""
+    blocks = chunk_blocks({'chunks': chunks})
+    groups = []
+    for chunk in chunks:
+        if not any(cell.strip() for cell in table_cells(chunk)):
+            continue
+        block = blocks[chunk['chunk_id']]
+        if groups and groups[-1][0] == block:
+            groups[-1][1].append(chunk)
+        else:
+            groups.append((block, [chunk]))
+    # A single blank numbered row can separate the preamble from its data.
+    def position(chunk):
+        location = chunk['location']
+        match = re.fullmatch(r'(.+)![A-Z]+(\d+):[A-Z]+\d+', location)
+        if match:
+            return match[1], int(match[2])
+        match = re.fullmatch(r'line (\d+)', location)
+        return ('line', int(match[1])) if match else None
+    indexes = {chunk['chunk_id']: i for i, chunk in enumerate(chunks)}
+    joined = []
+    for _, group in groups:
+        previous = position(joined[-1][-1]) if joined else None
+        current = position(group[0])
+        between = chunks[indexes[joined[-1][-1]['chunk_id']] + 1:indexes[group[0]['chunk_id']]] if joined else []
+        if (previous and current and previous[0] == current[0] and current[1] - previous[1] == 2
+                and all(not c['text'].strip(' ,\t|') for c in between)):
+            joined[-1].extend(group)
+        else:
+            joined.append(group)
+    return joined
 
 
 def block_issues(e, blocks):
@@ -869,6 +918,14 @@ def display_quote(e):
 
 def header_cell(header, row, column_offset):
     """Header text of the column containing column_offset within an exact row string."""
+    if '|' not in row and ('\t' in row or ',' in row):
+        kind = 'tsv_row' if '\t' in row else 'csv_row'
+        cells = numeric_cells(row, kind)
+        labels = numeric_cells(header['quote'], kind)
+        for index, (offset, cell) in enumerate(cells):
+            if offset <= column_offset < offset + len(cell):
+                return labels[index][1].strip() if index < len(labels) else None
+        return None
     cells = _row_cells(row)
     lead = len(row) - len(row.lstrip().lstrip('|'))
     position = lead
@@ -1000,7 +1057,11 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
             except Exception: bad('invalid relation anchor')
         if ch is not None:
             header=table_header(ch,e.get('quote_start'),anchor_chunks.values())
-            if header is not None and header not in anchors: bad('table row evidence requires its exact header row anchor')
+            legacy = re.fullmatch(r'(.+)/row \d+', ch['location']) if ch['kind'] == 'table_row' else None
+            legacy_header = next((a for a in anchors if legacy and a.get('chunk_id') in anchor_chunks
+                                  and anchor_chunks[a['chunk_id']]['location'] == legacy[1] + '/row 1'), None)
+            if header is not None and header not in anchors and not legacy_header and ch['kind'] in ('table_row', 'visual_transcription'):
+                bad('table row evidence requires its exact header row anchor')
     if e.get('value') is not None:
         try:
             if {k:e.get(k) for k in ('value_min','value_max')}!=value_bounds(e['value']): bad('value_min/value_max must equal the bounds of value')
