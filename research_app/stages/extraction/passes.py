@@ -304,11 +304,13 @@ def attach_source_context(item, chunk, chunks, visible):
     Fills only fields the model left unknown; never invents source text."""
     ordered = (chunks if chunk["kind"] == "text_block"
                else [row for row in chunks if row["chunk_id"] in visible])
+    header = validate.table_header(chunk, item["quote_start"], chunks)
+    if header is not None and header['chunk_id'] not in visible:
+        header = None
     # host_context returns the complete record; fields it removes must not survive.
-    record = validate.host_context(item, chunk, ordered)
+    record = validate.host_context(item, chunk, ordered, table_header_anchor=header)
     item.clear()
     item.update(record)
-    header = validate.table_header(chunk, item["quote_start"], ordered)
     start = item.get("value_start")
     if item.get("value") is not None and type(start) is int:
         label = validate.header_cell(header, item["quote"], start - item["quote_start"]) if header else None

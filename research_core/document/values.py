@@ -27,7 +27,7 @@ def value_pattern(row):
         value = normalize_number(match.group())
         sign = ''
         if value[:1] in ('+', '-'):
-            sign, value = re.escape(value[0]), value[1:]
+            sign, value = ('[-−]' if value[0] == '-' else r'\+'), value[1:]
         whole, dot, decimal = value.partition('.')
         if len(whole) > 3:
             first = len(whole) % 3 or 3

@@ -78,6 +78,11 @@ class SpaceGroupedNumbers(unittest.TestCase):
             attribution.validate_claim_support(text, ['e'], {'e': row}, 'claim')
             self.assertTrue(values.value_pattern(row).search(text))
 
+    def test_unicode_minus_remains_matchable(self):
+        pattern = values.value_pattern(dict(value_literal='−5%'))
+        self.assertTrue(pattern.search('−5%'))
+        self.assertTrue(pattern.search('-5%'))
+
 
 if __name__ == '__main__':
     unittest.main()

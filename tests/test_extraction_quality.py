@@ -270,6 +270,30 @@ class ExtractionQuality(unittest.TestCase):
                 last = next(group + adjacent for _, _, group, adjacent in batches if rows[-1] in group)
                 self.assertTrue({"c0", "c1", "c2"} <= {row["chunk_id"] for row in last})
 
+    def test_sparse_batch_uses_complete_table_identity_for_header(self):
+        formats = (("csv_row", lambda n: f"line {n}", ","),
+                   ("tsv_row", lambda n: f"line {n}", "\t"),
+                   ("csv_row", lambda n: f"Sheet!A{n}:B{n}", ","),
+                   ("line", lambda n: f"line {n}", " | "))
+        for kind, location, sep in formats:
+            with self.subTest(kind=kind, location=location(1)):
+                rows = [dict(chunk_id=f"c{i}", kind=kind, location=location(i + 1),
+                             text=(f"| {a} | {b} |" if kind == 'line' else f"{a}{sep}{b}"))
+                        for i, (a, b) in enumerate([('Item', 'Amount')] +
+                                                   [(f'Product {n}', str(100+n)) for n in range(1, 31)])]
+                visible = {r['chunk_id']: r for r in rows[:8] + rows[23:]}
+                target = rows[-1]
+                atom = dict(quote=target['text'], quote_start=0, value='130',
+                            value_start=target['text'].index('130'), value_literal='130',
+                            indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, target, rows, visible)
+                self.assertEqual(atom['indicator'], 'Amount')
+                self.assertEqual(atom['relation_anchors'][0]['chunk_id'], 'c0')
+                atom.update(indicator='unknown', relation_anchors=[])
+                passes_mod.attach_source_context(atom, target, rows, {r['chunk_id']: r for r in rows[23:]})
+                self.assertEqual(atom['indicator'], 'unknown')
+                self.assertEqual(atom['relation_anchors'], [])
+
     def test_table_value_cells_are_headed_data_cells(self):
         first, second = visual_chunks()
         chunks = [first, second]

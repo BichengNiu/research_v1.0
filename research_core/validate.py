@@ -787,12 +787,16 @@ def block_issues(e, blocks):
     return []
 
 
-def host_context(e, chunk, chunks):
+_HEADER_UNSET = object()
+
+
+def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     """Deterministic host-owned fields shared by every submission path: the
     exact table header anchor, the section heading anchor for provenance printed
     only there, and numeric bounds. chunks are in reading order. Returns a new record."""
     e = dict(e)
-    header = table_header(chunk, e.get('quote_start'), chunks)
+    header = (table_header(chunk, e.get('quote_start'), chunks)
+              if table_header_anchor is _HEADER_UNSET else table_header_anchor)
     anchors = list(e.get('relation_anchors', []))
     if header is not None and header not in anchors:
         anchors.append(header)
