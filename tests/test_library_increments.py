@@ -125,33 +125,17 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(prior["source_context"]["title"]["value"], title)
             self.assertEqual(prior["value"], "0.3")
             self.assertEqual(len(target["candidates"]), 2)
-            # A wrong model-stated direction must not reach downstream context.
+            # The model's direction is retained alongside the original quotations.
             return {"T1": dict(relation="revises_same_observation", related_ids=[peer],
-                                             increment="0.3% to 0.2%", reason="第二次预估下修至下降0.2%")}
+                                             increment="", reason="第二次预估上修，降幅收窄至0.2%")}
 
         results, metrics = self.assess(second, second_meta, generate)
         result, = results.values()
         self.assertEqual(result["relation"], "correction")
         self.assertEqual(result["related_ids"][0]["version_hash"], old)
-        self.assertEqual(result["increment"], "此前：" + first["summary"] + "；本次：" + second["summary"]
-                         + "；程序计算：由 -0.3 修订为 -0.2（上修 0.1）")
-        self.assertNotIn("下修", result["reason"])
+        self.assertEqual(result["increment"], "此前原文：" + first["quote"] + "；本次原文：" + second["quote"])
+        self.assertEqual(result["reason"], "第二次预估上修，降幅收窄至0.2%")
         self.assertEqual(metrics["model_calls"], 1)
-
-    def test_revision_direction_is_computed_only_when_the_sign_is_unambiguous(self):
-        note = library_increments.increments.revision_note
-        def row(quote, literal, value="0.2"):
-            return dict(quote=quote, value_literal=literal, value=value, unit="%")
-        self.assertEqual(note(row("GDP增长0.3%", "0.3%", "0.3"), row("GDP增长0.5%", "0.5%", "0.5")),
-                         "程序计算：由 0.3 修订为 0.5（上修 0.2）")
-        self.assertEqual(note(row("降幅为0.3%", "0.3%", "0.3"), row("下降0.5%", "0.5%", "0.5")),
-                         "程序计算：由 -0.3 修订为 -0.5（下修 0.2）")
-        self.assertEqual(note(row("rose 3% and fell 0.2%", "0.2%"), row("fell 0.2%", "0.2%")),
-                         "程序计算：-0.2 修订为 -0.2，数值未变")
-        unclear = "程序未能确定修订方向，以前后原文为准"
-        self.assertEqual(note(row("0.2% then 0.2%", "0.2%"), row("fell 0.1%", "0.1%", "0.1")), unclear)
-        self.assertEqual(note(row("增长转为下降0.2%", "0.2%"), row("下降0.1%", "0.1%", "0.1")), unclear)
-        self.assertEqual(note(row("fell 1-2%", "1-2%", "1-2"), row("fell 0.1%", "0.1%", "0.1")), unclear)
 
     def test_latest_prior_reference_is_resolved_without_another_model_call(self):
         first, meta = self.atom("first", "GDP decreased 0.3%", period="2025Q1", value="0.3")
@@ -544,7 +528,7 @@ class SharedIncrements(unittest.TestCase):
         decisions, _ = self.assess(target, meta, generate)
         self.assertEqual(next(iter(decisions.values()))["coverage"], "retrieved")
 
-    # Same-document duplicates are recognised from the asserted content, not model wording.
+    # Same-document duplicates require the same summary and source assertion.
     def batch(self, *rows):
         atoms = {}
         for i, (key, summary, extra) in enumerate(rows):
@@ -564,12 +548,11 @@ class SharedIncrements(unittest.TestCase):
                    for a in atoms.values()}
         return library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
 
-    def test_same_sentence_in_same_document_is_duplicate_despite_wording(self):
+    def test_same_sentence_with_different_summaries_is_not_merged(self):
         atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油产出速度为六点五", {}))
         results, metrics = self.run_batch(atoms)
         (first, second) = [results[storage.atom_version(a["source_hash"], a)] for a in atoms.values()]
-        self.assertEqual((first["relation"], second["relation"]), ("new", "duplicate"))
-        self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
+        self.assertEqual((first["relation"], second["relation"]), ("new", "new"))
         self.assertEqual(metrics["model_calls"], 0)
 
     def test_same_sentence_in_different_documents_is_not_merged(self):
