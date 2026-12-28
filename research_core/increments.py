@@ -33,8 +33,7 @@ def diagnostic_category(error):
         return "invalid_reference"
     if message.startswith(("existing numeric series", "duplicate requires equivalent numeric",
                            "duplicate contains a different comparable numeric", "numeric correction",
-                           "correction must", "same observation period", "update must",
-                           "Use the supplied annualized basis")):
+                           "correction must", "same observation period", "update must")):
         return "numeric_series"
     if message.startswith(("choose a semantic relation", "relation must", "related_ids contains duplicate",
                            "reason must", "current assertion already", "new information requires",
@@ -310,14 +309,6 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                     latest = max(newer.values())
                     raise ValueError("update must use the latest estimate for the referenced observation period: "
                                      + ", ".join(alias for alias, day in newer.items() if day == latest))
-        bases = [str(atom.get("basis") or "") for atom in
-                 [target, *(candidates[k][1] for k in ids)]]
-        annualized = r"annualized|annualised|年化|折年率"
-        yoy = r"同比|year[- ]on[- ]year|year[- ]over[- ]year|\byoy\b"
-        if (all(re.search(annualized, basis, re.I) and not re.search(yoy, basis, re.I)
-                for basis in bases)
-                and re.search(yoy, row["reason"] + " " + row["increment"], re.I)):
-            raise ValueError("Use the supplied annualized basis; do not describe it as year-on-year.")
     if relation == "corroboration" and candidates is not None:
         if not all(independent_origin(target, candidates[k][1], entries, origins) for k in ids):
             raise ValueError("same release, same-source or copied content is not independent corroboration")

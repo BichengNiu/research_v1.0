@@ -102,6 +102,7 @@ class SharedIncrements(unittest.TestCase):
     def test_revision_uses_anchored_publication_context_and_numeric_peers(self):
         first, meta = self.atom("advance", "GDP decreased 0.3%", period="2025Q1", value="0.3")
         first["value_literal"] = "0.3%"
+        first.update(basis="annualized", unit="%", quote="GDP decreased 0.3% annualized. Year-on-year GDP increased 2.0%.")
         title = "GDP advance estimate"
         meta["bibliography"] = {"title": dict(value=title, quote="Title: " + title, status="原件提取")}
         metadata, metadata_fields = self.atom("header", title, value=None)
@@ -110,6 +111,7 @@ class SharedIncrements(unittest.TestCase):
             self.add(metadata, metadata_fields)
         second, second_meta = self.atom("second", "GDP decreased 0.2%", period="2025Q1", value="0.2")
         second["value_literal"] = "0.2%"
+        second.update(basis="annualized", unit="%", quote="GDP decreased 0.2% annualized. Year-on-year GDP increased 2.0%.")
         second_title = "GDP second estimate"
         second_meta["bibliography"] = {
             "title": dict(value=second_title, quote="Title: " + second_title, status="原件提取"),
