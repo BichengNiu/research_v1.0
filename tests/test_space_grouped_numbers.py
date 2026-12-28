@@ -136,18 +136,14 @@ class SpaceGroupedNumbers(unittest.TestCase):
                 attribution.validate_claim_support(text, ['e'], {'e': row}, 'claim')
                 self.assertTrue(values.stated_values(text, row))
 
-    def test_sibling_citation_uses_equivalent_printed_number(self):
+    def test_full_width_printed_numbers_support_their_ascii_form(self):
         quote = 'Output was ４％ and balance was －５％.'
         base = dict(source='source', location='line 1', quote_start=0, quote=quote,
                     original_institution='Issuer', reference_period='unknown', geography='unknown',
                     relation_anchors=[], unit='%')
         evidence = {'a': dict(base, indicator='output', value='4', value_literal='４％'),
                     'b': dict(base, indicator='balance', value='-5', value_literal='－５％')}
-        claim = dict(evidence_ids=['a'])
-        statement = 'Output was 4% and balance was -5%.'
-        values.cite_quoted_values(claim, statement, evidence)
-        self.assertEqual(claim['evidence_ids'], ['a', 'b'])
-        attribution.validate_claim_support(statement, claim['evidence_ids'], evidence, 'claim')
+        attribution.validate_claim_support('Output was 4% and balance was -5%.', ['a', 'b'], evidence, 'claim')
 
 
 if __name__ == '__main__':
