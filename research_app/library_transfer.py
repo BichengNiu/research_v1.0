@@ -108,7 +108,10 @@ def project_runs(rows):
                 require((pid, state[field]) in selections, "项目引用缺少选证成果。")
         for history in state["history"]:
             require((pid, history["retrieve_run"]) in selections, "综合成果缺少冻结证据。")
-            add(pid, history["synth_run"], "synthesis", ("synthesis.json", "synthesis.md", "synthesis.html"))
+            names = ["synthesis.json", "synthesis.md", "synthesis.html"]
+            if 'duplicate_notices_hash' in history['audit']:
+                names.append('duplicate-notices.md')
+            add(pid, history["synth_run"], "synthesis", names)
         for history in state["analysis_history"]:
             add(pid, history["run"], "analysis", ("analysis.json", "analysis.md", "analysis.html"))
         if state["phase"] == "published":

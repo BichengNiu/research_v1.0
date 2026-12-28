@@ -83,13 +83,31 @@ def review_unit_groups(sections):
     return [part for group in groups for part in split(group)]
 
 
+def duplicate_notice(sections, issue, evidence):
+    """Describe both original units of a structured duplicate finding."""
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    def source(place):
+        section, block, claim = place['section'], place['block'], place['claim']
+        found = patch_mod.sentence_at(drafts, (section, block, claim))
+        if found is None:
+            raise ValueError('重复意见未能定位两处原文')
+        holder, sentence = found
+        text = ('；'.join(f'{header}：{value}' for header, value in
+                         zip(holder['headers'], patch_mod.rendered(sentence, evidence)))
+                if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
+        notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
+        return f"{drafts[section]['title']} 第 {section + 1} 节块 {block + 1} 项 {claim + 1}：{text}{notes}"
+    first = dict(section=issue['section'], block=issue['block'], claim=issue['claim'])
+    return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
+
+
 def review_sections(ctx, sections):
     """Advisory review of merged units; a revision that violates program rules is rejected, never accepted.
 
     Returns the sections, program process notes, and the AI review opinions left open after bounded revision.
     """
     task, evidence, books, payload, generate, root = ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root
-    notes, opinions, material = [], [], []
+    notes, opinions, material, duplicates = [], [], [], []
     # A unit holds some sections only; the whole article's headings show what the others cover.
     article = [dict(index=index, title=section["draft"]["title"],
                     subheadings=[block["text"] for block in section["draft"]["blocks"] if block.get("kind") == "heading"])
@@ -149,7 +167,7 @@ def review_sections(ctx, sections):
                                                     for index in group},
                                   related=unit_payload.get("related_candidates")))
         except collaboration.ReviewBlocked as exc:
-            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], []
+            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], {}
         return group, result, [], audit
 
     # Units cover disjoint sections and read only shared evidence, so they run in parallel;
@@ -157,6 +175,14 @@ def review_sections(ctx, sections):
     for group, result, unit_notes, audit in calls.fan_out(
             enumerate(review_unit_groups(sections)), review_unit, generate):
         notes.extend(unit_notes)
+        for name, row in audit.get('duplicate_issues', {}).items():
+            snapshot = audit['duplicate_drafts'][name]
+            original_sections = list(sections)
+            for part in snapshot['sections']:
+                index = part['index']
+                original_sections[index] = dict(sections[index], draft=dict(sections[index]['draft'],
+                                                                            blocks=part['blocks']))
+            duplicates.append(duplicate_notice(original_sections, row, evidence))
         if result is None:
             continue
         findings = audit.get("material_issues", {})
@@ -196,4 +222,4 @@ def review_sections(ctx, sections):
             if type(section) is int and section in failed:
                 unresolved[name] = row
         opinions.extend(collaboration.open_note(row) for row in unresolved.values())
-    return sections, notes, opinions, material
+    return sections, notes, opinions, material, duplicates

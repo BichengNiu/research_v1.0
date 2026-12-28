@@ -30,15 +30,6 @@ OMISSION_COVERED = {True: "正文已由等价事实覆盖，未重复引用。",
 OMISSION_DUPLICATE = {True: "重复内容：与保留句重复。", False: "Duplicate of the kept sentence."}
 
 
-DELETION_RULE = (
-    "A sentence that only repeats what another sentence already states is deleted, never rewritten into a pointer "
-    'such as 见上段 or 与前述对照: give the patch {"block":0,"claim":0,"delete":true,'
-    '"keep":{"section":0,"block":0,"claim":0}} (with its own section when the blocks carry one). keep names one of '
-    "the listed sentences that stays (claim null: that block's note) and that prints every number of the deleted "
-    "one. Delete running text rather than a table row; a table row may be deleted only when keep is the same row of "
-    "another table.")
-
-
 REVIEW_CANDIDATE_FIELDS = ("summary", "source", "original_institution", "indicator", "value", "unit",
                            "reference_period", "geography", "publication_date")
 
@@ -156,11 +147,12 @@ GLOBAL_AUDIT_PROMPT = (
     "do not repeat the local quote-level fidelity review. "
     'Return only {"issues":[{"sections":[0],"problem":"specific defect and required repair",'
     '"block":0,"claim":0,"type":"multi_source_citation|forecast_versions|repeated_fact|other",'
-    '"evidence_ids":["supplied evidence IDs relied on"],"suggestion":"minimal revision"}]}. '
+    '"evidence_ids":["supplied evidence IDs relied on"],"suggestion":"minimal revision",'
+    '"other":{"section":0,"block":0,"claim":0}}]}. '
     "Use the supplied zero-based section indices for every affected section. When the defect is in a sentence, "
-    "sections[0] must be the section holding that sentence. For a repeated fact report one issue for each sentence "
-    "to delete, located in any section (running text rather than a table row), list in sections every section that "
-    "states the fact including the one that keeps it, and name in suggestion the sentence that stays. "
+    "sections[0] must be the section holding that sentence. For a repeated fact locate both original units: use "
+    "sections[0], block, claim for one and other {section, block, claim} for the other. Record the finding only; "
+    "do not suggest deleting or rewriting the repeated text. "
     "Give its zero-based block and claim indices (claims and table rows in reading order within that block), "
     "or null when it cannot be located. evidence (cited items carry their quote) "
     "and the other candidates are supplied for checking. " + SEMANTIC_CHECKS + " "

@@ -82,7 +82,7 @@ def profile_model(calls, located=False):
         if name == "review":
             target = "abstract" if "abstract" in payload["draft"] else "P001"
             location = payload.get("locations", [None])[0]
-            return {"issues": [dict(severity="major", target=target, problem="归属表述需要更明确",
+            return {"issues": [dict(severity="major", type="other", target=target, problem="归属表述需要更明确",
                                     evidence="来源原句", suggestion="写明机构",
                                     **(dict(section=location["section"], block=location["block"], claim=0)
                                        if location is not None else {}))]}
@@ -99,10 +99,10 @@ def profile_model(calls, located=False):
         if name == "global_audit":
             if located and calls[name] == 1:
                 # Located AI findings: one sentence in each of five sections.
-                return {"issues": [dict(sections=[row["section_index"]], type="repeated_fact", problem="与其他章节重复陈述",
+                return {"issues": [dict(sections=[row["section_index"]], type="other", problem="归属表述需要核对",
                                         claim=0, block=next(i for i, b in enumerate(row["blocks"]) if b["kind"] == "paragraph"))
                                    for row in payload["sections"][:5]]}
-            return {"issues": [dict(sections=[index], problem="与相邻章节重复陈述，应删除重复")
+            return {"issues": [dict(sections=[index], type="other", problem="归属表述需要核对")
                                for index in range(5)] if calls[name] == 1 else []}
         if name == "limitations":
             return {"stale": {}}

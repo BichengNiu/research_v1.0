@@ -67,8 +67,10 @@ def candidates(found, evidence):
 def request(found, pairs):
     """The judging payload of some pairs: each unit once, then the pairs naming them."""
     shown = sorted({index for pair in pairs for index in pair})
-    return dict(units=[dict(id=f'U{index}', section=found[index]['title'],
-                            kind='表格行' if found[index]['row'] else '正文句', text=found[index]['text'])
+    return dict(units=[dict(id=f'U{index}', section=found[index]['title'], place=found[index]['place'],
+                            kind='表格行' if found[index]['row'] else '正文句', text=found[index]['text'],
+                            evidence_ids=found[index]['evidence_ids'], note=found[index]['note'],
+                            block_note=found[index]['block_note'])
                        for index in shown],
                 pairs=[dict(pair=number, a=f'U{a}', b=f'U{b}') for number, (a, b) in enumerate(pairs, 1)])
 
@@ -125,12 +127,15 @@ def judge(ctx, found, pairs):
 def deduplicate(ctx, drafts, titles, judged):
     """Record each suspected or uncertain pair, without changing {section: draft}.
 
-    ``judged`` maps the two texts of a pair to its verdict and is extended in place, so a later pass asks only about
-    sentences that changed.
+    ``judged`` maps both units' locations, titles, text and evidence context to their verdict, so a later pass asks
+    again when any of those inputs change.
     """
     found = numbered_units(drafts, titles, ctx.evidence)
     pairs = candidates(found, ctx.evidence)
-    keys = [(found[a]['text'], found[b]['text']) for a, b in pairs]
+    keys = [common.key([found[a]['place'], found[a]['title'], found[a]['text'], found[a]['evidence_ids'],
+                        found[a]['note'], found[a]['block_note'], found[b]['place'], found[b]['title'],
+                        found[b]['text'], found[b]['evidence_ids'], found[b]['note'], found[b]['block_note']])
+            for a, b in pairs]
     new = {key: pair for key, pair in zip(keys, pairs) if key not in judged}
     judged.update(zip(new, judge(ctx, found, list(new.values()))))
     notices = []

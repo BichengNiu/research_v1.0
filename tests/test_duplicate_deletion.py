@@ -1,5 +1,4 @@
-"""Deleting a sentence another sentence already states: mechanical checks and the two revision paths."""
-from copy import deepcopy
+"""Duplicate findings are recorded while both original sentences stay in the draft."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,8 +8,8 @@ from research_app import calls as calls_mod
 from research_core import common
 from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import contracts as contracts_mod
-from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import plan as plan_mod
 import test_synthesize as synthesis_fixture
 
@@ -19,173 +18,31 @@ def eid(number):
     return f"E{number:024x}"
 
 
-def claim(text, number=0):
-    return dict(text=text, evidence_ids=[eid(number)])
-
-
 def paragraph(*claims, **extra):
     return dict(kind="paragraph", claims=list(claims), **extra)
-
-
-def table(headers, *rows, **extra):
-    return dict(kind="table", headers=headers,
-                rows=[dict(cells=list(cells), evidence_ids=[eid(number)]) for number, *cells in rows], **extra)
-
-
-def heading(text, level=2):
-    return dict(kind="heading", level=level, text=text)
-
-
-def deletion(section, block, at, keep_section, keep_block, keep_at):
-    return dict(section=section, block=block, claim=at,
-                keeps=[dict(section=keep_section, block=keep_block, claim=keep_at)])
-
-
-class DeleteDuplicatesTests(unittest.TestCase):
-    def delete(self, drafts, *rows):
-        originals = deepcopy(drafts)
-        revised, refused, _ = patch_mod.delete_duplicates(drafts, list(rows))
-        self.assertEqual(drafts, originals)
-        return revised, refused
-
-    def texts(self, draft):
-        return [patch_mod.claim_sentence(group[position]) for block in draft["blocks"]
-                for group, position in patch_mod.claim_slots(block) or ()]
-
-    def test_a_repeated_sentence_is_deleted_and_the_kept_one_remembers_it(self):
-        drafts = {0: dict(blocks=[paragraph(claim("机构A预计2026年增长6.5%。"))]),
-                  1: dict(blocks=[paragraph(claim("机构A认为增产是动力。", 1), claim("2026年将增长6.5%。", 2))])}
-        revised, refused = self.delete(drafts, deletion(1, 0, 1, 0, 0, 0))
-        self.assertEqual(refused, {})
-        self.assertEqual(self.texts(revised[1]), ["机构A认为增产是动力。"])
-        self.assertEqual(revised[1]["duplicate_evidence"], [eid(2)])
-        self.assertEqual(revised[0]["blocks"][0]["claims"][0]["covers"],
-                         dict(evidence_ids=[eid(2)], numbers=["6.5"]))
-
-    def test_a_number_missing_from_the_kept_sentence_keeps_the_original(self):
-        drafts = {0: dict(blocks=[paragraph(claim("机构A预计增长6.5%。"))]),
-                  1: dict(blocks=[paragraph(claim("2026年将增长6.5%，规模12亿元。", 1))])}
-        revised, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
-        self.assertEqual(revised, drafts)
-        self.assertIn("1200000000", refused[0])
-
-    def test_opposite_signs_do_not_prove_the_same_number(self):
-        drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "−4.7"))]),
-                  1: dict(blocks=[paragraph(claim("2026年服务业收缩4.7%。", 1))])}
-        _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
-        self.assertIn("4.7", refused[0])
-        drafts[1]["blocks"][0]["claims"][0]["text"] = "2026年服务业增长4.7%。"
-        _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
-        self.assertIn("4.7", refused[0])
-
-    def test_the_kept_sentence_must_exist_and_stay(self):
-        drafts = {0: dict(blocks=[heading("甲"), paragraph(claim("相同判断。"), claim("相同判断。", 1))])}
-        for row in (deletion(0, 1, 0, 0, 1, 0), deletion(0, 1, 0, 0, 1, 2), deletion(0, 1, 0, 0, 0, 0),
-                    deletion(0, 1, 0, 3, 0, 0), deletion(0, 1, 0, 0, 1, None)):
-            with self.subTest(keeps=row["keeps"]):
-                revised, refused = self.delete(drafts, row)
-                self.assertEqual(revised, drafts)
-                self.assertEqual(list(refused), [0])
-        revised, refused = self.delete(drafts, deletion(0, 1, 0, 0, 1, 1), deletion(0, 1, 1, 0, 1, 0))
-        self.assertEqual(list(refused), [1])
-        self.assertEqual(self.texts(revised[0]), ["相同判断。"])
-
-    def test_a_row_without_numbers_needs_the_same_row_in_another_table(self):
-        headers = ["机构", "判断", "依据"]
-        drafts = {0: dict(blocks=[table(headers, (0, "机构A", "增长", "增产"), (1, "机构A", "增长", "增产")),
-                                  paragraph(claim("机构A认为增产带来增长。", 2))]),
-                  1: dict(blocks=[table(headers, (3, "机构A", "增长", "增产")),
-                                  table(headers, (4, "机构A", "增产", "增长"))])}
-        for keep in ((0, 1, 0), (0, 0, 1), (1, 1, 0)):
-            with self.subTest(keep=keep):
-                revised, refused = self.delete(drafts, deletion(0, 0, 0, *keep))
-                self.assertEqual(revised, drafts)
-                self.assertEqual(list(refused), [0])
-        revised, refused = self.delete(drafts, deletion(0, 0, 0, 1, 0, 0))
-        self.assertEqual(refused, {})
-        self.assertEqual(len(revised[0]["blocks"][0]["rows"]), 1)
-
-    def test_a_numeric_row_needs_only_its_numbers_in_the_kept_places(self):
-        drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "5.6"))]),
-                  1: dict(blocks=[table(["来源", "预测值", "区间"], (1, "甲机构", "5.6", "7"))])}
-        revised, refused = self.delete(drafts, deletion(0, 0, 0, 1, 0, 0))
-        self.assertEqual(refused, {})
-        self.assertEqual(revised[0]["blocks"], [])
-        _, refused = self.delete(drafts, deletion(1, 0, 0, 0, 0, 0))
-        self.assertIn("7", refused[0])
-
-    def test_text_may_repeat_a_table_row_or_a_table_note(self):
-        drafts = {0: dict(blocks=[table(["机构", "2026年"], (0, "机构A", "6.7%"), note="各级财政口径应分别核对。"),
-                                  paragraph(claim("机构A预测2026年为6.7%。", 1), claim("各级口径应分别核对。", 2),
-                                            claim("另一判断。", 3))])}
-        revised, refused = self.delete(drafts, deletion(0, 1, 0, 0, 0, 0), deletion(0, 1, 1, 0, 0, None))
-        self.assertEqual(refused, {})
-        self.assertEqual(self.texts(revised[0]), ["机构A 6.7%", "另一判断。"])
-        self.assertEqual(revised[0]["blocks"][0]["covers"], dict(evidence_ids=[eid(2)], numbers=[]))
-
-    def test_emptied_blocks_and_their_headings_are_removed(self):
-        drafts = {0: dict(blocks=[paragraph(claim("保留判断。"))]),
-                  1: dict(blocks=[heading("上级"),
-                                  dict(kind="ul", items=[[claim("保留判断。", 1)], [claim("其他。", 2)]]),
-                                  heading("下级", 3), paragraph(claim("保留判断。", 3)),
-                                  heading("另一节"), heading("子节", 3), paragraph(claim("保留判断。", 4))])}
-        revised, refused = self.delete(drafts, deletion(1, 1, 0, 0, 0, 0), deletion(1, 3, 0, 0, 0, 0),
-                                       deletion(1, 6, 0, 0, 0, 0))
-        self.assertEqual(refused, {})
-        self.assertEqual(revised[1]["blocks"], [heading("上级"), dict(kind="ul", items=[[claim("其他。", 2)]])])
-        self.assertEqual(revised[1]["duplicate_evidence"], [eid(1), eid(3), eid(4)])
-
-    def test_the_record_follows_the_kept_sentence(self):
-        drafts = {0: dict(blocks=[paragraph(claim("2026年增长6.5%。"), claim("2026年增长6.5%。", 1),
-                                            claim("机构A称2026年增长6.5%。", 2))])}
-        revised, refused = self.delete(drafts, deletion(0, 0, 0, 0, 0, 1), deletion(0, 0, 1, 0, 0, 2))
-        self.assertEqual(refused, {})
-        kept = revised[0]["blocks"][0]["claims"][0]
-        self.assertEqual(kept["covers"]["evidence_ids"], [eid(0), eid(1)])
-        rewrite = dict(block=0, claim=0, text="机构A称2026年增长。", evidence_ids=kept["evidence_ids"])
-        with self.assertRaisesRegex(ValueError, "6.5"):
-            patch_mod.apply_patches(revised[0], [rewrite], {0: {0}})
-        rewrite["text"] = "机构A称2026年将增长6.5%。"
-        patched = patch_mod.apply_patches(revised[0], [rewrite], {0: {0}})
-        self.assertEqual(patched["blocks"][0]["claims"][0]["covers"], kept["covers"])
-
-    def test_a_rewrite_takes_over_covers_only_where_the_record_still_holds(self):
-        record = dict(evidence_ids=[eid(9)], numbers=["6.5"])
-        old = dict(blocks=[paragraph(dict(claim("机构A预计增长6.5%。"), covers=record)),
-                           table(["机构", "2026年"], (1, "机构A", "7"), note="口径应核对。",
-                                 covers=dict(evidence_ids=[eid(8)], numbers=[]))])
-        new = dict(blocks=[paragraph(claim("机构B预计增长6.5%。", 2), claim("机构A预计增长。"),
-                                     claim("机构A认为将增长6.5%。")),
-                           table(["机构", "2026年"], (1, "机构A", "7"), note="各口径应分别核对。")])
-        carried = patch_mod.carry_covers(old, new)
-        self.assertEqual([row.get("covers") for row in carried["blocks"][0]["claims"]], [None, None, record])
-        self.assertEqual(carried["blocks"][1]["covers"], old["blocks"][1]["covers"])
-        lost = patch_mod.carry_covers(old, dict(blocks=[paragraph(claim("机构A预计增长。"))]))
-        self.assertEqual(patch_mod.duplicate_places({0: lost}), {})
-        # Evidence deleted from the section stays a duplicate only while a sentence is kept for it, here or elsewhere.
-        old["duplicate_evidence"] = [eid(9), eid(7), eid(6)]
-        restored = patch_mod.restore_duplicates(old, {eid(7): (1, 0, 0)}, new)
-        self.assertEqual(restored["duplicate_evidence"], [eid(9), eid(7)])
-        gone = patch_mod.restore_duplicates(old, {}, dict(blocks=[paragraph(claim("机构A预计增长。"))]))
-        self.assertNotIn("duplicate_evidence", gone)
 
 
 class RevisionDeletionTests(unittest.TestCase):
     FACT = "机构A预计2026年石油GDP增长6.5%。"
     OTHER = "机构A认为石油增产是增长动力。"
 
-    def run_synthesis(self, *, repeated=FACT, review=False, audit=False, findings=None, patches=None,
-                      split=False, temp=None, revise=None, other=OTHER, verdict=None):
-        """findings and patches replace the single global finding and its repair; split drafts one paragraph per
-        claim; revise=(paragraph, earlier run) revises that run's accepted candidate, kept under temp."""
+    def test_review_duplicate_requires_an_exact_second_location(self):
+        draft = {'blocks': [paragraph(dict(text=self.FACT), dict(text=self.OTHER))]}
+        reviewer = patch_mod.ReviewPatch({}, {}, True)
+        issue = dict(type='repeated_fact', section=None, block=0, claim=0,
+                     other=dict(section=None, block=0, claim=1))
+        self.assertIsNone(reviewer.location_error(draft, issue))
+        for other in (dict(section=1, block=0, claim=1), dict(section=None, block=0, claim=None)):
+            self.assertIsNotNone(reviewer.location_error(draft, {**issue, 'other': other}))
+
+    def run_synthesis(self, *, repeated=FACT, review=False, audit=False, temp=None, other=OTHER, verdict=None, fact=FACT):
         ids = [eid(number) for number in range(3)]
-        texts = (self.FACT, repeated, other)
+        texts = (fact, repeated, other)
         evidence = {key: dict(id=key, source="sources/a.txt", location=f"line {number}", quote=text, summary=text,
                               original_institution="机构A", value=None, information_type="分析解释")
                     for number, (key, text) in enumerate(zip(ids, texts))}
         evidence[ids[1]].update(relevance="direct", information_type="预测/估计数据")
         requests = []
-        remove = dict(block=0, claim=0, delete=True, keep=dict(section=0, block=0, claim=0))
 
         def model(prompt, data):
             if prompt == contracts_mod.DUPLICATE_PROMPT:
@@ -199,27 +56,28 @@ class RevisionDeletionTests(unittest.TestCase):
                                         for group in data["groups"]}}
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": [dict(severity="major", section=1, block=0, claim=0, target="第二组首句",
-                                        problem="与第一组重复", evidence="同一预测", suggestion="删除")]
+                                        type='repeated_fact', other=dict(section=0, block=0, claim=0),
+                                        problem="与第一组重复", evidence="同一预测", suggestion="记录")]
                         if review and "sections" in data["draft"] else []}
             if prompt.startswith("COLLABORATION main adjudication"):
-                return {"patches": [dict(remove, section=1)]}
+                raise AssertionError('duplicate finding must not trigger adjudication')
             if prompt.startswith("COLLABORATION targeted verification"):
                 return {"checks": {"A1": {"status": "resolved", "reason": "已删除"}}, "regressions": []}
             if prompt.startswith("Audit reviewed sections"):
                 found = [dict(sections=[1, 0], block=0, claim=0, type="repeated_fact",
+                              other=dict(section=0, block=0, claim=0),
                               problem="第二组重复第一组的预测")] if audit else []
-                return {"issues": deepcopy(findings) if findings else found}
+                return {"issues": found}
             if prompt.startswith("Repair only the supplied failing blocks"):
                 if "sentences" not in data:  # drafting repair: nothing to add
                     return {"additions": []}
-                return {"patches": deepcopy(patches) if patches else [remove]}
+                return {"patches": []}
             if prompt.startswith("Check the supplied editable limitations"):
                 return {"stale": {}}
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [dict(text=other, evidence_ids=[ids[2]])]}
-            claims = [dict(text=row["quote"], evidence_ids=[key]) for key, row in data["evidence"].items()
-                      if "previous_candidate" not in data or len(data["evidence"]) == 1 or key != ids[1]]
-            return {"blocks": [paragraph(row) for row in claims] if split else [paragraph(*claims)]}
+            claims = [dict(text=row["quote"], evidence_ids=[key]) for key, row in data["evidence"].items()]
+            return {"blocks": [paragraph(*claims)]}
 
         def stored_outline(ctx, path):
             outline = dict(title="研究材料", sections=[dict(title="第一组判断", items=[0]),
@@ -229,15 +87,11 @@ class RevisionDeletionTests(unittest.TestCase):
 
         outline = patch.object(plan_mod, "synthesis_outline", stored_outline)
         payload = dict(task=synthesis_fixture.TASK, scope="研究事项", evidence=evidence, feedback=[])
-        previous = None
-        if revise:
-            number, previous, accepted = revise
-            payload.update(previous_candidate=accepted, feedback=[dict(paragraph=number, comment="改写这一段")])
         with TemporaryDirectory() as scratch, outline:
             candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(
                 task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
                 instructions="Synthesize all evidence", payload=payload, generate=calls_mod.bounded(model),
-                root=Path(temp or scratch) / ("revision" if revise else "first"), previous_large=previous))
+                root=Path(temp or scratch) / 'first'))
         return candidate, markdown, ids, requests
 
 
@@ -269,9 +123,33 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertFalse(any('模型判为重复' in text for text in candidate['limitations']))
 
     def test_review_cannot_delete_a_numeric_claim(self):
-        candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='analysis')
+        with TemporaryDirectory() as temp:
+            candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='analysis', temp=temp)
+            record = common.load_record(Path(temp) / 'first' / 'numeric-duplicate-notices.json')
         self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
         self.assertEqual(markdown.count('6.5%'), 2)
+        self.assertTrue(any(note.startswith('审查指出') and note.count(self.FACT) == 2 for note in record['notes']))
+
+    def test_global_nonnumeric_repeat_is_recorded_without_repair(self):
+        text = '机构支持该项目。'
+        with TemporaryDirectory() as temp:
+            candidate, markdown, ids, requests = self.run_synthesis(audit=True, fact=text, repeated=text, temp=temp)
+            record = common.load_record(Path(temp) / 'first' / 'numeric-duplicate-notices.json')
+        self.assertEqual(markdown.count(text.rstrip('。')), 2)
+        notice = next(row for row in record['notes'] if row.startswith('审查指出'))
+        self.assertEqual(notice.count(text), 2)
+        self.assertIn('第一组判断', notice)
+        self.assertIn('第二组判断', notice)
+        self.assertFalse(any(prompt.startswith('Repair only the supplied failing blocks') for prompt, _ in requests))
+
+    def test_unit_review_nonnumeric_repeat_is_recorded_without_adjudication(self):
+        text = '机构支持该项目。'
+        with TemporaryDirectory() as temp:
+            _, markdown, _, requests = self.run_synthesis(review=True, fact=text, repeated=text, temp=temp)
+            record = common.load_record(Path(temp) / 'first' / 'numeric-duplicate-notices.json')
+        self.assertEqual(markdown.count(text.rstrip('。')), 2)
+        self.assertTrue(any(note.startswith('审查指出') and note.count(text) == 2 for note in record['notes']))
+        self.assertFalse(any(prompt.startswith('COLLABORATION main adjudication') for prompt, _ in requests))
 
 
 if __name__ == "__main__":

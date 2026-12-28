@@ -1070,7 +1070,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
-                    return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
+                    return {"issues": [{"sections": [0], "type": "other", "problem": "修正第一组跨节逻辑"}]}
                 if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
@@ -1143,8 +1143,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     if "sections" not in payload["draft"]:
                         return {"issues": []}
-                    return {"issues": [dict(severity="major", target="第一组", section=0, block=0, claim=0,
-                                            problem="删除重复表述", evidence="来源原句", suggestion="删除该主张")]}
+                    return {"issues": [dict(severity="major", type="other", target="第一组", section=0, block=0, claim=0,
+                                            problem="归属表述需修正", evidence="来源原句", suggestion="补充归属")]}
                 if prompt.startswith("COLLABORATION main"):
                     # Re-cite the sentence to another evidence item of its section: the original evidence is dropped.
                     other = next(iter(payload["focus"]["candidates"]))
@@ -1239,8 +1239,9 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
-                    return {"issues": [{"sections": [1, 0], "block": 0, "claim": 0,
-                                        "problem": "修正跨节重复陈述"}] if calls["global"] <= 3 else []}
+                    return {"issues": [{"sections": [1, 0], "block": 0, "claim": 0, "type": "repeated_fact",
+                                        "other": {"section": 0, "block": 0, "claim": 0},
+                                        "problem": "跨节重复陈述"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Check the supplied editable limitations"):
                     checked.extend(payload["limitations"].values())
                     self.assertIn("evidence", payload)
@@ -1256,17 +1257,24 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
             pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 3, "global": 1, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
             mapping = common.load_record(folder / "checkpoints/s/large/mapping.json")["paragraphs"]
             paragraph, = [int(pid[1:]) for pid, row in mapping.items()
                           if row == {"section": 1, "paragraph": "P001"}]
             self.assertGreater(paragraph, 1)
+            records = common.load_record(folder / "checkpoints/s/large/numeric-duplicate-notices.json")['notes']
             pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
+            checklist = (folder / 'output/s/duplicate-notices.md').read_text(encoding='utf-8')
+            self.assertIn('跨节重复陈述', checklist)
+            self.assertIn('第一组', checklist)
+            self.assertIn('第二组', checklist)
             report = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
-            finding, = [text for text in report["limitations"] if text.endswith("修正跨节重复陈述")]
-            self.assertIn(f"「第二组」（第2节第{paragraph}段第1句）、「第一组」（第1节）", finding)
-            self.assertFalse(any("修正跨节重复陈述" in text for text in checked))
+            self.assertFalse(any("跨节重复陈述" in text for text in report["limitations"]))
+            finding, = [text for text in records if text.startswith('审查指出')]
+            self.assertIn('第一组', finding)
+            self.assertIn('第二组', finding)
+            self.assertFalse(any("跨节重复陈述" in text for text in checked))
 
     def test_unresolved_findings_follow_assembled_headings_after_partitions_merge(self):
         task = synthesis_fixture.TASK
@@ -1292,7 +1300,7 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
-                    return {"issues": [{"sections": [1, 0], "block": 0, "problem": "有待核对"}]}
+                    return {"issues": [{"sections": [1, 0], "block": 0, "type": "other", "problem": "有待核对"}]}
                 return fixture_model(prompt, payload)
 
             def old_finding(issue, *, sections, mapping, task, locations):

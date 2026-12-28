@@ -8,7 +8,7 @@ from research_core.document.review import REVIEW_DISCLOSURE, REVIEW_PREFIX, TRAC
 from research_core.document.coverage import compile_draft, complete_draft, covered_evidence, current_disclosures, omission_notice, required_importance
 from research_core.document.publication import cited_institutions, render_publication
 from research_core.document.validate import validate_candidate, validate_publication
-from research_core.document.handoff import _reuse, finish, prepare, prepare_snapshot, reuse, task_config, upstream
+from research_core.document.handoff import _reuse, duplicate_notices_markdown, finish, prepare, prepare_snapshot, reuse, task_config, upstream
 
 __all__ = [
     "CITE",
@@ -42,6 +42,7 @@ __all__ = [
     "current_disclosures",
     "draft_fields",
     "draft_text",
+    "duplicate_notices_markdown",
     "finding_text",
     "finish",
     "known",

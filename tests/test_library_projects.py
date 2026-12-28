@@ -18,7 +18,7 @@ from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
-from test_synthesize import retrieval, candidate, section_model, TASK
+from test_synthesize import retrieval, candidate, section_model, stubbed_run, TASK
 from test_atom_workflow import AtomWorkflow, word_document
 from test_extraction_quality import confirmation_adapter, unparsed_layout_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
@@ -315,7 +315,7 @@ class SharedProjects(unittest.TestCase):
         synth_run = "shared-synthesis"
         task = dict(TASK,objective=verified[0]["objective"])
         compiled, markdown = candidate(verified[2])
-        with patch.object(pipeline_mod, "run",return_value=(compiled, markdown)):
+        with patch.object(pipeline_mod, "run",side_effect=stubbed_run(compiled, markdown)):
             state = projects.run_job(self.root,self.project,state["revision"],"synthesis_queued",
                 generate=self.model,synth_run=synth_run,task=task,retrieve_run=run)
         self.assertEqual(state["phase"],"draft_review",state.get("error"))
@@ -585,7 +585,7 @@ class EndToEndLibrary(unittest.TestCase):
                 self.assertEqual(projects.read_selection(destination, project, run), verified)
                 self.assertEqual(document._reuse(imported, run, "S", task, historical=True)["status"], "provisional")
                 self.assertEqual(analyze.verify(imported, "A")["status"], "provisional")
-                for path in ("output/S/synthesis.md", "output/S/synthesis.html",
+                for path in ("output/S/synthesis.md", "output/S/synthesis.html", "output/S/duplicate-notices.md",
                              "output/A/analysis.md", "output/A/analysis.html"):
                     self.assertEqual((imported / path).read_bytes(), (work / path).read_bytes())
                 with closing(storage.open_library(destination / "research.db")) as local:

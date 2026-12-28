@@ -62,6 +62,35 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.run_pass(self.model('redundant'), judged)
         self.assertEqual(len(self.run_pass(lambda *args: self.fail('unexpected model call'), judged)), 1)
 
+    def test_identical_text_in_different_sections_gets_independent_verdicts(self):
+        self.drafts[1] = deepcopy(self.drafts[0])
+        self.titles[1] = 'Other section'
+        requests = []
+        def model(prompt, payload):
+            requests.append(payload)
+            return {'verdicts': [dict(pair=row['pair'], verdict='redundant' if row['pair'] == 1 else 'different')
+                                 for row in payload['pairs']]}
+        rows = self.run_pass(model)
+        self.assertEqual(len(requests[0]['pairs']), 6)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['first']['place'][0], 0)
+        self.assertEqual(rows[0]['second']['place'][0], 0)
+        self.assertEqual({unit['section'] for unit in requests[0]['units']}, {'Supply', 'Other section'})
+
+    def test_changed_context_rejudges_even_with_a_saved_response(self):
+        calls, judged = [], {}
+        def model(prompt, payload):
+            calls.append(payload)
+            verdict = 'redundant' if len(calls) == 1 else 'different'
+            return {'verdicts': [dict(pair=row['pair'], verdict=verdict) for row in payload['pairs']]}
+        with TemporaryDirectory() as root:
+            ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='', payload={},
+                                           generate=model, root=Path(root))
+            self.assertEqual(len(deduplicate.deduplicate(ctx, self.drafts, self.titles, judged)), 1)
+            self.titles[0] = 'Different context'
+            self.assertEqual(deduplicate.deduplicate(ctx, self.drafts, self.titles, judged), [])
+        self.assertEqual(len(calls), 2)
+
     def test_table_rows_remain_unchanged_and_record_headers_and_numbers(self):
         row = dict(cells=['Total', '100'], evidence_ids=[self.eid])
         self.drafts[0]['blocks'].append(dict(kind='table', headers=['Item', 'Value (GWh)'], rows=[row]))

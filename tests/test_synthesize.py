@@ -88,6 +88,14 @@ def retrieval(root, run, objective='Fixture research question', *, partial=False
     return audit
 
 
+def stubbed_run(candidate, markdown):
+    """Stand in for pipeline.run, which leaves the duplicate checklist record beside its checkpoints."""
+    def run(ctx):
+        core.save_record(ctx.root / 'numeric-duplicate-notices.json', dict(notes=[]))
+        return candidate, markdown
+    return run
+
+
 def candidate(es):
     # Group actual upstream records by predicted value vs explanation. The fixture is not an LLM benchmark.
     units=[]; ps=[]; dispositions={}; blocks=[]

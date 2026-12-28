@@ -69,7 +69,8 @@ class Run:
             self.calls["audit"] += 1
             self.payloads["audit"] = data
             self.audit_prompt = prompt
-            return {"issues": self.issues(data) if self.issues else []}
+            return {"issues": [dict(type='other', **row) if 'type' not in row else row
+                               for row in (self.issues(data) if self.issues else [])]}
         if prompt.startswith("Check the supplied editable limitations"):
             self.calls["limitations"] += 1
             self.payloads["limitations"] = data
@@ -525,7 +526,7 @@ class GlobalReviewBlock(unittest.TestCase):
 
     def test_out_of_range_block_is_unlocated_but_the_finding_is_kept_and_disclosed(self):
         for block in (99, -1):
-            run = Scripted(self, issues=lambda data: [self.issue(block=block, type="repeated_fact")]).run()
+            run = Scripted(self, issues=lambda data: [self.issue(block=block, type="other")]).run()
             self.assertEqual(run.calls["repair"], 0)
             self.assertEqual(run.calls["audit"], 1)
             self.assertTrue(any("同一事实在两节重复叙述" in text for text in run.candidate["limitations"]),
@@ -549,7 +550,7 @@ class GlobalReviewBlock(unittest.TestCase):
                 records = run.rejected()
                 self.assertEqual(len(records), 1)
                 self.assertEqual(records[0]["stage"], "global-audit")
-                self.assertEqual(records[0]["response"], {"issues": [bad]})
+                self.assertEqual(records[0]["response"], {"issues": [dict(type='other', **bad)]})
                 self.assertTrue(records[0]["reason"])
 
 
@@ -1088,7 +1089,7 @@ class RepeatedFailedPatch(unittest.TestCase):
 
 
 def issue(**location):
-    return dict(severity="major", target="一句", problem="归因不明", evidence="来源", suggestion="改写", **location)
+    return dict(severity="major", target="一句", problem="归因不明", evidence="来源", suggestion="改写", type='other', **location)
 
 
 class ReviewPatchTests(unittest.TestCase):
@@ -1149,6 +1150,26 @@ class ReviewPatchTests(unittest.TestCase):
         verify = next(data for prompt, data in log if prompt.startswith("COLLABORATION targeted"))
         self.assertNotIn("draft", verify)
         self.assertEqual(verify["focus"]["blocks"][0]["claims"][0]["text"], "改写后的句子。")
+
+    def test_repetition_found_after_a_revision_records_that_revision_without_another_patch(self):
+        audit = {}
+        calls = []
+        def generate(prompt, data):
+            calls.append(prompt)
+            if prompt.startswith('COLLABORATION independent'):
+                return {'issues': [issue(block=0, claim=0)]}
+            if prompt.startswith('COLLABORATION main'):
+                return self.good('已修正的句子。')
+            if prompt.startswith('COLLABORATION targeted'):
+                return {'checks': {key: {'status': 'resolved', 'reason': '已核对'} for key in data['issues']},
+                        'regressions': [dict(issue(block=0, claim=0), type='repeated_fact',
+                                             other={'section': None, 'block': 1, 'claim': 0})]}
+            raise AssertionError(prompt)
+        result = self.run_review(generate, audit=audit)
+        self.assertEqual(result['blocks'][0]['claims'][0]['text'], '已修正的句子。')
+        self.assertEqual(sum(p.startswith('COLLABORATION main') for p in calls), 1)
+        name, = audit['duplicate_issues']
+        self.assertEqual(audit['duplicate_drafts'][name]['blocks'][0]['claims'][0]['text'], '已修正的句子。')
 
     def test_patch_naming_an_unlisted_sentence_is_rejected_with_a_concrete_reason(self):
         log = []

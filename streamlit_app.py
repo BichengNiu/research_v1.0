@@ -1698,6 +1698,13 @@ def draft_view(folder, state, *, current=None):
         if diagnostics:
             with st.expander("复核技术细节"):
                 st.code("\n".join(map(without_review_locations, diagnostics)), language=None)
+    checklist = (final if published else work) / 'duplicate-notices.md'
+    if checklist.is_file():
+        content = checklist.read_bytes()
+        with st.expander('疑似重复清单'):
+            st.markdown(content.decode('utf-8'))
+            st.download_button('下载疑似重复清单', content, file_name='duplicate-notices.md',
+                               mime='text/markdown', key='duplicate-notices-' + run)
     unit_doubt_notice(by_id.values(), dict(library_source_titles(folder.parents[1])))
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}

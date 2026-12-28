@@ -10,6 +10,7 @@ from research_app.host import ModelTransportError, OutputTruncated
 VERSION = 7
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
 _PROTOCOL = "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d"
+SYNTHESIS_PATCH_PROTOCOL = "sentence-patch-2"
 
 
 ROLES = {
@@ -85,7 +86,7 @@ def _issues(response, *, normalize_locations=True):
             for name in LOCATION & set(row):
                 if row[name] is None or type(row[name]) is not int:
                     del row[name]
-        extra = set(row) - fields - LOCATION
+        extra = set(row) - fields - LOCATION - {"type", "other"}
         if extra or fields - set(row):
             raise ReviewBlocked(f"审查意见 {index + 1} 字段无效：缺少 {sorted(fields - set(row))}，"
                                 f"多余 {sorted(extra)}")
@@ -144,7 +145,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
                     initial, list(required_issues), review_scope,
                     *(["synthesis-review-only-1"] if stage == "synthesis" else []),
-                    *(["sentence-patch-1"] if patch is not None else [])])
+                    *([SYNTHESIS_PATCH_PROTOCOL] if patch is not None else [])])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -200,11 +201,13 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     request["previous_issues"] = [{key: value for key, value in issue.items() if key != "reviewer"}
                                                   for issue in error.issues.values()]
                     request_prompt += (" Return every previous_issues entry in the same order. "
-                                       "Copy each entry verbatim except for section, block and claim.")
+                                       "Copy each entry verbatim except for section, block, claim and other.")
             if path is not None:
                 save_record(path, snapshot)
         step_hashes[name] = key(response)
         return checked
+
+    duplicate_drafts = {}
 
     def complete(result, issues, decisions, open_issues=None):
         receipt = {"identity": identity, "stage": stage, "steps": step_hashes,
@@ -222,7 +225,12 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 save_record(path, receipt)
         if audit is not None:
             audit.update(receipt_hash=key(receipt), **receipt)
-            audit["material_issues"] = {name: row for name, row in issues.items() if row["severity"] in MATERIAL}
+            audit["material_issues"] = {name: row for name, row in issues.items() if row["severity"] in MATERIAL
+                                        and not (stage == "synthesis" and row.get("type") == "repeated_fact")}
+            if stage == "synthesis":
+                audit["duplicate_issues"] = {name: row for name, row in issues.items()
+                                             if row.get("type") == "repeated_fact"}
+                audit["duplicate_drafts"] = {name: duplicate_drafts[name] for name in audit["duplicate_issues"]}
             if open_issues:
                 audit["open_issues"] = open_issues
         return result
@@ -283,15 +291,19 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             try:
                 findings = _issues(response, normalize_locations=patch is None)
                 if patch is not None:
+                    if any(row.get("type") not in {"repeated_fact", "other"} for row in findings):
+                        raise ReviewFormatError("每条审查意见必须标明 type 为 repeated_fact 或 other",
+                                                step="review-" + role)
                     issues = {f"{role}{i}": dict(row, reviewer=role) for i, row in enumerate(findings, 1)}
                     if original is not None:
-                        signature = lambda rows: [{key: value for key, value in row.items() if key not in LOCATION}
+                        signature = lambda rows: [{key: value for key, value in row.items() if key not in LOCATION | {'other'}}
                                                   for row in rows.values()]
                         if signature(issues) != signature(original):
                             raise ReviewFormatError("位置重答必须保留原审查意见的条数、顺序和内容",
                                                     step="review-" + role, issues=original)
                     malformed = [f"{name}: " + error for name, row in issues.items()
-                                 if row["severity"] in MATERIAL and (error := patch.location_error(draft, row))]
+                                 if (row["severity"] in MATERIAL or row.get("type") == "repeated_fact")
+                                 and (error := patch.location_error(draft, row))]
                     if malformed:
                         if original is None:
                             original = issues
@@ -327,14 +339,19 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     try:
         reviews = parallel(review, ("A",) if stage == "synthesis" else tuple(ROLES))
     except ReviewFormatError as exc:
-        if not exc.issues:
+        if (not exc.issues or patch is not None and any(
+                row.get('type') == 'repeated_fact' and patch.location_error(draft, row)
+                for row in exc.issues.values())):
             raise
         issues = exc.issues
     else:
         issues = {f"{role}{i + 1}": dict(row, reviewer=role) for role, result in reviews.items()
                   for i, row in enumerate(result)}
     issues.update(program_issues)
-    material = {key: row for key, row in issues.items() if row["severity"] in MATERIAL}
+    duplicate_drafts.update({name: deepcopy(draft) for name, row in issues.items()
+                             if row.get("type") == "repeated_fact"})
+    material = {key: row for key, row in issues.items()
+                if row["severity"] in MATERIAL and not (patch is not None and row.get("type") == "repeated_fact")}
     if not material:
         return complete(draft, issues, {})
     decision_issues = material if stage == "synthesis" else issues
@@ -438,7 +455,14 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         def verify(role):
             def validate(response):
                 try:
-                    return _verification(response, material)
+                    result = _verification(response, material)
+                    if patch is not None:
+                        for row in result['regressions']:
+                            if row.get('type') not in {'repeated_fact', 'other'}:
+                                raise ReviewBlocked('复验意见必须标明 type 为 repeated_fact 或 other')
+                            if row['type'] == 'repeated_fact' and patch.location_error(verdict['result'], row):
+                                raise ReviewBlocked('重复意见必须定位两处原文')
+                    return result
                 except ReviewBlocked as exc:
                     if stage == "synthesis":
                         raise ReviewFormatError(str(exc), step="verify-" + role) from exc
@@ -449,7 +473,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 scope = ("Read only focus as the current text of the revised blocks (the sentences named in issues "
                          "were revised; the others are unchanged context). Check the revised sentences against their "
                          "cited evidence for new material defects; do not reopen valid wording. Give section, block "
-                         "and claim for new defects using focus.blocks.")
+                         "and claim for new defects using focus.blocks. For every regression give type "
+                         '"other" or "repeated_fact"; for repeated_fact give other {section, block, claim}.')
             else:
                 check_data = {"stage": stage, "task": review_context["task"], "input": payload,
                               "issues": material, "verdict": {"result": verdict["result"],
@@ -482,6 +507,11 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         regressions = {f"{role}-new-{index}{suffix}": dict(issue, reviewer=role)
                        for role, result in checks.items()
                        for index, issue in enumerate(result["regressions"], 1)}
+        duplicate_drafts.update({name: deepcopy(verdict['result']) for name, row in regressions.items()
+                                 if row.get('type') == 'repeated_fact'})
+        all_issues.update(regressions)
+        if patch is not None:
+            regressions = {key: row for key, row in regressions.items() if row.get("type") != "repeated_fact"}
         checks = {role: result["checks"] for role, result in checks.items()}
         unresolved = [f"{role}:{key}" for role, rows in checks.items() for key, row in rows.items()
                       if row["status"] == "unresolved"]

@@ -81,14 +81,12 @@ def patch_key(row):
 
 
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,
-                    advisory=False, deletions=None, sentences=()):
+                    advisory=False):
     """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence.
 
     tried collects the patches of earlier attempts on the same draft: a sentence that still fails the program check
     after one is not written again with the same text and citations, which the same check would reject again.
 
-    A list passed as deletions lets the model delete a repeated sentence in favour of one of ``sentences``; the
-    deletions are collected there for the caller to check against the whole article.
     """
     tried = set() if tried is None else tried
     zh = task["language"].lower().startswith("zh")
@@ -201,18 +199,14 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "literally (missing_locations names them), and only those listed in patchable_claims may be patched, to "
         "cite the missing evidence too while keeping the sentence otherwise as it is. Otherwise return additions "
         "(after = the index of the block to follow, -1 for the start). "
+        "Do not remove or rewrite content to address repetition; duplicate findings are recorded for the researcher. "
         "Do not return a complete article. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
-    if deletions is not None:
-        prompt += ("\nsentences lists the sentences of every section the findings name. "
-                   + synthesis_contracts_mod.DELETION_RULE + " A deletion answers its failing sentence in patches.")
     payload = dict(task=task, section=section_title, failing_blocks=failing,
                    missing_important_evidence=missing, suggested_evidence=optional_items,
                    matched_blocks=matched, missing_locations=locations, body_outline=outline,
                    evidence=rows, total_blocks=len(draft["blocks"]),
                    supporting_evidence=sorted(support), validation_feedback="")
-    if deletions is not None:
-        payload["sentences"] = list(sentences)
     identity = common.key(["targeted-repair", collaboration.execution_key(generate), prompt, payload, attempt])
     path = checkpoint / "repairs" / (identity + ".json")
     refused = checkpoint / "refused-repairs" / path.name
@@ -239,16 +233,13 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             raise ValueError("an advisory repair may only patch the supplied sentences")
         if not all(isinstance(value, list) for value in (patches, replacements, additions)):
             raise ValueError("patches/replacements/additions must be lists")
-        named, rewrites, removals = set(), [], []
+        named, rewrites = set(), []
         for row in patches:
             if (not isinstance(row, dict) or type(row.get("block")) is not int or type(row.get("claim")) is not int
                     or row["claim"] not in sentence_targets.get(row["block"], ())
                     or (row["block"], row["claim"]) in named):
                 raise ValueError("patch must name a supplied failing sentence exactly once")
             named.add((row["block"], row["claim"]))
-            if deletions is not None and "delete" in row:
-                removals.append(patch_mod.deletion_row(row))
-                continue
             rewrites.append(row)
             group, position = patch_mod.claim_slots(draft["blocks"][row["block"]])[row["claim"]]
             # A wrong shape is reported before a repeat.
@@ -287,7 +278,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             clean_additions.append(row)
         if not patches and not clean_replacements and not clean_additions:
             raise ValueError("repair returned no blocks")
-        return rewrites, clean_replacements, clean_additions, removals
+        return rewrites, clean_replacements, clean_additions
 
     def empty_feedback():
         sentences = "; ".join(f"{entry['index']}:{row['claim']} \"{row.get('statement', '')}\" cites "
@@ -308,7 +299,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 + " (supporting_evidence lists those containing the reported numbers).")
 
     if path.is_file():
-        patches, replacements, additions, removals = checked(common.load_record(path))
+        patches, replacements, additions = checked(common.load_record(path))
         calls.note_reused(generate)
     else:
         error = ""
@@ -324,7 +315,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             # A response replayed from the response cache is not a new model call and is not counted again.
             live = calls_before is not None and generate.run_progress.calls > calls_before
             try:
-                patches, replacements, additions, removals = checked(response)
+                patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
                 summary = dict(failing_blocks=indices, missing_count=len(requested), suggested_count=len(suggested),
                                feedback_hash=common.key(error))
@@ -357,8 +348,6 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     for row in sorted(reversed(additions), key=lambda row: row["after"], reverse=True):
         blocks.insert(row["after"] + 1, row["block"])
     repaired["blocks"] = blocks
-    if removals:
-        deletions.extend(removals)
     return repaired
 
 

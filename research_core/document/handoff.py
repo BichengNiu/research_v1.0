@@ -88,6 +88,14 @@ def validate_source_context(context, evidence):
             require(nonempty(record['value']) and nonempty(record['quote']), 'empty source context')
 
 
+def duplicate_notices_markdown(record):
+    fields(record, ('notes',), label='duplicate notices')
+    notices = strings(record['notes'], 'duplicate notices', allow_empty=True)
+    return ('# 疑似重复清单\n\n' +
+            ('\n\n'.join(f'## {index}\n\n{note}' for index, note in enumerate(notices, 1))
+             if notices else '无疑似重复。') + '\n').encode('utf-8')
+
+
 def finish(project, run):
     final, work = run_paths(project, run, 'synthesize')
     require(not final.exists() and work.is_dir(), 'missing prepared run or already finalized')
@@ -112,22 +120,35 @@ def finish(project, run):
     page = page.encode('utf-8')
     usage_path = work / 'usage.json'
     usage = load_record(usage_path) if usage_path.is_file() else {}
+    notice_path = Path(project) / 'checkpoints' / run / 'large' / 'numeric-duplicate-notices.json'
+    draft_notice_path = work / 'duplicate-notices.md'
+    duplicate_markdown = None
+    if notice_path.is_file() or draft_notice_path.is_file():
+        duplicate_markdown = duplicate_notices_markdown(load_record(notice_path))
+        require(read_bytes(draft_notice_path) == duplicate_markdown, 'draft duplicate checklist mismatch')
     result = {**request, **{k: candidate[k] for k in ('abstract','units','dispositions','paragraphs','review','limitations')},
               'review_disclosure': REVIEW_DISCLOSURE, 'publication': publication, 'audit': {'status': status, 'synthesis_status': synthesis_status,
               'structural_status': 'passed', 'semantic_review': 'host_reported', 'source_truth': 'unverified',
               **stats, **usage, 'markdown_hash': digest(output), 'html_hash': digest(page)}}
+    if duplicate_markdown is not None:
+        result['audit']['duplicate_notices_hash'] = digest(duplicate_markdown)
     # Single writer. Publish all three files together by renaming a new directory on the same filesystem.
     with tempfile.TemporaryDirectory(prefix='.publish-', dir=final.parent) as tmp:
         publish = Path(tmp) / 'result'
         publish.mkdir()
         (publish / 'synthesis.md').write_bytes(output)
         (publish / 'synthesis.html').write_bytes(page)
+        if duplicate_markdown is not None:
+            (publish / 'duplicate-notices.md').write_bytes(duplicate_markdown)
         write_json(publish / 'synthesis.json', sealed(result))
         require(not final.exists(), 'output already exists')
         publish.rename(final)
     # Keep non-final working records only on failure. Never delete arbitrary user files.
     cleanup_errors = []
-    for name in ('request.json','candidate.json','candidate.md','usage.json'):
+    cleanup_names = ['request.json', 'candidate.json', 'candidate.md', 'usage.json']
+    if duplicate_markdown is not None:
+        cleanup_names.append('duplicate-notices.md')
+    for name in cleanup_names:
         try:
             (work / name).unlink()
         except OSError as exc:
@@ -148,7 +169,10 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     folder, _ = run_paths(project, run, 'synthesize')
     result = unseal(decode(read_bytes(folder / 'synthesis.json')))
     require(result.get('schema_version') == SCHEMA and result.get('skill_version') == VERSION and result.get('run') == run, 'unsupported/mismatched published run')
-    require({p.name for p in folder.iterdir()}=={'synthesis.json','synthesis.md','synthesis.html'}, 'unexpected/missing publication files')
+    expected = {'synthesis.json', 'synthesis.md', 'synthesis.html'}
+    if 'duplicate_notices_hash' in result['audit']:
+        expected.add('duplicate-notices.md')
+    require({p.name for p in folder.iterdir()} == expected, 'unexpected/missing publication files')
     for entry in folder.iterdir(): require(safe_path(entry).is_file(), 'invalid publication file')
     original = result['input']['retrieve_run']
     origin_snapshot,evidence = verified if verified is not None and original == retrieve_run else upstream(project,original)
@@ -175,6 +199,9 @@ def _reuse(project, retrieve_run, run, task, *, verified=None, historical=False)
     require(audit.get('status') == status and audit.get('synthesis_status') == stage and audit.get('structural_status') == 'passed' and audit.get('source_truth') == 'unverified', 'invalid published audit')
     for name, field in (('synthesis.md','markdown_hash'), ('synthesis.html','html_hash')):
         require(digest(read_bytes(folder / name)) == audit[field], 'published output hash mismatch: ' + name)
+    if 'duplicate_notices_hash' in audit:
+        require(digest(read_bytes(folder / 'duplicate-notices.md')) == audit['duplicate_notices_hash'],
+                'published output hash mismatch: duplicate-notices.md')
     task=task_config(task)
     snapshot=origin_snapshot if original==retrieve_run else (verified[0] if verified is not None else upstream(project,retrieve_run)[0])
     if task != result['task']: return {'status':'not_applicable','reason':'task_changed','run':run}

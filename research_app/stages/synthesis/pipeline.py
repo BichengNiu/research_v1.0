@@ -290,17 +290,14 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
     # returned, not raised, and handled in section order below exactly as a serial run would.
     section, title = sections[index], outline["sections"][index]["title"]
     subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-    named = sorted({other for number in located[index] for other in issues[number]["sections"]})
-    deletions = []
     try:
         repaired = repair_mod.targeted_repair(
             generate, root / f"semantic-repair-{index}", section["draft"],
             semantic_defect(index, issues=issues, located=located), subset, task, section_title=title, attempt=0,
-            advisory=True, deletions=deletions,
-            sentences=patch_mod.sentences({other: sections[other]["draft"] for other in named}))
+            advisory=True)
     except ValueError as exc:
         return exc
-    return repaired, [dict(row, section=index) for row in deletions]
+    return repaired
 
 
 def check_abstract(result, *, ctx, abstract_repairs, included, latest=None):
@@ -361,21 +358,13 @@ def build_sections(ctx, outline, revision):
             for section in group]
 
 
-def unbacked_deletions(sections, before):
-    """Sections whose review deleted a sentence, but the sentence kept for it did not pass the program checks."""
-    places = patch_mod.duplicate_places({index: section["draft"] for index, section in enumerate(sections)})
-    return [index for index, (section, original) in enumerate(zip(sections, before))
-            if set(section["draft"].get("duplicate_evidence", ()))
-            - set(original["draft"].get("duplicate_evidence", ())) - places.keys()]
-
-
 def review_and_merge(ctx, outline, sections):
     """Advisory review of the sections, then the merged program validation with bounded heading repairs.
 
     Returns the sections, the merged document, the process notes and the AI opinions left open.
     """
     before_review = deepcopy(sections)
-    sections, review_notes, review_opinions, review_material = review_mod.review_sections(ctx, sections)
+    sections, review_notes, review_opinions, review_material, duplicates = review_mod.review_sections(ctx, sections)
     reverted = []
     for index, section in enumerate(sections):
         allowed = set(section["candidate"]["dispositions"])
@@ -393,12 +382,6 @@ def review_and_merge(ctx, outline, sections):
         review_opinions = review_material
         review_notes.append("复核修订引用了本节证据集之外的证据，已保留复核前原稿："
                             + ", ".join(map(str, reverted)))
-    # A deletion rests on the sentence kept for it: losing that sentence restores the deleted one.
-    while lost := unbacked_deletions(sections, before_review):
-        for index in lost:
-            sections[index] = before_review[index]
-        review_opinions = review_material
-        review_notes.append("复核删除重复句所保留的句子未通过程序校验，已保留复核前原稿：" + ", ".join(map(str, lost)))
     try:
         sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
     except (host.ModelTransportError, host.OutputTruncated):
@@ -413,7 +396,7 @@ def review_and_merge(ctx, outline, sections):
         reason = exc.diagnostic(300) if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:300]
         review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + reason)
         sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
-    return sections, merged, review_notes, review_opinions
+    return sections, merged, review_notes, review_opinions, duplicates
 
 
 def global_audit(ctx, outline, sections, merged):
@@ -437,8 +420,8 @@ def global_audit(ctx, outline, sections, merged):
         common.fields(result, ("issues",), label="global body audit")
         issues = result["issues"]
         for issue in issues:
-            common.fields(issue, ("sections", "problem"),
-                          ("block", "claim", "type", "evidence_ids", "suggestion"), label="global section issue")
+            common.fields(issue, ("sections", "problem", "type"),
+                          ("block", "claim", "evidence_ids", "suggestion", "other"), label="global section issue")
             indices = issue["sections"]
             if (not isinstance(indices, list) or not indices
                     or any(type(i) is not int or not 0 <= i < len(sections) for i in indices)
@@ -458,6 +441,16 @@ def global_audit(ctx, outline, sections, merged):
                     issue["claim"] = None
             if issue.get("type", "other") not in synthesis_contracts_mod.SEMANTIC_ISSUE_TYPES:
                 raise ValueError("全局问题类型无效")
+            if issue.get('type') == 'repeated_fact':
+                other = issue.get('other')
+                drafts = {index: section['draft'] for index, section in enumerate(sections)}
+                first = (indices[0], issue.get('block'), issue.get('claim'))
+                if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
+                        or any(type(other[key]) is not int for key in ('section', 'block', 'claim'))
+                        or patch_mod.sentence_at(drafts, first) is None
+                        or patch_mod.sentence_at(drafts, (other['section'], other['block'], other['claim'])) is None
+                        or first == (other['section'], other['block'], other['claim'])):
+                    raise ValueError('重复意见必须提供两处不同的有效原文位置')
             if (not isinstance(issue.get("evidence_ids", []), list)
                     or any(eid not in evidence for eid in issue.get("evidence_ids", []))
                     or not isinstance(issue.get("suggestion", ""), str)):
@@ -489,52 +482,7 @@ def place_name(place):
     return f"第 {section+1} 节块 {block+1} " + ("附注" if claim is None else f"项 {claim+1}")
 
 
-def quoted(drafts, place):
-    block, sentence = patch_mod.sentence_at(drafts, place)
-    if sentence is block:
-        return str(block["note"])
-    return " ".join(map(str, patch_mod.rendered(sentence, None)))
-
-
-def kept_text(drafts, places):
-    """Each sentence a deletion or a doubtful pair is compared with, with its location."""
-    return "；".join(f"{place_name(place)}：{quoted(drafts, place)}" for place in places
-                    if patch_mod.sentence_at(drafts, place) is not None)
-
-
-def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
-    """Delete the repeated sentences once every rewrite is settled, so each check reads the sentence that stays.
-
-    Returns the sections, the merged document, the (section, block, claim) locations deleted, where the survivors
-    moved and {deletion number: why its sentence stays}. Each deletion made is added to ``review_notes``.
-    """
-    drafts = {index: section["draft"] for index, section in enumerate(sections)}
-    revised, refused, moved = patch_mod.delete_duplicates(drafts, deletions, ctx.evidence)
-    try:
-        trial = [revalidated(ctx, revised[index], section, title=outline["sections"][index]["title"])
-                 if revised[index] != drafts[index] else section for index, section in enumerate(sections)]
-        trial_merged = merged_validation(ctx, trial, outline)
-    except ValueError as exc:
-        reason = "删除后未通过程序校验：" + str(exc)[:200]
-        return sections, merged, set(), {}, {number: refused.get(number, reason) for number in range(len(deletions))}
-    stood = {}  # deleted location -> the kept sentences still standing when it went
-    for number, row in enumerate(deletions):
-        if number not in refused:
-            stood[row["section"], row["block"], row["claim"]] = [
-                keep for keep in patch_mod.kept_places(row) if keep not in stood]
-
-    def remaining(place):
-        """The kept sentences of a deletion that survive all of them, following one deleted afterwards."""
-        return dict.fromkeys(found for keep in stood[place]
-                             for found in (remaining(keep) if keep in stood else [keep]) if found != place)
-
-    for place in stood:
-        review_notes.append(f"删重：{place_name(place)}：{quoted(drafts, place)}；"
-                            f"保留{kept_text(drafts, remaining(place))}")
-    return trial, trial_merged, set(stood), moved, refused
-
-
-def remove_duplicates(ctx, outline, sections, merged, judged, review_notes, uncertain):
+def record_duplicates(ctx, outline, sections, judged, uncertain):
     """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
     titles = {index: row["title"] for index, row in enumerate(outline["sections"])}
@@ -547,10 +495,9 @@ def remove_duplicates(ctx, outline, sections, merged, judged, review_notes, unce
             return f"{unit['title']} {place_name(unit['place'])}：{unit['text']}{notes}"
         uncertain.append(f"{label}：{source(a)}；{source(b)}；"
                          f"相同数值：{'、'.join(row['numbers'])}；{reason}")
-    return sections, merged, set(), {}
 
 
-def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain):
+def apply_audit(ctx, outline, sections, merged, issues, review_notes):
     """Repair the located findings section by section; each repair must pass every program check or is dropped.
 
     Returns the sections, the merged document and the numbers of the findings the repair resolved.
@@ -560,9 +507,9 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain)
     # program check (section and merged) or the original stays. Findings left unrepaired are disclosed.
     located = {}
     for number, issue in enumerate(issues):
-        if issue.get("block") is not None and issue.get("claim") is not None:
+        if issue.get("type") != "repeated_fact" and issue.get("block") is not None and issue.get("claim") is not None:
             located.setdefault(issue["sections"][0], []).append(number)
-    resolved, deletions = set(), []
+    resolved = set()
     # Each located finding funds one attempt. Batch findings in the same section into a single call.
     repair_indices = list(located)
 
@@ -575,7 +522,7 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain)
         try:
             if isinstance(outcome, ValueError):
                 raise outcome
-            repaired, removals = outcome
+            repaired = outcome
             updated = revalidated(ctx, repaired, section, title=title)
             diagnostic_section = None
             if updated["draft"]["blocks"] != part["blocks"]:
@@ -583,20 +530,13 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain)
                 trial[index] = updated
                 merged = merged_validation(ctx, trial, outline)
                 sections = trial
-            elif not removals:
+            else:
                 raise ValueError("定向修改未改动任何正文块")
         except ValueError as exc:
             reason = (exc.diagnostic(200, section=diagnostic_section)
                       if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200])
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + reason)
             continue
-        for removal in removals:
-            found = patch_mod.sentence_at({i: item['draft'] for i, item in enumerate(sections)},
-                                          (removal['section'], removal['block'], removal['claim']))
-            if found and document.amount_tokens(patch_mod.claim_sentence(found[1])):
-                uncertain.append('拿不准：审查建议删除带数字的句子，保留原文：' + patch_mod.claim_sentence(found[1]))
-            else:
-                deletions.append(removal)
         for number in located[index]:
             block, claim = (issues[number][field] for field in ("block", "claim"))
             old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
@@ -605,20 +545,6 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain)
             # A finding can be answered in the note alone: a missing report date added, or a wrong note deleted.
             if repair_mod.patch_key(old) != repair_mod.patch_key(new):
                 resolved.add(number)
-    drafts = {index: section["draft"] for index, section in enumerate(sections)}
-    sections, merged, deleted, moved, refused = apply_deletions(
-        ctx, outline, sections, merged, deletions, review_notes)
-    for number, reason in refused.items():
-        row = deletions[number]
-        title = outline["sections"][row["section"]]["title"]
-        place = (row["section"], row["block"], row["claim"])
-        sentence = quoted(drafts, place) if patch_mod.sentence_at(drafts, place) else ""
-        review_notes.append(f"「{title}」重复句删除未通过程序检查，保留原稿：“{sentence}”（{reason}）")
-    resolved |= {number for index, numbers in located.items() for number in numbers
-                 if (index, issues[number]["block"], issues[number]["claim"]) in deleted}
-    if deleted:  # open findings are disclosed by position, so they follow the sentences that shifted
-        for issue in issues:
-            patch_mod.relocate(issue, issue["sections"][0], moved)
     if repair_indices:
         save_sections(ctx, sections)
     common.save_record(root / "global-resolution.json", dict(resolved=sorted(resolved)), overwrite=True)
@@ -631,7 +557,8 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown = merged
     draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
-    open_issues = [issue for number, issue in enumerate(issues) if number not in resolved]
+    open_issues = [issue for number, issue in enumerate(issues)
+                   if number not in resolved and issue.get('type') != 'repeated_fact']
     parsed = document.parse_document(markdown, zh=zh)
     locations = assembled_section_locations(parsed, mapping, zh)
     location_args = dict(sections=sections, mapping=mapping, task=task)
@@ -729,21 +656,20 @@ def run(ctx):
     outline = plan_mod.synthesis_outline(ctx, ctx.root / "outline.json")
     sections = build_sections(ctx, outline, revision)
     judged, uncertain, review_notes = {}, [], []
-    merged = merged_validation(ctx, sections, outline)
-    sections, _, _, _ = remove_duplicates(ctx, outline, sections, merged, judged, review_notes, uncertain)
-    sections, merged, notes, review_opinions = review_and_merge(ctx, outline, sections)
+    record_duplicates(ctx, outline, sections, judged, uncertain)
+    sections, merged, notes, review_opinions, duplicates = review_and_merge(ctx, outline, sections)
     review_notes += notes
+    uncertain.extend(duplicates)
     save_sections(ctx, sections)
     issues, audit_key = global_audit(ctx, outline, sections, merged)
-    sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain)
+    for issue in issues:
+        if issue.get('type') == 'repeated_fact':
+            uncertain.append(review_mod.duplicate_notice(sections, dict(issue, section=issue['sections'][0]),
+                                                         ctx.evidence))
+    sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes)
     # Review and revision can change sentences: only pairs not judged before are asked about.
-    sections, merged, deleted, moved = remove_duplicates(
-        ctx, outline, sections, merged, judged, review_notes, uncertain)
-    if deleted:
-        for issue in issues:
-            patch_mod.relocate(issue, issue["sections"][0], moved)
-    records = [note for note in review_notes if note.startswith("删重：")] + uncertain
-    common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(records))),
+    record_duplicates(ctx, outline, sections, judged, uncertain)
+    common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(uncertain))),
                        overwrite=True)
     save_sections(ctx, sections)
     return finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved)
@@ -828,6 +754,8 @@ def synthesis_job(folder, state, generate):
     common.save_record(work / "usage.json", usage, overwrite=True)
     projects.save(work / "candidate.json", candidate)
     common.atomic(work / "candidate.md", markdown.encode())
+    notices = common.load_record(checkpoint / 'large' / 'numeric-duplicate-notices.json')
+    common.atomic(work / 'duplicate-notices.md', document.duplicate_notices_markdown(notices))
     state["phase"] = "draft_review"
 
 
