@@ -259,11 +259,14 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertTrue(any('拿不准' in note for note in record['notes']))
         self.assertFalse(any('拿不准' in text for text in candidate['limitations']))
 
-    def test_a_repeat_the_model_judges_redundant_is_deleted_before_review(self):
-        candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='redundant')
-        self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'omitted')
-        self.assertEqual(markdown.count('6.5%'), 1)
-        self.assertTrue(any(text.startswith('删重：') for text in candidate['limitations']))
+    def test_a_repeat_is_recorded_without_changing_the_draft(self):
+        with TemporaryDirectory() as temp:
+            candidate, markdown, ids, _ = self.run_synthesis(verdict='redundant', temp=temp)
+            record = common.load_record(Path(temp) / 'first' / 'numeric-duplicate-notices.json')
+        self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
+        self.assertEqual(markdown.count('6.5%'), 2)
+        self.assertTrue(any('模型判为重复' in note and '6.5' in note for note in record['notes']))
+        self.assertFalse(any('模型判为重复' in text for text in candidate['limitations']))
 
     def test_review_cannot_delete_a_numeric_claim(self):
         candidate, markdown, ids, _ = self.run_synthesis(review=True, verdict='analysis')

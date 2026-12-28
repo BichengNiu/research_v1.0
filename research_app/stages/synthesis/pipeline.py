@@ -520,11 +520,6 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
     stood = {}  # deleted location -> the kept sentences still standing when it went
     for number, row in enumerate(deletions):
         if number not in refused:
-            if row.get("replacement") is not None:
-                place = (row["section"], row["block"], row["claim"])
-                review_notes.append(f"删重改写：{place_name(place)}：{quoted(drafts, place)}；"
-                                    f"改后：{row['replacement']}；保留{kept_text(drafts, patch_mod.kept_places(row))}")
-                continue
             stood[row["section"], row["block"], row["claim"]] = [
                 keep for keep in patch_mod.kept_places(row) if keep not in stood]
 
@@ -540,20 +535,17 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
 
 
 def remove_duplicates(ctx, outline, sections, merged, judged, review_notes, uncertain):
-    """One duplicate pass over the drafted sections. What stays unresolved goes only to ``uncertain``."""
+    """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
     titles = {index: row["title"] for index, row in enumerate(outline["sections"])}
-    deletions, unanswered = deduplicate_mod.deduplicate(ctx, drafts, titles, judged)
-    for place, other, sentence, reason in unanswered:
-        uncertain.append(f"拿不准：{place_name(place)}：{sentence}；{reason}；对照{kept_text(drafts, [other])}")
-    sections, merged, deleted, moved, refused = apply_deletions(
-        ctx, outline, sections, merged, deletions, review_notes)
-    for number, reason in refused.items():
-        row = deletions[number]
-        place = (row["section"], row["block"], row["claim"])
-        uncertain.append(f"拿不准：{place_name(place)}：{quoted(drafts, place)}；{reason}；"
-                         f"对照{kept_text(drafts, patch_mod.kept_places(row))}")
-    return sections, merged, deleted, moved
+    for row in deduplicate_mod.deduplicate(ctx, drafts, titles, judged):
+        a, b = row['first'], row['second']
+        label = '模型判为重复' if row['verdict'] == 'redundant' else '拿不准'
+        reason = 'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else ''
+        uncertain.append(f"{label}：{a['title']} {place_name(a['place'])}：{a['text']}；"
+                         f"{b['title']} {place_name(b['place'])}：{b['text']}；"
+                         f"相同数值：{'、'.join(row['numbers'])}；{reason}")
+    return sections, merged, set(), {}
 
 
 def apply_audit(ctx, outline, sections, merged, issues, review_notes, uncertain):

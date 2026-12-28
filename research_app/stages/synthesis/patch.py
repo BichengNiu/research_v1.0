@@ -332,52 +332,6 @@ def delete_duplicates(drafts, deletions, evidence=None):
     deleted, refused = set(), {}
     for number, row in enumerate(deletions):
         place = (row["section"], row["block"], row["claim"])
-        replacement = row.get("replacement")
-        target = sentence_at(revised, place)
-        if "replacement" in row and target:
-            block, original = target
-            before = rendered(original, evidence)
-            if replacement is not None:
-                if ("cells" in original or not isinstance(replacement, str) or not replacement.strip()
-                        or original.get("calculations")
-                        or set(document.amount_tokens(replacement)) - set(document.amount_tokens(before[0]))
-                        or set(re.findall(document.EID, replacement)) - set(original["evidence_ids"])):
-                    refused[number] = "改写含新数字或新引用，或无法安全改写"
-                    continue
-                candidate = dict(original, text=replacement)
-                trial = deepcopy(block)
-                trial_slots = claim_slots(trial)
-                trial_slots[place[2]][0][trial_slots[place[2]][1]] = candidate
-                if evidence is None or place[2] in claim_errors(trial, evidence, True):
-                    refused[number] = "改写后的数字或结构未通过校验"
-                    continue
-            else:
-                candidate = None
-            old_numbers = printed(block, original, evidence) | set().union(*(set(scaled_amounts(cell)) for cell in before))
-            if candidate is None:
-                old_numbers |= set(scaled_amounts(original.get("note") or ""))
-            new_numbers = (printed(block, candidate, evidence) | set(scaled_amounts(replacement))) if candidate else set()
-            lost = old_numbers - new_numbers
-            if candidate is not None and (not lost or
-                    set(map(Decimal, original.get("covers", {}).get("numbers", ()))) - new_numbers):
-                refused[number] = "改写未去掉数字，或会丢失此前保留的数字"
-                continue
-            standing = set()
-            for keep in kept_places(row):
-                other = sentence_at(revised, keep)
-                if other and keep not in deleted and keep != place:
-                    standing |= printed(*other, evidence)
-                    standing |= set().union(*(set(scaled_amounts(cell)) for cell in rendered(other[1], evidence)))
-                    if "cells" in other[1]:
-                        standing |= set().union(*(set(scaled_amounts(str(header))) for header in other[0]["headers"]))
-                    else:
-                        standing |= {-value for value in printed(*other, evidence) if value > 0}
-            if lost - standing:
-                refused[number] = "保留处缺少被去掉的数字 " + "、".join(map(str, sorted(lost - standing)))
-                continue
-            if candidate is not None:
-                original["text"] = replacement
-                continue
         holders, reason = deletion_check(revised, place, kept_places(row), deleted, evidence)
         if reason:
             refused[number] = reason

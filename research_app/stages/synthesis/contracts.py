@@ -89,17 +89,13 @@ SYNTHESIS_INPUT_BYTES = 160000
 
 DUPLICATE_PROMPT = (
     "Judge every pair of units in one article. Return only "
-    '{"verdicts":[{"pair":1,"verdict":"redundant","replacement":"..."}]}: '
+    '{"verdicts":[{"pair":1,"verdict":"redundant"}]}: '
     'verdict is "redundant", "analysis", "different", or "uncertain". Use uncertain when you cannot decide. '
     'Same numerical fact repeated in two body sentences, '
     "a body sentence merely reciting a table, and the later of two identical table rows are redundant. "
     "A sentence citing a table number to compare or draw a conclusion is analysis, not redundant. "
     "Different indicators, periods, places, scopes or units are different facts. "
-    "For redundant pairs the target is the body sentence when paired with a table, otherwise the later unit. "
-    "If the whole target is redundant, set replacement to null. If only part is redundant, return the complete "
-    "target sentence with only the repeated part removed and every judgment, comparison, summary, qualification "
-    "and other new information unchanged. If the result would be incoherent or lose the basis for a judgment, "
-    "use analysis and leave it unchanged. Do not rewrite table rows. Include one entry for every pair.")
+    "Include one entry for every pair. Do not rewrite or delete any text.")
 # One verdict costs about twenty output tokens.
 DUPLICATE_PAIRS_PER_CALL = SYNTHESIS_OUTPUT_TOKENS // 20
 
