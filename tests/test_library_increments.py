@@ -540,23 +540,64 @@ class SharedIncrements(unittest.TestCase):
             atoms[atom["id"]] = atom
         return atoms
 
-    def run_batch(self, atoms, calls=None):
+    def run_batch(self, atoms, calls=None, answer=None):
         def generate(prompt, payload):
             if calls is not None:
                 calls.append(payload)
-            return {t: {"relation": "pending", "related_ids": [], "increment": "", "reason": "无同指标"}
-                    for t in payload["targets"]}
+            return {t: answer(t, row, payload) if answer else
+                    {"relation": "pending", "related_ids": [], "increment": "", "reason": "无同指标"}
+                    for t, row in payload["targets"].items()}
         entries = {a["source_id"]: {"versions": {a["source_hash"]: {"body_hash": a["source_id"]}}}
                    for a in atoms.values()}
         return library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
 
-    def test_same_sentence_with_different_summaries_is_merged(self):
+    def test_same_sentence_with_different_summaries_is_judged_by_model(self):
         atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油产出速度为六点五", {}))
-        results, metrics = self.run_batch(atoms)
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            self.assertIn(candidate, target["equivalence_candidates"])
+            self.assertEqual(payload["candidate_pool"][candidate]["summary"], atoms["E0"]["summary"])
+            return dict(relation="duplicate", related_ids=[candidate], increment="", reason="同一断言")
+        results, metrics = self.run_batch(atoms, answer=answer)
         (first, second) = [results[storage.atom_version(a["source_hash"], a)] for a in atoms.values()]
         self.assertEqual((first["relation"], second["relation"]), ("new", "duplicate"))
         self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
-        self.assertEqual(metrics["model_calls"], 0)
+        self.assertEqual(second["method"], "model")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_same_sentence_with_opposite_summaries_is_judged_by_model(self):
+        extra = {"quote": "产值3%", "value": "3", "value_literal": "3%"}
+        atoms = self.batch(("doc", "产值增长3%", extra), ("doc", "产值下降3%", extra))
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            self.assertEqual(payload["candidate_pool"][candidate]["summary"], atoms["E0"]["summary"])
+            return dict(relation="conflict", related_ids=[candidate], increment="方向不同", reason="两条摘要方向相反")
+        results, metrics = self.run_batch(atoms, answer=answer)
+        second = results[storage.atom_version(atoms["E1"]["source_hash"], atoms["E1"])]
+        self.assertEqual((second["relation"], second["method"]), ("conflict", "model"))
+        self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_matching_summary_still_merges_after_a_different_summary(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {}),
+                           ("doc", "石油产出速度为六点五", {}),
+                           ("doc", "石油产出速度为六点五", {}))
+        results, metrics = self.run_batch(atoms)
+        third = results[storage.atom_version(atoms["E2"]["source_hash"], atoms["E2"])]
+        self.assertEqual((third["relation"], third["method"]), ("duplicate", "exact"))
+        self.assertEqual(third["related_ids"][0]["evidence_id"], "E1")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_every_differently_worded_predecessor_is_a_candidate(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {}),
+                           ("doc", "石油GDP降幅6.5%", {}),
+                           ("doc", "石油产出下降六点五", {}))
+        seen = []
+        def answer(_, target, payload):
+            seen.append(sorted(payload["candidate_pool"][c]["summary"] for c in target["candidates"]))
+            return dict(relation="pending", related_ids=[], increment="", reason="待判断")
+        self.run_batch(atoms, answer=answer)
+        self.assertIn(sorted([atoms["E0"]["summary"], atoms["E1"]["summary"]]), seen)
 
     def test_same_sentence_in_different_documents_is_not_merged(self):
         atoms = self.batch(("a", "石油GDP增速6.5%", {}), ("b", "石油GDP增长六点五", {}))

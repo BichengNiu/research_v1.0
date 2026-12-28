@@ -79,6 +79,7 @@ def assess(db, atoms, entries, generate, checkpoint, progress=None):
     origins = {}
     earlier = {}
     source_signatures = {}
+    slots = {}  # batch signature (includes the source) -> summary -> first such atom
     small = candidate_rows(db.execute(PROJECTION + " ORDER BY a.claim_id")) if count <= POOL and ordered else None
 
     def candidates():
@@ -94,8 +95,7 @@ def assess(db, atoms, entries, generate, checkpoint, progress=None):
                 entries.setdefault(old["source_id"], {"versions": {}})["versions"][old["source_hash"]] = metadata
                 eligible[version] = (version, old)
             digest = atom["source_hash"]
-            # Incremental value is relative to other documents, not to preceding
-            # sentences of the same already-reviewed document.
+            # Other documents are eligible; same-document matches are paired below.
             total = count
             for other_digest, group in earlier.items():
                 if other_digest != digest:
@@ -108,16 +108,20 @@ def assess(db, atoms, entries, generate, checkpoint, progress=None):
                               or increments.same_body(entries, atom, other))
                           and signature == increments.comparable_signature(other)), None)
             batch = increments.batch_signature(atom)
-            if exact is None and (signature in same_document or batch in same_document):
-                exact, prior = same_document[signature if signature in same_document else batch]
-                eligible[exact] = (exact, prior)
-                total += 1
+            slot = slots.setdefault(batch, {}) if batch is not None else {}
+            matched = same_document.get(signature) or slot.get(atom["summary"])
+            # An identical summary merges; differently worded ones are only offered to the model.
+            for version, prior in [matched] if matched else slot.values():
+                if version not in eligible:
+                    eligible[version] = (version, prior)
+                    total += 1
+            if exact is None and matched:
+                exact = matched[0]
             yield eid, atom, eligible, total, exact, scope
             version = storage.atom_version(digest, atom)
             earlier.setdefault(digest, {})[version] = (version, atom)
             same_document.setdefault(signature, (version, atom))
-            if batch is not None:
-                same_document.setdefault(batch, (version, atom))
+            slot.setdefault(atom["summary"], (version, atom))
 
     def reference(version, atom):
         return {"version_hash": version, "evidence_id": atom["id"]}

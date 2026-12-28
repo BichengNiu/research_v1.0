@@ -126,11 +126,11 @@ def comparable_signature(atom):
 
 
 def batch_signature(atom):
-    """Identity of one assertion inside a single document, or None when it is not certain.
+    """Identify a candidate pair inside one document, or None when uncertain.
 
     Summary and location (relation_anchors) are ignored; period and indicator must be
-    known. The number must occur exactly once in the quotation so its position identifies
-    the assertion among several in one sentence."""
+    known. The number must occur exactly once in the quotation. A match alone does not
+    establish that differently worded summaries describe the same assertion."""
     known = lambda v: nonempty(v) and v != "unknown"
     squeeze = lambda text: "".join(str(text or "").split())
     quote, literal = squeeze(atom.get("quote")), squeeze(atom.get("value_literal"))
