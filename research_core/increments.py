@@ -128,9 +128,9 @@ def comparable_signature(atom):
 def batch_signature(atom):
     """Identity of one assertion inside a single document, or None when it is not certain.
 
-    Location (relation_anchors) is ignored; summary, period and indicator must be
-    known. The number must occur exactly once in the quotation, so its position and the words
-    around it (which carry the direction) identify the assertion among several in one sentence."""
+    Summary and location (relation_anchors) are ignored; period and indicator must be
+    known. The number must occur exactly once in the quotation so its position identifies
+    the assertion among several in one sentence."""
     known = lambda v: nonempty(v) and v != "unknown"
     squeeze = lambda text: "".join(str(text or "").split())
     quote, literal = squeeze(atom.get("quote")), squeeze(atom.get("value_literal"))
@@ -140,8 +140,7 @@ def batch_signature(atom):
     at = quote.index(literal)
     return key([atom["source_hash"], quote, at, [atom.get(k) for k in (
         "value", "value_literal", "unit", "reference_period", "indicator", "basis", "qualifier",
-        "geography", "original_institution", "subjects")],
-        atom.get("summary")])
+        "geography", "original_institution", "subjects")]])
 
 
 def source_details(project):

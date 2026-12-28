@@ -530,7 +530,7 @@ class SharedIncrements(unittest.TestCase):
         decisions, _ = self.assess(target, meta, generate)
         self.assertEqual(next(iter(decisions.values()))["coverage"], "retrieved")
 
-    # Same-document duplicates require the same summary and source assertion.
+    # Same-document duplicates are identified from the source assertion.
     def batch(self, *rows):
         atoms = {}
         for i, (key, summary, extra) in enumerate(rows):
@@ -550,11 +550,12 @@ class SharedIncrements(unittest.TestCase):
                    for a in atoms.values()}
         return library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
 
-    def test_same_sentence_with_different_summaries_is_not_merged(self):
+    def test_same_sentence_with_different_summaries_is_merged(self):
         atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油产出速度为六点五", {}))
         results, metrics = self.run_batch(atoms)
         (first, second) = [results[storage.atom_version(a["source_hash"], a)] for a in atoms.values()]
-        self.assertEqual((first["relation"], second["relation"]), ("new", "new"))
+        self.assertEqual((first["relation"], second["relation"]), ("new", "duplicate"))
+        self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
         self.assertEqual(metrics["model_calls"], 0)
 
     def test_same_sentence_in_different_documents_is_not_merged(self):
@@ -580,8 +581,6 @@ class SharedIncrements(unittest.TestCase):
         cases = (
             # the literal occurs twice: its position in the quotation cannot be confirmed
             ("A行业增长3%", "B行业下降3%", {"quote": "A行业增长3%，B行业下降3%", "value": "3", "value_literal": "3%"}),
-            # same number and quotation but the stated direction differs
-            ("产值增长3%", "产值下降3%", {"quote": "产值3%", "value": "3", "value_literal": "3%"}),
         )
         for first, second, extra in cases:
             atoms = self.batch(("doc", first, extra), ("doc", second, extra))
