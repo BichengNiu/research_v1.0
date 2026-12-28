@@ -46,7 +46,8 @@ def numbered_units(drafts, titles, evidence):
                 text = ('；'.join(f'{header}：{cell}' for header, cell in zip(block['headers'], cells))
                         if row else cells[0])
                 found.append(dict(place=(section, number, claim), title=titles[section], row=row, text=text,
-                                  numbers=numbers, evidence_ids=sentence['evidence_ids']))
+                                  numbers=numbers, evidence_ids=sentence['evidence_ids'],
+                                  note=sentence.get('note'), block_note=block.get('note')))
     return found
 
 

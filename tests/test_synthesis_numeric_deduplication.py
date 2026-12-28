@@ -70,6 +70,11 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.assertEqual(self.drafts, before)
         self.assertTrue(any('Item：Total' in r['second']['text'] and r['numbers'] == ['100'] for r in rows))
 
+    def test_candidate_preserves_notes_for_the_run_record(self):
+        self.drafts[0]['blocks'][0]['claims'][0]['note'] = 'Scope of the number.'
+        rows = self.run_pass(self.model('redundant'))
+        self.assertEqual(rows[0]['first']['note'], 'Scope of the number.')
+
     def test_magnitude_conversion_still_pairs_equal_quantities(self):
         self.proof[self.eid].update(value='1', value_literal='1', unit='million', quote='1 million')
         self.drafts[0]['blocks'][0]['claims'][0]['text'] = '1 million'

@@ -542,8 +542,10 @@ def remove_duplicates(ctx, outline, sections, merged, judged, review_notes, unce
         a, b = row['first'], row['second']
         label = '模型判为重复' if row['verdict'] == 'redundant' else '拿不准'
         reason = 'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else ''
-        uncertain.append(f"{label}：{a['title']} {place_name(a['place'])}：{a['text']}；"
-                         f"{b['title']} {place_name(b['place'])}：{b['text']}；"
+        def source(unit):
+            notes = ''.join(f"；附注：{note}" for note in (unit['note'], unit['block_note']) if note)
+            return f"{unit['title']} {place_name(unit['place'])}：{unit['text']}{notes}"
+        uncertain.append(f"{label}：{source(a)}；{source(b)}；"
                          f"相同数值：{'、'.join(row['numbers'])}；{reason}")
     return sections, merged, set(), {}
 
