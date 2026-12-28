@@ -557,7 +557,7 @@ class GlobalReviewBlock(unittest.TestCase):
 class AbstractRepair(unittest.TestCase):
     def test_refused_abstract_patch_is_not_requested_again(self):
         with TemporaryDirectory() as temp:
-            args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True
+            args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True, ()
             calls = []
             self.assertIsNone(repair_mod.repair_global_abstract(lambda *args: calls.append(args) or {}, *args))
             self.assertEqual(len(calls), 1)

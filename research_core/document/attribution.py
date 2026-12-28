@@ -1,4 +1,5 @@
 """Document attribution: claim support, direction and the institution a statement is credited to."""
+import math
 import re
 import unicodedata
 from decimal import Decimal, localcontext
@@ -20,10 +21,25 @@ def amount_tokens(text):
     return [Decimal(normalize_number(match[0])) for match in AMOUNT.finditer(normalized)]
 
 
-MAGNITUDES = {'千': 10**3, '万': 10**4, '百万': 10**6, '亿': 10**8,
-              '十亿': 10**9, '万亿': 10**12, 'thousand': 10**3,
-              'million': 10**6, 'billion': 10**9, 'trillion': 10**12}
-MAGNITUDE = re.compile(r'\s*(万亿|十亿|百万|千|万|亿|thousand\b|million\b|billion\b|trillion\b)', re.I)
+# A Chinese magnitude is the product of its characters (千万, 百亿, 万亿). A lone 千 before a metric symbol is the
+# unit prefix kilo (千瓦, 千克), not a multiplier.
+MAGNITUDE = re.compile(r'\s*([十百千]?(?:万亿|亿|万)|千(?![瓦克米卡伏焦帕赫])|thousand\b|million\b|billion\b|trillion\b)', re.I)
+MAGNITUDES = {'十': 10, '百': 100, '千': 10**3, '万': 10**4, '亿': 10**8,
+              'thousand': 10**3, 'million': 10**6, 'billion': 10**9, 'trillion': 10**12}
+
+
+def magnitude_factor(found):
+    """The multiplier a MAGNITUDE match states; 1 without one."""
+    if not found:
+        return 1
+    word = found[1].lower()
+    return MAGNITUDES.get(word) or math.prod(MAGNITUDES[char] for char in word)
+
+
+def unit_magnitude(unit):
+    """The multiplier of a unit's numerator: "USD million" scales a value, "美元/百万英热单位" and "per 千" do not."""
+    numerator = re.split(r'/|\bper\b|每', unicodedata.normalize('NFKC', unit or ''), maxsplit=1, flags=re.I)[0]
+    return magnitude_factor(MAGNITUDE.search(numerator))
 
 
 # Sources spell out cardinals and months that a Chinese sentence writes in digits.
@@ -54,18 +70,13 @@ def printed_amounts(text):
 def scaled_amounts(text, unit=None):
     """Numbers as exact quantities, applying an explicitly printed magnitude or the value's unit."""
     text = unicodedata.normalize('NFKC', text or '')
-    unit = unicodedata.normalize('NFKC', unit or '')
-    # "USD million" states the magnitude after the currency; "per thousand" is a rate, not a magnitude.
-    fallback = next((found for found in MAGNITUDE.finditer(unit)
-                     if not re.search(r'(?:per|每)\s*$', unit[:found.start(1)], re.I)), None)
+    fallback = unit_magnitude(unit)
     matches = list(AMOUNT.finditer(text))
     result = []
     for match in matches:
         magnitude = MAGNITUDE.match(text, match.end())
         # A unit field belongs to the atom's one value, never to unrelated years in the quote.
-        if not magnitude and len(matches) == 1:
-            magnitude = fallback
-        factor = MAGNITUDES[magnitude[1].lower()] if magnitude else 1
+        factor = magnitude_factor(magnitude) if magnitude or len(matches) != 1 else fallback
         number = Decimal(normalize_number(match[0]))
         with localcontext() as context:
             context.prec = len(number.as_tuple().digits) + 13
@@ -98,12 +109,13 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
             supported.update(scaled_amounts(value, row.get('unit')))
     supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
     if calculations:
-        from research_core.document.calculation import calculate
+        from research_core.document.calculation import evaluate
         for formula in calculations:
-            result = calculate(formula, refs, evidence)
-            supported.add(Decimal(result.rstrip('%')))
-            if not result.endswith('%'):  # a share has no unit, so no magnitude of the operands applies to it
-                supported.update(scaled_amounts(result, evidence[formula['operands'][0]['evidence_id']].get('unit')))
+            result, scale = evaluate(formula, refs, evidence)
+            number = Decimal(result.rstrip('%'))
+            supported.add(number * scale)
+            if tabular:  # the column header states the magnitude
+                supported.add(number)
     # An unsigned number may state a decline ("下降11%" for -11.0); the direction is the review's to judge.
     supported |= {-number for number in supported if number < 0}
     months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS

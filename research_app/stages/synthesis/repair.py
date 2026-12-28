@@ -351,12 +351,12 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     return repaired
 
 
-def abstract_claim_errors(abstract, evidence, included, zh):
+def abstract_claim_errors(abstract, evidence, included, zh, units):
     """Mechanical check of the whole abstract; the same check, claim by claim, locates the failing sentences."""
-    document.validate_abstract(document.render_claims(abstract, evidence, zh), included, evidence)
+    document.validate_abstract(document.render_claims(abstract, evidence, zh), included, evidence, units)
 
 
-def repair_global_abstract(generate, root, abstract, evidence, included, zh):
+def repair_global_abstract(generate, root, abstract, evidence, included, zh, units):
     """One bounded sentence patch of a rejected global abstract, or None when it cannot be repaired.
 
     Only the sentences that fail the program check on their own are named; the model gets each with its cited
@@ -368,7 +368,7 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     failing = {}
     for ordinal, claim in enumerate(abstract):
         try:
-            abstract_claim_errors([claim], evidence, included, zh)
+            abstract_claim_errors([claim], evidence, included, zh, units)
         except (ValueError, KeyError, TypeError) as exc:
             failing[ordinal] = str(exc)
     if not failing:

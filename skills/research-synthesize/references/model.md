@@ -46,7 +46,7 @@
 Return only {"blocks":[body blocks],"important_evidence":[IDs],"limitations":[strings]}.
 ### 正文块契约
 
-- 对同单位、同口径的加减和“部分÷总量”占比，正文以 `{calc:0}` 占位并提供 `calculations` 数组；表格单元格写 `{"calculation":{"operator":"-","operands":[{"evidence_id":"@E1"},{"evidence_id":"@E2"}]}}`。操作数须为本句或本行引用的证据，运算符仅限 `+`、`-`、`/`，不填写计算结果。占比写 `{"operator":"/","operands":[部分,总量],"decimals":1}`，`decimals` 取 0–2，结果由程序四舍五入并带 `%`。正文注明“据此计算”，表格列名说明是计算值。其他数字允许精确换算量级，不得四舍五入。
+- 对同单位、同口径的加减和“部分÷总量”占比，正文以 `{calc:0}` 占位并提供 `calculations` 数组；表格单元格写 `{"calculation":{"operator":"-","operands":[{"evidence_id":"@E1"},{"evidence_id":"@E2"}]}}`。操作数须为本句或本行引用的证据，运算符仅限 `+`、`-`、`/`，不填写计算结果。差与和按单位列明的量级给出；单位不含量级时按操作数中较小的量级给出（8000亿与1.2万亿相减以“亿”计），在占位后写出该量级。占比写 `{"operator":"/","operands":[部分,总量],"decimals":1}`，`decimals` 取 0–2，结果由程序四舍五入并带 `%`。正文注明“据此计算”，表格列名说明是计算值。其他数字允许精确换算量级，不得四舍五入。
 - Order blocks as they appear. Heading levels are 2 or 3. Paragraphs use {"kind":"paragraph","claims":[{"text":"...","evidence_ids":["@E1"]}]}; each claim is one sentence with nonempty evidence_ids, and note is optional for a secondary qualification. If the institution is already named in the same paragraph or table, do not repeat it in each claim.
 - Lists use {"kind":"ul","items":[[claim,...]]} or ol. Tables use {"kind":"table","headers":[...],"rows":[{"cells":[...],"evidence_ids":[...]}]}; each row cites its evidence and has one cell per header. A row or table may have its own note.
 

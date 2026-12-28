@@ -300,14 +300,14 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
     return repaired
 
 
-def check_abstract(result, *, ctx, abstract_repairs, included, latest=None):
+def check_abstract(result, *, ctx, abstract_repairs, included, units, latest=None):
     evidence, generate, root, zh = ctx.evidence, ctx.generate, ctx.root, ctx.zh
     raw = deepcopy(result)
     if latest is not None:
         latest[:] = [raw]
     try:
         document.draft_fields(result, ("abstract",), label="global abstract")
-        repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh)
+        repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh, units)
     except ValueError as error:
         failure = error
     else:
@@ -315,10 +315,10 @@ def check_abstract(result, *, ctx, abstract_repairs, included, latest=None):
     # A rejected abstract gets one sentence-level patch with the evidence that holds the reported number.
     if abstract_repairs[0]:
         abstract_repairs[0] -= 1
-        patched = repair_mod.repair_global_abstract(generate, root, result["abstract"], evidence, included, zh)
+        patched = repair_mod.repair_global_abstract(generate, root, result["abstract"], evidence, included, zh, units)
         if patched is not None:
             try:
-                repair_mod.abstract_claim_errors(patched, evidence, included, zh)
+                repair_mod.abstract_claim_errors(patched, evidence, included, zh, units)
             except ValueError as again:
                 failure = again
             else:
@@ -477,11 +477,6 @@ def global_audit(ctx, outline, sections, merged):
     return issues, common.key(dict(identity=identity, issues=issues))
 
 
-def place_name(place):
-    section, block, claim = place
-    return f"第 {section+1} 节块 {block+1} " + ("附注" if claim is None else f"项 {claim+1}")
-
-
 def record_duplicates(ctx, outline, sections, judged, uncertain):
     """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
@@ -492,7 +487,7 @@ def record_duplicates(ctx, outline, sections, judged, uncertain):
         reason = 'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else ''
         def source(unit):
             notes = ''.join(f"；附注：{note}" for note in (unit['note'], unit['block_note']) if note)
-            return f"{unit['title']} {place_name(unit['place'])}：{unit['text']}{notes}"
+            return f"{unit['title']} {patch_mod.place_name(unit['place'])}：{unit['text']}{notes}"
         uncertain.append(f"{label}：{source(a)}；{source(b)}；"
                          f"相同数值：{'、'.join(row['numbers'])}；{reason}")
 
@@ -585,7 +580,8 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
             "Use only evidence actually supporting accepted body claims. No new facts or conclusions. "
             "If nothing was included, use []. " + synthesis_contracts_mod.ABSTRACT_CLAIMS_RULE,
             abstract_payload, stage="synthesis", checkpoint=root / "abstract-review",
-            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included, latest=latest_abstract),
+            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included,
+                                    units=body["units"], latest=latest_abstract),
             invalid_output=host.InvalidModelOutput,
             review_scope="Review only the abstract for fidelity to the accepted body, source attribution, "
                          "numerical accuracy, qualifications and exact included-evidence support. "
@@ -596,7 +592,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
             accepted = []
             for index, claim in enumerate(claims):
                 try:
-                    repair_mod.abstract_claim_errors([claim], evidence, included, zh)
+                    repair_mod.abstract_claim_errors([claim], evidence, included, zh, body["units"])
                 except (ValueError, KeyError, TypeError) as error:
                     abstract_notices.append(f'扣下：摘要第 {index + 1} 句：{claim}（{error}）')
                 else:

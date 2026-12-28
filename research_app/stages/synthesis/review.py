@@ -92,11 +92,14 @@ def duplicate_notice(sections, issue, evidence):
         if found is None:
             raise ValueError('重复意见未能定位两处原文')
         holder, sentence = found
-        text = ('；'.join(f'{header}：{value}' for header, value in
-                         zip(holder['headers'], patch_mod.rendered(sentence, evidence)))
-                if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
-        notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
-        return f"{drafts[section]['title']} 第 {section + 1} 节块 {block + 1} 项 {claim + 1}：{text}{notes}"
+        if claim is None:
+            text, notes = str(holder['note']), ''
+        else:
+            text = ('；'.join(f'{header}：{value}' for header, value in
+                             zip(holder['headers'], patch_mod.rendered(sentence, evidence)))
+                    if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
+            notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
+        return f"{drafts[section]['title']} {patch_mod.place_name((section, block, claim))}：{text}{notes}"
     first = dict(section=issue['section'], block=issue['block'], claim=issue['claim'])
     return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
 

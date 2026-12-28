@@ -18,23 +18,27 @@ NOTE_RULE = ('A patch note replaces the sentence\'s note and "note": "" deletes 
              "the sentence's text and citations stay the same.")
 
 
-def claim_slots(block):
-    """(container, position) of every claim of a claim-bearing block in reading order, else None.
-
-    A paragraph's claims, a list's item claims and a table's rows are the block's sentences; a heading or a
-    structurally malformed block has no addressable sentence and can only be replaced whole.
-    """
+def claim_groups(block):
+    """The lists holding a block's sentences: paragraph claims, list items or table rows, else None."""
     if not isinstance(block, dict):
         return None
     kind = block.get("kind")
     if kind == "paragraph" and isinstance(block.get("claims"), list):
-        groups = [block["claims"]]
-    elif (kind in {"ul", "ol"} and isinstance(block.get("items"), list)
-          and all(isinstance(item, list) for item in block["items"])):
-        groups = block["items"]
-    elif kind == "table" and isinstance(block.get("rows"), list):
-        groups = [block["rows"]]
-    else:
+        return [block["claims"]]
+    if (kind in {"ul", "ol"} and isinstance(block.get("items"), list)
+            and all(isinstance(item, list) for item in block["items"])):
+        return block["items"]
+    if kind == "table" and isinstance(block.get("rows"), list):
+        return [block["rows"]]
+    return None
+
+
+def claim_slots(block):
+    """(container, position) of every claim of a claim-bearing block in reading order, else None.
+
+    A heading or a structurally malformed block has no addressable sentence and can only be replaced whole.
+    """
+    if (groups := claim_groups(block)) is None:
         return None
     slots = [(group, position) for group in groups for position in range(len(group))]
     if not slots or not all(isinstance(group[position], dict) for group, position in slots):
@@ -118,6 +122,11 @@ def sentence_at(drafts, place):
         return None
     group, position = slots[claim]
     return found, group[position]
+
+
+def place_name(place):
+    section, block, claim = place
+    return f"第 {section+1} 节块 {block+1} " + ("附注" if claim is None else f"项 {claim+1}")
 
 
 def sentences(drafts):

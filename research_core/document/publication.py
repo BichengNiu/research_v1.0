@@ -120,8 +120,9 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
     published, by_eid = publication_references(candidate['references'], zh=zh)
     citation_parts = citation_parts_for(by_eid, evidence, zh)
     published_length = publication_length(citation_parts, zh)
-    def esc(s): return html.escape(html.unescape(str(s)), quote=True)
-    def literal(s): return esc(s).replace(r'\|', '&#124;')
+    def esc(s): return html.escape(str(s), quote=True)
+    # Body and abstract text is already escaped Markdown; everything else is raw data such as links.
+    def literal(s): return esc(html.unescape(s)).replace(r'\|', '&#124;')
     def place(eid): return reader_location(evidence[eid]['location'], zh)
     def locate(eid):
         """A reader locator for an evidence ID named in a note or limitation."""

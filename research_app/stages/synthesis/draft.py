@@ -1,6 +1,7 @@
 """Synthesis drafting: draft validation, stored drafts and section units."""
 from collections import defaultdict, Counter
 from copy import deepcopy
+import json
 import re
 from pathlib import Path
 
@@ -252,13 +253,27 @@ def withhold_invalid(draft, evidence, task, section_title):
     from research_app.stages.synthesis import patch as patch_mod
 
     revised = deepcopy(draft)
-    notices = []
+    notices, kept = [], []
     zh = task["language"].lower().startswith("zh")
+
+    def withhold(position, content, reason):
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        notices.append(f"扣下：{section_title}，{position}：{text}（{reason}）")
+
     for block_index, block in enumerate(revised.get("blocks", [])):
-        slots = patch_mod.claim_slots(block)
-        if not slots:
+        if isinstance(block, dict) and block.get("kind") == "heading":
+            kept.append(block)
             continue
-        errors = patch_mod.claim_errors(block, evidence, zh)
+        before = len(notices)
+        for group in patch_mod.claim_groups(block) or ():
+            for position in reversed(range(len(group))):
+                if not isinstance(group[position], dict):
+                    withhold(f"块 {block_index}", group.pop(position), "不是带证据的语句对象")
+        slots = patch_mod.claim_slots(block)
+        if not slots and len(notices) == before:
+            withhold(f"块 {block_index}", block, "结构不符合正文块契约")
+            continue
+        errors = patch_mod.claim_errors(block, evidence, zh) if slots else {}
         for ordinal in reversed(list(errors)):
             group, position = slots[ordinal]
             claim = group[position]
@@ -285,15 +300,17 @@ def withhold_invalid(draft, evidence, task, section_title):
                     if not patch_mod.claim_errors(trial, evidence, zh):
                         for cell_index, cell, error in rejected:
                             claim["cells"][cell_index] = "—"
-                            notices.append(f"扣下：{section_title}，块 {block_index} 行 {ordinal} 列 {cell_index}：{cell}（{error}）")
+                            withhold(f"块 {block_index} 行 {ordinal} 列 {cell_index}", cell, error)
                         continue
             del group[position]
-            notices.append(f"扣下：{section_title}，块 {block_index} 项 {ordinal}：{original}（{reason}）")
+            withhold(f"块 {block_index} 项 {ordinal}", original, reason)
         if block.get("kind") in {"ul", "ol"}:
             block["items"] = [item for item in block["items"] if item]
-    revised["blocks"] = patch_mod.without_empty_headings([
-        block for block in revised["blocks"]
-        if block.get("kind") == "heading" or patch_mod.claim_slots(block)])
+        if patch_mod.claim_slots(block):
+            kept.append(block)
+        elif block.get("note"):
+            withhold(f"块 {block_index} 附注", block["note"], "所在正文块的语句均已扣下")
+    revised["blocks"] = patch_mod.without_empty_headings(kept)
     revised["limitations"] = list(dict.fromkeys([*revised.get("limitations", []), *reversed(notices)]))
     return revised, notices
 

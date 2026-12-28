@@ -100,7 +100,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
             if included and not candidate['abstract']:
                 require('摘要未能生成可核验的句子，留待研究者补充。' in candidate['limitations'],
                         'empty abstract must be disclosed')
-            validate_abstract(candidate['abstract'], included, evidence)
+            validate_abstract(candidate['abstract'], included, evidence, candidate['units'])
         except ValueError as exc:
             raise InvalidAbstract(str(exc)) from exc
     important={eid for eid,d in dispositions.items() if d['important']}

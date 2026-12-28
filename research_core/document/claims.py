@@ -58,8 +58,11 @@ def block_claim_groups(block,label):
     return [group for row in rows for group in claim_groups(row,label)]
 
 
-def validate_abstract(text, included, evidence):
-    """Abstract repeats body-supported claims; never contributes to body coverage."""
+def validate_abstract(text, included, evidence, units=()):
+    """Abstract repeats body-supported claims; never contributes to body coverage.
+
+    A sentence may restate a value a body unit calculated when it cites that calculation's operands.
+    """
     require(isinstance(text, str), 'abstract must be a string')
     if not text:
         return  # A completely withheld abstract is disclosed in limitations.
@@ -78,7 +81,9 @@ def validate_abstract(text, included, evidence):
     check_inline_syntax(plain)
     for paragraph in paragraphs:
         for statement, cited in claim_groups(paragraph, 'abstract'):
-            validate_claim_support(statement, cited, evidence, 'abstract')
+            calculations = [formula for unit in units for formula in unit.get('calculations', ())
+                            if {operand['evidence_id'] for operand in formula['operands']} <= set(cited)]
+            validate_claim_support(statement, cited, evidence, 'abstract', calculations=calculations)
 
 
 def render_logic_tree(nodes, zh):

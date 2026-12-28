@@ -3,14 +3,21 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 import unicodedata
 
 from research_core.common import fields, nonempty
+from research_core.document.attribution import MAGNITUDE, magnitude_factor, unit_magnitude
 from research_core.numbers import LITERAL_NUM, normalize_number
 from research_core.document.syntax import require
 
 
 def calculate(formula, refs, evidence):
-    """Return the result of two cited, printed operands of the same unit.
+    """The printed result of a calculation."""
+    return evaluate(formula, refs, evidence)[0]
 
-    A sum or difference is exact. ``/`` is part over total, written as a percentage with 0-2 ``decimals``.
+
+def evaluate(formula, refs, evidence):
+    """Return (result, scale) of two cited, printed operands of the same unit.
+
+    A sum or difference is exact; scale is the magnitude it is counted in: the unit's (万吨), or else the smaller
+    one printed with the operands (亿). ``/`` is part over total, written as a percentage with 0-2 ``decimals``.
     """
     operator = formula.get('operator') if isinstance(formula, dict) else None
     ratio = operator == '/'
@@ -20,7 +27,7 @@ def calculate(formula, refs, evidence):
         require(type(formula['decimals']) is int and 0 <= formula['decimals'] <= 2, 'share decimals must be 0, 1 or 2')
     operands = formula['operands']
     require(isinstance(operands, list) and len(operands) == 2, 'calculation needs two operands')
-    values, units = [], []
+    values, units, factors = [], [], []
     for operand in operands:
         fields(operand, ('evidence_id',), label='calculation operand')
         eid = operand['evidence_id']
@@ -42,13 +49,20 @@ def calculate(formula, refs, evidence):
                 'calculation operands must not be percentages or rates')
         values.append(value)
         units.append(unicodedata.normalize('NFKC', unit).strip().casefold())
+        printed_magnitude = MAGNITUDE.match(literal, matches[0].end())
+        factors.append(magnitude_factor(printed_magnitude) if printed_magnitude else unit_magnitude(unit))
     require(units[0] == units[1], 'calculation operand units differ')
+    scale = unit_magnitude(units[0])
+    if scale == 1:
+        scale = min(factors)
+    # Magnitudes are powers of ten: shifting the exponent keeps each operand's printed precision.
+    values = [value.scaleb(len(str(factor)) - len(str(scale))) for value, factor in zip(values, factors)]
     if ratio:
         require(values[1] != 0, 'share total must not be zero')
         share = (values[0] * 100 / values[1]).quantize(Decimal(1).scaleb(-formula['decimals']), ROUND_HALF_UP)
-        return format(share, 'f') + '%'
+        return format(share, 'f') + '%', 1
     precision = max(0, *(-value.as_tuple().exponent for value in values))
     with localcontext() as context:
         context.prec = max(value.adjusted() for value in values) + precision + 3
         result = values[0] + values[1] if operator == '+' else values[0] - values[1]
-        return format(result, f'.{precision}f')
+        return format(result, f'.{precision}f'), scale

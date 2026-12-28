@@ -529,7 +529,9 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(validate.atom_issues(document, atom, body, visible), [])
         translated, = passes_mod.attach_candidates([dict(raw, original_institution="国际货币基金组织")],
                                             document, visible, "Report").values()
-        self.assertEqual(translated["original_institution"], "国际货币基金组织")
+        self.assertIsNone(translated["original_institution"])
+        self.assertEqual(validate.atom_issues(document, translated, body, visible), [])
+        translated["original_institution"] = "国际货币基金组织"
         self.assertIn("original_institution must be printed in the quote or a relation anchor such as the section heading",
                       validate.atom_issues(document, translated, body, visible))
         unanchored = dict(atom, relation_anchors=[])

@@ -100,8 +100,8 @@ class CheckpointIdentity(unittest.TestCase):
             "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d": "1d28021dfaa4e14fc0a5ae609e03b38b2034a50ffa5ba6dda65d568b5df39047",
         }
         synthesis_hashes = {
-            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-2"):
-                "721b9e11ec2d920c0985671921c837bf24485b8218a04c2e111c1970ed23c79b",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-3"):
+                "d57e5c6cc35049f760124239bf5dc1f28c84950124340e70797cfaeae6e2beeb",
         }
         self.assertIn(collaboration_mod._PROTOCOL, hashes)
         self.assertEqual(digest, synthesis_hashes[(collaboration_mod._PROTOCOL,
