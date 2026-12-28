@@ -9,7 +9,7 @@ from research_app.stages.synthesis import contracts as synthesis_contracts_mod, 
 from research_core import common
 from research_core.document.attribution import MAGNITUDE, scaled_amounts
 
-VERDICTS = ('redundant', 'analysis', 'different')
+VERDICTS = ('redundant', 'analysis', 'different', 'uncertain')
 PLACE = ('section', 'block', 'claim')
 PERCENT = re.compile(r'%|per ?cent(?:age)?|百分比?')
 
@@ -94,7 +94,10 @@ def read_verdicts(response, count):
     if any(not isinstance(row, dict) or row.get('pair') not in range(1, count + 1)
            or row.get('verdict') not in VERDICTS for row in rows):
         raise ValueError('each verdict must be {pair, verdict} with a supplied pair number and a listed verdict')
-    return [[row['pair'], row['verdict']] for row in rows]
+    if any(row['verdict'] == 'redundant' and ('replacement' not in row or
+           row['replacement'] is not None and not isinstance(row['replacement'], str)) for row in rows):
+        raise ValueError('redundant verdicts require replacement (text or null)')
+    return [[row['pair'], [row['verdict'], row.get('replacement')]] for row in rows]
 
 
 def judge(ctx, found, pairs):
@@ -134,22 +137,31 @@ def deduplicate(ctx, drafts, titles, judged):
     keys = [(found[a]['text'], found[b]['text']) for a, b in pairs]
     new = {key: pair for key, pair in zip(keys, pairs) if key not in judged}
     judged.update(zip(new, judge(ctx, found, list(new.values()))))
-    partners, targets, unanswered = defaultdict(list), set(), []
+    partners, targets, unanswered = defaultdict(list), defaultdict(list), []
     for (a, b), key in zip(pairs, keys):
         if judged[key] is None:
             unanswered.append((found[b]['place'], found[a]['place'], found[b]['text'], 'AI 未返回判断'))
-        elif judged[key] != 'different':
+        elif judged[key][0] == 'uncertain':
+            unanswered.append((found[b]['place'], found[a]['place'], found[b]['text'], 'AI 无法确定'))
+        elif judged[key][0] != 'different':
             # Either verdict names one fact, so either unit keeps its numbers; only a redundant pair removes one.
             partners[a].append(b)
             partners[b].append(a)
-            if judged[key] == 'redundant':
+            if judged[key][0] == 'redundant':
                 # Text repeating a table goes; between two texts or two rows the later one goes.
-                targets.add(a if found[b]['row'] and not found[a]['row'] else b)
+                targets[a if found[b]['row'] and not found[a]['row'] else b].append(judged[key][1])
 
     def location(index):
         return dict(zip(PLACE, found[index]['place']))
 
     # Sentences go before rows, so a row is only dropped against what still stands.
-    deletions = [dict(location(target), keeps=[location(index) for index in sorted(partners[target])])
-                 for target in sorted(targets, key=lambda index: (found[index]['row'], -index))]
+    deletions = []
+    for target in sorted(targets, key=lambda index: (found[index]['row'], -index)):
+        choices = targets[target]
+        if any(choice != choices[0] for choice in choices) or (found[target]['row'] and choices[0] is not None):
+            unanswered.append((found[target]['place'], found[partners[target][0]]['place'],
+                               found[target]['text'], 'AI 的改写方案冲突或不适用于表格行'))
+            continue
+        deletions.append(dict(location(target), keeps=[location(index) for index in sorted(partners[target])
+                                                       if index not in targets], replacement=choices[0]))
     return deletions, unanswered

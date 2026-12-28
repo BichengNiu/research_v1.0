@@ -520,6 +520,11 @@ def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
     stood = {}  # deleted location -> the kept sentences still standing when it went
     for number, row in enumerate(deletions):
         if number not in refused:
+            if row.get("replacement") is not None:
+                place = (row["section"], row["block"], row["claim"])
+                review_notes.append(f"删重改写：{place_name(place)}：{quoted(drafts, place)}；"
+                                    f"改后：{row['replacement']}；保留{kept_text(drafts, patch_mod.kept_places(row))}")
+                continue
             stood[row["section"], row["block"], row["claim"]] = [
                 keep for keep in patch_mod.kept_places(row) if keep not in stood]
 

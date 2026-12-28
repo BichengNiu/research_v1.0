@@ -33,7 +33,7 @@ class NumericDeduplicationTests(unittest.TestCase):
             requests.append(payload)
             if reply is not None:
                 return reply(payload)
-            return {'verdicts': [dict(pair=row['pair'], verdict=verdict) for row in payload['pairs']]}
+            return {'verdicts': [dict(pair=row['pair'], verdict=verdict, replacement=None) for row in payload['pairs']]}
 
         drafts = {index: {'blocks': blocks} for index, blocks in enumerate(sections)}
         titles = {index: f'章节{index}' for index in drafts}
@@ -71,8 +71,8 @@ class NumericDeduplicationTests(unittest.TestCase):
         sections = [[fixtures.paragraph(sentence('2025年投资505.4亿元，其中废气364.2亿元', 0, 1))],
                     [table(['类别', '投资额（亿元）'], (0, '合计', '505.4'), (1, '废气', '364.2'))]]
         revised, refused, _, _ = self.run_pass(sections, proof)
-        self.assertEqual(refused, {})
-        self.assertEqual(self.texts(revised), [[], ['合计 505.4', '废气 364.2']])
+        self.assertIn('2025', refused[0])
+        self.assertEqual(self.texts(revised), [['2025年投资505.4亿元，其中废气364.2亿元'], ['合计 505.4', '废气 364.2']])
 
     def test_a_sentence_using_the_same_fact_for_analysis_keeps_its_numbers(self):
         proof = {**evidence(0, '505.4', '亿元'), **evidence(1, '364.2', '亿元')}
@@ -82,7 +82,7 @@ class NumericDeduplicationTests(unittest.TestCase):
 
         def reply(payload):
             texts = {unit['id']: unit['text'] for unit in payload['units']}
-            return {'verdicts': [dict(pair=row['pair'],
+            return {'verdicts': [dict(pair=row['pair'], replacement=None,
                                       verdict='analysis' if '集中' in texts[row['b']] else 'redundant')
                                  for row in payload['pairs']]}
 
@@ -121,8 +121,9 @@ class NumericDeduplicationTests(unittest.TestCase):
         total = [table(['项目', '2025年', '同比'], (2, '燃料工业消费总计', '4,332', '-7.3%'))]
         proof = {**evidence(0, '4,332'), **evidence(1, '-7.3', '%', '-7.3% -5.3%'), **evidence(2, '-7.3', 'per cent')}
         revised, refused, _, _ = self.run_pass([rows + prose, total], proof)
-        # The sentence itself states 5.3%, which no kept place prints, so only the row goes.
-        self.assertEqual(self.texts(revised), [['2025年 4,332', '燃料行业用电下降7.3%，能源行业下降5.3%'], []])
+        # Both potential holders are proposed targets, so neither is used to justify deletion in this pass.
+        self.assertEqual(self.texts(revised), [['2025年 4,332', '燃料行业用电下降7.3%，能源行业下降5.3%'],
+                                               ['燃料工业消费总计 4,332 -7.3%']])
         self.assertIn('5.3', refused[0])
 
     def test_numbers_match_by_magnitude_and_a_year_is_not_a_quantity(self):
@@ -143,6 +144,12 @@ class NumericDeduplicationTests(unittest.TestCase):
         revised, _, unanswered, _ = self.run_pass([blocks], evidence(0), reply=lambda payload: {'verdicts': []})
         self.assertEqual(len(self.texts(revised)[0]), 2)
         self.assertEqual([row[0] for row in unanswered], [(0, 0, 1)])
+
+    def test_an_uncertain_pair_is_reported_and_nothing_is_deleted(self):
+        blocks = [fixtures.paragraph(sentence('进口100 GWh'), sentence('进口量为100 GWh'))]
+        revised, _, unanswered, _ = self.run_pass([blocks], evidence(0), verdict='uncertain')
+        self.assertEqual(len(self.texts(revised)[0]), 2)
+        self.assertIn('无法确定', unanswered[0][3])
 
     def test_an_unreadable_judgement_is_retried_then_left_uncertain(self):
         calls = []
@@ -166,6 +173,35 @@ class NumericDeduplicationTests(unittest.TestCase):
         changed = [fixtures.paragraph(*blocks[0]['claims'], sentence('进口量为100 GWh'))]
         _, _, _, requests = self.run_pass([changed], evidence(0), verdict='different', judged=judged)
         self.assertEqual(len(requests[0]['pairs']), 2)
+
+    def test_partial_rewrite_keeps_judgment_and_unique_number(self):
+        proof = {**evidence(0, '100', 'GWh'), **evidence(1, '60', '%')}
+        blocks = [fixtures.paragraph(sentence('总量100 GWh'),
+                                     sentence('总量100 GWh，其中60%用于运输，超过其余部分', 0, 1))]
+        reply = lambda payload: {'verdicts': [dict(pair=1, verdict='redundant', replacement='其中60%用于运输，超过其余部分')]}
+        revised, refused, _, _ = self.run_pass([blocks], proof, reply=reply)
+        self.assertEqual(refused, {})
+        self.assertEqual(self.texts(revised)[0][1], '其中60%用于运输，超过其余部分')
+
+    def test_partial_rewrite_rejects_new_number(self):
+        blocks = [fixtures.paragraph(sentence('进口100 GWh'), sentence('进口100 GWh，高于上年'))]
+        reply = lambda payload: {'verdicts': [dict(pair=1, verdict='redundant', replacement='进口101 GWh，高于上年')]}
+        revised, refused, _, _ = self.run_pass([blocks], evidence(0), reply=reply)
+        self.assertEqual(len(self.texts(revised)[0]), 2)
+        self.assertIn(0, refused)
+
+    def test_rewrite_cannot_introduce_an_evidence_id(self):
+        blocks = [fixtures.paragraph(sentence('进口100 GWh'), sentence('进口100 GWh，高于上年'))]
+        reply = lambda payload: {'verdicts': [dict(pair=1, verdict='redundant',
+                                                    replacement=f'高于上年 [{fixtures.IDS[1]}]')]}
+        revised, refused, _, _ = self.run_pass([blocks], evidence(0), reply=reply)
+        self.assertIn(0, refused)
+        self.assertEqual(self.texts(revised)[0][1], '进口100 GWh，高于上年')
+
+    def test_deletion_cannot_rely_on_a_place_also_proposed_for_change(self):
+        blocks = [fixtures.paragraph(sentence('进口100 GWh'), sentence('进口量100 GWh'), sentence('进口100 GWh'))]
+        revised, _, _, _ = self.run_pass([blocks], evidence(0))
+        self.assertEqual(self.texts(revised), [['进口100 GWh']])
 
 
 if __name__ == '__main__':

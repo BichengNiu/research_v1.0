@@ -88,19 +88,18 @@ SYNTHESIS_INPUT_BYTES = 160000
 
 
 DUPLICATE_PROMPT = (
-    "Each pair names two units of one draft article that print an equal number: a body sentence (正文句) or a table "
-    "row (表格行). Judge every pair and return only "
-    '{"verdicts":[{"pair":1,"verdict":"redundant"}]} with one entry per supplied pair. verdict is one of: '
-    '"redundant"（同一事实且多余）: 两句正文时，后一句把前一句给过的同一事实、同一数字又说一遍（它另带的数字和评语不影响，'
-    "除非它拿这个数字本身去比较或推出结论）；两个表格行时，是同一行（行名可以不同）；正文句与表格行时，整句除了念出表格里的"
-    "数字和增减之外没有别的话； "
-    '"analysis"（同一事实但用于比较或分析）: 正文句拿这个数字比较或下判断；或与表格行配对的句子在念数字之外还有归纳、主次、'
-    "差异、趋势、原因等判断，或它的主旨是别的事（定义、事件、目的）； "
-    '"different"（不是同一事实）: the numbers measure different indicators, periods, places, scopes or units, or the '
-    "shared number is only a label, code or ordinal. "
-    "For a sentence paired with a table row, judge the whole sentence against the whole table, although one row "
-    "holds only some of its numbers. The program keeps any sentence whose deletion would lose a number. "
-    "Do not rewrite anything.")
+    "Judge every pair of units in one article. Return only "
+    '{"verdicts":[{"pair":1,"verdict":"redundant","replacement":"..."}]}: '
+    'verdict is "redundant", "analysis", "different", or "uncertain". Use uncertain when you cannot decide. '
+    'Same numerical fact repeated in two body sentences, '
+    "a body sentence merely reciting a table, and the later of two identical table rows are redundant. "
+    "A sentence citing a table number to compare or draw a conclusion is analysis, not redundant. "
+    "Different indicators, periods, places, scopes or units are different facts. "
+    "For redundant pairs the target is the body sentence when paired with a table, otherwise the later unit. "
+    "If the whole target is redundant, set replacement to null. If only part is redundant, return the complete "
+    "target sentence with only the repeated part removed and every judgment, comparison, summary, qualification "
+    "and other new information unchanged. If the result would be incoherent or lose the basis for a judgment, "
+    "use analysis and leave it unchanged. Do not rewrite table rows. Include one entry for every pair.")
 # One verdict costs about twenty output tokens.
 DUPLICATE_PAIRS_PER_CALL = SYNTHESIS_OUTPUT_TOKENS // 20
 

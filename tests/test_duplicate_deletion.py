@@ -189,7 +189,8 @@ class RevisionDeletionTests(unittest.TestCase):
 
         def model(prompt, data):
             if prompt == contracts_mod.DUPLICATE_PROMPT:
-                return {"verdicts": [dict(pair=row["pair"], verdict=verdict) for row in data["pairs"]] if verdict else []}
+                return {"verdicts": [dict(pair=row["pair"], verdict=verdict, replacement=None)
+                                     for row in data["pairs"]] if verdict else []}
             requests.append((prompt, data))
             if prompt.startswith("Plan one coherent"):
                 return dict(title="研究材料", topics=["第一组判断", "第二组判断"])
