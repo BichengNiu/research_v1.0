@@ -484,6 +484,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             rows[eid] = check_target(raw, item)
             save_record(paths[eid], raw)
 
+        def withhold(item):
+            # Still invalid after its one repair: only this judgment is left open, and not checkpointed.
+            rows[item[0]] = dict(relation="pending", related_ids=[], increment="",
+                                 reason="模型判断经一次修复仍未通过校验，本条暂记待判断")
+
         if missing:
             envelope_category = None
             for attempt in range(2):
@@ -527,16 +532,15 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     failures.append(failure)
             diagnostic(dict(event="base_validation", pack=pack_number, targets=len(missing),
                             success=len(missing) - len(failures), failed=len(failures), failures=failures))
-            errors = []
             for item, error in invalid:
                 alias = target_ids[item[0]]
                 isolated = {"targets": {alias: targets[alias]}}
                 try:
                     response = request(isolated, error, raw.get(alias), repair=True)
-                except invalid_output as exc:
+                except invalid_output:
                     diagnostic(dict(event="repair_validation", pack=pack_number, round=1,
                                     target=alias, category="format_error"))
-                    errors.append(str(exc))
+                    withhold(item)
                     continue
                 try:
                     repaired = response_rows(response, isolated["targets"])
@@ -549,9 +553,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                         event.update(reference_diagnostics(repaired.get(alias) if isinstance(repaired, dict) else None,
                                                            targets[alias]["candidates"], targets[alias]["candidates"]))
                     diagnostic(event)
-                    errors.append(str(exc))
-            if errors:
-                raise ValueError("增量评估响应未通过校验：" + "; ".join(errors))
+                    withhold(item)
         for eid, atom, candidates, count, coverage in pending:
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)
         pending.clear()

@@ -285,11 +285,10 @@ class SharedIncrements(unittest.TestCase):
             return {alias: dict(valid, related_ids=["C999"]) if alias == "T1" else valid
                                   for alias in payload["targets"]}
         checkpoint = self.root / "checkpoint"
-        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
-            library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
+        result, _ = library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
         self.assertEqual(seen, [["T1", "T2"], ["T1"]])
+        self.assertEqual([row["relation"] for row in result.values()], ["pending", "update"])
         self.assertEqual(len(list(checkpoint.glob("*.json"))), 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
         seen.clear()
         def repair(_, payload):
             seen.append(list(payload["targets"]))
@@ -391,7 +390,7 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(row["increment"], "新增2027年观测7.2%")
         self.assertEqual(row["related_ids"][0]["version_hash"], old)
 
-    def test_invalid_alias_never_persists(self):
+    def test_invalid_alias_is_withheld_as_pending(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):
             self.add(first, meta)
@@ -399,9 +398,10 @@ class SharedIncrements(unittest.TestCase):
         def generate(prompt, payload):
             return {"T1": dict(relation="later_observation_or_event", related_ids=["C999"],
                                             increment="新增2027年观测", reason="期间更新")}
-        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
-            self.assess(second, meta, generate)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+        decisions, metrics = self.assess(second, meta, generate)
+        row, = decisions.values()
+        self.assertEqual((row["relation"], row["related_ids"], row["increment"]), ("pending", [], ""))
+        self.assertEqual(metrics["model_calls"], 2)
         self.assertFalse(list((self.root / "checkpoint").glob("*.json")))
 
     def test_large_corpus_does_not_claim_complete_coverage(self):
@@ -587,6 +587,20 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual((third["relation"], third["method"]), ("duplicate", "exact"))
         self.assertEqual(third["related_ids"][0]["evidence_id"], "E1")
         self.assertEqual(metrics["model_calls"], 1)
+
+    def test_opposite_pair_judged_a_same_day_revision_is_withheld_as_pending(self):
+        extra = {"quote": "产值3%", "value": "3", "value_literal": "3%", "publication_date": "2025-06-26"}
+        atoms = self.batch(("doc", "产值下降3%", extra), ("doc", "产值增长3%", extra))
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            return dict(relation="revises_same_observation", related_ids=[candidate], increment="",
+                        reason="由下降修订为增长")
+        calls = []
+        results, metrics = self.run_batch(atoms, calls, answer)
+        first, second = (results[storage.atom_version(a["source_hash"], a)] for a in atoms.values())
+        self.assertIn("correction must refer to a preceding estimate", calls[-1]["validation_feedback"])
+        self.assertEqual((first["relation"], second["relation"]), ("new", "pending"))
+        self.assertEqual((second["related_ids"], metrics["model_calls"]), ([], 2))
 
     def test_every_differently_worded_predecessor_is_a_candidate(self):
         atoms = self.batch(("doc", "石油GDP增速6.5%", {}),

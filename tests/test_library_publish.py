@@ -285,8 +285,8 @@ class Packing(unittest.TestCase):
             out["T1"]["related_ids"] = ["SENSITIVE_UNKNOWN_ID"]
             return out
         with self.assertLogs("research_core.increments", level="WARNING") as logs:
-            with self.assertRaises(ValueError):
-                self.run_compare("repair-reference", model)
+            rows, _ = self.run_compare("repair-reference", model)
+        self.assertEqual([rows["Et0"]["relation"], rows["Et1"]["relation"]], ["pending", "supplement"])
         self.assertNotIn("SENSITIVE_UNKNOWN_ID", " ".join(logs.output))
         events = [json.loads(record.getMessage().split(" ", 1)[1]) for record in logs.records]
         repair = next(e for e in events if e["event"] == "repair_validation")
@@ -372,6 +372,20 @@ class Publication(unittest.TestCase):
         record = library_publish.read(folder)
         self.assertEqual((record["status"], record["done"], record["total"]), ("done", 2, 2))
         self.assertEqual(self.status(folder, projects_mod.read_project(folder))["kind"], "done")
+        self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
+
+    def test_judgment_invalid_after_repair_is_pending_and_the_batch_still_commits(self):
+        folder, _ = self.batch()
+        def model(prompt, payload, **_):
+            response = judge(prompt, payload)
+            for row in response.values():
+                if "relation" in row:
+                    row["related_ids"] = ["C999"]
+            return response
+        library_ingest.publish_batch(self.root, folder, model, sources=None)
+        with closing(storage.open_library(self.root / "research.db")) as db:
+            rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM increments")]
+        self.assertEqual(sorted(row["relation"] for row in rows), ["new", "pending"])
         self.assertEqual(projects_mod.read_project(folder)["phase"], "library_committed")
 
     def test_identity_is_batch_and_source_snapshot(self):
