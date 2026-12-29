@@ -265,13 +265,13 @@ class LargeSynthesisSchedule(unittest.TestCase):
                 if prompt.startswith("Check the supplied editable limitations"):
                     requests.append(dict(payload["limitations"]))
                     return {"stale": {key: {"kind": "absent", "reason": "正文已修复"}
-                                      for key in payload["limitations"]}}
+                                      for key in payload["limitations"] if key not in payload["retained_keys"]}}
                 return model(prompt, payload)
             return wrapped
 
         candidate = self.synthesize(wrap, patches=[patch.object(collaboration, "run", run_with_open_abstract)])
         self.assertEqual(len(requests), 1)
-        self.assertFalse(any("意见" in text for text in requests[0].values()))
+        self.assertTrue(any("意见" in text for text in requests[0].values()))
         self.assertTrue(any("摘要意见" in text for text in candidate["limitations"]))
         self.assertTrue(any("未定位的意见" in text for text in candidate["limitations"]))
 

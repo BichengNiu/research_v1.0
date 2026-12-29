@@ -3,6 +3,7 @@ import math
 import re
 import unicodedata
 from decimal import Decimal, localcontext
+from pathlib import PurePath
 
 from research_core.numbers import NUM, normalize_number
 from research_core.document.syntax import CELL_SEPARATOR, require
@@ -84,6 +85,21 @@ def scaled_amounts(text, unit=None):
     return result
 
 
+def without_cited_filenames(text, rows, evidence):
+    """Exclude only a quoted filename uniquely identifying one of the cited sources."""
+    labels = {}
+    for row in evidence.values():
+        label, source = row.get('report_label'), row.get('source')
+        if isinstance(label, str) and isinstance(source, str) and source and PurePath(label).suffix:
+            labels.setdefault(label, set()).add(source)
+    cited = {(row.get('report_label'), row.get('source')) for row in rows}
+    def remove(match):
+        label = match[1]
+        sources = labels.get(label, set())
+        return ' ' if len(sources) == 1 and (label, next(iter(sources))) in cited else match[0]
+    return re.sub(r'《([^《》]+)》', remove, text)
+
+
 def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None):
     tabular = CELL_SEPARATOR in text if tabular is None else tabular
     rows = [evidence[eid] for eid in refs]
@@ -120,7 +136,8 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
     supported |= {-number for number in supported if number < 0}
     months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS
               if re.search(rf'\b{name}\b', source)}
-    unsupported = [number for number in scaled_amounts(text)
+    numeric_text = without_cited_filenames(text, rows, evidence)
+    unsupported = [number for number in scaled_amounts(numeric_text)
                    if number not in supported
                    and not (number in months and re.search(rf'(?<![\d.]){number}\s*月', text))]
     require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))

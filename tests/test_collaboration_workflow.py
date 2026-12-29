@@ -1027,7 +1027,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
-                    self.assertNotIn("evidence", payload)
+                    self.assertTrue(payload["evidence"])
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
@@ -1248,7 +1248,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     return {"stale": {key: {"kind": "absent", "reason": "正文已不含此问题"}
                                       for key in payload["limitations"]}}
                 if prompt.startswith("Synthesize global abstract"):
-                    self.assertNotIn("evidence", payload)
+                    self.assertTrue(payload["evidence"])
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]

@@ -4,6 +4,8 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 from research_app import jobs as jobs_mod
 from research_core import common
@@ -14,7 +16,10 @@ from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import plan as plan_mod
 from research_app.stages.synthesis import repair as repair_mod
+from research_app.stages.synthesis import review as review_mod
+from research_app.stages.synthesis import wire as wire_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod
 import test_synthesize as synthesis_fixture
@@ -71,6 +76,9 @@ class Run:
             self.audit_prompt = prompt
             return {"issues": [dict(type='other', **row) if 'type' not in row else row
                                for row in (self.issues(data) if self.issues else [])]}
+        if prompt.startswith("Verify each global review finding"):
+            return {"checks": {key: {"status": "resolved", "reason": "verified against evidence"}
+                               for key in data["issues"]}}
         if prompt.startswith("Check the supplied editable limitations"):
             self.calls["limitations"] += 1
             self.payloads["limitations"] = data
@@ -154,6 +162,17 @@ class SentencePatch(unittest.TestCase):
             finally:
                 self.payloads = seen
         return repaired
+
+    def test_table_note_is_repaired_at_the_block_not_the_row(self):
+        table = dict(kind='table', headers=['项目', '值'],
+                     rows=[dict(cells=['供给', '甲'], evidence_ids=[IDS[0]])], note='比较基期未说明')
+        draft = {'blocks': [table]}
+        defect = draft_mod.SynthesisDefect('table note', blocks={0: ['比较基期错误']},
+                                          sentences={0: [dict(claim=None)]})
+        repaired = self.repair(draft, defect, [{'note_patches': [dict(block=0, note='最近季度与上年同季度比较')]}])
+        self.assertEqual(repaired['blocks'][0]['note'], '最近季度与上年同季度比较')
+        self.assertEqual(repaired['blocks'][0]['rows'], table['rows'])
+        self.assertEqual(self.payloads[0]['failing_blocks'][0]['note_target'], '比较基期未说明')
 
     def test_only_the_failing_sentence_changes_and_the_others_stay_verbatim(self):
         draft = {"blocks": [paragraph(claim(0, note="保留附注"), broken(1), claim(2))]}
@@ -314,6 +333,86 @@ class SentencePatch(unittest.TestCase):
         self.assertEqual(repaired, draft)  # the caller treats an unchanged block as a failed repair
 
 
+class GlobalRepairRegression(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(cells=['exports', '10'], evidence_ids=[IDS[0]], note='consumption 20; steel 30.')
+        self.draft = {'blocks': [dict(kind='table', headers=['item', 'value'], rows=[self.row], note='source')]}
+        self.defect = draft_mod.SynthesisDefect('finding', blocks={0: ['source and scope']},
+                                                sentences={0: [dict(claim=0)]})
+
+    def test_migration_only_to_located_table_and_adjacent_paragraph(self):
+        response = {'patches': [dict(block=0, claim=0, cells=['exports', '10'],
+                                     evidence_ids=[IDS[0]], note='')],
+                    'note_patches': [dict(block=0, note='source and scope')],
+                    'additions': [dict(after=0, block=paragraph(claim(1)))]}
+        seen = []
+        def model(prompt, payload):
+            seen.append((prompt, payload))
+            return response
+        with TemporaryDirectory() as temp:
+            result = repair_mod.targeted_repair(model, Path(temp), self.draft, self.defect,
+                EVIDENCE, synthesis_fixture.TASK, section_title='item', attempt=0, advisory=True, migration=True,
+                additional_evidence=[IDS[1]])
+        self.assertIn(IDS[1], seen[0][1]['evidence'])
+        self.assertIn('move content from a located table row note', seen[0][0])
+        self.assertEqual(result['blocks'][1], paragraph(claim(1)))
+        self.assertEqual(result['blocks'][0]['note'], 'source and scope')
+        self.assertNotIn('note', result['blocks'][0]['rows'][0])
+        bad = deepcopy(response)
+        bad['additions'][0]['after'] = -1
+        with TemporaryDirectory() as temp, self.assertRaises(ValueError):
+            repair_mod.targeted_repair(lambda *_: bad, Path(temp), self.draft, self.defect,
+                EVIDENCE, synthesis_fixture.TASK, section_title='item', attempt=0, advisory=True, migration=True)
+
+    def test_per_issue_verification_does_not_use_number_disappearance_as_a_verdict(self):
+        before = self.draft
+        after = {'blocks': [dict(self.draft['blocks'][0], rows=[dict(self.row, note='')])]}
+        issues = [dict(problem='review the original finding', evidence_ids=[IDS[0]]),
+                  dict(problem='duplicate fact already present elsewhere', evidence_ids=[IDS[0]]),
+                  dict(problem='missing content needs review', evidence_ids=[IDS[1]])]
+        seen = []
+        def model(prompt, payload):
+            seen.append(payload)
+            return {'checks': {'0': {'status': 'resolved', 'reason': 'source shows the value was incorrect'},
+                               '1': {'status': 'resolved', 'reason': 'duplicate retained elsewhere'}}}
+        with TemporaryDirectory() as temp:
+            ctx = SimpleNamespace(root=Path(temp), task=synthesis_fixture.TASK, evidence=EVIDENCE, generate=model)
+            self.assertEqual(pipeline_mod.verify_global_repairs(ctx, 0, before, after, issues, [0, 1, 2]), {0, 1})
+            self.assertEqual(pipeline_mod.verify_global_repairs(ctx, 0, before, after, issues, [0, 1, 2]), {0, 1})
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(set(seen[0]['issues']), {'0', '1', '2'})
+        self.assertEqual(seen[0]['before'], before['blocks'])
+        self.assertEqual(seen[0]['after'], after['blocks'])
+        self.assertIn(IDS[1], seen[0]['evidence'])
+
+    def test_limitations_scope_revision_preserves_retained_open_finding(self):
+        seen = []
+        def model(prompt, data):
+            seen.append((prompt, data))
+            return {'stale': {}, 'revised': {'2': 'source applicability to region is unknown'}}
+        with TemporaryDirectory() as temp:
+            result = review_mod.current_limitations(['coverage of the entire region is unknown'], [], model,
+                        Path(temp) / 'limitations.json', evidence=EVIDENCE, retained=['open finding'])
+        self.assertEqual(result, ['source applicability to region is unknown'])
+        self.assertEqual(seen[0][1]['retained_keys'], ['1'])
+        self.assertIn('full uncertainty', seen[0][0])
+
+    def test_changed_limitation_context_invalidates_only_its_checkpoint(self):
+        calls = []
+        def model(prompt, data):
+            calls.append(data)
+            return {'stale': {}}
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / 'limitations.json'
+            review_mod.current_limitations(['scope'], [], model, path, evidence=EVIDENCE)
+            first = common.load_record(path)['identity']
+            review_mod.current_limitations(['scope'], [], model, path, evidence=EVIDENCE)
+            self.assertEqual(len(calls), 1)
+            review_mod.current_limitations(['scope'], [], model, path, evidence=EVIDENCE, retained=['open'])
+            self.assertEqual(len(calls), 2)
+            self.assertNotEqual(first, common.load_record(path)['identity'])
+
+
 class SemanticReview(unittest.TestCase):
     def replay_split(self, run):
         def synthesize(root, model):
@@ -369,6 +468,20 @@ class SemanticReview(unittest.TestCase):
         # The audit saw the sentences, the quote of every cited evidence item and the other candidates.
         self.assertIn("quote", run.payloads["audit"]["evidence"][IDS[0]])
         self.assertIn("检查", run.audit_prompt.replace("Semantic checks", "检查"))
+
+    def test_missing_verification_is_disclosed_and_reaches_abstract(self):
+        class MissingVerification(Run):
+            def model(self, prompt, data):
+                if prompt.startswith('Verify each global review finding'):
+                    return {'checks': {}}
+                if prompt.startswith('Synthesize global abstract'):
+                    self.payloads['abstract'] = data
+                return super().model(prompt, data)
+        run = MissingVerification(self, issues=lambda data: [self.finding(data, IDS[0])],
+                                  repair=replace_cited(self, IDS[0], REVISED)).run()
+        self.assertTrue(any(collaboration_mod.OPEN_PREFIX in text for text in run.candidate['limitations']))
+        self.assertTrue(run.payloads['abstract']['unresolved_review_findings'])
+        self.assertTrue(run.payloads['limitations']['retained_keys'])
 
     def test_repair_failing_program_validation_keeps_original_and_discloses_finding(self):
         def bad(data):
@@ -458,7 +571,7 @@ class SemanticReview(unittest.TestCase):
         notes = [text for text in run.candidate["limitations"] if problem in text]
         self.assertEqual(len(notes), 2)
         self.assertEqual(len(set(notes)), 2)
-        self.assertFalse(any(problem in text for text in run.payloads.get("limitations", {}).get("limitations", {}).values()))
+        self.assertTrue(any(problem in text for text in run.payloads.get("limitations", {}).get("limitations", {}).values()))
 
     def test_confirmed_opinion_stays_disclosed(self):
         run = Run(self, issues=lambda data: [dict(sections=[0], problem="某句缺少可比依据")]).run()
@@ -524,6 +637,143 @@ class GlobalReviewBlock(unittest.TestCase):
     def issue(self, **fields):
         return {**dict(sections=[0], problem="同一事实在两节重复叙述"), **fields}
 
+    def test_legacy_receipt_follows_abstract_protocol_and_preserves_integrity(self):
+        def abstract(index):
+            def select(data):
+                block = next(b for b in data['sections'][index]['blocks'] if b.get('kind') == 'paragraph')
+                return [{k: v for k, v in block['claims'][0].items() if k in {'text', 'evidence_ids'}}]
+            return select
+
+        with TemporaryDirectory() as temp:
+            run = Scripted(self, abstract=abstract(0)).run(temp)
+            path = run.root / 'mapping.json'
+            legacy = common.load_record(path)
+            legacy.pop('abstract_identity')
+            common.save_record(path, legacy, overwrite=True)
+            before_sections = [p.read_bytes() for p in sorted(run.root.glob('section-*.json'))]
+            calls = run.calls.copy()
+            original = deepcopy(run.candidate['abstract'])
+            run.abstract = abstract(1)
+            with patch.object(collaboration_mod, 'SYNTHESIS_ABSTRACT_PROTOCOL', 'changed-abstract-protocol'):
+                run.run(temp)
+                self.assertNotEqual(run.candidate['abstract'], original)
+                self.assertEqual(run.calls['section'], calls['section'])
+                self.assertEqual(run.calls['audit'], calls['audit'])
+                self.assertEqual([p.read_bytes() for p in sorted(run.root.glob('section-*.json'))], before_sections)
+                updated = common.load_record(path)
+                self.assertEqual(len(list((run.root / 'mapping-revisions').glob('*.json'))), 1)
+                count = run.calls.copy()
+                run.run(temp)
+                self.assertEqual(run.calls, count)
+                corrupt = dict(updated, draft_hash='0' * 64)
+                common.save_record(path, corrupt, overwrite=True)
+                with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                    run.run(temp)
+                common.save_record(path, updated, overwrite=True)
+            run.abstract = abstract(0)
+            old_path = next((run.root / 'mapping-revisions').glob('*.json'))
+            old_receipt = common.load_record(old_path)
+            common.save_record(old_path, dict(old_receipt, draft_hash='0' * 64), overwrite=True)
+            with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                run.run(temp)
+            common.save_record(old_path, old_receipt, overwrite=True)
+            run.run(temp)
+            self.assertEqual(run.candidate['abstract'], original)
+            current = common.load_record(path)
+            common.save_record(path, dict(current, section_hashes=['0' * 64]), overwrite=True)
+            with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                run.run(temp)
+
+    def test_ambiguous_legacy_receipt_does_not_accept_changed_draft(self):
+        with TemporaryDirectory() as temp:
+            run = Scripted(self).run(temp)
+            path = run.root / 'mapping.json'
+            legacy = common.load_record(path)
+            legacy.pop('abstract_identity')
+            common.save_record(path, legacy, overwrite=True)
+            extra = run.root / 'abstract-review' / ('f' * 64) / 'receipt.json'
+            common.save_record(extra, {'identity': 'f' * 64})
+            run.abstract = lambda data: [{k: v for k, v in next(
+                block for block in data['sections'][1]['blocks'] if block.get('kind') == 'paragraph')['claims'][0].items()
+                if k in {'text', 'evidence_ids'}}]
+            with patch.object(collaboration_mod, 'SYNTHESIS_ABSTRACT_PROTOCOL', 'changed-abstract-protocol'):
+                with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                    run.run(temp)
+
+    def test_planning_receives_evidence_geography_and_title_scope_instruction(self):
+        evidence = {IDS[0]: dict(EVIDENCE[IDS[0]], geography='unknown')}
+        received = []
+        def model(prompt, payload):
+            received.append((prompt, payload))
+            return {'title': '电力供需', 'topics': ['供给']}
+        with TemporaryDirectory() as temp:
+            ctx = context_mod.SynthesisContext(task={}, evidence=evidence, books={}, instructions='',
+                    payload={'task': {'objective': '英国电力供需'}, 'scope': '英国'},
+                    generate=model, root=Path(temp))
+            plan_mod.synthesis_outline(ctx, Path(temp) / 'outline.json')
+        self.assertEqual(received[0][1]['atoms'][0]['geography'], 'unknown')
+        self.assertIn('not proof of the evidence', received[0][0])
+        self.assertIn('neutral or explicitly qualified title', received[0][0])
+        self.assertIn('do not narrow it', synthesis_contracts_mod.ABSTRACT_CLAIMS_RULE)
+
+    def test_table_note_issue_is_dispatched_and_read_back_at_the_block(self):
+        table = dict(kind='table', headers=['项目', '值'],
+                     rows=[dict(cells=['供给', '甲'], evidence_ids=[IDS[0]])], note='比较基期未说明')
+        section = {'draft': {'blocks': [table]}, 'candidate': {'dispositions': {IDS[0]: {}}}}
+        issue = dict(sections=[0], block=0, claim=None, type='other', problem='表注比较基期错误')
+        for change_note, expected in ((True, {0}), (False, set())):
+            revised = deepcopy(section['draft'])
+            if change_note:
+                revised['blocks'][0]['note'] = '最近季度与上年同季度比较'
+            else:
+                revised['blocks'][0]['rows'][0]['note'] = '同比'
+            with TemporaryDirectory() as temp, \
+                 patch.object(pipeline_mod, 'generate_repair', return_value=revised) as generate, \
+                 patch.object(pipeline_mod, 'revalidated', side_effect=lambda ctx, draft, section, **kw: dict(section, draft=draft)), \
+                 patch.object(pipeline_mod, 'merged_validation', return_value='merged'), \
+                 patch.object(pipeline_mod, 'save_sections'), \
+                 patch.object(pipeline_mod, 'verify_global_repairs', return_value=expected):
+                _, _, resolved = pipeline_mod.apply_audit(SimpleNamespace(root=Path(temp)),
+                    {'sections': [{'title': '供给'}]}, [deepcopy(section)], 'merged', [issue], [])
+            self.assertEqual(generate.call_count, 1)
+            self.assertEqual(resolved, expected)
+
+    def test_same_source_definitions_reach_a_section_that_does_not_cite_them(self):
+        row = lambda eid, **fields: dict(EVIDENCE[eid], **{'report_label': '工作簿', **fields})
+        subset = {IDS[0]: row(IDS[0], relevance='direct', value=1)}
+        definition = dict(relevance='direct', value=None, quote='最近季度与上年同季度比较', location='Notes!A3:B3')
+        evidence = {**subset, 'E' + 'a' * 24: row(IDS[1], **definition),
+                    'E' + 'b' * 24: row(IDS[1], **definition),
+                    'E' + 'c' * 24: row(IDS[1], relevance='necessary_context', value=4, quote='每年计算一次'),
+                    'E' + 'd' * 24: row(IDS[1], relevance='direct', value=9, quote='另一节的数据行'),
+                    'E' + 'e' * 24: row(IDS[1], relevance='indirect', value=None, quote='间接背景'),
+                    'E' + 'f' * 24: row(IDS[2], source='other', relevance='necessary_context')}
+        rows = context_mod.source_necessary_context(evidence, subset)
+        self.assertEqual([item['quote'] for item in rows], ['最近季度与上年同季度比较', '每年计算一次'])
+        self.assertEqual(rows[0], dict(source=EVIDENCE[IDS[1]]['source'], report_label='工作簿',
+                                       location='Notes!A3:B3', quote='最近季度与上年同季度比较'))
+        sent = []
+        wire_mod.compact_synthesis_call('Write', {'evidence': subset, 'necessary_source_context': rows},
+                                        generate=lambda prompt, data: sent.append(data) or {})
+        self.assertEqual({item['source'] for item in sent[0]['necessary_source_context']},
+                         {sent[0]['evidence']['@E1']['source']})
+
+    def test_abstract_writer_is_told_which_statements_remain_disputed(self):
+        problem = '把编制方法写成了表格展示的行列'
+        run = Scripted(self, issues=lambda data: [self.issue(problem=problem, type='other')]).run()
+        prompt, data = next((prompt, data) for prompt, data in run.prompts
+                            if prompt.startswith('Synthesize global abstract'))
+        self.assertTrue(any(problem in text for text in data['unresolved_review_findings']),
+                        data['unresolved_review_findings'])
+        self.assertIn('quote', data['evidence'][IDS[0]])
+        self.assertIn('location', data['evidence'][IDS[0]])
+        self.assertIn('unresolved_review_findings', prompt)
+        self.assertIn('do not carry the disputed assertion into the abstract', prompt)
+        limitations = run.payloads['limitations']
+        self.assertEqual(limitations['task'], synthesis_fixture.TASK)
+        self.assertTrue(limitations['sections'])
+        self.assertIn('location', limitations['evidence'][IDS[0]])
+
     def test_out_of_range_block_is_unlocated_but_the_finding_is_kept_and_disclosed(self):
         for block in (99, -1):
             run = Scripted(self, issues=lambda data: [self.issue(block=block, type="other")]).run()
@@ -555,6 +805,21 @@ class GlobalReviewBlock(unittest.TestCase):
 
 
 class AbstractRepair(unittest.TestCase):
+    def test_empty_citation_receives_included_source_anchors_and_remains_invalid_until_fixed(self):
+        empty = {'text': '机构A预计2027年增长7.7%', 'evidence_ids': []}
+        with self.assertRaisesRegex(ValueError, 'requires at least one included evidence ID'):
+            repair_mod.abstract_claim_errors([empty], ABSTRACT_EVIDENCE, set(IDS), True, ())
+        requests = []
+        def model(prompt, payload):
+            requests.append(payload)
+            return {'patches': [dict(claim=0, **SUPPORTED)]}
+        with TemporaryDirectory() as temp:
+            result = repair_mod.repair_global_abstract(model, Path(temp), [empty], ABSTRACT_EVIDENCE,
+                                                       set(IDS), True, ())
+        self.assertEqual(set(requests[0]['evidence']), set(IDS))
+        self.assertIn('quote', requests[0]['evidence'][IDS[0]])
+        repair_mod.abstract_claim_errors(result, ABSTRACT_EVIDENCE, set(IDS), True, ())
+
     def test_refused_abstract_patch_is_not_requested_again(self):
         with TemporaryDirectory() as temp:
             args = Path(temp), [UNSUPPORTED], EVIDENCE, set(IDS), True, ()
@@ -1150,6 +1415,25 @@ class ReviewPatchTests(unittest.TestCase):
         verify = next(data for prompt, data in log if prompt.startswith("COLLABORATION targeted"))
         self.assertNotIn("draft", verify)
         self.assertEqual(verify["focus"]["blocks"][0]["claims"][0]["text"], "改写后的句子。")
+
+    def test_minor_source_fidelity_finding_is_patched_and_verified(self):
+        finding = dict(issue(block=0, claim=0), severity="minor",
+                       problem="把编制时区分两类数据写成了表格展示方式")
+        log, audit = [], {}
+        result = self.run_review(self.model(verdicts=[self.good("编制方区分两类数据。")],
+                                            found=[finding], log=log), audit)
+        self.assertEqual(result["blocks"][0]["claims"][0]["text"], "编制方区分两类数据。")
+        main = next(data for prompt, data in log if prompt.startswith("COLLABORATION main"))
+        self.assertEqual(main["issues"]["A1"]["severity"], "minor")
+        self.assertTrue(any(prompt.startswith("COLLABORATION targeted") for prompt, _ in log))
+        self.assertFalse(audit.get("open_issues"))
+
+    def test_unrepaired_minor_source_fidelity_finding_is_disclosed(self):
+        finding = dict(issue(block=0, claim=0), severity="minor",
+                       problem="把编制时区分两类数据写成了表格展示方式")
+        audit = {}
+        self.run_review(self.model(verdicts=[{"patches": []}] * 3, found=[finding]), audit)
+        self.assertIn("表格展示方式", c.open_notes(audit)[0])
 
     def test_repetition_found_after_a_revision_records_that_revision_without_another_patch(self):
         audit = {}

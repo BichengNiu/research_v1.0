@@ -61,6 +61,28 @@ class Magnitudes(unittest.TestCase):
         validate_claim_support('人口为3千万人', ['a'], {'a': row('population 30 million', '30 million', '人')}, 'claim')
 
 
+class CitedFilenames(unittest.TestCase):
+    def test_filename_digits_do_not_become_supported_facts(self):
+        item = dict(row('供给量12', '12', 'GWh'), source='sources/a.xlsx', report_label='05-report.xlsx')
+        evidence = {'a': item}
+        validate_claim_support('《05-report.xlsx》显示供给量为12 GWh', ['a'], evidence, 'claim')
+        for text in ('《05-report.xlsx》显示供给量为5 GWh',
+                     '《05-report.xlsx》显示供给量为12 GWh，另有5 GWh',
+                     '《05-report.xlsx》显示供给量为12 GWh，另有05 GWh',
+                     '《05-other.xlsx》显示供给量为12 GWh'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'unsupported numbers.*5'):
+                validate_claim_support(text, ['a'], evidence, 'claim')
+
+    def test_filename_must_uniquely_identify_a_cited_source(self):
+        first = dict(row('供给量12', '12', 'GWh'), source='sources/a.xlsx', report_label='05-report.xlsx')
+        second = dict(row('供给量12', '12', 'GWh'), source='sources/b.xlsx', report_label='05-report.xlsx')
+        for evidence, refs in (({'a': first, 'b': second}, ['a']),
+                               ({'a': first, 'b': dict(second, report_label='06-report.xlsx')}, ['b']),
+                               ({'a': dict(first, source=None)}, ['a'])):
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, 'unsupported numbers.*5'):
+                validate_claim_support('《05-report.xlsx》显示供给量为12 GWh', refs, evidence, 'claim')
+
+
 class CalculationMagnitudes(unittest.TestCase):
     def evidence(self, first, second, unit):
         return {A: row(first, first, unit), B: row(second, second, unit)}

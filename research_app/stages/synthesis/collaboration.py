@@ -10,7 +10,8 @@ from research_app.host import ModelTransportError, OutputTruncated
 VERSION = 7
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
 _PROTOCOL = "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d"
-SYNTHESIS_PATCH_PROTOCOL = "sentence-patch-3"
+SYNTHESIS_PATCH_PROTOCOL = "sentence-patch-6"
+SYNTHESIS_ABSTRACT_PROTOCOL = "abstract-evidence-1"
 
 
 ROLES = {
@@ -21,6 +22,11 @@ MATERIAL = {"critical", "major"}
 LOCATION = {"section", "block", "claim"}
 # Model review is advisory for synthesis: program validators block, the researcher decides the rest.
 OPEN_PREFIX = "AI 复核未决，待研究者复核："
+
+
+def actionable(issue, stage):
+    """Synthesis also routes minor findings; preferences remain advisory only."""
+    return issue['severity'] in MATERIAL or stage == 'synthesis' and issue['severity'] == 'minor'
 SYNTHESIS = (Path(__file__).resolve().parents[3] / "skills/research-synthesize/references/model.md").read_text(encoding="utf-8")
 SYNTHESIS_BLOCK_RULE = SYNTHESIS.split("\n### 正文块契约\n", 1)[1].split("\n### 其他字段\n", 1)[0].strip()
 
@@ -133,7 +139,7 @@ def _verification(response, material):
 
 def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, expected=None,
         audit=None, initial=None, required_issues=(), validate_result=None, review_scope=None,
-        invalid_output=None, patch=None):
+        invalid_output=None, patch=None, protocol=None):
     """Main draft, isolated review, bounded correction and verification.
 
     With ``patch`` (synthesis only) the adjudicator returns sentence patches for the located findings and sees only
@@ -144,8 +150,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     """
     identity = key([execution_key(generate), stage, instructions, payload, attempt, expected,
                     initial, list(required_issues), review_scope,
-                    *(["synthesis-review-only-1"] if stage == "synthesis" else []),
-                    *([SYNTHESIS_PATCH_PROTOCOL] if patch is not None else [])])
+                    *(["synthesis-review-only-2"] if stage == "synthesis" else []),
+                    *([SYNTHESIS_PATCH_PROTOCOL] if patch is not None else []),
+                    *([protocol] if protocol is not None else [])])
     root = Path(checkpoint) / identity if checkpoint is not None else None
 
     step_hashes = {}
@@ -212,7 +219,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     def complete(result, issues, decisions, open_issues=None):
         receipt = {"identity": identity, "stage": stage, "steps": step_hashes,
                    "result_hash": key(result), "issues": len(issues),
-                   "material": sum(row["severity"] in MATERIAL for row in issues.values()),
+                   "material": sum(actionable(row, stage) for row in issues.values()),
                    "decisions": {name: row["status"] for name, row in decisions.items()}}
         if open_issues:
             receipt["open"] = sorted(open_issues)
@@ -225,7 +232,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 save_record(path, receipt)
         if audit is not None:
             audit.update(receipt_hash=key(receipt), **receipt)
-            audit["material_issues"] = {name: row for name, row in issues.items() if row["severity"] in MATERIAL
+            audit["material_issues"] = {name: row for name, row in issues.items() if actionable(row, stage)
                                         and not (stage == "synthesis" and row.get("type") == "repeated_fact")}
             if stage == "synthesis":
                 audit["duplicate_issues"] = {name: row for name, row in issues.items()
@@ -302,7 +309,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                             raise ReviewFormatError("位置重答必须保留原审查意见的条数、顺序和内容",
                                                     step="review-" + role, issues=original)
                     malformed = [f"{name}: " + error for name, row in issues.items()
-                                 if (row["severity"] in MATERIAL or row.get("type") == "repeated_fact")
+                                 if (actionable(row, stage) or row.get("type") == "repeated_fact")
                                  and (error := patch.location_error(draft, row))]
                     if malformed:
                         if original is None:
@@ -351,7 +358,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
     duplicate_drafts.update({name: deepcopy(draft) for name, row in issues.items()
                              if row.get("type") == "repeated_fact"})
     material = {key: row for key, row in issues.items()
-                if row["severity"] in MATERIAL and not (patch is not None and row.get("type") == "repeated_fact")}
+                if actionable(row, stage) and not (patch is not None and row.get("type") == "repeated_fact")}
     if not material:
         return complete(draft, issues, {})
     decision_issues = material if stage == "synthesis" else issues
@@ -470,7 +477,10 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             if patch is not None:
                 check_data = {"stage": stage, "task": review_context["task"], "issues": material,
                               "focus": patch.focus(verdict["result"], material)}
-                scope = ("Read only focus as the current text of the revised blocks (the sentences named in issues "
+                scope = ("Read focus.block_notes for the actual current block notes, including tables outside the "
+                         "targeted block; a row note does not change a table note. "
+                         "Do not mark an issue resolved while the identified block note remains incorrect. "
+                         "Read only focus as the current text of the revised blocks (the sentences named in issues "
                          "were revised; the others are unchanged context). Check the revised sentences against their "
                          "cited evidence for new material defects; do not reopen valid wording. Give section, block "
                          "and claim for new defects using focus.blocks. For every regression give type "

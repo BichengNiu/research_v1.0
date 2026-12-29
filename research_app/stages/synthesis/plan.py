@@ -101,7 +101,7 @@ def synthesis_outline(ctx, path):
         calls.note_reused(generate)
         return outline
     compact = [dict(index=i, **{k: row[k] for k in
-                ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
+                ("summary", "original_institution", "subjects", "indicator", "geography", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row and row[k] is not None})
                for i, row in enumerate(rows)]
     def checked(checkpoint, prompt, data, validate, call=generate):
@@ -121,6 +121,9 @@ def synthesis_outline(ctx, path):
     plan = checked(path.with_name("outline-topics.json"),
         "Plan one coherent pyramid-structured synthesis. Return {title:string,topics:[string]}. "
         "Identify a small set of broad topics that together cover all supplied evidence. "
+        "The task and confirmed research scope describe the question, not proof of the evidence's coverage. "
+        "Do not imply in the title or topics that evidence covers a geography the evidence does not establish; "
+        "use a neutral or explicitly qualified title when its geography is unknown. "
         "Use short noun phrases for titles, ideally at most 18 Chinese characters or 8 English words. "
         "Put conclusions in the body. "
         "Combine related indicators and institutions into broader themes; subordinate headings are written within sections. "

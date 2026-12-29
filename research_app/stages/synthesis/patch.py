@@ -322,7 +322,7 @@ class ReviewPatch:
     candidate evidence of their sections, and answers with sentence patches. The host replaces only the named
     sentences (apply_patches) and refuses a patch whose sentence fails the existing per-claim program check.
     """
-    rule = ('Every critical or major issue must include JSON fields "section", "block" and "claim" '
+    rule = ('Every critical, major or minor issue must include JSON fields "section", "block" and "claim" '
             'with the exact indices in locations. For a single-section draft, section may be omitted or null. '
             'Use the supplied section index, never its ordinal within the review unit. '
             'Use block and claim for the exact sentence or table row. Classify each issue as type "repeated_fact" '
@@ -424,6 +424,7 @@ class ReviewPatch:
             pointed = flagged[(section, number)]
             entry = dict(block=number, kind=block["kind"], patchable_claims=sorted(claims),
                          issue_claims=None if None in pointed else sorted(pointed),
+                         block_note=block.get('note'),
                          claims=[dict(claim=ordinal, evidence_ids=group[position].get("evidence_ids", []),
                                       **claim_view(block, group[position]))
                                  for ordinal, (group, position) in enumerate(claim_slots(block))])
@@ -435,7 +436,10 @@ class ReviewPatch:
         scope = {s for s, _ in targets} - {None}
         pool = {eid for section in scope for eid in self.section_evidence[section]} if scope else (
             set(self.evidence) if self.section_evidence is None else set())
-        focus = dict(blocks=shown, sentences=sentences(self.drafts(draft)), evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
+        focus = dict(blocks=shown, sentences=sentences(self.drafts(draft)),
+                     block_notes=[dict(section=section, block=number, note=block['note'])
+                                  for (section, number), block in blocks.items() if block.get('note')],
+                     evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
                      candidates={eid: {key: self.evidence[eid][key] for key in synthesis_contracts_mod.REVIEW_CANDIDATE_FIELDS
                                        if self.evidence[eid].get(key) is not None}
                                  for eid in sorted(pool - set(ids)) if eid in self.evidence})

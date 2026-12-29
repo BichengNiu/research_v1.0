@@ -770,7 +770,7 @@ def ai_attention(provider, has_key):
 
 
 def available_providers():
-    return ["claude", "chatgpt", "deepseek"] if chatgpt.local_mode() else ["deepseek"]
+    return ["chatgpt", "claude", "deepseek"] if chatgpt.local_mode() else ["deepseek"]
 
 
 @contextmanager

@@ -17,7 +17,7 @@ def compact_synthesis_call(instructions, payload, *, generate):
 
     def count_sources(value):
         if isinstance(value, dict):
-            if "summary" in value and isinstance(value.get("source"), str):
+            if "quote" in value and isinstance(value.get("source"), str):
                 source_counts[(value["source"], value.get("report_label"))] += 1
             for item in value.values():
                 count_sources(item)
@@ -36,7 +36,7 @@ def compact_synthesis_call(instructions, payload, *, generate):
                 # The complete frozen assessment remains in the request/publication.
                 value = {"decisions": {eid: row for eid, row in value["decisions"].items()
                          if row.get("relation") != "new" or row.get("related_ids")}}
-            if (compact and "summary" in value and isinstance(value.get("source"), str)
+            if (compact and "quote" in value and isinstance(value.get("source"), str)
                     and source_counts[(value["source"], value.get("report_label"))] > 1):
                 source = {key: value[key] for key in ("source", "report_label") if key in value}
                 alias = next((key for key, name in sources.items() if name == source), None)

@@ -110,6 +110,24 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.drafts[0]['blocks'][0]['claims'][1]['text'] = '1000000'
         self.assertEqual(self.run_pass(self.model('redundant'))[0]['numbers'], ['1000000'])
 
+    def test_table_shared_header_magnitude_pairs_with_body(self):
+        self.drafts[0]['blocks'] = [fixtures.paragraph(dict(text='预算为73.3千美元。', evidence_ids=[self.eid])),
+            dict(kind='table', headers=['支出用途（千美元）', '2024年核定预算'],
+                 rows=[dict(cells=['房地改良', '73.3'], evidence_ids=[self.eid])])]
+        self.assertEqual(self.run_pass(self.model('redundant'))[0]['numbers'], ['73300.0'])
+
+    def test_table_slash_header_magnitude_pairs_with_body(self):
+        self.drafts[0]['blocks'] = [fixtures.paragraph(dict(text='排放量为2713.4万吨。', evidence_ids=[self.eid])),
+            dict(kind='table', headers=['排放源', '化学需氧量/万吨'],
+                 rows=[dict(cells=['合计', '2713.4'], evidence_ids=[self.eid])])]
+        self.assertEqual(self.run_pass(self.model('redundant'))[0]['numbers'], ['27134000.0'])
+
+    def test_shared_magnitude_does_not_scale_percentage_column(self):
+        self.drafts[0]['blocks'] = [fixtures.paragraph(dict(text='比例为2.1%。', evidence_ids=[self.eid])),
+            dict(kind='table', headers=['项目（千美元）', '占比（%）'],
+                 rows=[dict(cells=['其他支出', '2.1'], evidence_ids=[self.eid])])]
+        self.assertEqual(self.run_pass(self.model('redundant'))[0]['numbers'], ['2.1'])
+
     def test_transport_error_propagates(self):
         def fail(*args):
             raise host.ModelTransportError('quota')

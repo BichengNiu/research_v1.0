@@ -249,11 +249,15 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertIn("「新建研究项目」", ui.info[0].value)
             ui.button(key="nav-new").click().run()
             self.assertIn("新建研究项目", [heading.value for heading in ui.header])
-            self.assertEqual(ui.selectbox(key="shared-project-provider").value, "claude")
-            self.assertEqual(ui.selectbox(key="shared-project-claude-model").value, "claude-sonnet-5-6")
-            self.assertEqual(ui.selectbox(key="shared-project-claude-effort").value, "medium")
-            self.assertEqual(ui.selectbox(key="shared-project-claude-effort").options,
+            self.assertEqual(ui.selectbox(key="shared-project-provider").value, "chatgpt")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6.2-sol")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").value, "medium")
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-effort").options,
                              ["低", "中", "高", "很高", "最高"])
+            ui.selectbox(key="shared-project-chatgpt-model").set_value("gpt-6.1-terra").run()
+            self.assertEqual(ui.selectbox(key="shared-project-chatgpt-model").value, "gpt-6.1-terra")
+            ui.selectbox(key="shared-project-provider").set_value("claude").run()
+            self.assertEqual(ui.selectbox(key="shared-project-claude-model").value, "claude-sonnet-5-6")
             ui.selectbox(key="shared-project-provider").set_value("deepseek").run()
             project = ui.selectbox(key="shared-project-deepseek-effort")
             self.assertEqual(project.value, "none")
@@ -261,9 +265,9 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertEqual(project.options, ["关闭", "低", "高", "最高"])
             ui.button(key="nav-shared-library").click().run()
             ui.button(key="nav-shared-intake").click().run()
-            self.assertEqual(ui.selectbox(key="new-ai-provider").value, "claude")
-            self.assertEqual(ui.selectbox(key="new-ai-claude-model").value, "claude-sonnet-5-6")
-            self.assertEqual(ui.selectbox(key="new-ai-claude-effort").value, "medium")
+            self.assertEqual(ui.selectbox(key="new-ai-provider").value, "chatgpt")
+            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-model").value, "gpt-6.2-sol")
+            self.assertEqual(ui.selectbox(key="new-ai-chatgpt-effort").value, "medium")
             ui.selectbox(key="new-ai-provider").set_value("deepseek").run()
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-model").value, "deepseek-flash")
             self.assertEqual(ui.selectbox(key="new-ai-deepseek-effort").value, "none")
@@ -329,7 +333,7 @@ class SharedCatalogUI(LoggedInSubscriptions):
                 next(box for box in ui.selectbox if box.label == label).set_value(value).run()
                 self.assertFalse(ui.exception)
 
-            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.1-terra · 推理强度 中　更改", panel().label)
+            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.2-sol · 推理强度 中　更改", panel().label)
             self.assertFalse(panel().proto.expanded)
             choose("AI 服务", "claude")
             self.assertEqual(stored(), ("claude", projects_mod.resolve_ai_settings("claude")))
@@ -337,6 +341,21 @@ class SharedCatalogUI(LoggedInSubscriptions):
             choose("推理强度", "low")
             self.assertEqual(stored()[1]["reasoning_effort"], "low")
             self.assertEqual(next(box for box in ui.selectbox if box.label == "推理强度").value, "low")
+
+    def test_existing_project_keeps_explicit_previous_model(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1"}), \
+                patch.object(chatgpt, "check_login", return_value=("fixture", {})):
+            root = Path(scratch) / "unified"
+            settings = {"model_name": "gpt-6.1-terra", "reasoning_effort": "high"}
+            pid = library_projects.create(root, "已有项目", "研究问题", provider="chatgpt", ai_settings=settings)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-project/" + pid
+            ui.run()
+            self.assertFalse(ui.exception)
+            self.assertEqual(next(box for box in ui.selectbox if box.label == "AI 模型").value, "gpt-6.1-terra")
+            with closing(storage.open_library(root / "research.db")) as db:
+                self.assertEqual(library_projects.read_state(db, pid)["ai_settings"], settings)
 
     def test_intake_is_independent_of_project(self):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {
@@ -880,7 +899,7 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertIn("Anthropic · Claude 订阅 · claude-sonnet-5-6 · 推理强度 中　更改", switch.label)
             service = next(box for box in ui.selectbox if box.label == "AI 服务")
             self.assertEqual(service.options,
-                             ["Anthropic · Claude 订阅", "OpenAI · ChatGPT 订阅", "DeepSeek API"])
+                             ["OpenAI · ChatGPT 订阅", "Anthropic · Claude 订阅", "DeepSeek API"])
         with TemporaryDirectory() as scratch, patch.dict(os.environ, env | {"RESEARCH_DATA_DIR": scratch}), \
                 patch.object(claude, "check_login", return_value=(["fixture"], {})), \
                 patch.object(claude, "quota_available", return_value=True):
@@ -930,7 +949,7 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertNotIn("重新查询 ChatGPT 额度", labels)
             switch = next(panel for panel in ui.expander if panel.key == "resume-ai-settings")
             self.assertFalse(switch.proto.expanded)
-            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.1-terra · 推理强度 中　更改", switch.label)
+            self.assertIn("OpenAI · ChatGPT 订阅 · gpt-6.2-sol · 推理强度 中　更改", switch.label)
             self.assertNotIn("切换 AI 服务或模型", [panel.label for panel in ui.expander])
             # The paused page keeps its one switch; the idle page's row is not repeated above it.
             self.assertEqual([panel.key for panel in ui.expander if "更改" in panel.label], ["resume-ai-settings"])

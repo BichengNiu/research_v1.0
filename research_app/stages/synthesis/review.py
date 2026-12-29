@@ -7,7 +7,7 @@ from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
 
-def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=()):
+def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=(), task=None, sections=None):
     """Drop section limitations the final body contradicts and AI review opinions its evidence disproves.
 
     ``retained`` entries already passed this check; they lead the request as duplicate context only and are kept.
@@ -18,12 +18,16 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
         return []
     retained_keys = set(list(keys)[:len(retained)])
     data = dict(body=statements, limitations=keys, retained_keys=sorted(retained_keys, key=int))
+    if task:
+        data["task"] = task
+    if sections:
+        data["sections"] = sections
     if evidence:
         data["evidence"] = evidence
     identity = common.key([synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, collaboration.execution_key(generate)])
 
     def checked(result):
-        common.fields(result, ("stale",), label="limitation consistency")
+        common.fields(result, ("stale",), ("revised",), label="limitation consistency")
         stale = result["stale"]
         if not isinstance(stale, dict) or not stale.keys() <= keys.keys() - retained_keys:
             raise ValueError("stale must map only supplied editable limitation keys")
@@ -34,7 +38,11 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
                 raise ValueError(f"stale[{key}] needs a valid kind and a specific reason")
             if row["kind"] == "duplicate" and (not isinstance(row.get("of"), str) or row["of"] not in kept_keys):
                 raise ValueError(f"stale[{key}].of must point to a supplied key that stays out of stale")
-        return stale
+        revised = result.get("revised", {})
+        if (not isinstance(revised, dict) or not revised.keys() <= keys.keys() - retained_keys - stale.keys()
+                or any(not common.nonempty(value) for value in revised.values())):
+            raise ValueError("revised must map editable, retained limitation keys to nonempty text")
+        return stale, revised
 
     def read(record):
         if record["identity"] != identity:
@@ -43,7 +51,7 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
 
     def check_limitations():
         try:
-            result, stale = calls.checked_call(
+            result, checked_result = calls.checked_call(
                 generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
                 error_prefix="限制说明一致性检查校验失败：",
                 reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
@@ -51,11 +59,16 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
             raise
         except ValueError as exc:
             message = '局限一致性复核未完成：' + str(exc)[:300]
-            return dict(identity=identity, result={"stale": {}}, failure=message), ({}, message)
-        return dict(identity=identity, result=result), (stale, None)
+            return dict(identity=identity, result={"stale": {}}, failure=message), (({}, {}), message)
+        return dict(identity=identity, result=result), (checked_result, None)
 
-    stale, failure = calls.cached(path, check_limitations, read=read)
-    return ([text for key, text in list(keys.items())[len(retained):] if key not in stale]
+    if path.is_file() and common.load_record(path).get("identity") != identity:
+        record, checked_result = check_limitations()
+        common.save_record(path, record, overwrite=True)
+        (stale, revised), failure = checked_result
+    else:
+        (stale, revised), failure = calls.cached(path, check_limitations, read=read)
+    return ([revised.get(key, text) for key, text in list(keys.items())[len(retained):] if key not in stale]
             + ([collaboration.OPEN_PREFIX + failure] if failure else []))
 
 

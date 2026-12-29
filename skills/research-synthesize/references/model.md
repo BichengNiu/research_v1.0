@@ -19,6 +19,7 @@
 - 客观、准确、克制、自然；术语统一，避免“值得注意的是”“不容忽视的是”等套话，以及无证据的夸张评价。避免无必要的小标题、项目符号及加粗，不把标题当成证据清单。以连贯自然段为主。
 - 大量可比的同类数据可用表格集中呈现，表格保留来源与口径，正文解释关键差异及意义，不逐项复述表中数值。不可比数据不得强行合并。重要结论的成立条件留在正文，仅在原文明确给出且确有必要时，以附注补充次要出处或口径；不为方法自述、缺失信息或推导设置附注。
 - 严格区分事实、预测、假设、来源观点和综合判断；证据归并及推论边界见第3节。
+- 区分来源的统计编制方法与表格实际展示的行列；方法中区分了某些类别，不等于所给表格展示了这些类别。缩写只在所给证据明确提供全称时展开，否则保留来源缩写。
 - 复查四项质量：完整性（实质信息是否体现）、逻辑性（关系是否明确且有据）、可读性（是否自然连续而非清单）、可利用性（段落与表格是否可直接用于后续研究写作）。不以字数或引用数量代替语义判断。
 
 各级子观点须直接且共同支撑父观点；同级采用统一划分依据、避免重复，并在证据范围内充分覆盖支撑方面。证据不足时收窄判断。形式层级及图形连线不等于论证有效。
@@ -59,3 +60,7 @@ Return only {"blocks":[body blocks],"important_evidence":[IDs],"limitations":[st
 ## 5. 学术引用与附注
 
 以研究对象、事实或分析为主语，不改变预测、假设和意见的来源归属及强度。关键适用条件和实质冲突留正文；次要口径、出处说明可用主张 note。不得虚构作者、年份、作品、链接或独立证据。
+
+Global semantic repairs may move a located table row note into the same table note or an immediately following paragraph. The program validates placement, citations, structure and numbers; a separate bounded model check evaluates each original finding against the before and after sections and source evidence. Missing or unresolved checks remain open and are passed to the abstract and limitations. The limitations check may correct narrowed uncertainty using selected source evidence.
+
+Abstract drafting and review receive the included evidence IDs with their source quotes, anchors, locations and scope fields. Every abstract claim must cite at least one included evidence ID. A repair for an empty citation receives the included evidence so the model can select support; the program does not infer it. Limitations review also receives the research task and structured section notes so the model can assess the full scope of an uncertainty.

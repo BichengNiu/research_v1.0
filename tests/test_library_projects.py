@@ -27,6 +27,22 @@ from selection_fixture import select as select_fixture
 
 
 class CumulativeCalls(unittest.TestCase):
+    def test_new_project_defaults_and_explicit_choices_are_stored(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            default = projects.create(root, "默认", "目标")
+            explicit = projects.create(root, "显式", "目标", provider="chatgpt",
+                                       ai_settings={"model_name": "gpt-6.1-terra", "reasoning_effort": "high"})
+            claude = projects.create(root, "备用", "目标", provider="claude")
+            with closing(storage.open_library(root / "research.db")) as db:
+                states = [projects.read_state(db, pid) for pid in (default, explicit, claude)]
+            self.assertEqual((states[0]['provider'], states[0]['ai_settings']),
+                             ('chatgpt', {'model_name': 'gpt-6.2-sol', 'reasoning_effort': 'medium'}))
+            self.assertEqual(states[1]['ai_settings'],
+                             {'model_name': 'gpt-6.1-terra', 'reasoning_effort': 'high'})
+            self.assertEqual((states[2]['provider'], states[2]['ai_settings']['model_name']),
+                             ('claude', 'claude-sonnet-5-6'))
+
     def test_total_survives_a_new_run_and_old_projects_say_not_recorded(self):
         with TemporaryDirectory() as temp:
             pid = projects.create(Path(temp), "测试", "目标")

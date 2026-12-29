@@ -39,7 +39,19 @@ def numbered_units(drafts, titles, evidence):
         for number, block in enumerate(draft['blocks']):
             for claim, (group, position) in enumerate(patch.claim_slots(block) or ()):
                 sentence = group[position]
-                if not (numbers := patch.printed(block, sentence, evidence)):
+                numbers = patch.printed(block, sentence, evidence)
+                if 'cells' in sentence:
+                    headers = block['headers']
+                    shared = re.search(r'[（(]([^()（）]+)[）)]', headers[0]) if headers else None
+                    for cell, header in zip(patch.rendered(sentence, evidence), headers):
+                        if PERCENT.search(str(cell)) or PERCENT.search(header):
+                            continue
+                        unit = header.rsplit('/', 1)[-1] if '/' in header else ''
+                        if not MAGNITUDE.search(unit) and shared:
+                            unit = shared[1]
+                        if MAGNITUDE.search(unit):
+                            numbers.update(patch.quantities(str(cell), unit))
+                if not numbers:
                     continue
                 cells = patch.rendered(sentence, evidence)
                 row = 'cells' in sentence

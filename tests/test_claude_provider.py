@@ -240,7 +240,9 @@ class Application(FakeCli):
                          dict(model_name="claude-sonnet-5-6", reasoning_effort="medium"))
         self.assertEqual(claude.REASONING_EFFORTS, ("low", "medium", "high", "xhigh", "max"))
         self.assertEqual(projects_mod.resolve_ai_settings("chatgpt"),
-                         dict(model_name="gpt-6.1-terra", reasoning_effort="medium"))
+                         dict(model_name="gpt-6.2-sol", reasoning_effort="medium"))
+        self.assertEqual(projects_mod.resolve_ai_settings("chatgpt", {"model_name": "gpt-6.1-terra", "reasoning_effort": "high"}),
+                         dict(model_name="gpt-6.1-terra", reasoning_effort="high"))
 
     def test_job_generator_runs_every_stage_through_the_cli(self):
         self.scenario(auth=AUTH, events=[result('{"ok": true}')])
