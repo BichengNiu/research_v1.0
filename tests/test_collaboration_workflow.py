@@ -612,6 +612,13 @@ class CollaborationWorkflow(unittest.TestCase):
         result, count = audit(issue, sections)
         self.assertEqual(result, [issue])
         self.assertEqual(count, 1)
+        # claim is optional in a global finding; omitting it still names the note and must not crash.
+        omitted = {key: value for key, value in issue.items() if key != "claim"}
+        titled = [{"draft": dict(section["draft"], title="title")} for section in sections]
+        result, count = audit(omitted, titled)
+        self.assertEqual(count, 1)
+        notice = review_mod.duplicate_notice(titled, dict(result[0], section=0), {})
+        self.assertEqual(notice.count("original table note"), 2)
         for other in ({"section": 0, "block": 0, "claim": None},
                       {"section": 1, "block": 0, "claim": True},
                       {"section": 1, "block": 4, "claim": None}):

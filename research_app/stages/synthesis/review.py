@@ -114,7 +114,7 @@ def duplicate_notice(sections, issue, evidence):
                     if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
             notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
         return f"{drafts[section]['title']} {patch_mod.place_name((section, block, claim))}：{text}{notes}"
-    first = dict(section=issue['section'], block=issue['block'], claim=issue['claim'])
+    first = dict(section=issue['section'], block=issue['block'], claim=issue.get('claim'))
     return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
 
 
