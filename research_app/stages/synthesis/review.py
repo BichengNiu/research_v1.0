@@ -153,13 +153,15 @@ def final_duplicate_notice(sections, finding, evidence=None, judge=None):
                               note=sentence.get('note') if claim is not None else None,
                               block_note=block.get('note') if claim is not None else None))
     if identities != finding['identities']:
+        historical = '原审查位置已变化或失效，以下为历史记录，须重新核对：' + finding['notice']
         if None in identities or judge is None:
-            return '原审查位置已变化或失效，以下为历史记录，须重新核对：' + finding['notice']
+            return historical
         verdict = judge(units)
         if verdict in ('different', 'analysis'):
-            return None
+            return historical
         notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence)
-        return ('重新判断为重复：' if verdict == 'redundant' else '重新判断拿不准：') + notice
+        label = '原位置现有内容判为重复' if verdict == 'redundant' else '原位置现有内容拿不准'
+        return historical + '；' + label + '（未确认与历史位置对应）：' + notice
     return finding['notice']
 
 

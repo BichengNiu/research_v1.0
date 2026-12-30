@@ -39,14 +39,44 @@ class RevisionDeletionTests(unittest.TestCase):
         def judge(units):
             calls.append(units)
             return 'different'
-        self.assertIsNone(review_mod.final_duplicate_notice(sections, finding, {}, judge))
+        self.assertIn('原文', review_mod.final_duplicate_notice(sections, finding, {}, judge))
         self.assertEqual(calls[0][0]['text'], '修订后')
         notice = review_mod.final_duplicate_notice(sections, finding, {}, lambda _: 'redundant')
         self.assertIn('修订后', notice)
-        self.assertNotIn('原文', notice)
+        self.assertIn('原文', notice)
+        self.assertIn('未确认与历史位置对应', notice)
         sections[0]['draft']['blocks'].clear()
         self.assertTrue(review_mod.final_duplicate_notice(sections, finding, {}, judge).startswith('原审查位置已变化或失效'))
         self.assertEqual(len(calls), 1)
+
+    def test_inserted_block_does_not_discard_historical_duplicate(self):
+        first = paragraph(dict(text='原先第一句', evidence_ids=[]))
+        second = paragraph(dict(text='原先第二句', evidence_ids=[]))
+        sections = [dict(draft=dict(title='甲', blocks=[first, second]))]
+        issue = dict(section=0, block=0, claim=0, other=dict(section=0, block=1, claim=0), problem='重复')
+        finding = review_mod.duplicate_finding(sections, issue, {})
+        sections[0]['draft']['blocks'].insert(0, paragraph(dict(text='新插入的句子', evidence_ids=[])))
+        calls = []
+        def judge(units):
+            calls.append([unit['text'] for unit in units])
+            return 'different'
+        notice = review_mod.final_duplicate_notice(sections, finding, {}, judge)
+        self.assertEqual(calls, [['新插入的句子', '原先第一句']])
+        self.assertIn('原审查位置已变化或失效', notice)
+        self.assertIn('原先第一句', notice)
+        self.assertIn('原先第二句', notice)
+
+    def test_reordered_blocks_keep_original_finding_when_current_pair_differs(self):
+        sections = [dict(draft=dict(title='甲', blocks=[paragraph(dict(text='甲句', evidence_ids=[])),
+                                                     paragraph(dict(text='乙句', evidence_ids=[])),
+                                                     paragraph(dict(text='丙句', evidence_ids=[]))]))]
+        issue = dict(section=0, block=0, claim=0, other=dict(section=0, block=1, claim=0), problem='重复')
+        finding = review_mod.duplicate_finding(sections, issue, {})
+        sections[0]['draft']['blocks'].reverse()
+        notice = review_mod.final_duplicate_notice(sections, finding, {}, lambda _: 'analysis')
+        self.assertIn('原审查位置已变化或失效', notice)
+        self.assertIn('甲句', notice)
+        self.assertIn('乙句', notice)
 
     def test_review_duplicate_requires_an_exact_second_location(self):
         draft = {'blocks': [paragraph(dict(text=self.FACT), dict(text=self.OTHER))]}
