@@ -18,6 +18,7 @@ from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod, repair as repair_mod, review as review_mod
 from research_app.stages.synthesis import deduplicate as deduplicate_mod
+from research_app.stages.synthesis import wire as wire_mod
 
 
 def previous_section(index, *, previous_large, previous_receipt):
@@ -426,7 +427,8 @@ def global_audit(ctx, outline, sections, merged):
         if payload.get(key):
             global_payload[key] = payload[key]
     issue_path = root / "global-issues.json"
-    identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate)])
+    identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate),
+                           wire_mod.REVIEW_EVIDENCE_PROTOCOL])
     def validate_global(result):
         common.fields(result, ("issues",), label="global body audit")
         issues = result["issues"]
@@ -457,7 +459,8 @@ def global_audit(ctx, outline, sections, merged):
                 drafts = {index: section['draft'] for index, section in enumerate(sections)}
                 first = (indices[0], issue.get('block'), issue.get('claim'))
                 if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
-                        or any(type(other[key]) is not int for key in ('section', 'block', 'claim'))
+                        or any(type(other[key]) is not int for key in ('section', 'block'))
+                        or other['claim'] is not None and type(other['claim']) is not int
                         or patch_mod.sentence_at(drafts, first) is None
                         or patch_mod.sentence_at(drafts, (other['section'], other['block'], other['claim'])) is None
                         or first == (other['section'], other['block'], other['claim'])):

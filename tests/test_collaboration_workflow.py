@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+from types import SimpleNamespace
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -556,6 +557,72 @@ class CollaborationWorkflow(unittest.TestCase):
         wire_mod.compact_synthesis_call("Audit", {"evidence": {eid: audit, other: audit}},
                                       generate=lambda _, data: captured.append(data) or {})
         self.assertEqual(captured[0]["evidence"]["@E1"]["relation_anchors"], [{"quote": "Header"}])
+
+    def test_review_evidence_pool_is_lossless_and_review_scoped(self):
+        first, second = "E" + "a" * 24, "E" + "b" * 24
+        quote = "Original table row and complete note. " * 12
+        anchor = {"quote": "Year, unit and original table header"}
+        evidence = {first: {"source": "source.xlsx", "location": "sheet:1", "quote": quote,
+                            "geography": "unknown", "relation_anchors": [anchor]},
+                    second: {"source": "source.xlsx", "location": "sheet:2", "quote": quote,
+                             "geography": "unknown", "relation_anchors": [anchor]}}
+        payload = {"input": {"article_outline": [], "evidence": evidence}, "draft": {}}
+        captured = []
+        wire_mod.compact_synthesis_call("COLLABORATION independent review. test", payload,
+                                      generate=lambda prompt, data: captured.append((prompt, data)) or {})
+        prompt, data = captured[0]
+        holder = data["input"]
+        for number, original in enumerate(evidence.values(), 1):
+            row = holder["evidence"][f"@E{number}"]
+            self.assertEqual(holder["evidence_quotes"][row["quote_ref"]], original["quote"])
+            self.assertEqual(holder["evidence_anchors"][row["relation_anchors"][0]], anchor)
+            self.assertEqual(row["location"], original["location"])
+            self.assertEqual(row["geography"], "unknown")
+        self.assertIn("Resolve every reference", prompt)
+        self.assertEqual(evidence[first]["quote"], quote)
+        captured.clear()
+        wire_mod.compact_synthesis_call("Write the section", payload,
+                                      generate=lambda prompt, data: captured.append(data) or {})
+        self.assertNotIn("evidence_quotes", captured[0]["input"])
+        self.assertEqual(captured[0]["input"]["evidence"]["@E1"]["quote"], quote)
+
+    def test_global_evidence_keeps_complete_quote_and_location(self):
+        eid = "E" + "c" * 24
+        quote = "table header and notes " * 50
+        row = dict(summary="source", source="x", quote=quote, location="sheet:3", geography="unknown")
+        result = context_mod.global_audit_evidence({eid: row}, {eid})[eid]
+        self.assertEqual(result["quote"], quote)
+        self.assertEqual(result["location"], "sheet:3")
+        self.assertEqual(result["geography"], "unknown")
+
+    def test_global_duplicate_can_locate_two_distinct_table_notes(self):
+        table = {"kind": "table", "headers": ["item"], "rows": [{"cells": ["value"], "evidence_ids": []}],
+                 "note": "original table note"}
+        sections = [{"draft": {"blocks": [deepcopy(table)]}}, {"draft": {"blocks": [deepcopy(table)]}}]
+        issue = {"sections": [0, 1], "block": 0, "claim": None, "type": "repeated_fact",
+                 "problem": "Two table notes repeat a fact", "other": {"section": 1, "block": 0, "claim": None}}
+        def audit(finding, drafts):
+            calls = []
+            with TemporaryDirectory() as directory:
+                ctx = SimpleNamespace(task={}, evidence={}, payload={"scope": "all"}, root=Path(directory),
+                                      generate=lambda prompt, payload: calls.append(payload) or {"issues": [finding]})
+                result, _ = pipeline_mod.global_audit(ctx, {"title": "test"}, drafts,
+                                                     (None, {}, None, [], None, None))
+            return result, len(calls)
+        result, count = audit(issue, sections)
+        self.assertEqual(result, [issue])
+        self.assertEqual(count, 1)
+        for other in ({"section": 0, "block": 0, "claim": None},
+                      {"section": 1, "block": 0, "claim": True},
+                      {"section": 1, "block": 4, "claim": None}):
+            result, count = audit(dict(issue, other=other), sections)
+            self.assertEqual(count, 3)
+            self.assertIn("重复意见必须提供两处不同的有效原文位置", result[0]["problem"])
+        without_note = deepcopy(sections)
+        del without_note[1]["draft"]["blocks"][0]["note"]
+        result, count = audit(issue, without_note)
+        self.assertEqual(count, 3)
+        self.assertIn("重复意见必须提供两处不同的有效原文位置", result[0]["problem"])
 
     def test_section_request_carries_no_other_unit_evidence_ids(self):
         # Live repairs cited peer/increment IDs from other sections; the model must never see them.

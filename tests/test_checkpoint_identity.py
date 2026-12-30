@@ -17,6 +17,7 @@ from research_core import common
 from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
+from research_app.stages.synthesis import wire as wire_mod
 from research_app import calls as calls_mod, projects as projects_mod
 
 GOLDEN = Path(__file__).parent / "fixtures/checkpoint_identity.json"
@@ -57,6 +58,19 @@ def checkpoints(root):
 
 
 class CheckpointIdentity(unittest.TestCase):
+    def test_review_evidence_protocol_only_invalidates_review_and_global(self):
+        with TemporaryDirectory() as first, TemporaryDirectory() as second:
+            original, _, _, _ = checkpoints(Path(first))
+            with patch.object(wire_mod, "REVIEW_EVIDENCE_PROTOCOL", "review-evidence-pool-next"):
+                changed, _, _, _ = checkpoints(Path(second))
+        def unaffected(records):
+            return {name: value for name, value in records.items()
+                    if not name.startswith("synthesis/review-unit-") and name != "synthesis/global-issues.json"}
+        self.assertEqual(unaffected(original), unaffected(changed))
+        self.assertNotEqual(original["synthesis/global-issues.json"], changed["synthesis/global-issues.json"])
+        self.assertNotEqual({name for name in original if name.startswith("synthesis/review-unit-")},
+                            {name for name in changed if name.startswith("synthesis/review-unit-")})
+
     def test_strict_replay_and_model_identity_miss(self):
         with TemporaryDirectory() as temp:
             folder = synthesis.project(Path(temp) / "project")

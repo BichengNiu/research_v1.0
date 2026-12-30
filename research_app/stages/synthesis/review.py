@@ -6,6 +6,7 @@ from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
+from research_app.stages.synthesis import wire as wire_mod
 
 def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=(), task=None, sections=None):
     """Drop section limitations the final body contradicts and AI review opinions its evidence disproves.
@@ -178,6 +179,7 @@ def review_sections(ctx, sections):
                 checkpoint=root / f"review-unit-{unit_index}", audit=audit,
                 initial={"sections": unit_sections}, validate_result=check,
                 invalid_output=host.InvalidModelOutput, review_scope=review_scope,
+                protocol=wire_mod.REVIEW_EVIDENCE_PROTOCOL,
                 patch=patch_mod.ReviewPatch(subset, books, task["language"].lower().startswith("zh"),
                                   section_evidence={index: set(sections[index]["candidate"]["dispositions"])
                                                     for index in group},

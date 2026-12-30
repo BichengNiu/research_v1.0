@@ -1,10 +1,54 @@
 """Synthesis wire protocol: transport short numbering."""
 from collections import Counter
+import json
 import re
 
 from research_core import document
 from research_app import host
 from research_app.stages.synthesis import context as context_mod
+
+REVIEW_EVIDENCE_PROTOCOL = "review-evidence-pool-1"
+
+
+def pool_review_evidence(payload):
+    """Share exact repeated original text and anchors without losing associations."""
+    holder = payload.get("input") if isinstance(payload.get("input"), dict) else payload
+    evidence = holder.get("evidence")
+    if not isinstance(evidence, dict):
+        return False
+    quotes = Counter(row["quote"] for row in evidence.values()
+                     if isinstance(row, dict) and isinstance(row.get("quote"), str))
+    anchors = Counter(json.dumps(anchor, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                      for row in evidence.values() if isinstance(row, dict)
+                      for anchor in row.get("relation_anchors", []) if isinstance(anchor, dict))
+    quote_pool, anchor_pool, quote_ids, anchor_ids = {}, {}, {}, {}
+    for row in evidence.values():
+        if not isinstance(row, dict):
+            continue
+        quote = row.get("quote")
+        if isinstance(quote, str) and quotes[quote] > 1 and len(quote) > 30:
+            if quote not in quote_ids:
+                ref = f"Q{len(quote_ids) + 1}"
+                quote_ids[quote], quote_pool[ref] = ref, quote
+            row["quote_ref"] = quote_ids[quote]
+            del row["quote"]
+        if isinstance(row.get("relation_anchors"), list):
+            shared = []
+            for anchor in row["relation_anchors"]:
+                key = json.dumps(anchor, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                if isinstance(anchor, dict) and anchors[key] > 1 and len(key) > 20:
+                    if key not in anchor_ids:
+                        ref = f"A{len(anchor_ids) + 1}"
+                        anchor_ids[key], anchor_pool[ref] = ref, anchor
+                    shared.append(anchor_ids[key])
+                else:
+                    shared.append(anchor)
+            row["relation_anchors"] = shared
+    if quote_pool:
+        holder["evidence_quotes"] = quote_pool
+    if anchor_pool:
+        holder["evidence_anchors"] = anchor_pool
+    return bool(quote_pool or anchor_pool)
 
 def compact_synthesis_call(instructions, payload, *, generate):
     """Transport-only aliases; the workflow, checkpoints and publications use full IDs."""
@@ -88,6 +132,10 @@ def compact_synthesis_call(instructions, payload, *, generate):
         return short.sub(resolve, value)
 
     shown = walk(payload, encode, compact=True)
+    review = (instructions.startswith("Audit reviewed sections for material cross-section")
+              or instructions.startswith("COLLABORATION independent review.")
+              and isinstance(shown.get("input"), dict) and "article_outline" in shown["input"])
+    pooled = pool_review_evidence(shown) if review else False
     if sources:
         names = {}
         for alias, record in sources.items():
@@ -114,9 +162,13 @@ def compact_synthesis_call(instructions, payload, *, generate):
         shown = dict(shown, evidence_sources=sources)
     source_note = (" Evidence source labels refer to evidence_sources; use the original source name in prose."
                    if sources else "")
+    pool_note = (" In the review evidence, quote_ref points to the complete original quote in evidence_quotes; "
+                 "string entries in relation_anchors point to complete anchor objects in evidence_anchors. "
+                 "Resolve every reference in its enclosing input before judging evidence; IDs retain all associations."
+                 if pooled else "")
     response = generate(instructions +
         "\nFor this request, evidence IDs are short strings such as @E1, @E2. "
         "Copy exactly the supplied short IDs in every evidence field or issue reference. "
         "Long E IDs in examples are placeholders; never output them. "
-        "Do not insert ID markers into claim text." + source_note, shown)
+        "Do not insert ID markers into claim text." + source_note + pool_note, shown)
     return walk(response, decode)

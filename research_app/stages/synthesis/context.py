@@ -199,12 +199,12 @@ def related_candidates(subset, evidence):
 
 
 def global_audit_evidence(evidence, cited_ids):
-    """All candidates as summaries; cited evidence also carries its bounded original quote."""
+    """All candidates with locations; cited evidence carries its complete original quote."""
     return {eid: {k: row[k] for k in ("summary", "source", "original_institution", "value", "unit",
                   "reference_period", "qualifier", "information_type", "attribution", "relation_anchors",
-                  "indicator", "subjects", "geography", "basis", "publication_date")
+                  "indicator", "subjects", "geography", "basis", "publication_date", "location")
                   if k in row and row[k] is not None}
-                  | ({"quote": row["quote"][:synthesis_contracts_mod.SEMANTIC_QUOTE_LIMIT]} if eid in cited_ids else {})
+                  | ({"quote": row["quote"]} if eid in cited_ids else {})
             for eid, row in evidence.items()}
 
 
