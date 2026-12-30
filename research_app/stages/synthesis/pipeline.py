@@ -502,8 +502,10 @@ def record_duplicates(ctx, outline, sections, judged, uncertain):
     recorded = {}
     for row in deduplicate_mod.deduplicate(ctx, drafts, titles, judged):
         a, b = row['first'], row['second']
-        label = '模型判为重复' if row['verdict'] == 'redundant' else '拿不准'
-        reason = 'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else ''
+        label = ('模型判为重复' if row['verdict'] == 'redundant' else
+                 '模型判为部分重复' if row['verdict'] == 'partial' else '拿不准')
+        reason = ('证据超出单次判断容量，未送交 AI' if row['verdict'] == 'oversized' else
+                  'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else '')
         def source(unit):
             notes = ''.join(f"；附注：{note}" for note in (unit['note'], unit['block_note']) if note)
             return f"{unit['title']} {patch_mod.place_name(unit['place'])}：{unit['text']}{notes}"
@@ -774,7 +776,8 @@ def run(ctx):
     def judge_changed(units):
         prompt = ('Judge whether the two supplied current draft units repeat the same assertion. Return only '
                   '{"verdicts":[{"pair":1,"verdict":"redundant"}]}; verdict is redundant, analysis, '
-                  'different, or uncertain. Distinguish different scopes and preserve substantive analysis.')
+                  'partial, different, or uncertain. Mark partial when a fact repeats but either unit has unique '
+                  'fields. Use each unit’s cited evidence to distinguish scopes and preserve substantive analysis.')
         return deduplicate_mod.judge(ctx, units, [(0, 1)], prompt=prompt)[0]
     for finding in duplicates:
         notice = review_mod.final_duplicate_notice(sections, finding, ctx.evidence, judge_changed)

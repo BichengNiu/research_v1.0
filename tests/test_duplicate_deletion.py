@@ -45,6 +45,8 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertIn('修订后', notice)
         self.assertIn('原文', notice)
         self.assertIn('未确认与历史位置对应', notice)
+        self.assertIn('原位置现有内容判为部分重复',
+                      review_mod.final_duplicate_notice(sections, finding, {}, lambda _: 'partial'))
         sections[0]['draft']['blocks'].clear()
         self.assertTrue(review_mod.final_duplicate_notice(sections, finding, {}, judge).startswith('原审查位置已变化或失效'))
         self.assertEqual(len(calls), 1)
@@ -77,6 +79,20 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertIn('原审查位置已变化或失效', notice)
         self.assertIn('甲句', notice)
         self.assertIn('乙句', notice)
+
+    def test_rejudging_table_note_includes_the_tables_cited_evidence(self):
+        evidence_id = eid(1)
+        table = dict(kind='table', headers=['项目', '数值'], note='旧表注',
+                     rows=[dict(cells=['合计', '100'], evidence_ids=[evidence_id])])
+        sections = [dict(draft=dict(title='甲', blocks=[table, paragraph(dict(text='另一处', evidence_ids=[]))]))]
+        issue = dict(section=0, block=0, claim=None, other=dict(section=0, block=1, claim=0), problem='重复')
+        finding = review_mod.duplicate_finding(sections, issue, {})
+        table['note'] = '修订后表注'
+        received = []
+        notice = review_mod.final_duplicate_notice(sections, finding, {},
+                                                   lambda units: received.extend(units) or 'different')
+        self.assertEqual(received[0]['evidence_ids'], [evidence_id])
+        self.assertIn('旧表注', notice)
 
     def test_review_duplicate_requires_an_exact_second_location(self):
         draft = {'blocks': [paragraph(dict(text=self.FACT), dict(text=self.OTHER))]}

@@ -85,9 +85,13 @@ SYNTHESIS_INPUT_BYTES = 160000
 DUPLICATE_PROMPT = (
     "Judge every pair of units in one article. Return only "
     '{"verdicts":[{"pair":1,"verdict":"redundant"}]}: '
-    'verdict is "redundant", "analysis", "different", or "uncertain". Use uncertain when you cannot decide. '
+    'verdict is "redundant", "partial", "analysis", "different", or "uncertain". Use uncertain when you cannot decide. '
     'Same numerical fact repeated in two body sentences, '
     "a body sentence merely reciting a table, and the later of two identical table rows are redundant. "
+    "Different table rows can state the same numerical fact while each contains other unique fields: "
+    "mark the pair as partial for the checklist; preserve each row and its unique fields. "
+    "Use each unit's evidence_ids to read only its associated evidence, including source, title, original quote, "
+    "location and relation anchors, when deciding its scope and meaning. "
     "A sentence citing a table number to compare or draw a conclusion is analysis, not redundant. "
     "Different indicators, periods, places, scopes or units are different facts. "
     "Include one entry for every pair. Do not rewrite or delete any text.")

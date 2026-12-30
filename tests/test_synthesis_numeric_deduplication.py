@@ -4,9 +4,10 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from research_app import host
-from research_app.stages.synthesis import context, contracts, deduplicate
+from research_app.stages.synthesis import context, contracts, deduplicate, pipeline, wire
 import test_synthesis_repair as fixtures
 
 
@@ -43,6 +44,35 @@ class NumericDeduplicationTests(unittest.TestCase):
         for verdict in ('different', 'analysis'):
             self.assertEqual(self.run_pass(self.model(verdict)), [])
 
+    def test_partial_verdict_is_recorded_without_removing_unique_fields(self):
+        self.drafts[0]['blocks'] = [
+            dict(kind='table', headers=['Category', 'Value (GWh)', 'Share (%)'],
+                 rows=[dict(cells=['Project', '100', '30'], evidence_ids=[self.eid])]),
+            dict(kind='table', headers=['Field', 'Value (GWh)', 'Share (%)'],
+                 rows=[dict(cells=['Total', '100', '—'], evidence_ids=[self.eid])])]
+        before = deepcopy(self.drafts)
+        with TemporaryDirectory() as root:
+            ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='', payload={},
+                                           generate=self.model('partial'), root=Path(root))
+            notices = []
+            pipeline.record_duplicates(ctx, {'sections': [{'title': 'Supply'}]},
+                                       [{'draft': self.drafts[0]}], {}, notices)
+        self.assertEqual(self.drafts, before)
+        self.assertIn('模型判为部分重复', notices[0])
+        self.assertIn('Share (%)：30', notices[0])
+        self.assertIn('Share (%)：—', notices[0])
+
+    def test_equal_numbers_with_different_evidence_remain_model_decision(self):
+        second = fixtures.IDS[1]
+        self.proof[self.eid]['summary'] = 'Country A, 2024'
+        self.proof[second] = dict(self.proof[self.eid], id=second, summary='Country B, 2025')
+        self.drafts[0]['blocks'][0]['claims'][1]['evidence_ids'] = [second]
+        def model(prompt, payload):
+            self.assertEqual({row['summary'] for row in payload['evidence'].values()},
+                             {'Country A, 2024', 'Country B, 2025'})
+            return {'verdicts': [dict(pair=1, verdict='different')]}
+        self.assertEqual(self.run_pass(model), [])
+
     def test_missing_and_uncertain_verdicts_are_recorded(self):
         self.assertIsNone(self.run_pass(lambda prompt, payload: {'verdicts': []})[0]['verdict'])
         self.assertEqual(self.run_pass(self.model('uncertain'))[0]['verdict'], 'uncertain')
@@ -62,6 +92,93 @@ class NumericDeduplicationTests(unittest.TestCase):
         judged = {}
         self.run_pass(self.model('redundant'), judged)
         self.assertEqual(len(self.run_pass(lambda *args: self.fail('unexpected model call'), judged)), 1)
+
+    def test_cited_evidence_is_linked_to_each_unit_and_wire_ids(self):
+        second, unrelated = fixtures.IDS[1:3]
+        self.proof[self.eid].update(report_title='First source', summary='First scope', location='page 8',
+                                    relation_anchors=[dict(quote='First table title', chunk_id='C1')])
+        self.proof[second] = dict(self.proof[self.eid], id=second, report_title='Second source',
+                                  summary='Second scope', location='page 9', quote='Original table total',
+                                  relation_anchors=[dict(quote='Second table title', chunk_id='C2')])
+        self.proof[unrelated] = dict(self.proof[second], id=unrelated, quote='Unrelated')
+        self.drafts[0]['blocks'][0]['claims'][1]['evidence_ids'] = [second]
+        observed = []
+        def model(prompt, payload):
+            def transport(_, shown):
+                observed.append(shown)
+                return {'verdicts': [dict(pair=1, verdict='redundant')]}
+            return wire.compact_synthesis_call(prompt, payload, generate=transport)
+        self.run_pass(model)
+        sent = observed[0]
+        first_id, = sent['units'][0]['evidence_ids']
+        second_id, = sent['units'][1]['evidence_ids']
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual(set(sent['evidence']), {first_id, second_id})
+        self.assertEqual(sent['evidence'][first_id]['report_title'], 'First source')
+        self.assertEqual(sent['evidence'][second_id]['location'], 'page 9')
+        self.assertEqual(sent['evidence'][second_id]['summary'], 'Second scope')
+        self.assertEqual(sent['evidence'][second_id]['quote'], 'Original table total')
+        self.assertEqual(sent['evidence'][second_id]['relation_anchors'][0]['quote'], 'Second table title')
+        self.assertNotIn('Unrelated', str(sent))
+
+    def test_evidence_change_rejudges_even_with_same_unit_and_saved_cache(self):
+        calls, judged = [], {}
+        def model(prompt, payload):
+            calls.append(payload)
+            return {'verdicts': [dict(pair=1, verdict='redundant' if len(calls) == 1 else 'different')]}
+        with TemporaryDirectory() as root:
+            ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='', payload={},
+                                           generate=model, root=Path(root))
+            self.assertEqual(len(deduplicate.deduplicate(ctx, self.drafts, self.titles, judged)), 1)
+            self.proof[self.eid]['quote'] = 'Revised source context for 100 GWh'
+            self.assertEqual(deduplicate.deduplicate(ctx, self.drafts, self.titles, judged), [])
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[0]['evidence'][self.eid]['quote'], calls[1]['evidence'][self.eid]['quote'])
+
+    def test_batches_count_evidence_and_preserve_all_pair_associations(self):
+        for number, key in enumerate(fixtures.IDS):
+            self.proof[key] = dict(self.proof[self.eid], id=key, quote=str(number) * 1300)
+        self.drafts[0]['blocks'][0]['claims'] = [dict(text='100 GWh', evidence_ids=[key]) for key in fixtures.IDS]
+        found = deduplicate.numbered_units(self.drafts, self.titles, self.proof)
+        pairs = deduplicate.candidates(found, self.proof)
+        with patch.object(contracts, 'SYNTHESIS_INPUT_BYTES', 10000):
+            batches = list(deduplicate.batches(found, pairs, self.proof, contracts.DUPLICATE_PROMPT))
+            self.assertGreater(len(batches), 1)
+            self.assertEqual([pair for batch in batches for pair in batch], pairs)
+            for batch in batches:
+                payload = deduplicate.request(found, batch, self.proof)
+                self.assertLessEqual(deduplicate.request_size(contracts.DUPLICATE_PROMPT, payload), 10000)
+                self.assertEqual(set(payload['evidence']), {eid for u in payload['units'] for eid in u['evidence_ids']})
+
+    def test_oversized_single_pair_is_disclosed_without_a_call(self):
+        self.proof[self.eid]['quote'] = 'x' * 9000
+        with patch.object(contracts, 'SYNTHESIS_INPUT_BYTES', 8000):
+            rows = self.run_pass(lambda *args: self.fail('oversized pair must not call AI'))
+        self.assertEqual(rows[0]['verdict'], 'oversized')
+        with TemporaryDirectory() as root, patch.object(contracts, 'SYNTHESIS_INPUT_BYTES', 8000):
+            ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='', payload={},
+                                           generate=lambda *args: self.fail('unexpected call'), root=Path(root))
+            notices = []
+            pipeline.record_duplicates(ctx, {'sections': [{'title': 'Supply'}]},
+                                       [{'draft': self.drafts[0]}], {}, notices)
+        self.assertIn('证据超出单次判断容量，未送交 AI', notices[0])
+
+    def test_oversized_pair_does_not_prevent_other_pair_from_being_judged(self):
+        second, third = fixtures.IDS[1:3]
+        self.proof[second] = dict(self.proof[self.eid], id=second)
+        self.proof[third] = dict(self.proof[self.eid], id=third)
+        self.proof[self.eid]['quote'] = 'x' * 9000
+        self.drafts[0]['blocks'][0]['claims'] = [dict(text='100 GWh', evidence_ids=[key])
+                                                for key in (self.eid, second, third)]
+        requests = []
+        def model(prompt, payload):
+            requests.append(payload)
+            return {'verdicts': [dict(pair=1, verdict='partial')]}
+        with patch.object(contracts, 'SYNTHESIS_INPUT_BYTES', 8000):
+            rows = self.run_pass(model)
+        self.assertEqual([row['verdict'] for row in rows], ['oversized', 'oversized', 'partial'])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(requests[0]['pairs']), 1)
 
     def test_identical_text_in_different_sections_gets_independent_verdicts(self):
         self.drafts[1] = deepcopy(self.drafts[0])

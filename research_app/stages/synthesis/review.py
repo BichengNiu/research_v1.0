@@ -149,7 +149,8 @@ def final_duplicate_notice(sections, finding, evidence=None, judge=None):
                     '；'.join(f'{h}：{c}' for h, c in zip(block['headers'], cells)) if row else cells[0])
             units.append(dict(place=(place['section'], place['block'], claim),
                               title=drafts[place['section']]['title'], row=row, text=text,
-                              evidence_ids=sentence.get('evidence_ids', []),
+                              evidence_ids=(sorted(draft_mod.block_evidence(block)) if claim is None
+                                            else sentence.get('evidence_ids', [])),
                               note=sentence.get('note') if claim is not None else None,
                               block_note=block.get('note') if claim is not None else None))
     if identities != finding['identities']:
@@ -159,8 +160,11 @@ def final_duplicate_notice(sections, finding, evidence=None, judge=None):
         verdict = judge(units)
         if verdict in ('different', 'analysis'):
             return historical
+        if verdict == 'oversized':
+            return historical + '；原位置现有内容的证据超出单次判断容量，未送交 AI。'
         notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence)
-        label = '原位置现有内容判为重复' if verdict == 'redundant' else '原位置现有内容拿不准'
+        label = ('原位置现有内容判为重复' if verdict == 'redundant' else
+                 '原位置现有内容判为部分重复' if verdict == 'partial' else '原位置现有内容拿不准')
         return historical + '；' + label + '（未确认与历史位置对应）：' + notice
     return finding['notice']
 

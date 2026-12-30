@@ -8,8 +8,11 @@ from research_app.stages.synthesis import contracts as synthesis_contracts_mod, 
 from research_core import common
 from research_core.document.attribution import MAGNITUDE, scaled_amounts
 
-VERDICTS = ('redundant', 'analysis', 'different', 'uncertain')
+VERDICTS = ('redundant', 'partial', 'analysis', 'different', 'uncertain')
 PERCENT = re.compile(r'%|per ?cent(?:age)?|百分比?')
+EVIDENCE_FIELDS = ('source', 'report_label', 'report_title', 'location', 'summary', 'quote',
+                   'relation_anchors', 'reference_period', 'publication_date', 'original_institution',
+                   'value_literal', 'unit')
 
 
 def base_unit(row):
@@ -84,23 +87,36 @@ def candidates(found, evidence):
     return pairs
 
 
-def request(found, pairs):
-    """The judging payload of some pairs: each unit once, then the pairs naming them."""
+def evidence_view(row):
+    """Source context needed to identify a cited fact, without unrelated extraction metadata."""
+    return {key: row[key] for key in EVIDENCE_FIELDS if row.get(key) is not None}
+
+
+def request(found, pairs, evidence):
+    """Each unit once, linked to only its cited source evidence."""
     shown = sorted({index for pair in pairs for index in pair})
+    cited = {eid for index in shown for eid in found[index]['evidence_ids']}
     return dict(units=[dict(id=f'U{index}', section=found[index]['title'], place=found[index]['place'],
                             kind='表格行' if found[index]['row'] else '正文句', text=found[index]['text'],
                             evidence_ids=found[index]['evidence_ids'], note=found[index]['note'],
                             block_note=found[index]['block_note'])
                        for index in shown],
-                pairs=[dict(pair=number, a=f'U{a}', b=f'U{b}') for number, (a, b) in enumerate(pairs, 1)])
+                pairs=[dict(pair=number, a=f'U{a}', b=f'U{b}') for number, (a, b) in enumerate(pairs, 1)],
+                evidence={eid: evidence_view(evidence[eid]) for eid in sorted(cited)})
 
 
-def batches(found, pairs):
+def request_size(prompt, payload):
+    """Reserve output space as well as the complete uncompressed request."""
+    return (len(prompt.encode('utf-8')) + len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+            + 4096 + 80 * len(payload['pairs']))
+
+
+def batches(found, pairs, evidence, prompt):
     """Split the pairs only when one request would exceed the input or output capacity."""
     batch = []
     for pair in pairs:
         if batch and (len(batch) == synthesis_contracts_mod.DUPLICATE_PAIRS_PER_CALL
-                      or len(json.dumps(request(found, [*batch, pair]), ensure_ascii=False).encode('utf-8'))
+                      or request_size(prompt, request(found, [*batch, pair], evidence))
                       > synthesis_contracts_mod.SYNTHESIS_INPUT_BYTES):
             yield batch
             batch = []
@@ -121,8 +137,11 @@ def read_verdicts(response, count):
 def judge(ctx, found, pairs, *, prompt=None):
     """The model's verdict for each pair, None where it gave none. Transport and quota errors pause the run."""
     prompt, verdicts = prompt or synthesis_contracts_mod.DUPLICATE_PROMPT, []
-    for batch in batches(found, pairs):
-        payload = request(found, batch)
+    for batch in batches(found, pairs, ctx.evidence, prompt):
+        payload = request(found, batch, ctx.evidence)
+        if request_size(prompt, payload) > synthesis_contracts_mod.SYNTHESIS_INPUT_BYTES:
+            verdicts.extend(['oversized'] * len(batch))
+            continue
         identity = common.key([prompt, payload])
 
         def compute():
@@ -152,16 +171,19 @@ def deduplicate(ctx, drafts, titles, judged):
     """
     found = numbered_units(drafts, titles, ctx.evidence)
     pairs = candidates(found, ctx.evidence)
-    keys = [common.key([found[a]['place'], found[a]['title'], found[a]['text'], found[a]['evidence_ids'],
+    keys = [common.key([synthesis_contracts_mod.DUPLICATE_PROMPT,
+                        found[a]['place'], found[a]['title'], found[a]['text'], found[a]['evidence_ids'],
                         found[a]['note'], found[a]['block_note'], found[b]['place'], found[b]['title'],
-                        found[b]['text'], found[b]['evidence_ids'], found[b]['note'], found[b]['block_note']])
+                        found[b]['text'], found[b]['evidence_ids'], found[b]['note'], found[b]['block_note'],
+                        {eid: evidence_view(ctx.evidence[eid]) for eid in
+                         sorted(set(found[a]['evidence_ids']) | set(found[b]['evidence_ids']))}])
             for a, b in pairs]
     new = {key: pair for key, pair in zip(keys, pairs) if key not in judged}
     judged.update(zip(new, judge(ctx, found, list(new.values()))))
     notices = []
     for (a, b), key in zip(pairs, keys):
         verdict = judged[key]
-        if verdict in ('redundant', 'uncertain', None):
+        if verdict in ('redundant', 'partial', 'uncertain', 'oversized', None):
             shared = sorted({abs(n) for n in found[a]['numbers']} & {abs(n) for n in found[b]['numbers']})
             notices.append(dict(first=found[a], second=found[b], numbers=[format(n, 'f') for n in shared],
                                 verdict=verdict))
