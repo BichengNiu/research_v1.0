@@ -118,6 +118,51 @@ def duplicate_notice(sections, issue, evidence):
     return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
 
 
+def duplicate_finding(sections, issue, evidence):
+    """Keep the reviewed locations and their identity until the final draft is available."""
+    places = [dict(section=issue['section'], block=issue['block'], claim=issue.get('claim')), issue['other']]
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    def identity(place):
+        found = patch_mod.sentence_at(drafts, (place['section'], place['block'], place.get('claim')))
+        if found is None:
+            return None
+        block, sentence = found
+        return common.key([drafts[place['section']]['title'], block, sentence])
+    return dict(places=places, identities=[identity(place) for place in places], issue=issue,
+                notice=duplicate_notice(sections, issue, evidence))
+
+
+def final_duplicate_notice(sections, finding, evidence=None, judge=None):
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    identities, units = [], []
+    for place in finding['places']:
+        found = patch_mod.sentence_at(drafts, (place['section'], place['block'], place.get('claim')))
+        if found is None:
+            identities.append(None)
+        else:
+            block, sentence = found
+            identities.append(common.key([drafts[place['section']]['title'], block, sentence]))
+            claim = place.get('claim')
+            cells = patch_mod.rendered(sentence, evidence)
+            row = claim is not None and 'cells' in sentence
+            text = (str(block['note']) if claim is None else
+                    '；'.join(f'{h}：{c}' for h, c in zip(block['headers'], cells)) if row else cells[0])
+            units.append(dict(place=(place['section'], place['block'], claim),
+                              title=drafts[place['section']]['title'], row=row, text=text,
+                              evidence_ids=sentence.get('evidence_ids', []),
+                              note=sentence.get('note') if claim is not None else None,
+                              block_note=block.get('note') if claim is not None else None))
+    if identities != finding['identities']:
+        if None in identities or judge is None:
+            return '原审查位置已变化或失效，以下为历史记录，须重新核对：' + finding['notice']
+        verdict = judge(units)
+        if verdict in ('different', 'analysis'):
+            return None
+        notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence)
+        return ('重新判断为重复：' if verdict == 'redundant' else '重新判断拿不准：') + notice
+    return finding['notice']
+
+
 def review_sections(ctx, sections):
     """Advisory review of merged units; a revision that violates program rules is rejected, never accepted.
 
@@ -200,7 +245,7 @@ def review_sections(ctx, sections):
                 index = part['index']
                 original_sections[index] = dict(sections[index], draft=dict(sections[index]['draft'],
                                                                             blocks=part['blocks']))
-            duplicates.append(duplicate_notice(original_sections, row, evidence))
+            duplicates.append(duplicate_finding(original_sections, row, evidence))
         if result is None:
             continue
         findings = audit.get("material_issues", {})

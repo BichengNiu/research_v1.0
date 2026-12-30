@@ -1,5 +1,6 @@
 """Numeric duplicate judgments are recorded, never applied to the draft."""
 from copy import deepcopy
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -127,6 +128,17 @@ class NumericDeduplicationTests(unittest.TestCase):
             dict(kind='table', headers=['项目（千美元）', '占比（%）'],
                  rows=[dict(cells=['其他支出', '2.1'], evidence_ids=[self.eid])])]
         self.assertEqual(self.run_pass(self.model('redundant'))[0]['numbers'], ['2.1'])
+
+    def test_row_unit_pairs_body_and_respects_explicit_column_units(self):
+        self.drafts[0]['blocks'] = [fixtures.paragraph(
+            dict(text='排放2713.4万吨，比例97.8%。', evidence_ids=[self.eid])),
+            dict(kind='table', headers=['指标', '总量', '比例（%）', '数量（吨）', '无量纲（个）', '其他'],
+                 rows=[dict(cells=['化学需氧量（万吨）', '2713.4', '97.8', '3', '4', '5吨'],
+                            evidence_ids=[self.eid])])]
+        found = deduplicate.numbered_units(self.drafts, self.titles, self.proof)
+        self.assertEqual(found[1]['numbers'], {Decimal('27134000'), Decimal('97.8'), Decimal('3'), Decimal('4'),
+                                               Decimal('5')})
+        self.assertEqual(len(deduplicate.candidates(found, self.proof)), 1)
 
     def test_transport_error_propagates(self):
         def fail(*args):

@@ -499,6 +499,7 @@ def record_duplicates(ctx, outline, sections, judged, uncertain):
     """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
     titles = {index: row["title"] for index, row in enumerate(outline["sections"])}
+    recorded = {}
     for row in deduplicate_mod.deduplicate(ctx, drafts, titles, judged):
         a, b = row['first'], row['second']
         label = '模型判为重复' if row['verdict'] == 'redundant' else '拿不准'
@@ -508,6 +509,8 @@ def record_duplicates(ctx, outline, sections, judged, uncertain):
             return f"{unit['title']} {patch_mod.place_name(unit['place'])}：{unit['text']}{notes}"
         uncertain.append(f"{label}：{source(a)}；{source(b)}；"
                          f"相同数值：{'、'.join(row['numbers'])}；{reason}")
+        recorded[frozenset((a['place'], b['place']))] = len(uncertain) - 1
+    return recorded
 
 
 def verify_global_repairs(ctx, index, before, after, issues, numbers):
@@ -756,19 +759,33 @@ def run(ctx):
     outline = plan_mod.synthesis_outline(ctx, ctx.root / "outline.json")
     sections = build_sections(ctx, outline, revision)
     judged, uncertain, review_notes = {}, [], []
-    record_duplicates(ctx, outline, sections, judged, uncertain)
+    record_duplicates(ctx, outline, sections, judged, [])
     sections, merged, notes, review_opinions, duplicates = review_and_merge(ctx, outline, sections)
     review_notes += notes
-    uncertain.extend(duplicates)
     save_sections(ctx, sections)
     issues, audit_key = global_audit(ctx, outline, sections, merged)
     for issue in issues:
         if issue.get('type') == 'repeated_fact':
-            uncertain.append(review_mod.duplicate_notice(sections, dict(issue, section=issue['sections'][0]),
-                                                         ctx.evidence))
+            duplicates.append(review_mod.duplicate_finding(sections, dict(issue, section=issue['sections'][0]),
+                                                           ctx.evidence))
     sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes)
     # Review and revision can change sentences: only pairs not judged before are asked about.
-    record_duplicates(ctx, outline, sections, judged, uncertain)
+    recorded = record_duplicates(ctx, outline, sections, judged, uncertain)
+    def judge_changed(units):
+        prompt = ('Judge whether the two supplied current draft units repeat the same assertion. Return only '
+                  '{"verdicts":[{"pair":1,"verdict":"redundant"}]}; verdict is redundant, analysis, '
+                  'different, or uncertain. Distinguish different scopes and preserve substantive analysis.')
+        return deduplicate_mod.judge(ctx, units, [(0, 1)], prompt=prompt)[0]
+    for finding in duplicates:
+        notice = review_mod.final_duplicate_notice(sections, finding, ctx.evidence, judge_changed)
+        if notice:
+            pair = frozenset((place['section'], place['block'], place.get('claim')) for place in finding['places'])
+            if pair in recorded and not notice.startswith('原审查位置已变化或失效'):
+                uncertain[recorded[pair]] += '；' + notice
+            else:
+                uncertain.append(notice)
+                if not notice.startswith('原审查位置已变化或失效'):
+                    recorded[pair] = len(uncertain) - 1
     common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(uncertain))),
                        overwrite=True)
     save_sections(ctx, sections)

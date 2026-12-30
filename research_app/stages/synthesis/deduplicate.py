@@ -39,18 +39,26 @@ def numbered_units(drafts, titles, evidence):
         for number, block in enumerate(draft['blocks']):
             for claim, (group, position) in enumerate(patch.claim_slots(block) or ()):
                 sentence = group[position]
-                numbers = patch.printed(block, sentence, evidence)
                 if 'cells' in sentence:
                     headers = block['headers']
-                    shared = re.search(r'[（(]([^()（）]+)[）)]', headers[0]) if headers else None
-                    for cell, header in zip(patch.rendered(sentence, evidence), headers):
-                        if PERCENT.search(str(cell)) or PERCENT.search(header):
-                            continue
-                        unit = header.rsplit('/', 1)[-1] if '/' in header else ''
-                        if not MAGNITUDE.search(unit) and shared:
-                            unit = shared[1]
-                        if MAGNITUDE.search(unit):
-                            numbers.update(patch.quantities(str(cell), unit))
+                    cells = patch.rendered(sentence, evidence)
+                    def stated_unit(text):
+                        text = unicodedata.normalize('NFKC', str(text))
+                        parenthesized = re.search(r'\(([^()]*)\)', text)
+                        return parenthesized[1] if parenthesized else text.rsplit('/', 1)[-1] if '/' in text else None
+                    shared = stated_unit(headers[0]) if headers else None
+                    row_unit = stated_unit(cells[0]) if cells else None
+                    numbers = set()
+                    for cell, header in zip(cells, headers):
+                        unit = stated_unit(header)
+                        if unit is None:
+                            unit = row_unit if row_unit is not None else shared
+                        if (re.search(r'\d\s*[A-Za-z\u4e00-\u9fff%％]', str(cell))
+                                or (unit and PERCENT.search(unit))):
+                            unit = None
+                        numbers.update(patch.quantities(str(cell), unit))
+                else:
+                    numbers = patch.printed(block, sentence, evidence)
                 if not numbers:
                     continue
                 cells = patch.rendered(sentence, evidence)
@@ -110,9 +118,9 @@ def read_verdicts(response, count):
     return [[row['pair'], row['verdict']] for row in rows]
 
 
-def judge(ctx, found, pairs):
+def judge(ctx, found, pairs, *, prompt=None):
     """The model's verdict for each pair, None where it gave none. Transport and quota errors pause the run."""
-    prompt, verdicts = synthesis_contracts_mod.DUPLICATE_PROMPT, []
+    prompt, verdicts = prompt or synthesis_contracts_mod.DUPLICATE_PROMPT, []
     for batch in batches(found, pairs):
         payload = request(found, batch)
         identity = common.key([prompt, payload])

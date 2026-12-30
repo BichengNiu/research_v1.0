@@ -11,6 +11,7 @@ from research_app.stages.synthesis import contracts as contracts_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import plan as plan_mod
+from research_app.stages.synthesis import review as review_mod
 import test_synthesize as synthesis_fixture
 
 
@@ -25,6 +26,27 @@ def paragraph(*claims, **extra):
 class RevisionDeletionTests(unittest.TestCase):
     FACT = "机构A预计2026年石油GDP增长6.5%。"
     OTHER = "机构A认为石油增产是增长动力。"
+
+    def test_review_notice_discloses_changed_or_missing_location(self):
+        sections = [dict(draft=dict(title='甲', blocks=[paragraph(dict(text='原文', evidence_ids=[]),
+                                                                     dict(text='另一句', evidence_ids=[]))]))]
+        issue = dict(section=0, block=0, claim=0, other=dict(section=0, block=0, claim=1), problem='重复')
+        finding = review_mod.duplicate_finding(sections, issue, {})
+        self.assertTrue(review_mod.final_duplicate_notice(sections, finding).startswith('审查指出'))
+        sections[0]['draft']['blocks'][0]['claims'][0]['text'] = '修订后'
+        self.assertTrue(review_mod.final_duplicate_notice(sections, finding).startswith('原审查位置已变化或失效'))
+        calls = []
+        def judge(units):
+            calls.append(units)
+            return 'different'
+        self.assertIsNone(review_mod.final_duplicate_notice(sections, finding, {}, judge))
+        self.assertEqual(calls[0][0]['text'], '修订后')
+        notice = review_mod.final_duplicate_notice(sections, finding, {}, lambda _: 'redundant')
+        self.assertIn('修订后', notice)
+        self.assertNotIn('原文', notice)
+        sections[0]['draft']['blocks'].clear()
+        self.assertTrue(review_mod.final_duplicate_notice(sections, finding, {}, judge).startswith('原审查位置已变化或失效'))
+        self.assertEqual(len(calls), 1)
 
     def test_review_duplicate_requires_an_exact_second_location(self):
         draft = {'blocks': [paragraph(dict(text=self.FACT), dict(text=self.OTHER))]}
