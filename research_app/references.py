@@ -45,6 +45,7 @@ def same_work(first, second):
 
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
+    included.update(eid for note in candidate.get('notes', ()) for eid in note.get('evidence_ids', ()))
     groups = {}
     for row in evidence.values():
         if row["id"] in included:

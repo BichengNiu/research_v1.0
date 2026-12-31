@@ -184,10 +184,20 @@ def review_sections(ctx, sections):
     def review_unit(item, generate):
         unit_index, group = item
         subset = {eid: evidence[eid] for index in group for eid in sections[index]["candidate"]["dispositions"]}
+        allowed, necessary, owned = {}, {}, {}
+        for index in group:
+            own = {eid: evidence[eid] for eid in sections[index]["candidate"]["dispositions"]}
+            owned[index] = set(own) - set(sections[index].get('borrowed_evidence', ()))
+            extra = context_mod.source_necessary_evidence(evidence, own)
+            necessary.update(extra)
+            allowed[index] = set(own) | set(extra)
         unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
                               blocks=deepcopy(sections[index]["draft"]["blocks"])) for index in group]
         unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections, article_outline=article,
                             evidence={eid: context_mod.synthesis_evidence_view(row) for eid, row in subset.items()})
+        if necessary:
+            unit_payload['necessary_source_evidence'] = {
+                eid: context_mod.synthesis_evidence_view(row) for eid, row in necessary.items()}
         if paragraphs := context_mod.source_paragraphs(subset):
             unit_payload["paragraphs"] = paragraphs
         unit_payload.update(context_mod.restricted_context(payload, subset))
@@ -222,6 +232,11 @@ def review_sections(ctx, sections):
             "facts about unseen source content. A supported partial answer with explicit limits is valid. "
             "article_outline lists every section title and subheading of the whole article: content that belongs under "
             "another of its sections is written there, so do not report it as missing from the supplied sections. "
+            "necessary_source_evidence contains selected original context from the same sources, with locations. "
+            "Consider its scope before judging a note or statement; do not infer applicability from source alone. "
+            "A table note making a source-based factual assertion needs its own note_evidence_ids. "
+            "Report a missing mapping as a table-note issue when the assertion is material; a source label alone "
+            "is not a factual assertion. Use available evidence to assess the assertion, and disclose any gap. "
             "Do not review publication formatting or rewrite valid wording. " + synthesis_contracts_mod.SEMANTIC_CHECKS)
         audit = {}
         try:
@@ -231,10 +246,10 @@ def review_sections(ctx, sections):
                 initial={"sections": unit_sections}, validate_result=check,
                 invalid_output=host.InvalidModelOutput, review_scope=review_scope,
                 protocol=wire_mod.REVIEW_EVIDENCE_PROTOCOL,
-                patch=patch_mod.ReviewPatch(subset, books, task["language"].lower().startswith("zh"),
-                                  section_evidence={index: set(sections[index]["candidate"]["dispositions"])
-                                                    for index in group},
-                                  related=unit_payload.get("related_candidates")))
+                patch=patch_mod.ReviewPatch({eid: evidence[eid] for ids in allowed.values() for eid in ids},
+                                  books, task["language"].lower().startswith("zh"), section_evidence=allowed,
+                                  related=unit_payload.get("related_candidates"), necessary=necessary,
+                                  owned_evidence=owned))
         except collaboration.ReviewBlocked as exc:
             return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], {}
         return group, result, [], audit
@@ -267,6 +282,14 @@ def review_sections(ctx, sections):
                            *revised[index].get("duplicate_evidence", [])]:
                 candidate["duplicate_evidence"] = list(dict.fromkeys(removed))
             section_evidence = {eid: evidence[eid] for eid in current["candidate"]["dispositions"]}
+            permitted = context_mod.source_necessary_evidence(evidence, section_evidence)
+            cited = {eid for block in candidate['blocks'] for eid in draft_mod.block_evidence(block)}
+            foreign = cited - section_evidence.keys()
+            if foreign - permitted.keys():
+                notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核引用超出同源必要证据，保留原稿。")
+                failed.add(index)
+                continue
+            section_evidence.update({eid: permitted[eid] for eid in foreign})
             try:
                 updated, markdown, normalized, _, _ = draft_mod.validate_draft(
                     candidate, section_evidence, task, books, section_title=current["draft"]["title"],
@@ -280,7 +303,9 @@ def review_sections(ctx, sections):
                              "保留原稿：" + exc.diagnostic(300, section=index))
                 failed.add(index)
                 continue
-            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)
+            borrowed = set(current.get('borrowed_evidence', ())) | foreign
+            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized,
+                                   borrowed_evidence=sorted(borrowed))
         # A rejected section keeps its draft, so the findings located in it stay open. Only a single-section unit
         # may leave a finding's section out.
         unresolved = dict(audit.get("open_issues", {}))

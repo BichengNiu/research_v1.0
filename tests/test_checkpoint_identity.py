@@ -58,6 +58,18 @@ def checkpoints(root):
 
 
 class CheckpointIdentity(unittest.TestCase):
+    def test_patch_protocol_invalidates_review_without_rebuilding_sections(self):
+        with TemporaryDirectory() as first, TemporaryDirectory() as second:
+            original, _, _, _ = checkpoints(Path(first))
+            with patch.object(collaboration_mod, 'SYNTHESIS_PATCH_PROTOCOL', 'sentence-patch-next'):
+                changed, _, _, _ = checkpoints(Path(second))
+        def sections(records):
+            return {name: value for name, value in records.items()
+                    if name.startswith('synthesis/section-')}
+        self.assertEqual(sections(original), sections(changed))
+        self.assertNotEqual({name for name in original if name.startswith('synthesis/review-unit-')},
+                            {name for name in changed if name.startswith('synthesis/review-unit-')})
+
     def test_review_evidence_protocol_only_invalidates_review_and_global(self):
         with TemporaryDirectory() as first, TemporaryDirectory() as second:
             original, _, _, _ = checkpoints(Path(first))
@@ -122,6 +134,8 @@ class CheckpointIdentity(unittest.TestCase):
                 "15edb815da889569c0502ec815574b21cef208ceeb9d0707864bbae9679b1cd6",
             ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-6"):
                 "d31b8df8583dbbe32f434adfc3ec92b2d1b34e79098a481d4be4ac15f967ccae",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-7"):
+                "baba97e5e9cbfbfbb220dbabc0717aaab85460955ab4d3db9d43c3a611b491f7",
         }
         self.assertIn(collaboration_mod._PROTOCOL, hashes)
         self.assertEqual(digest, synthesis_hashes[(collaboration_mod._PROTOCOL,

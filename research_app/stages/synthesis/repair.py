@@ -179,7 +179,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     rows.update(support)
     prompt = (
         "Repair only the supplied failing blocks of the assigned section. Return only "
-        '{"patches":[{"block":0,"claim":0,"text":"","evidence_ids":[]}],"note_patches":[{"block":0,"note":""}],"replacements":[{"index":0,"block":{}}],'
+        '{"patches":[{"block":0,"claim":0,"text":"","evidence_ids":[]}],"note_patches":[{"block":0,"note":"","evidence_ids":[]}],"replacements":[{"index":0,"block":{}}],'
         '"additions":[{"after":-1,"block":{}}]}. '
         "Each failing block has a mode. For mode sentences, change only sentences: return one patch for every "
         "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
@@ -187,6 +187,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "gives cells, a list of one string per header, instead of text. " + patch_mod.NOTE_RULE + " A patch "
         "must name a claim listed in patchable_claims; never repeat or rewrite an unnamed sentence. For a block with "
         "note_target, use note_patches to replace its actual block note; do not put it in a row or sentence note. "
+        "A sourced table note may include evidence_ids from evidence; omit that field for an uncited note. "
         "support_context contains evidence cited by the audit from other sections for interpretation only; "
         "cite only IDs in evidence. "
         "When the block has no "
@@ -256,9 +257,14 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         if not all(isinstance(value, list) for value in (patches, note_patches, replacements, additions)):
             raise ValueError("patches/replacements/additions must be lists")
         allowed_notes = note_targets | ({i for i in indices if draft["blocks"][i].get("kind") == "table"} if migration else set())
-        if (any(not isinstance(row, dict) or set(row) != {'block', 'note'}
+        if (any(not isinstance(row, dict) or not {'block', 'note'} <= set(row)
+                or set(row) - {'block', 'note', 'evidence_ids'}
                 or type(row['block']) is not int or row['block'] not in allowed_notes
-                or not isinstance(row['note'], str) for row in note_patches)
+                or not isinstance(row['note'], str)
+                or ('evidence_ids' in row and (draft['blocks'][row['block']].get('kind') != 'table'
+                    or not row['note'] or not isinstance(row['evidence_ids'], list) or not row['evidence_ids']
+                    or any(not isinstance(eid, str) or eid not in evidence for eid in row['evidence_ids'])))
+                for row in note_patches)
                 or not note_targets <= {row['block'] for row in note_patches}
                 or len(note_patches) != len({row['block'] for row in note_patches})):
             raise ValueError('note patches must address every supplied block note exactly once')
@@ -373,7 +379,16 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             raise ValueError(message)
     repaired = patch_mod.apply_patches(draft, patches, sentence_targets)
     for row in note_patches:
-        repaired['blocks'][row['block']]['note'] = row['note']
+        block = repaired['blocks'][row['block']]
+        old_note = block.get('note')
+        if row['note']:
+            block['note'] = row['note']
+        else:
+            block.pop('note', None)
+        if 'evidence_ids' in row:
+            block['note_evidence_ids'] = row['evidence_ids']
+        elif row['note'] != old_note:
+            block.pop('note_evidence_ids', None)
     for row in patches:
         group, position = patch_mod.claim_slots(repaired["blocks"][row["block"]])[row["claim"]]
         tried.add(patch_key(group[position]))

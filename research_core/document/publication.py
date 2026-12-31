@@ -134,8 +134,14 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
     def punctuate(text):
         text = text.rstrip()
         return text if text.endswith(('。', '！', '？', '.', '!', '?')) else text + ('。' if zh else '.')
-    notes = {n['id']: punctuate(located(text, locate)) for n in candidate['notes']
-             if (text := without_internal(n['text']))}
+    notes = {}
+    for n in candidate['notes']:
+        if text := without_internal(n['text']):
+            text = located(text, locate)
+            if n.get('evidence_ids'):
+                text += ('（' if zh else ' (') + ('；' if zh else '; ').join(
+                    locate(eid) for eid in n['evidence_ids']) + ('）' if zh else ')')
+            notes[n['id']] = punctuate(text)
     note_order = [n for n in NOTE.findall(document['text']) if n in notes]
     note_num = {n: i for i, n in enumerate(note_order, 1)}
     notices = []

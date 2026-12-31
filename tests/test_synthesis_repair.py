@@ -1371,6 +1371,109 @@ class ReviewPatchTests(unittest.TestCase):
         self.first = self.draft["blocks"][0]["claims"][0]
         self.second = self.draft["blocks"][1]["claims"][0]
 
+    def test_table_note_is_located_and_patched_without_touching_rows(self):
+        table = dict(kind='table', headers=['项目', '数值'],
+                     rows=[dict(cells=['甲', '1'], evidence_ids=[IDS[0]])], note='原表注')
+        draft = {'blocks': [table]}
+        finding = issue(block=0, claim=None)
+        self.assertIsNone(self.patch.location_error(draft, finding))
+        focus = self.patch.focus(draft, {'A1': finding})
+        self.assertEqual(focus['blocks'][0]['block_note'], '原表注')
+        result = self.patch.apply(draft, {'note_patches': [{'block': 0, 'note': '核实后的表注'}]},
+                                  {'A1': finding})
+        self.assertEqual(result['blocks'][0]['note'], '核实后的表注')
+        self.assertEqual(result['blocks'][0]['rows'], table['rows'])
+        result = self.patch.apply(draft, {'note_patches': [{'block': 0, 'note': '有来源的表注',
+                                                          'evidence_ids': [next(iter(self.evidence))]}]},
+                                  {'A1': finding})
+        self.assertEqual(result['blocks'][0]['note_evidence_ids'], [next(iter(self.evidence))])
+        with self.assertRaisesRegex(ValueError, 'note evidence must be citable'):
+            self.patch.apply(draft, {'note_patches': [{'block': 0, 'note': '无权限的表注',
+                                                       'evidence_ids': ['E' + '0' * 24]}]}, {'A1': finding})
+        with self.assertRaises(ValueError):
+            self.patch.apply(draft, {'note_patches': [{'block': 0, 'note': '其他'}]},
+                             {'A1': issue(block=0, claim=0)})
+
+    def test_table_note_finding_passes_review_patch_and_verification(self):
+        eid = next(iter(self.evidence))
+        table = dict(kind='table', headers=['内容'], rows=[dict(cells=['甲'], evidence_ids=[eid])], note='旧附注')
+        self.draft['blocks'] = [table]
+        log = []
+        response = {'note_patches': [{'block': 0, 'note': '有证据的附注', 'evidence_ids': [eid]}]}
+        result = self.run_review(self.model(verdicts=[response], found=[issue(block=0, claim=None)], log=log))
+        self.assertEqual(result['blocks'][0]['note_evidence_ids'], [eid])
+        self.assertEqual(result['blocks'][0]['rows'], table['rows'])
+        verification = next(data for prompt, data in log if prompt.startswith('COLLABORATION targeted'))
+        self.assertEqual(verification['focus']['blocks'][0]['block_note_evidence_ids'], [eid])
+
+    def test_focus_keeps_same_source_original_context_for_verification(self):
+        own = dict(EVIDENCE[IDS[0]], relevance='direct', value=1)
+        context = dict(EVIDENCE[IDS[1]], relevance='necessary_context', quote='年报通用说明')
+        unrelated = dict(EVIDENCE[IDS[2]], source='sources/other.txt', relevance='necessary_context')
+        reviewer = patch_mod.ReviewPatch({IDS[0]: own, IDS[1]: context}, BOOKS, True,
+                                         section_evidence={0: {IDS[0], IDS[1]}},
+                                         necessary={IDS[1]: context, IDS[2]: unrelated})
+        draft = {'sections': [{'index': 0, 'blocks': [paragraph(claim(0))]}]}
+        focus = reviewer.focus(draft, {'A1': issue(section=0, block=0, claim=0)})
+        self.assertEqual(focus['necessary_source_evidence'][IDS[1]]['quote'], '年报通用说明')
+        self.assertEqual(focus['necessary_source_evidence'][IDS[1]]['location'], context['location'])
+        self.assertNotIn(IDS[2], focus['necessary_source_evidence'])
+        self.assertIn(IDS[1], focus['blocks'][0]['citable_evidence_ids'])
+
+    def test_cross_section_dispositions_merge_only_for_explicit_borrowing(self):
+        record = lambda status: {'status': status, 'important': False,
+                                  **({'reason': '未引用'} if status == 'omitted' else {})}
+        def section(dispositions, borrowed=()):
+            return {'candidate': {'dispositions': dispositions, 'paragraphs': []},
+                    'draft': {'title': '章节', 'blocks': [], 'important_evidence': [],
+                              'omissions': {}, 'limitations': []}, 'borrowed_evidence': borrowed}
+        evidence = {IDS[0]: EVIDENCE[IDS[0]], IDS[1]: dict(EVIDENCE[IDS[1]], relevance='necessary_context')}
+        outline = {'title': '报告', 'sections': [{'title': '一'}, {'title': '二'}]}
+        sections = [section({IDS[1]: record('omitted')}),
+                    section({IDS[0]: record('included'), IDS[1]: record('included')}, [IDS[1]])]
+        _, merged, _, _ = plan_mod.assemble_sections(outline, sections, evidence)
+        self.assertEqual(merged[IDS[1]]['status'], 'included')
+        sections[1]['borrowed_evidence'] = []
+        with self.assertRaisesRegex(ValueError, '分节证据重复'):
+            plan_mod.assemble_sections(outline, sections, evidence)
+        sections[1]['borrowed_evidence'] = [IDS[1]]
+        evidence[IDS[1]]['relevance'] = 'indirect'
+        with self.assertRaisesRegex(ValueError, '借用证据不属于'):
+            plan_mod.assemble_sections(outline, sections, evidence)
+
+    def test_borrowed_table_note_must_match_the_table_source(self):
+        own_a = dict(EVIDENCE[IDS[0]], source='a')
+        own_b = dict(EVIDENCE[IDS[1]], source='b')
+        context_a = dict(EVIDENCE[IDS[2]], source='a', relevance='necessary_context')
+        context_b = dict(EVIDENCE[IDS[3]], source='b', relevance='necessary_context')
+        evidence = dict(zip(IDS, [own_a, own_b, context_a, context_b]))
+        reviewer = patch_mod.ReviewPatch(evidence, {}, True, section_evidence={0: set(IDS)},
+                                         owned_evidence={0: {IDS[0], IDS[1]}})
+        table = dict(kind='table', headers=['项目'], rows=[dict(cells=['甲'], evidence_ids=[IDS[0]])], note='注')
+        draft = {'sections': [{'index': 0, 'blocks': [table]}]}
+        finding = {'A1': issue(section=0, block=0, claim=None)}
+        response = lambda eid: {'note_patches': [{'section': 0, 'block': 0, 'note': '注', 'evidence_ids': [eid]}]}
+        self.assertEqual(reviewer.apply(draft, response(IDS[2]), finding)['sections'][0]['blocks'][0]
+                         ['note_evidence_ids'], [IDS[2]])
+        with self.assertRaisesRegex(ValueError, 'match a cited table source'):
+            reviewer.apply(draft, response(IDS[3]), finding)
+
+    def test_invalid_cited_table_note_is_located_and_withheld_alone(self):
+        eid = next(iter(self.evidence))
+        table = dict(kind='table', headers=['内容'],
+                     rows=[dict(cells=[self.evidence[eid]['quote']], evidence_ids=[eid])],
+                     note='未经证据支持的99.9%', note_evidence_ids=[eid])
+        draft = dict(self.draft, blocks=[table])
+        with self.assertRaises(draft_mod.SynthesisDefect) as caught:
+            draft_mod.validate_draft(draft, self.evidence, synthesis_fixture.TASK, self.patch.books,
+                                     section_title='章节')
+        self.assertEqual(caught.exception.sentences[0], [dict(claim=None)])
+        reduced, notices = draft_mod.withhold_invalid(draft, self.evidence, synthesis_fixture.TASK, '章节')
+        self.assertEqual(reduced['blocks'][0]['rows'], table['rows'])
+        self.assertNotIn('note', reduced['blocks'][0])
+        self.assertNotIn('note_evidence_ids', reduced['blocks'][0])
+        self.assertEqual(len(notices), 1)
+
     def model(self, *, verdicts, found=None, log=None):
         """Scripted review, adjudication (the next response of verdicts) and verification."""
         queue = list(verdicts)

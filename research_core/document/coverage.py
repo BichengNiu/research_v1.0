@@ -37,6 +37,7 @@ def disclosed_limitations(limitations, dispositions, evidence, zh, covered):
 def current_disclosures(limitations, candidate, evidence, zh):
     """(limitations, review) of a candidate measured against its own body units, as validation computes them."""
     covered = covered_evidence(candidate['units'], evidence)
+    covered.update(eid for note in candidate.get('notes', ()) for eid in note.get('evidence_ids', ()))
     limitations, review = reconcile_review(limitations, candidate['review'], covered, evidence)
     return disclosed_limitations(limitations, candidate['dispositions'], evidence, zh, covered), review
 
@@ -58,6 +59,7 @@ def complete_draft(draft, evidence, task, review, body, markdown, used):
     zh = task['language'].lower().startswith('zh')
     abstract = render_abstract(draft['abstract'], evidence, zh, body['units'], body['paragraphs'], markdown)
     covered = covered_evidence(body['units'], evidence)
+    covered.update(eid for note in body['notes'] for eid in note.get('evidence_ids', ()))
     # The review page reads findings from limitations; a finding missing there would vanish silently.
     recorded = {text.removeprefix(REVIEW_PREFIX) for text in strings(draft['limitations'], 'limitations', allow_empty=True)
                 if text.startswith(REVIEW_PREFIX)}

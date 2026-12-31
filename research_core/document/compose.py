@@ -47,7 +47,12 @@ def compile_block(block, evidence, zh, units, notes):
         if text is None:
             return ''
         nid = f'N{len(notes)+1:03}'
-        notes.append(dict(id=nid, text=draft_text(text, 'note')))
+        item = dict(id=nid, text=draft_text(text, 'note'))
+        if 'note_evidence_ids' in owner:
+            refs = ids(owner['note_evidence_ids'], EID, 'note evidence')
+            require(refs <= evidence.keys(), 'unknown note evidence')
+            item['evidence_ids'] = list(owner['note_evidence_ids'])
+        notes.append(item)
         return '[!' + nid + ']'
 
     def add_unit(claim, text, note=None, calculations=()):
@@ -76,7 +81,8 @@ def compile_block(block, evidence, zh, units, notes):
         return with_block_note('\n'.join(('- ' if kind == 'ul' else f'{i}. ') + render(item)
                          for i,item in enumerate(sequence(block['items'],'items'),1)))
     if kind == 'table':
-        draft_fields(block, ('kind','headers','rows'), ('note','covers'), label='table')
+        draft_fields(block, ('kind','headers','rows'), ('note','note_evidence_ids','covers'), label='table')
+        require('note_evidence_ids' not in block or block.get('note'), 'note evidence requires a table note')
         headers = [markdown_text(draft_text(v,'table header')) for v in sequence(block['headers'],'headers')]
         require(bool(headers), 'table needs headers')
         rows = [headers, ['---']*len(headers)]
@@ -256,6 +262,7 @@ def compile_body(draft, evidence, task, *, max_heading_level=4):
     if errors:
         raise ValueError('; '.join(errors))
     used = {eid for unit in units for eid in unit['evidence_ids']}
+    used.update(eid for note in notes for eid in note.get('evidence_ids', ()))
     return dict(units=units, paragraphs=paragraphs, notes=notes), '\n\n'.join(lines)+'\n', used
 
 

@@ -363,6 +363,36 @@ class Tests(unittest.TestCase):
         self.assertIn('</tbody></table>\n<p class="block-note">',page)
         self.assertIn('</ul>\n<p class="block-note">',page)
 
+    def test_table_note_evidence_is_validated_mapped_and_published(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claim = dict(text=evidence[first]['quote'], evidence_ids=[first])
+        table = dict(kind='table', headers=['内容'],
+                     rows=[dict(cells=[claim['text']], evidence_ids=[first])],
+                     note=evidence[second]['quote'], note_evidence_ids=[second])
+        draft = dict(title='研究材料', blocks=[table], abstract=[claim],
+                     important_evidence=[first, second], omissions={eid: '范围外' for eid in evidence
+                                                                    if eid not in (first, second)}, limitations=[])
+        candidate, md = s.compile_draft(draft, evidence, TASK, self.c['review'])
+        self.assertEqual(candidate['notes'][0]['evidence_ids'], [second])
+        self.assertEqual(candidate['dispositions'][second]['status'], 'included')
+        candidate['references'] = [{**row, 'evidence_ids': [eid for eid in row['evidence_ids']
+                                   if eid in (first, second)]} for row in self.c['references']
+                                   if set(row['evidence_ids']) & {first, second}]
+        document = s.parse_document(md, zh=True)
+        s.validate_candidate(candidate, document, evidence, TASK)
+        text, _, _ = render(candidate, md, evidence, TASK, self.snap)
+        from research_core.common import reader_location
+        self.assertIn(reader_location(evidence[second]['location'], True), text)
+        table['note'] = '未经证据支持的99.9%'
+        invalid, invalid_md = s.compile_draft(draft, evidence, TASK, self.c['review'])
+        invalid['references'] = candidate['references']
+        with self.assertRaisesRegex(ValueError, '99.9'):
+            s.validate_candidate(invalid, s.parse_document(invalid_md, zh=True), evidence, TASK)
+        table['note_evidence_ids'] = ['E' + '0' * 24]
+        with self.assertRaisesRegex(ValueError, 'unknown note evidence'):
+            s.compile_draft(draft, evidence, TASK, self.c['review'])
+
     def test_compiler_owns_contiguous_heading_levels(self):
         evidence = self.es
         eid = next(iter(evidence))

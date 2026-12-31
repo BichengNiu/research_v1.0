@@ -7,7 +7,7 @@ from research_core import document
 from research_app import host
 from research_app.stages.synthesis import context as context_mod
 
-REVIEW_EVIDENCE_PROTOCOL = "review-evidence-pool-1"
+REVIEW_EVIDENCE_PROTOCOL = "review-evidence-pool-2"
 
 
 def pool_review_evidence(payload):

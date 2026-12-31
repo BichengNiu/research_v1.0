@@ -8,6 +8,8 @@ from pathlib import Path
 from research_core import common
 from research_core import document
 from research_core.document.review import locate_review_blocks
+from research_core.document.syntax import ids
+from research_core.document.validate import unit_statement
 from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
@@ -75,6 +77,22 @@ def block_evidence(block):
 
     walk(block)
     return found
+
+
+def table_note_error(block, evidence):
+    """Mechanical citation and number errors in an independently cited table note."""
+    if not isinstance(block, dict) or 'note_evidence_ids' not in block:
+        return None
+    try:
+        if block.get('kind') != 'table' or not block.get('note'):
+            raise ValueError('note evidence requires a table note')
+        refs = ids(block['note_evidence_ids'], document.EID, 'note evidence')
+        if not refs <= evidence.keys():
+            raise ValueError('unknown note evidence')
+        document.validate_claim_support(unit_statement(block['note']), refs, evidence, 'note')
+    except (ValueError, KeyError, TypeError) as exc:
+        return str(exc)
+    return None
 
 
 def locate_defect(exc, draft, task, *, body=None, abstract=False):
@@ -162,6 +180,12 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
+    note_errors = {index: error for index, block in enumerate(revision['blocks'])
+                   if (error := table_note_error(block, evidence))}
+    if note_errors:
+        raise SynthesisDefect('invalid table note evidence',
+                              blocks={index: [error] for index, error in note_errors.items()},
+                              sentences={index: [dict(claim=None)] for index in note_errors})
     try:
         body, markdown, used = document.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
@@ -181,6 +205,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     revision["limitations"] = list(limitations)
     revision["important_evidence"] = list(importance)
     covered = document.covered_evidence(body["units"], evidence)
+    covered.update(eid for note in body['notes'] for eid in note.get('evidence_ids', ()))
     missing = sorted(required - covered)  # hard: the program's own floor
     # The model's own report is advice, never a block.
     suggested = sorted(set(importance) - required - covered - duplicates)
@@ -264,6 +289,9 @@ def withhold_invalid(draft, evidence, task, section_title):
         if isinstance(block, dict) and block.get("kind") == "heading":
             kept.append(block)
             continue
+        if error := table_note_error(block, evidence):
+            withhold(f"块 {block_index} 附注", block.pop('note', ''), error)
+            block.pop('note_evidence_ids', None)
         before = len(notices)
         for group in patch_mod.claim_groups(block) or ():
             for position in reversed(range(len(group))):

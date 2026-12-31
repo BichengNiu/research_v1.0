@@ -34,6 +34,14 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         statements[uid] = unit_statement(u['statement'])
         for eid in refs:
             reverse[eid].add(uid)
+    for note in sequence(candidate['notes'], 'notes'):
+        fields(note, ('id', 'text'), ('evidence_ids',), label='note')
+        if 'evidence_ids' in note:
+            refs = ids(note['evidence_ids'], EID, 'note evidence')
+            require(refs <= evidence.keys(), 'unknown note evidence')
+            validate_claim_support(unit_statement(note['text']), refs, evidence, note['id'])
+            for eid in refs:
+                reverse[eid].add('note:' + note['id'])
     dispositions = candidate['dispositions']
     require(isinstance(dispositions, dict) and dispositions.keys() == evidence.keys(), 'dispositions must cover exactly all input evidence')
     for eid, d in dispositions.items():
@@ -85,6 +93,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
     strings(candidate['limitations'], 'limitations', allow_empty=True)
     zh = task['language'].lower().startswith('zh')
     covered = covered_evidence(candidate['units'], evidence)
+    covered.update(eid for note in candidate['notes'] for eid in note.get('evidence_ids', ()))
     limitations, reconciled_review = reconcile_review(candidate['limitations'], review, covered, evidence)
     recorded = {text.removeprefix(REVIEW_PREFIX) for text in candidate['limitations'] if text.startswith(REVIEW_PREFIX)}
     require(set(review['unresolved']) <= recorded,
@@ -164,9 +173,11 @@ def validate_publication(candidate, markdown, evidence, included):
     require(mapped == included, 'bibliography must cover all and only included evidence')
     notes = {}
     for n in sequence(candidate['notes'], 'notes'):
-        fields(n, ('id','text'), label='note')
+        fields(n, ('id','text'), ('evidence_ids',), label='note')
         require(isinstance(n['id'], str) and re.fullmatch(r'N[0-9]{3,}', n['id']) and n['id'] not in notes and nonempty(n['text']), 'invalid note')
         require(not CITE.search(n['text']) and not NOTE.search(n['text']), 'notes cannot hide unmapped evidence or nest notes')
+        if 'evidence_ids' in n:
+            require(ids(n['evidence_ids'], EID, 'note evidence') <= included, 'note evidence must be included')
         notes[n['id']] = n['text']
     markers = NOTE.findall(markdown)
     require(len(markers) == len(set(markers)) and set(markers) == notes.keys(), 'note markers must match notes one-to-one')

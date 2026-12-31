@@ -69,6 +69,7 @@ def claim_errors(block, evidence, zh):
     for ordinal, (group, position) in enumerate(claim_slots(block)):
         trial = deepcopy(block)
         trial.pop("note", None)  # a block-level note is not part of this sentence
+        trial.pop("note_evidence_ids", None)
         claim = deepcopy(group[position])
         if block["kind"] == "paragraph":
             trial["claims"] = [claim]
@@ -325,12 +326,16 @@ class ReviewPatch:
     rule = ('Every critical, major or minor issue must include JSON fields "section", "block" and "claim" '
             'with the exact indices in locations. For a single-section draft, section may be omitted or null. '
             'Use the supplied section index, never its ordinal within the review unit. '
-            'Use block and claim for the exact sentence or table row. Classify each issue as type "repeated_fact" '
+            'Use block and claim for the exact sentence or table row; use claim null for an existing block note. '
+            'Classify each issue as type "repeated_fact" '
             'or "other"; for a repeated fact, give other {section, block, claim} identifying the other original. '
             'Repeated facts are recorded for the researcher, never revised or deleted. '
             'A location written only in target does not satisfy this contract.')
     adjudication = (
-        'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}]}. '
+        'Return only {"patches":[{"section":0,"block":0,"claim":0,"text":"","evidence_ids":[]}], '
+        '"note_patches":[{"section":0,"block":0,"note":"","evidence_ids":[]}]}. '
+        'Use note_patches only for an explicitly located block note; an empty note deletes it. '
+        'For a source-backed table note, include its evidence_ids from that section\'s citable_evidence_ids. '
         "Give one patch for each sentence you revise, naming section (only when the blocks carry one), block and claim "
         "from patchable_claims (issue_claims are the sentences the issues point at; revise a neighbouring sentence of the "
         "same block only when the issue requires it), with the new text, its evidence_ids and an optional note. A claim "
@@ -342,10 +347,13 @@ class ReviewPatch:
         "Never remove or rewrite a sentence to address repetition; duplicate findings are recorded for the researcher. "
         " Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
 
-    def __init__(self, evidence, books, zh, *, section_evidence=None, related=None):
+    def __init__(self, evidence, books, zh, *, section_evidence=None, related=None, necessary=None,
+                 owned_evidence=None):
         self.evidence, self.books, self.zh = evidence, books, zh
         self.section_evidence = section_evidence  # section index -> its own evidence IDs; None for a single unit
         self.shown = {**(related or {}), **evidence}  # candidates outside the unit are readable, not citable
+        self.necessary = necessary or {}
+        self.owned_evidence = owned_evidence
 
     def blocks(self, draft):
         if self.section_evidence is not None:
@@ -360,7 +368,8 @@ class ReviewPatch:
         return (issue.get("section") if self.section_evidence is not None else None, block)
 
     def locations(self, draft):
-        return [dict(section=section, block=block, last_claim=len(slots) - 1)
+        return [dict(section=section, block=block, last_claim=len(slots) - 1,
+                     **({'has_block_note': True} if value.get('note') else {}))
                 for (section, block), value in self.blocks(draft).items()
                 if (slots := claim_slots(value))]
 
@@ -368,9 +377,11 @@ class ReviewPatch:
         section, block, claim = (issue.get(field) for field in ("section", "block", "claim"))
         if (self.section_evidence is not None and type(section) is not int
                 or self.section_evidence is None and section is not None
-                or type(block) is not int or type(claim) is not int
+                or type(block) is not int or 'claim' not in issue or claim is not None and type(claim) is not int
                 or not self.locatable(draft, issue)):
             return f"invalid section/block/claim {section!r}/{block!r}/{claim!r}"
+        if claim is None and not self.blocks(draft)[(section, block)].get('note'):
+            return f"no block note at {section!r}/{block!r}"
         if issue.get('type') == 'repeated_fact':
             other = issue.get('other')
             if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
@@ -397,8 +408,14 @@ class ReviewPatch:
     def targets(self, draft, issues):
         """(section, block) -> the sentence numbers a patch may name: any sentence of a block holding a located issue."""
         blocks = self.blocks(draft)
-        return {key: set(range(len(claim_slots(blocks[key]))))
-                for key in {self.key(issue) for issue in issues.values() if self.locatable(draft, issue)}}
+        found = {}
+        for issue in issues.values():
+            if self.locatable(draft, issue):
+                key = self.key(issue)
+                found.setdefault(key, set())
+                if issue.get('claim') is not None:
+                    found[key].update(range(len(claim_slots(blocks[key]))))
+        return found
 
     def flagged(self, draft, issues):
         """(section, block) -> the sentence numbers the located issues point at (None: the whole block)."""
@@ -425,6 +442,7 @@ class ReviewPatch:
             entry = dict(block=number, kind=block["kind"], patchable_claims=sorted(claims),
                          issue_claims=None if None in pointed else sorted(pointed),
                          block_note=block.get('note'),
+                         block_note_evidence_ids=block.get('note_evidence_ids', []),
                          claims=[dict(claim=ordinal, evidence_ids=group[position].get("evidence_ids", []),
                                       **claim_view(block, group[position]))
                                  for ordinal, (group, position) in enumerate(claim_slots(block))])
@@ -437,12 +455,20 @@ class ReviewPatch:
         pool = {eid for section in scope for eid in self.section_evidence[section]} if scope else (
             set(self.evidence) if self.section_evidence is None else set())
         focus = dict(blocks=shown, sentences=sentences(self.drafts(draft)),
-                     block_notes=[dict(section=section, block=number, note=block['note'])
+                     block_notes=[dict(section=section, block=number, note=block['note'],
+                                       evidence_ids=block.get('note_evidence_ids', []))
                                   for (section, number), block in blocks.items() if block.get('note')],
                      evidence={eid: context_mod.synthesis_evidence_view(self.shown[eid]) for eid in ids},
                      candidates={eid: {key: self.evidence[eid][key] for key in synthesis_contracts_mod.REVIEW_CANDIDATE_FIELDS
                                        if self.evidence[eid].get(key) is not None}
                                  for eid in sorted(pool - set(ids)) if eid in self.evidence})
+        sources = {row['source'] for section in scope for row in self.citable(section).values()}
+        if not scope:
+            sources = {row['source'] for row in self.evidence.values()}
+        necessary = {eid: row for eid, row in self.necessary.items() if row['source'] in sources}
+        if necessary:
+            focus['necessary_source_evidence'] = {eid: context_mod.synthesis_evidence_view(row)
+                                                  for eid, row in necessary.items()}
         subset = {eid: self.evidence[eid] for eid in ids if eid in self.evidence}
         if paragraphs := context_mod.source_paragraphs(subset):
             focus["paragraphs"] = paragraphs
@@ -456,12 +482,14 @@ class ReviewPatch:
         targets = self.targets(draft, issues)
         listing = ", ".join(f"{section if section is not None else '-'}:{block}:{claim}"
                             for (section, block), claims in sorted(targets.items(), key=repr) for claim in sorted(claims))
-        if (not isinstance(response, dict) or set(response) != {"patches"} or not isinstance(response["patches"], list)
-                or not response["patches"]):
+        if (not isinstance(response, dict) or not set(response) <= {"patches", "note_patches"}
+                or not isinstance(response.get("patches", []), list)
+                or not isinstance(response.get("note_patches", []), list)
+                or not (response.get("patches") or response.get("note_patches"))):
             raise ValueError("adjudication must be {patches:[...]} with at least one patch for section:block:claim in "
                              + listing)
         named = {}
-        for row in response["patches"]:
+        for row in response.get("patches", []):
             sectioned = self.section_evidence is not None
             key = (row.get("section") if sectioned else None, row.get("block")) if isinstance(row, dict) else None
             claim = row.get("claim") if isinstance(row, dict) else None
@@ -469,7 +497,43 @@ class ReviewPatch:
                     or claim not in targets[key] or (key, claim) in named):
                 raise ValueError("patch must name a supplied sentence exactly once, one of section:block:claim "
                                  + listing)
+            if self.owned_evidence is not None and isinstance(row.get('evidence_ids'), list):
+                if any(not isinstance(eid, str) for eid in row['evidence_ids']):
+                    raise ValueError('claim evidence IDs must be strings')
+                original_block = self.blocks(draft)[key]
+                group, position = claim_slots(original_block)[claim]
+                sources = {self.evidence[eid]['source'] for eid in group[position].get('evidence_ids', ())
+                           if eid in self.evidence}
+                borrowed = set(row['evidence_ids']) - self.owned_evidence[key[0]]
+                if any(eid not in self.evidence or self.evidence[eid]['source'] not in sources for eid in borrowed):
+                    raise ValueError('borrowed claim evidence must match an original cited source')
             named[(key, claim)] = {name: value for name, value in row.items() if name != "section"}
+        note_targets = {self.key(issue) for issue in issues.values()
+                        if issue.get('claim') is None and self.locatable(draft, issue)}
+        notes = {}
+        for row in response.get('note_patches', []):
+            sectioned = self.section_evidence is not None
+            key = (row.get('section') if sectioned else None, row.get('block')) if isinstance(row, dict) else None
+            fields = {'section', 'block', 'note'} if sectioned else {'block', 'note'}
+            if (not isinstance(row, dict) or not fields <= set(row) or set(row) - fields - {'evidence_ids'}
+                    or key not in note_targets
+                    or key in notes or not isinstance(row['note'], str)):
+                raise ValueError('note patch must name a located block note exactly once')
+            original = self.blocks(draft)[key]
+            if 'evidence_ids' in row:
+                refs = row['evidence_ids']
+                if (original.get('kind') != 'table' or not row['note'] or not isinstance(refs, list) or not refs
+                        or any(not isinstance(eid, str) or eid not in self.citable(key[0]) for eid in refs)):
+                    raise ValueError('note evidence must be citable in the located table section')
+                if self.owned_evidence is not None:
+                    sources = {self.evidence[eid]['source'] for eid in draft_mod.block_evidence(original)
+                               if eid in self.evidence}
+                    if any(self.evidence[eid]['source'] not in sources
+                           for eid in set(refs) - self.owned_evidence[key[0]]):
+                        raise ValueError('borrowed note evidence must match a cited table source')
+            if original.get('covers') and lost_numbers(original['covers'], original, dict(note=row['note'])):
+                raise ValueError('note patch must preserve covered numbers')
+            notes[key] = row
         revised = deepcopy(draft)
         holders = ([(row["index"], row) for row in revised["sections"]] if self.section_evidence is not None
                    else [(None, revised)])
@@ -479,6 +543,18 @@ class ReviewPatch:
                 holder["blocks"] = apply_patches(
                     holder, rows, {block: claims for (key_section, block), claims in targets.items()
                                    if key_section == section})["blocks"]
+            for (key_section, block), patch in notes.items():
+                if key_section == section:
+                    note = patch['note']
+                    original_note = holder['blocks'][block].get('note')
+                    if note:
+                        holder['blocks'][block]['note'] = note
+                    else:
+                        holder['blocks'][block].pop('note', None)
+                    if 'evidence_ids' in patch:
+                        holder['blocks'][block]['note_evidence_ids'] = patch['evidence_ids']
+                    elif note != original_note:
+                        holder['blocks'][block].pop('note_evidence_ids', None)
         errors = []
         for section, holder in holders:
             for number, block in enumerate(holder["blocks"]):

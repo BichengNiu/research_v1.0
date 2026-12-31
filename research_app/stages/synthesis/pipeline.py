@@ -113,6 +113,11 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             section_title=section["title"], section_number=index + 1, restore=restore)
         result = dict(candidate=candidate, draft=draft)
     if cached or inherited:
+        borrowed = set(result.get('borrowed_evidence', ()))
+        permitted = context_mod.source_necessary_evidence(evidence, subset)
+        if borrowed - permitted.keys():
+            raise ValueError('已保存分节借用的证据不属于同源必要上下文')
+        subset.update({eid: permitted[eid] for eid in borrowed})
         candidate, markdown = document.compile_draft(result["draft"], subset, task,
                                                         result["candidate"]["review"], max_heading_level=3)
         candidate["references"] = references.reference_rows(candidate, subset, books)
@@ -141,7 +146,7 @@ def build_group(group, generate, *, ctx, outline, revision):
 
 def merged_validation(ctx, candidate_sections, outline):
     evidence, task = ctx.evidence, ctx.task
-    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
+    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections, evidence)
     try:
         body, markdown, _ = document.compile_body(draft, evidence, task)
     except ValueError as exc:
@@ -156,11 +161,18 @@ def revalidated(ctx, draft, section, *, title):
     """
     part = section["draft"]
     subset = {eid: ctx.evidence[eid] for eid in section["candidate"]["dispositions"]}
+    permitted = context_mod.source_necessary_evidence(ctx.evidence, subset)
+    cited = {eid for block in draft['blocks'] for eid in draft_mod.block_evidence(block)}
+    foreign = cited - subset.keys()
+    if foreign - permitted.keys():
+        raise ValueError('分节修订引用超出同源必要证据')
+    subset.update({eid: permitted[eid] for eid in foreign})
     candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
         draft, subset, ctx.task, ctx.books, section_title=title,
         retained=context_mod.retained_evidence(section["candidate"]), importance=part.get("important_evidence"),
         limitations=part.get("limitations", []), allow_open_omissions=True)
-    return dict(candidate=candidate, markdown=markdown, draft=normalized)
+    return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                borrowed_evidence=sorted(set(section.get('borrowed_evidence', ())) | foreign))
 
 
 
@@ -299,6 +311,17 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
     # returned, not raised, and handled in section order below exactly as a serial run would.
     section, title = sections[index], outline["sections"][index]["title"]
     subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
+    permitted = context_mod.source_necessary_evidence(evidence, subset)
+    named = set()
+    for number in located[index]:
+        issue = issues[number]
+        block = issue.get('block')
+        if type(block) is int and 0 <= block < len(section['draft']['blocks']):
+            sources = {evidence[eid]['source'] for eid in draft_mod.block_evidence(section['draft']['blocks'][block])
+                       if eid in evidence}
+            named.update(eid for eid in issue.get('evidence_ids', [])
+                         if eid in permitted and permitted[eid]['source'] in sources)
+    subset.update({eid: permitted[eid] for eid in named})
     context_ids = {eid for number in located[index] for eid in issues[number].get('evidence_ids', [])} - subset.keys()
     support_context = {eid: context_mod.synthesis_evidence_view(evidence[eid]) for eid in context_ids}
     try:
@@ -524,6 +547,10 @@ def verify_global_repairs(ctx, index, before, after, issues, numbers):
     payload = dict(task=ctx.task, issues=relevant, before=before["blocks"], after=after["blocks"],
                    evidence={eid: context_mod.synthesis_evidence_view(ctx.evidence[eid])
                              for eid in sorted(ids) if eid in ctx.evidence})
+    necessary = context_mod.source_necessary_evidence(ctx.evidence, payload['evidence'])
+    if necessary:
+        payload['necessary_source_evidence'] = {eid: context_mod.synthesis_evidence_view(row)
+                                                for eid, row in necessary.items()}
     prompt = ("Verify each global review finding against the before and after section and supplied source evidence. "
               "A changed location alone does not resolve a finding. Check that supported substantive information "
               "was preserved or correctly removed, including information moved to other blocks, and that scope and "
@@ -615,7 +642,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown = merged
-    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
+    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections, ctx.evidence)
     open_issues = [issue for number, issue in enumerate(issues)
                    if number not in resolved and issue.get('type') != 'repeated_fact']
     parsed = document.parse_document(markdown, zh=zh)

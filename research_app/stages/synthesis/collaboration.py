@@ -10,7 +10,7 @@ from research_app.host import ModelTransportError, OutputTruncated
 VERSION = 7
 # Change only when protocol semantics change. Preserve existing checkpoint identities.
 _PROTOCOL = "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d"
-SYNTHESIS_PATCH_PROTOCOL = "sentence-patch-6"
+SYNTHESIS_PATCH_PROTOCOL = "sentence-patch-7"
 SYNTHESIS_ABSTRACT_PROTOCOL = "abstract-evidence-1"
 
 
@@ -115,7 +115,7 @@ def _dispositions(response, ids, *, verification=False):
     return rows
 
 
-def _verification(response, material):
+def _verification(response, material, *, normalize_locations=True):
     if isinstance(response, dict) and set(response) == {"checks"}:
         response = dict(response, regressions=[])  # no listed regressions means none found
     if not isinstance(response, dict) or set(response) != {"checks", "regressions"}:
@@ -131,7 +131,7 @@ def _verification(response, material):
                     and row["target"] == material[issue_id]["target"]):
                 row.pop("target")
     checks = _dispositions({"checks": response["checks"]}, material, verification=True)
-    regressions = _issues({"issues": response["regressions"]})
+    regressions = _issues({"issues": response["regressions"]}, normalize_locations=normalize_locations)
     if any(issue["severity"] not in MATERIAL for issue in regressions):
         raise ReviewBlocked("新问题复核只登记重大缺陷")
     return {"checks": checks, "regressions": regressions}
@@ -462,7 +462,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         def verify(role):
             def validate(response):
                 try:
-                    result = _verification(response, material)
+                    result = _verification(response, material, normalize_locations=patch is None)
                     if patch is not None:
                         for row in result['regressions']:
                             if row.get('type') not in {'repeated_fact', 'other'}:
@@ -479,6 +479,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                               "focus": patch.focus(verdict["result"], material)}
                 scope = ("Read focus.block_notes for the actual current block notes, including tables outside the "
                          "targeted block; a row note does not change a table note. "
+                         "A table note that makes a source-based factual assertion needs its own evidence IDs; "
+                         "use the note evidence IDs and supplied original evidence to check support and scope. "
                          "Do not mark an issue resolved while the identified block note remains incorrect. "
                          "Read only focus as the current text of the revised blocks (the sentences named in issues "
                          "were revised; the others are unchanged context). Check the revised sentences against their "
