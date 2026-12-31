@@ -6,8 +6,9 @@ from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
+from research_app.stages.synthesis import wire as wire_mod
 
-def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=()):
+def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=(), task=None, sections=None):
     """Drop section limitations the final body contradicts and AI review opinions its evidence disproves.
 
     ``retained`` entries already passed this check; they lead the request as duplicate context only and are kept.
@@ -18,12 +19,16 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
         return []
     retained_keys = set(list(keys)[:len(retained)])
     data = dict(body=statements, limitations=keys, retained_keys=sorted(retained_keys, key=int))
+    if task:
+        data["task"] = task
+    if sections:
+        data["sections"] = sections
     if evidence:
         data["evidence"] = evidence
     identity = common.key([synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, collaboration.execution_key(generate)])
 
     def checked(result):
-        common.fields(result, ("stale",), label="limitation consistency")
+        common.fields(result, ("stale",), ("revised",), label="limitation consistency")
         stale = result["stale"]
         if not isinstance(stale, dict) or not stale.keys() <= keys.keys() - retained_keys:
             raise ValueError("stale must map only supplied editable limitation keys")
@@ -34,22 +39,38 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
                 raise ValueError(f"stale[{key}] needs a valid kind and a specific reason")
             if row["kind"] == "duplicate" and (not isinstance(row.get("of"), str) or row["of"] not in kept_keys):
                 raise ValueError(f"stale[{key}].of must point to a supplied key that stays out of stale")
-        return stale
+        revised = result.get("revised", {})
+        if (not isinstance(revised, dict) or not revised.keys() <= keys.keys() - retained_keys - stale.keys()
+                or any(not common.nonempty(value) for value in revised.values())):
+            raise ValueError("revised must map editable, retained limitation keys to nonempty text")
+        return stale, revised
 
     def read(record):
         if record["identity"] != identity:
             raise ValueError("限制说明一致性断点与当前稿件不一致")
-        return checked(record["result"])
+        return checked(record["result"]), record.get("failure")
 
     def check_limitations():
-        result, stale = calls.checked_call(
-            generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
-            error_prefix="限制说明一致性检查校验失败：",
-            reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
-        return dict(identity=identity, result=result), stale
+        try:
+            result, checked_result = calls.checked_call(
+                generate, synthesis_contracts_mod.STALE_LIMITATIONS_PROMPT, data, checked, attempts=3,
+                error_prefix="限制说明一致性检查校验失败：",
+                reject=lambda response, exc: draft_mod.save_rejected(path.parent, "limitations", response, exc))
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except ValueError as exc:
+            message = '局限一致性复核未完成：' + str(exc)[:300]
+            return dict(identity=identity, result={"stale": {}}, failure=message), (({}, {}), message)
+        return dict(identity=identity, result=result), (checked_result, None)
 
-    stale = calls.cached(path, check_limitations, read=read)
-    return [text for key, text in list(keys.items())[len(retained):] if key not in stale]
+    if path.is_file() and common.load_record(path).get("identity") != identity:
+        record, checked_result = check_limitations()
+        common.save_record(path, record, overwrite=True)
+        (stale, revised), failure = checked_result
+    else:
+        (stale, revised), failure = calls.cached(path, check_limitations, read=read)
+    return ([revised.get(key, text) for key, text in list(keys.items())[len(retained):] if key not in stale]
+            + ([collaboration.OPEN_PREFIX + failure] if failure else []))
 
 
 def review_unit_groups(sections):
@@ -76,21 +97,107 @@ def review_unit_groups(sections):
     return [part for group in groups for part in split(group)]
 
 
+def duplicate_notice(sections, issue, evidence):
+    """Describe both original units of a structured duplicate finding."""
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    def source(place):
+        section, block, claim = place['section'], place['block'], place['claim']
+        found = patch_mod.sentence_at(drafts, (section, block, claim))
+        if found is None:
+            raise ValueError('重复意见未能定位两处原文')
+        holder, sentence = found
+        if claim is None:
+            text, notes = str(holder['note']), ''
+        else:
+            text = ('；'.join(f'{header}：{value}' for header, value in
+                             zip(holder['headers'], patch_mod.rendered(sentence, evidence)))
+                    if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
+            notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
+        return f"{drafts[section]['title']} {patch_mod.place_name((section, block, claim))}：{text}{notes}"
+    first = dict(section=issue['section'], block=issue['block'], claim=issue.get('claim'))
+    return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
+
+
+def duplicate_finding(sections, issue, evidence):
+    """Keep the reviewed locations and their identity until the final draft is available."""
+    places = [dict(section=issue['section'], block=issue['block'], claim=issue.get('claim')), issue['other']]
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    def identity(place):
+        found = patch_mod.sentence_at(drafts, (place['section'], place['block'], place.get('claim')))
+        if found is None:
+            return None
+        block, sentence = found
+        return common.key([drafts[place['section']]['title'], block, sentence])
+    return dict(places=places, identities=[identity(place) for place in places], issue=issue,
+                notice=duplicate_notice(sections, issue, evidence))
+
+
+def final_duplicate_notice(sections, finding, evidence=None, judge=None):
+    drafts = {index: section['draft'] for index, section in enumerate(sections)}
+    identities, units = [], []
+    for place in finding['places']:
+        found = patch_mod.sentence_at(drafts, (place['section'], place['block'], place.get('claim')))
+        if found is None:
+            identities.append(None)
+        else:
+            block, sentence = found
+            identities.append(common.key([drafts[place['section']]['title'], block, sentence]))
+            claim = place.get('claim')
+            cells = patch_mod.rendered(sentence, evidence)
+            row = claim is not None and 'cells' in sentence
+            text = (str(block['note']) if claim is None else
+                    '；'.join(f'{h}：{c}' for h, c in zip(block['headers'], cells)) if row else cells[0])
+            units.append(dict(place=(place['section'], place['block'], claim),
+                              title=drafts[place['section']]['title'], row=row, text=text,
+                              evidence_ids=(sorted(draft_mod.block_evidence(block)) if claim is None
+                                            else sentence.get('evidence_ids', [])),
+                              note=sentence.get('note') if claim is not None else None,
+                              block_note=block.get('note') if claim is not None else None))
+    if identities != finding['identities']:
+        historical = '原审查位置已变化或失效，以下为历史记录，须重新核对：' + finding['notice']
+        if None in identities or judge is None:
+            return historical
+        verdict = judge(units)
+        if verdict in ('different', 'analysis'):
+            return historical
+        if verdict == 'oversized':
+            return historical + '；原位置现有内容的证据超出单次判断容量，未送交 AI。'
+        notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence)
+        label = ('原位置现有内容判为重复' if verdict == 'redundant' else
+                 '原位置现有内容判为部分重复' if verdict == 'partial' else '原位置现有内容拿不准')
+        return historical + '；' + label + '（未确认与历史位置对应）：' + notice
+    return finding['notice']
+
+
 def review_sections(ctx, sections):
     """Advisory review of merged units; a revision that violates program rules is rejected, never accepted.
 
     Returns the sections, program process notes, and the AI review opinions left open after bounded revision.
     """
     task, evidence, books, payload, generate, root = ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root
-    notes, opinions, material = [], [], []
+    notes, opinions, material, duplicates = [], [], [], []
+    # A unit holds some sections only; the whole article's headings show what the others cover.
+    article = [dict(index=index, title=section["draft"]["title"],
+                    subheadings=[block["text"] for block in section["draft"]["blocks"] if block.get("kind") == "heading"])
+               for index, section in enumerate(sections)]
 
     def review_unit(item, generate):
         unit_index, group = item
         subset = {eid: evidence[eid] for index in group for eid in sections[index]["candidate"]["dispositions"]}
+        allowed, necessary, owned = {}, {}, {}
+        for index in group:
+            own = {eid: evidence[eid] for eid in sections[index]["candidate"]["dispositions"]}
+            owned[index] = set(own) - set(sections[index].get('borrowed_evidence', ()))
+            extra = context_mod.source_necessary_evidence(evidence, own)
+            necessary.update(extra)
+            allowed[index] = set(own) | set(extra)
         unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
                               blocks=deepcopy(sections[index]["draft"]["blocks"])) for index in group]
-        unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections,
+        unit_payload = dict(task=task, scope=payload["scope"], sections=unit_sections, article_outline=article,
                             evidence={eid: context_mod.synthesis_evidence_view(row) for eid, row in subset.items()})
+        if necessary:
+            unit_payload['necessary_source_evidence'] = {
+                eid: context_mod.synthesis_evidence_view(row) for eid, row in necessary.items()}
         if paragraphs := context_mod.source_paragraphs(subset):
             unit_payload["paragraphs"] = paragraphs
         unit_payload.update(context_mod.restricted_context(payload, subset))
@@ -115,15 +222,21 @@ def review_sections(ctx, sections):
 
         instructions = (
             "Review the supplied merged synthesis sections for material cross-section and within-section "
-            "defects: contradictions, duplicate assertions, attribution, coverage, logical support, scope and "
-            "uncertainty. Every section already passed program validation against its sources. Return findings "
-            "only; do not write or revise the draft.")
+            "defects: contradictions, nonnumeric duplicate assertions, attribution, coverage, logical support, scope and "
+            "uncertainty. Return findings only; do not write or revise the draft.")
         review_scope = (
             "Check material coverage, source fidelity, attribution, numbers, comparability, counterevidence, "
             "uncertainty and logical support across the supplied sections. Allow comparisons jointly supported by "
             "multiple evidence IDs; preserve each value, unit, date, attribution and qualification. Do not hide "
             "unsupported claims in notes, headings or abstracts. Disclose gaps in limitations without inferring "
             "facts about unseen source content. A supported partial answer with explicit limits is valid. "
+            "article_outline lists every section title and subheading of the whole article: content that belongs under "
+            "another of its sections is written there, so do not report it as missing from the supplied sections. "
+            "necessary_source_evidence contains selected original context from the same sources, with locations. "
+            "Consider its scope before judging a note or statement; do not infer applicability from source alone. "
+            "A table note making a source-based factual assertion needs its own note_evidence_ids. "
+            "Report a missing mapping as a table-note issue when the assertion is material; a source label alone "
+            "is not a factual assertion. Use available evidence to assess the assertion, and disclose any gap. "
             "Do not review publication formatting or rewrite valid wording. " + synthesis_contracts_mod.SEMANTIC_CHECKS)
         audit = {}
         try:
@@ -132,12 +245,13 @@ def review_sections(ctx, sections):
                 checkpoint=root / f"review-unit-{unit_index}", audit=audit,
                 initial={"sections": unit_sections}, validate_result=check,
                 invalid_output=host.InvalidModelOutput, review_scope=review_scope,
-                patch=patch_mod.ReviewPatch(subset, books, task["language"].lower().startswith("zh"),
-                                  section_evidence={index: set(sections[index]["candidate"]["dispositions"])
-                                                    for index in group},
-                                  related=unit_payload.get("related_candidates")))
+                protocol=wire_mod.REVIEW_EVIDENCE_PROTOCOL,
+                patch=patch_mod.ReviewPatch({eid: evidence[eid] for ids in allowed.values() for eid in ids},
+                                  books, task["language"].lower().startswith("zh"), section_evidence=allowed,
+                                  related=unit_payload.get("related_candidates"), necessary=necessary,
+                                  owned_evidence=owned))
         except collaboration.ReviewBlocked as exc:
-            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], []
+            return group, None, [collaboration.OPEN_PREFIX + "合并复核未完成：" + collaboration.feedback(exc)[:400]], {}
         return group, result, [], audit
 
     # Units cover disjoint sections and read only shared evidence, so they run in parallel;
@@ -145,6 +259,14 @@ def review_sections(ctx, sections):
     for group, result, unit_notes, audit in calls.fan_out(
             enumerate(review_unit_groups(sections)), review_unit, generate):
         notes.extend(unit_notes)
+        for name, row in audit.get('duplicate_issues', {}).items():
+            snapshot = audit['duplicate_drafts'][name]
+            original_sections = list(sections)
+            for part in snapshot['sections']:
+                index = part['index']
+                original_sections[index] = dict(sections[index], draft=dict(sections[index]['draft'],
+                                                                            blocks=part['blocks']))
+            duplicates.append(duplicate_finding(original_sections, row, evidence))
         if result is None:
             continue
         findings = audit.get("material_issues", {})
@@ -160,6 +282,14 @@ def review_sections(ctx, sections):
                            *revised[index].get("duplicate_evidence", [])]:
                 candidate["duplicate_evidence"] = list(dict.fromkeys(removed))
             section_evidence = {eid: evidence[eid] for eid in current["candidate"]["dispositions"]}
+            permitted = context_mod.source_necessary_evidence(evidence, section_evidence)
+            cited = {eid for block in candidate['blocks'] for eid in draft_mod.block_evidence(block)}
+            foreign = cited - section_evidence.keys()
+            if foreign - permitted.keys():
+                notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核引用超出同源必要证据，保留原稿。")
+                failed.add(index)
+                continue
+            section_evidence.update({eid: permitted[eid] for eid in foreign})
             try:
                 updated, markdown, normalized, _, _ = draft_mod.validate_draft(
                     candidate, section_evidence, task, books, section_title=current["draft"]["title"],
@@ -173,7 +303,9 @@ def review_sections(ctx, sections):
                              "保留原稿：" + exc.diagnostic(300, section=index))
                 failed.add(index)
                 continue
-            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized)
+            borrowed = set(current.get('borrowed_evidence', ())) | foreign
+            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized,
+                                   borrowed_evidence=sorted(borrowed))
         # A rejected section keeps its draft, so the findings located in it stay open. Only a single-section unit
         # may leave a finding's section out.
         unresolved = dict(audit.get("open_issues", {}))
@@ -184,4 +316,4 @@ def review_sections(ctx, sections):
             if type(section) is int and section in failed:
                 unresolved[name] = row
         opinions.extend(collaboration.open_note(row) for row in unresolved.values())
-    return sections, notes, opinions, material
+    return sections, notes, opinions, material, duplicates

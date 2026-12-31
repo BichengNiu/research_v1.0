@@ -1,14 +1,14 @@
 """Public API of the synthesis document: parsing, composition, validation, publication and reuse."""
 from research_core.document.syntax import CITE, EID, GROUP, OMISSION_PREFIX, SCHEMA, UNIT_PREFIX, block_lines, check_inline_syntax, chinese_number, count_length, parse_document, strings
-from research_core.document.values import cite_quoted_values, known, periods, release_date, stated_values
-from research_core.document.attribution import amount_tokens, attributed, attribution_targets, names_institution, relay, validate_claim_support
+from research_core.document.values import known, periods, release_date, stated_values
+from research_core.document.attribution import amount_tokens, names_institution, relay, validate_claim_support
 from research_core.document.claims import CLAIM_EDGE, InvalidAbstract, block_claim_groups, claim_groups, draft_fields, draft_text, markdown_text, validate_abstract, validate_review
-from research_core.document.compose import PARAGRAPH_LIMIT, balanced_groups, claim_breaks, compile_block, compile_body, paragraph_blocks, prose_parts, render_abstract, render_claims, split_meta
+from research_core.document.compose import PARAGRAPH_LIMIT, balanced_groups, claim_breaks, compile_block, compile_body, paragraph_blocks, prose_parts, render_abstract, render_claims
 from research_core.document.review import REVIEW_DISCLOSURE, REVIEW_PREFIX, TRACKED_FINDING, finding_text, limitation_groups, located, reconcile_review, review_notice, without_internal, without_resolved_losses
 from research_core.document.coverage import compile_draft, complete_draft, covered_evidence, current_disclosures, omission_notice, required_importance
-from research_core.document.publication import cited_institutions, credited_growth_series, render_publication, show_data_credits
-from research_core.document.validate import validate_candidate, validate_publication, validate_sections
-from research_core.document.handoff import _reuse, finish, prepare, prepare_snapshot, reuse, task_config, upstream
+from research_core.document.publication import cited_institutions, render_publication
+from research_core.document.validate import validate_candidate, validate_publication
+from research_core.document.handoff import _reuse, duplicate_notices_markdown, finish, prepare, prepare_snapshot, reuse, task_config, upstream
 
 __all__ = [
     "CITE",
@@ -25,14 +25,11 @@ __all__ = [
     "UNIT_PREFIX",
     "_reuse",
     "amount_tokens",
-    "attributed",
-    "attribution_targets",
     "balanced_groups",
     "block_claim_groups",
     "block_lines",
     "check_inline_syntax",
     "chinese_number",
-    "cite_quoted_values",
     "cited_institutions",
     "claim_breaks",
     "claim_groups",
@@ -42,10 +39,10 @@ __all__ = [
     "complete_draft",
     "count_length",
     "covered_evidence",
-    "credited_growth_series",
     "current_disclosures",
     "draft_fields",
     "draft_text",
+    "duplicate_notices_markdown",
     "finding_text",
     "finish",
     "known",
@@ -70,8 +67,6 @@ __all__ = [
     "render_publication",
     "required_importance",
     "reuse",
-    "show_data_credits",
-    "split_meta",
     "stated_values",
     "strings",
     "task_config",
@@ -81,6 +76,5 @@ __all__ = [
     "validate_claim_support",
     "validate_publication",
     "validate_review",
-    "validate_sections",
     "without_internal",
 ]

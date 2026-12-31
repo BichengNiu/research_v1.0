@@ -3,7 +3,7 @@ import html
 import re
 
 from research_core.common import distinct_contexts, fields, nonempty
-from research_core.document.syntax import CITE, EID, GROUP, NOTE, check_inline_syntax, reject_manual_citations, require, strings, substantive
+from research_core.document.syntax import CELL_SEPARATOR, CITE, EID, GROUP, NOTE, check_inline_syntax, require, strings, substantive
 from research_core.document.attribution import validate_claim_support
 
 
@@ -46,7 +46,7 @@ def block_claim_groups(block,label):
             pending=[]
             for cell in row:
                 if GROUP.search(cell):
-                    rows.append(' '.join([*pending,cell]))
+                    rows.append(CELL_SEPARATOR.join([*pending,cell]))
                     pending=[]
                 elif cell.strip():
                     pending.append(cell)
@@ -58,9 +58,14 @@ def block_claim_groups(block,label):
     return [group for row in rows for group in claim_groups(row,label)]
 
 
-def validate_abstract(text, included, evidence):
-    """Abstract repeats body-supported claims; never contributes to body coverage."""
+def validate_abstract(text, included, evidence, units=()):
+    """Abstract repeats body-supported claims; never contributes to body coverage.
+
+    A sentence may restate a value a body unit calculated when it cites that calculation's operands.
+    """
     require(isinstance(text, str), 'abstract must be a string')
+    if not text:
+        return  # A completely withheld abstract is disclosed in limitations.
     if not included:
         require(text == '', 'empty body requires empty abstract')
         return
@@ -73,11 +78,12 @@ def validate_abstract(text, included, evidence):
     plain = CITE.sub('', text)
     require(refs and refs <= included, 'abstract citations must refer to included body evidence')
     require(substantive(plain) and not re.search(r'\[E[^\]\n]*\]', plain), 'invalid abstract text/citation')
-    reject_manual_citations(plain, 'abstract')
     check_inline_syntax(plain)
     for paragraph in paragraphs:
         for statement, cited in claim_groups(paragraph, 'abstract'):
-            validate_claim_support(statement, cited, evidence, 'abstract')
+            calculations = [formula for unit in units for formula in unit.get('calculations', ())
+                            if {operand['evidence_id'] for operand in formula['operands']} <= set(cited)]
+            validate_claim_support(statement, cited, evidence, 'abstract', calculations=calculations)
 
 
 def render_logic_tree(nodes, zh):
@@ -133,11 +139,19 @@ def draft_fields(value, required, optional=(), label='draft'):
 
 
 def draft_text(value, label):
-    require(nonempty(value) and '\n' not in value and '\r' not in value and
-            not re.search(r'<!--|-->|[\[\]<>]|^#', value), 'invalid plain text: ' + label)
-    return value.strip()
+    require(nonempty(value), 'invalid plain text: ' + label)
+    value = re.sub(r'\[(?:' + EID + r'|!N\d+)\]|@E\d+\b|\b' + EID + r'\b', '', value)
+    value = re.sub(r'\s*[\r\n]+\s*', ' ', value).strip()
+    if not value and label == 'table cell':
+        return '—'
+    require(nonempty(value), 'invalid plain text: ' + label)
+    return value
 
 
 def markdown_text(text):
-    """Escape literal pipes before the program adds table delimiters."""
-    return text.replace('|', r'\|')
+    """Keep model text literal within the generated Markdown structure."""
+    text = html.escape(text, quote=False)
+    for char, escaped in (('[', '&lbrack;'), (']', '&rbrack;'), ('*', '&ast;'),
+                          ('`', '&grave;'), ('_', '&lowbar;'), ('|', r'\|')):
+        text = text.replace(char, escaped)
+    return text

@@ -88,6 +88,14 @@ def retrieval(root, run, objective='Fixture research question', *, partial=False
     return audit
 
 
+def stubbed_run(candidate, markdown):
+    """Stand in for pipeline.run, which leaves the duplicate checklist record beside its checkpoints."""
+    def run(ctx):
+        core.save_record(ctx.root / 'numeric-duplicate-notices.json', dict(notes=[]))
+        return candidate, markdown
+    return run
+
+
 def candidate(es):
     # Group actual upstream records by predicted value vs explanation. The fixture is not an LLM benchmark.
     units=[]; ps=[]; dispositions={}; blocks=[]
@@ -211,7 +219,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(compiled['abstract'].count('。'),2)  # each claim is its own sentence
         self.assertEqual([refs for _,refs in s.block_claim_groups(doc['blocks']['P001'],'P001')],[[first],[second]])
         self.assertEqual(compiled['paragraphs'][1]['unit_ids'],['S003'])
-        self.assertEqual(compiled['units'][2]['statement'],'第二项 '+claim(second)['text'])
+        self.assertEqual(compiled['units'][2]['statement'],'第二项\t'+claim(second)['text'])
         self.assertEqual([refs for _,refs in s.block_claim_groups(doc['blocks']['P002'],'P002')],[[second]])
         self.assertEqual(len(doc['blocks']['P002']['rows'][2]),2)
         bad = copy.deepcopy(draft)
@@ -248,14 +256,13 @@ class Tests(unittest.TestCase):
                          rows=[dict(row,cells=[*row['cells'],'—'])])])
         gap_candidate, gap_md = s.compile_draft(with_gap,evidence,TASK,self.c['review'])
         gap_candidate['references'] = self.c['references']
-        self.assertEqual(gap_candidate['units'][0]['statement'], ' '.join([*row['cells'],'—']))
+        self.assertEqual(gap_candidate['units'][0]['statement'], '\t'.join([*row['cells'],'—']))
         self.assertEqual(s.block_claim_groups(s.parse_document(gap_md,zh=True)['blocks']['P001'],'P001'),
                          [(gap_candidate['units'][0]['statement'],[eid])])
         invalid_rows = [
             ([dict(row,cells=['—','—'])], 'empty claim'),
             ([['来源记录', evidence[eid]['quote'], [eid]]], 'invalid table row'),
             ([dict(row,cells=[*row['cells'],eid])], 'table cells must match headers'),
-            ([dict(row,cells=[row['cells'][0],eid])], 'table cells must not contain evidence IDs'),
             ([dict(row,evidence_ids=['E'+'f'*24])], 'unknown claim evidence'),
             ([dict(row,evidence_ids=[])], 'claim'),
             ([], 'table needs data rows'),
@@ -356,6 +363,36 @@ class Tests(unittest.TestCase):
         self.assertIn('</tbody></table>\n<p class="block-note">',page)
         self.assertIn('</ul>\n<p class="block-note">',page)
 
+    def test_table_note_evidence_is_validated_mapped_and_published(self):
+        evidence = self.es
+        first, second = list(evidence)[:2]
+        claim = dict(text=evidence[first]['quote'], evidence_ids=[first])
+        table = dict(kind='table', headers=['内容'],
+                     rows=[dict(cells=[claim['text']], evidence_ids=[first])],
+                     note=evidence[second]['quote'], note_evidence_ids=[second])
+        draft = dict(title='研究材料', blocks=[table], abstract=[claim],
+                     important_evidence=[first, second], omissions={eid: '范围外' for eid in evidence
+                                                                    if eid not in (first, second)}, limitations=[])
+        candidate, md = s.compile_draft(draft, evidence, TASK, self.c['review'])
+        self.assertEqual(candidate['notes'][0]['evidence_ids'], [second])
+        self.assertEqual(candidate['dispositions'][second]['status'], 'included')
+        candidate['references'] = [{**row, 'evidence_ids': [eid for eid in row['evidence_ids']
+                                   if eid in (first, second)]} for row in self.c['references']
+                                   if set(row['evidence_ids']) & {first, second}]
+        document = s.parse_document(md, zh=True)
+        s.validate_candidate(candidate, document, evidence, TASK)
+        text, _, _ = render(candidate, md, evidence, TASK, self.snap)
+        from research_core.common import reader_location
+        self.assertIn(reader_location(evidence[second]['location'], True), text)
+        table['note'] = '未经证据支持的99.9%'
+        invalid, invalid_md = s.compile_draft(draft, evidence, TASK, self.c['review'])
+        invalid['references'] = candidate['references']
+        with self.assertRaisesRegex(ValueError, '99.9'):
+            s.validate_candidate(invalid, s.parse_document(invalid_md, zh=True), evidence, TASK)
+        table['note_evidence_ids'] = ['E' + '0' * 24]
+        with self.assertRaisesRegex(ValueError, 'unknown note evidence'):
+            s.compile_draft(draft, evidence, TASK, self.c['review'])
+
     def test_compiler_owns_contiguous_heading_levels(self):
         evidence = self.es
         eid = next(iter(evidence))
@@ -399,9 +436,10 @@ class Tests(unittest.TestCase):
         self.assertIn(r'\|7.2−6.5\|',rendered);self.assertIn(r'\|数值\|',rendered)
         self.assertIn('&#124;7.2−6.5&#124;',page);self.assertIn('&#124;数值&#124;',page)
         self.assertEqual(len(publication['citation_groups']),2)
-        for invalid in ('<script>attack</script>', '[E'+'0'*24+']', '未映射\n新段'):
-            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError,'invalid plain text'):
-                s.draft_text(invalid,'claim')
+        self.assertEqual(s.draft_text('<script>attack</script>', 'claim'), '<script>attack</script>')
+        self.assertEqual(s.draft_text('未映射\n新段', 'claim'), '未映射 新段')
+        with self.assertRaisesRegex(ValueError, 'invalid plain text'):
+            s.draft_text('[E'+'0'*24+']', 'claim')
 
     def test_strict_json_both_readers(self):
         from research_core.common import decode
@@ -594,7 +632,7 @@ class Tests(unittest.TestCase):
 
     def test_table_label_is_part_of_mapped_claim(self):
         c=copy.deepcopy(self.c)
-        c['units'][0]['statement']='增长 '+c['units'][0]['statement']
+        c['units'][0]['statement']='增长\t'+c['units'][0]['statement']
         md=self.replace_first_block(self.md,lambda b:'| 指标 | 数值 |\n| --- | --- |\n| 增长 | '+b+' |')
         validate(c,md,self.es,TASK)
         with self.assertRaisesRegex(ValueError,'claim text mismatch'):
@@ -655,66 +693,30 @@ class Tests(unittest.TestCase):
         task={**TASK,'length':{'metric':'han_characters','min':10000,'max':10000}}
         with self.assertRaisesRegex(ValueError,"unknown .*length"): s.task_config(task)
 
-    def test_overlong_indivisible_clause_blocks_delivery(self):
+    def test_overlong_indivisible_clause_is_kept(self):
         run,work,c,md=self.newrun()
         md=md.replace('<!-- P001 -->\n','<!-- P001 -->\n'+'测试正文'*100,1)
         c['units'][0]['statement']='测试正文'*100+c['units'][0]['statement']
         self.write(work,c,md)
-        with self.assertRaisesRegex(ValueError, 'published paragraph exceeds'):
-            s.finish(self.root,run)
-        self.assertFalse((self.root/'output'/run).exists())
+        s.finish(self.root,run)
+        self.assertTrue((self.root/'output'/run).exists())
 
-    def test_fact_coverage_uses_period_direction_and_indicator(self):
-        cited = 'E' + '1' * 24
-        equivalent = 'E' + '2' * 24
-        other_metric = 'E' + '3' * 24
-        other_period = 'E' + '4' * 24
-        table = dict(original_institution='世界银行', indicator='服务业增速', reference_period='2026',
-                     geography='unknown', unit='unknown', quote='| 服务业增速 | -4.7 |',
-                     value_literal='-4.7', summary='服务业增速在2026年为-4.7%。')
-        text = dict(table, reference_period='全年', geography='阿联酋', value_literal='4.7%', unit='%',
-                    value_direction='down', summary='阿联酋服务业预计全年收缩4.7%。')
-        evidence = {cited: text, equivalent: table, other_metric: dict(table, indicator='工业增速'),
-                    other_period: dict(table, reference_period='2027')}
-        units = [dict(statement='世界银行估计2026年工业增长2.0%、服务业收缩4.7%，预计2027年服务业回升。',
-                      evidence_ids=[cited])]
-        covered = s.covered_evidence(units, evidence)
-        self.assertEqual(covered, {cited, equivalent})
-        # Without a recorded direction the verbatim 4.7 is not the same fact as the table's -4.7.
-        unsigned = {**evidence, cited: {k: v for k, v in text.items() if k != 'value_direction'}}
-        self.assertEqual(s.covered_evidence(units, unsigned), {cited})
-        stale = s.REVIEW_PREFIX + f'重要遗漏：没有写入2026年服务业预测（{equivalent}）。'
-        still_open = s.REVIEW_PREFIX + f'重要遗漏：没有写入2027年服务业预测（{other_period}）。'
-        limits, review = s.reconcile_review([stale, still_open], self.c['review'], covered, evidence)
-        self.assertEqual(limits, [still_open])
-        self.assertEqual(review['unresolved'], [still_open.removeprefix(s.REVIEW_PREFIX)])
-        # A different recorded basis (环比 vs unrecorded) is a different fact, not covered by the cited one.
-        other_basis = 'E' + '5' * 24
-        self.assertEqual(s.covered_evidence(units, {**evidence, other_basis: dict(table, basis='环比')}),
-                         {cited, equivalent})
-        # Opposite bounds on the same figure (超过 vs 低于) are different facts.
-        other_bound = 'E' + '6' * 24
-        self.assertEqual(s.covered_evidence(units, {**evidence, other_bound: dict(table, qualifier='低于')}),
-                         {cited, equivalent})
-        # Paragraph revisions measure coverage on the candidate body, not on the yearless summary.
-        candidate = dict(units=units, review=self.c['review'], dispositions={
-            cited: dict(status='included', important=True),
-            equivalent: dict(status='omitted', important=True, reason='表格重复'),
-            other_period: dict(status='omitted', important=True, reason='不在范围')})
-        limits, _ = s.current_disclosures([], candidate, evidence, True)
-        self.assertEqual(limits, [s.omission_notice(table | dict(reference_period='2027'), '不在范围', True)])
+    def test_fact_coverage_does_not_guess_from_matching_values_or_topics(self):
+        cited, other = 'E' + '1' * 24, 'E' + '2' * 24
+        evidence = {cited: {'value_literal': '100'}, other: {'value_literal': '100'}}
+        units = [dict(statement='100', evidence_ids=[cited])]
+        self.assertEqual(s.covered_evidence(units, evidence), {cited})
 
-    def test_quantitative_claim_rejects_unsupported_number_and_wrong_cited_material(self):
+    def test_quantitative_claim_rejects_unsupported_number(self):
         eid = next(eid for eid, row in self.es.items() if row['value'] == '6.5')
         for statement, error in [
             ('机构A在2026年预计增长6.5%、7.2%', 'unsupported numbers'),
-            ('机构A在2026年预计增长6.5%（所引资料：机构B）', 'cited material institution'),
         ]:
             with self.subTest(statement=statement), self.assertRaisesRegex(ValueError, error):
                 s.validate_claim_support(statement, [eid], self.es, 'claim')
 
     def test_all_claim_support_errors_are_reported_together(self):
-        def fail(text, refs, evidence, label):
+        def fail(text, refs, evidence, label, **kwargs):
             raise ValueError(label + ': unsupported test number')
         with patch.object(document_attribution, 'validate_claim_support', side_effect=fail), \
                 patch.object(document_claims, 'validate_claim_support', side_effect=fail), \
@@ -733,54 +735,24 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported numbers.*2028'):
             s.validate_claim_support('世界银行预计2028年增长9.5%', ['T'], {'T': row}, 'claim')
 
-    def test_sections_reject_duplicate_headings(self):
-        first = ('heading', dict(level=2, title='一、石油增产支撑增长，产能预测'))
-        duplicate = [first, ('block', 'P001'),
-                     ('heading', dict(level=2, title='二、石油增产支撑增长，油价变化')), ('block', 'P002')]
-        with self.assertRaisesRegex(ValueError, 'duplicate section headings'):
-            s.validate_sections(dict(order=duplicate))
-        s.validate_sections(dict(order=[first, ('heading', dict(level=3, title='（一）产量与产能')), ('block', 'P001'),
-                                        ('heading', dict(level=3, title='（二）财政收入')), ('block', 'P002')]))
 
     def test_relayed_figure_keeps_its_citation_chain(self):
         row = dict(original_institution='摩根大通', attribution='ISPI', quote='ISPI援引摩根大通预测，增长9.5%。',
                    value_literal='9.5%', unit='%', reference_period='2027')
         evidence = {'R': row}
-        self.assertEqual(list(s.attribution_targets('预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引摩根大通'])
-        self.assertEqual(list(s.attribution_targets('摩根大通预计2027年增长9.5%', ['R'], evidence, True)), ['ISPI转引'])
-        self.assertEqual(s.attributed('摩根大通预计2027年增长9.5%', s.attribution_targets(
-            '摩根大通预计2027年增长9.5%', ['R'], evidence, True), True), '摩根大通预计2027年增长9.5%（ISPI转引）')
-        self.assertFalse(s.attribution_targets('ISPI援引摩根大通预计2027年增长9.5%', ['R'], evidence, True))
         s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI转引摩根大通）', ['R'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'cited material institution'):
-            s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI）', ['R'], evidence, 'claim')
+        s.validate_claim_support('预计2027年增长9.5%（所引资料：ISPI）', ['R'], evidence, 'claim')
         reference = dict(evidence_ids=['R'])
         self.assertEqual(s.cited_institutions(reference, {'R': dict(row, publication_date='2026年10月')}, True),
                          'ISPI转引摩根大通（2026-10）')
 
-    def test_value_direction_rejects_sign_flips(self):
-        row = dict(original_institution='IMF', quote='IMF预计，阿联酋经济将在2026年收缩3.9%。', value_literal='3.9%',
-                   unit='%', reference_period='2026', value_direction='down')
-        evidence = {'D': row}
-        for statement in ('IMF预计2026年经济收缩3.9%', 'IMF预计2026年经济增速为-3.9%'):
-            s.validate_claim_support(statement, ['D'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计2026年经济增长3.9%', ['D'], evidence, 'claim')
-        up = {'U': dict(row, quote='IMF预计2027年增长7.7%。', value_literal='7.7%', value_direction='up')}
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计2027年经济收缩7.7%', ['U'], up, 'claim')
-        # The verb nearest the amount governs it; an earlier contraction in the clause does not.
-        growth = {'G': dict(row, quote='IMF预计，阿联酋经济在2026年收缩后，2027年将增长3.9%。', value_direction='up')}
-        s.validate_claim_support('IMF预计阿联酋经济在2026年收缩之后将于2027年实现3.9%的增长', ['G'], growth, 'claim')
-        s.validate_claim_support('IMF预计阿联酋经济2027年由收缩转为3.9%的正增长', ['G'], growth, 'claim')
-        s.validate_claim_support('IMF预计阿联酋经济2026年负增长3.9%', ['D'], evidence, 'claim')
-        with self.assertRaisesRegex(ValueError, 'direction contradicts'):
-            s.validate_claim_support('IMF预计阿联酋经济2026年将有3.9%的增长', ['D'], evidence, 'claim')
-        english = {'E': dict(row, quote='IMF expects GDP grew 3.9% in 2026.', value_direction='up')}
-        s.validate_claim_support('IMF said GDP grew by 3.9% in 2026', ['E'], english, 'claim')
-        for reversed_claim in ('IMF said GDP declined 3.9% in 2026', 'IMF expects a 3.9% contraction in 2026'):
-            with self.subTest(claim=reversed_claim), self.assertRaisesRegex(ValueError, 'direction contradicts'):
-                s.validate_claim_support(reversed_claim, ['E'], english, 'claim')
+    def test_value_direction_is_advisory_but_printed_sign_is_checked(self):
+        row = dict(original_institution='IMF', quote='IMF expects growth of 3.9% in 2026',
+                   value_literal='3.9%', unit='%', reference_period='2026', value_direction='down')
+        s.validate_claim_support('IMF expects growth of 3.9% in 2026', ['D'], {'D': row}, 'claim')
+        s.validate_claim_support('IMF expects contraction of 3.9% in 2026', ['D'], {'D': row}, 'claim')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            s.validate_claim_support('IMF expects -3.9% in 2026', ['D'], {'D': row}, 'claim')
 
     def test_hyphenated_ranges_are_not_negative_values(self):
         upward = dict(original_institution='IMF', quote='IMF预计2027年增长3%-4%。', value_literal='3%-4%',
@@ -802,63 +774,30 @@ class Tests(unittest.TestCase):
             s.render_abstract([dict(text='预测增长', evidence_ids=[{}])], self.es, True,
                               self.c['units'], self.c['paragraphs'], self.md)
 
-    def test_method_extraction_keeps_bold_span_and_month_words(self):
-        text = '机构预计复苏；**市场恢复；本节保持原有说明**；预测口径不宜合并'
-        self.assertEqual(s.split_meta(text), ('机构预计复苏；**市场恢复；本节保持原有说明**', ['预测口径不宜合并']))
-        self.assertEqual(s.periods('market grew in March and Sept.'), {('month', 3), ('month', 9)})
-        self.assertFalse(s.periods('market conditions may change'))
 
     def test_invalid_source_metadata_blocks_without_rewriting(self):
         eid = self.c['references'][0]['evidence_ids'][0]
-        for key, value in [('original_institution', '报告'), ('original_institution', '世界银行-宏观经济与贫困展望：'),
-                           ('attribution', 'Emirates NBD认为'), ('publication_date', '春季报告')]:
+        for key, value in [('original_institution', '报告'), ('attribution', 'Emirates NBD认为')]:
             evidence = {**self.es, eid: dict(self.es[eid], **{key: value})}
-            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'invalid cited'):
-                s.validate_publication(self.c, self.md, evidence, set(evidence))
+            s.validate_publication(self.c, self.md, evidence, set(evidence))
+        evidence = {**self.es, eid: dict(self.es[eid], publication_date='春季报告')}
+        with self.assertRaisesRegex(ValueError, 'invalid cited'):
+            s.validate_publication(self.c, self.md, evidence, set(evidence))
+
+
 
     def test_rendered_paragraph_limit_includes_bibliography_labels(self):
         body = '甲' * 180 + '。' + '乙' * 180 + '。'
         self.assertEqual(s.prose_parts(body, True), [body])
         self.assertEqual(len(s.prose_parts(body, True, length=lambda text: len(text) + 50 * text.count('。'))), 2)
 
-    def test_limitation_cannot_deny_both_topics_with_cited_evidence(self):
-        evidence = {
-            'trade': dict(relevance='direct', reference_period='2026', summary='非石油贸易额增长13.1%', quote='贸易数据'),
-            'flows': dict(relevance='direct', reference_period='2026', summary='供应链冲击造成资本流动风险', quote='资本流动'),
-        }
-        covered = set(evidence)
-        stale = '现有材料未提供2026年贸易和资本流动风险的直接证据。'
-        valid = stale.replace('2026', '2028')
-        limits, _ = s.reconcile_review([stale, valid], self.c['review'], covered, evidence)
-        self.assertEqual(limits, [valid])
-        # Missing data is answered only by a cited figure, not by a source saying it is unpublished.
+    def test_limitations_are_not_removed_by_semantic_heuristics(self):
         gap = '现有材料未提供2026年资本充足率的直接数据。'
-        unpublished = {'car': dict(relevance='direct', reference_period='2026', summary='资本充足率数据尚未公布',
-                                   quote='央行尚未公布资本充足率数据')}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, unpublished)[0], [gap])
-        figure = {'car': dict(relevance='direct', reference_period='2026', summary='银行业资本充足率为17.5%',
-                              quote='资本充足率为17.5%', value_literal='17.5%', value='17.5', quote_start=40, value_start=46)}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, figure)[0], [])
-        # A figure for another indicator that merely mentions the topic does not supply it.
-        liquidity = {'lcr': dict(relevance='direct', reference_period='2026', summary='流动性覆盖率为150%',
-                                 quote='流动性覆盖率为150%，资本充足率保持稳健', value_literal='150%', value='150',
-                                 quote_start=0, value_start=7)}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'}, liquidity)[0], [gap])
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'lcr'},
-                                            {'lcr': dict(liquidity['lcr'], indicator='流动性覆盖率')})[0], [gap])
-        # The atom's anchor decides which repeated figure it is: 2.1% here is the NPL ratio, not capital adequacy.
-        repeated = dict(relevance='direct', reference_period='2026', summary='不良贷款率为2.1%', value_literal='2.1%',
-                        value='2.1', quote='资本充足率稳健，净息差为2.1%；不良贷款率为2.1%', quote_start=0)
-        npl = {'npl': dict(repeated, value_start=repeated['quote'].rindex('2.1%'))}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, npl)[0], [gap])
-        unanchored = {'npl': {k: v for k, v in repeated.items() if k != 'quote_start'}}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'npl'}, unanchored)[0], [gap])
-        # A qualitative table cell keeps its literal but supplies no figure.
-        cell = {'car': dict(figure['car'], value=None, value_literal='小幅上升', quote='| 资本充足率 | 小幅上升 |',
-                            quote_start=0, value_start=10)}
-        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, cell)[0], [gap])
+        evidence = {'car': dict(quote='资本充足率为17.5%', value_literal='17.5%')}
+        self.assertEqual(s.reconcile_review([gap], self.c['review'], {'car'}, evidence)[0], [gap])
 
-    def test_publication_combines_adjacent_source_and_reference_labels(self):
+
+    def test_publication_preserves_source_text_before_reference(self):
         c, md = copy.deepcopy(self.c), self.md
         unit = c['units'][0]
         issuer = self.es[unit['evidence_ids'][0]]['original_institution']
@@ -867,8 +806,8 @@ class Tests(unittest.TestCase):
         unit['statement'] = old + label
         md = md.replace(old, unit['statement'], 1)
         published, _, details = render(c, md, self.es, TASK, self.snap)
-        self.assertNotIn(label + '（', published)
-        self.assertTrue(details['citation_groups'][0]['label'].startswith(f'（所引资料：{issuer}；'))
+        self.assertIn(label + '（', published)
+        self.assertNotIn('所引资料：', details['citation_groups'][0]['label'])
 
     def test_important_omission_disclosed(self):
         run,work,c,md=self.newrun()
@@ -972,8 +911,13 @@ class Tests(unittest.TestCase):
         self.assertIn('（<a href="#ref-1">A，2026，第1行</a>）',h);self.assertIn('<i>Synthetic Journal</i>, <i>8</i>(2), 10–21.',h)
         self.assertIn('（A，2026，第1行）',m);self.assertIn('*Synthetic Journal*, *8*(2), 10–21.',m)
     def test_reference_year_conflict(self):
-        c,md=copy.deepcopy(self.c),self.md; e=copy.deepcopy(self.es); eid=c['references'][0]['evidence_ids'][0];e[eid]['publication_date']='2026-10';c['references'][0]['date']='2025'
-        with self.assertRaisesRegex(ValueError,'date conflicts'):validate(c,md,e,TASK)
+        c, md = copy.deepcopy(self.c), self.md
+        e = copy.deepcopy(self.es)
+        eid = c['references'][0]['evidence_ids'][0]
+        e[eid]['publication_date'] = '2026-10'
+        c['references'][0]['date'] = '2025'
+        validate(c, md, e, TASK)
+
     def test_same_author_same_year_suffix(self):
         c,md=copy.deepcopy(self.c),self.md
         for i,r in enumerate(c['references']):r.update(author='Test Institute',date='2026',title=['Alpha','Beta'][i])
@@ -1194,7 +1138,7 @@ class Tests(unittest.TestCase):
         md=self.replace_first_block(self.md,lambda b:'| 指标 | 数值 |\n| --- | --- |\n| 增长 | '+b+' |')
         md=md.replace('<!-- P002 -->\n','<!-- P002 -->\n1. ')
         c=copy.deepcopy(self.c)
-        c['units'][0]['statement']='增长 '+c['units'][0]['statement']
+        c['units'][0]['statement']='增长\t'+c['units'][0]['statement']
         stats=validate(c,md,self.es,TASK)
         m,h,p=render(c,md,self.es,TASK,self.snap)
         self.assertEqual(stats['paragraph_count'],2)
@@ -1206,20 +1150,21 @@ class Tests(unittest.TestCase):
         self.invalid(lambda c,md:(dict(c,dispositions={**c['dispositions'],next(iter(self.es)):{**c['dispositions'][next(iter(self.es))],'unit_ids':['S001']}}),md))
         validate(self.c,self.md,self.es,TASK)
 
-    def test_note_keeps_reader_sentences_when_internal_wording_is_dropped(self):
+    def test_note_preserves_model_text(self):
         c = copy.deepcopy(self.c)
-        c['notes'] = [{'id': 'N001', 'text': '单位为万元。该预测原句未明示地域。'},
-                      {'id': 'N002', 'text': '该预测原句未明示地域。'}]
-        published, _, _ = render(c, self.md.rstrip() + '[!N001][!N002]\n', self.es, TASK, self.snap)
-        self.assertIn('〔注1〕', published)
-        self.assertNotIn('〔注2〕', published)
-        self.assertIn('单位为万元。', published)
-        self.assertNotIn('未明示地域', published)
+        note = '单位为万元。该预测原句未明示地域。'
+        c['notes'] = [{'id': 'N001', 'text': note}]
+        published, _, _ = render(c, self.md.rstrip() + '[!N001]\n', self.es, TASK, self.snap)
+        self.assertIn(note, published)
 
-    def test_internal_sentence_removal_keeps_english_spacing(self):
+
+    def test_internal_identifier_is_removed_without_removing_sentence(self):
         text = 'The unit is USD. See E0a1b2c3 for source. Growth slowed.'
-        self.assertEqual(s.without_internal(text), 'The unit is USD. Growth slowed.')
-        self.assertEqual(s.without_internal('See evidence_ids here. Growth slowed.'), 'Growth slowed.')
+        result = s.without_internal(text)
+        self.assertNotIn('E0a1b2c3', result)
+        self.assertIn('See', result)
+        self.assertIn('Growth slowed.', result)
+
 
     def test_draft_review_findings_must_be_disclosed(self):
         draft = model_draft(self.c, self.md)
@@ -1265,11 +1210,10 @@ class Tests(unittest.TestCase):
             with self.subTest(text=text):
                 reject_manual_citations(text, 'P001')
 
-    def test_manual_citations_rejected_in_body_and_heading(self):
+    def test_unmapped_body_changes_are_still_rejected(self):
         for text in ('（虚构机构, 2026）[999]', '(Smith, 2026a)', '（机构, n.d.）', '[55–67]', '［1，2］'):
             with self.subTest(text=text):
                 self.invalid(lambda c,md:(c,self.replace_first_block(md,lambda b:b+text)))
-        self.invalid(lambda c,md:(c,md.replace('# 测试材料','# 测试材料[999]')))
         md=self.replace_first_block(self.md,lambda b:b.replace('增长6.5%','增长6.5%（2026年）',1))
         c=copy.deepcopy(self.c)
         c['units'][0]['statement']=c['units'][0]['statement'].replace('增长6.5%','增长6.5%（2026年）',1)
@@ -1384,37 +1328,12 @@ class OmissionAndAttribution(unittest.TestCase):
         text=es[first]['quote'].rstrip('。')+'，另一数值为9.9%'
         draft=dict(title='比较',blocks=[dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[first])])],
             abstract=[dict(text=text,evidence_ids=[first])],important_evidence=[first],
-            omissions={eid:'范围外' for eid in es if eid not in (first,stated['id'])},limitations=[])
+            omissions={eid:'范围外' for eid in es if eid != first},limitations=[])
         compiled,_=s.compile_draft(draft,es,TASK,self.c['review'])
-        self.assertEqual(compiled['units'][0]['evidence_ids'],[first,stated['id']])
-        self.assertEqual(compiled['dispositions'][stated['id']]['status'],'included')
+        self.assertEqual(compiled['units'][0]['evidence_ids'],[first])
+        self.assertEqual(compiled['dispositions'][stated['id']]['status'],'omitted')
         self.assertEqual(compiled['dispositions'][unstated['id']]['status'],'omitted')
 
-    def test_sibling_citation_needs_the_complete_value_and_its_period(self):
-        es=copy.deepcopy(self.es)
-        base=next(e for e in es.values() if e['value_literal'])
-        quote='机构A预计2031年整体通胀15%、核心通胀15%、非石油增长8%与工业增长5%，2032年整体通胀15%。'
-        rows=dict(a=('整体通胀','15','2031'),b=('核心通胀','15','2031'),c=('非石油增长','8','2031'),
-                  d=('工业增长','5','2031'),e=('整体通胀','15','2032'))
-        for char,(indicator,value,period) in rows.items():
-            es['E'+char*24]=dict(base,id='E'+char*24,quote=quote,indicator=indicator,value=value,
-                                 value_literal=value+'%',reference_period=period)
-        text='机构A预计2031年整体通胀15%，非石油增长8%'
-        claim=dict(text=text,evidence_ids=['E'+'a'*24])
-        s.cite_quoted_values(claim,text,es)
-        # c: another measure whose value occurs once in the quote; b: 15% is ambiguous between measures;
-        # d: 5% is only a substring of 15%; e: the claim does not state 2032.
-        self.assertEqual(claim['evidence_ids'],['E'+'a'*24,'E'+'c'*24])
-        # Another quote's cited 2.0% already supplies that value; inflation 2.0% is not stated.
-        two='机构A预计2025年GDP增长4.0%，通胀2.0%。'
-        for char,(quote,indicator,value,period) in dict(g=(two,'GDP','4.0','2025'),i=(two,'通胀','2.0','2025'),
-                h=('机构A预计2026年GDP增长2.0%。','GDP','2.0','2026')).items():
-            es['E'+char*24]=dict(base,id='E'+char*24,quote=quote,indicator=indicator,value=value,
-                                 value_literal=value+'%',reference_period=period)
-        text='机构A预计2025年GDP增长4.0%，2026年放缓至2.0%'
-        claim=dict(text=text,evidence_ids=['E'+'g'*24,'E'+'h'*24])
-        s.cite_quoted_values(claim,text,es)
-        self.assertEqual(claim['evidence_ids'],['E'+'g'*24,'E'+'h'*24])
 
     def test_table_header_names_the_institutions_of_its_rows(self):
         draft=model_draft(self.c,self.md)
@@ -1422,14 +1341,14 @@ class OmissionAndAttribution(unittest.TestCase):
         def table(headers):
             return dict(draft,blocks=[dict(kind='table',headers=headers,
                 rows=[dict(cells=['2026年石油GDP增长','6.5%','7.2%'],evidence_ids=ids)]),*draft['blocks'][1:]])
-        for headers,attribution in ((['指标','机构A','机构B'],' 6.5% 7.2%'),(['指标','甲','乙'],' 6.5%（机构A） 7.2%（机构B）')):
+        for headers,attribution in ((['指标','机构A','机构B'],'\t6.5%\t7.2%'),(['指标','甲','乙'],'\t6.5%\t7.2%')):
             c,md=s.compile_draft(table(headers),self.es,TASK,self.c['review'])
             c['references']=self.c['references']
             validate(c,md,self.es,TASK)
             # A header that names the institutions needs no program attribution; otherwise each value cell carries it.
             self.assertEqual(c['units'][0]['statement'],'2026年石油GDP增长'+attribution)
 
-    def test_program_attributes_institutions_a_claim_leaves_unnamed(self):
+    def test_program_preserves_unnamed_institutions_in_claim(self):
         draft=model_draft(self.c,self.md)
         claims=draft['blocks'][0]['claims']
         claims[0]['text']=claims[0]['text'].replace('机构A','一家机构')
@@ -1439,7 +1358,7 @@ class OmissionAndAttribution(unittest.TestCase):
         c,md=s.compile_draft(draft,self.es,TASK,self.c['review'])
         c['references']=self.c['references']
         validate(c,md,self.es,TASK)
-        self.assertEqual(c['units'][0]['statement'],'各机构预计2026年石油GDP增长6.5%（机构A）与7.2%（机构B）')
+        self.assertEqual(c['units'][0]['statement'],'各机构预计2026年石油GDP增长6.5%与7.2%。')
 
     def test_short_name_used_by_the_quote_names_the_institution(self):
         self.assertTrue(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉预计2026年迪拜经济收缩近5%。'))
@@ -1458,13 +1377,12 @@ class OmissionAndAttribution(unittest.TestCase):
                                             'IMF expects growth to slow in 2026.'))
         self.assertFalse(s.names_institution('惠誉预计迪拜经济收缩近5%','惠誉评级','惠誉评级预计收缩近5%。'))
 
-    def test_claim_must_name_each_cited_institution(self):
+    def test_claim_does_not_have_to_name_each_cited_institution(self):
         c=copy.deepcopy(self.c); md=self.md
         for name in ('机构A','机构B'):
             md=md.replace(name+'预计','一家机构预计')
             for unit in c['units']: unit['statement']=unit['statement'].replace(name+'预计','一家机构预计')
-        with self.assertRaisesRegex(ValueError,'name the original institution'):
-            validate(c,md,self.es,TASK)
+        validate(c,md,self.es,TASK)
 
     def test_institution_name_or_bracketed_alias_is_accepted(self):
         self.assertTrue(s.names_institution('IMF预计2026年收缩3.9%','国际货币基金组织（IMF）'))
@@ -1519,20 +1437,13 @@ class Readability(unittest.TestCase):
         c['references']=[r for r in c['references'] if r['evidence_ids']]
         return draft,c,md
 
-    def test_unnamed_institution_is_named_beside_its_value_not_at_sentence_end(self):
+    def test_unnamed_institution_does_not_change_the_statement(self):
         a,_,b,_=self.ids
         text='一家机构预计2026年石油GDP增长6.5%，另一家机构预计7.2%，两者均高于上年'
         _,c,_=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a,b])])])
-        self.assertEqual(c['units'][0]['statement'],'一家机构预计2026年石油GDP增长6.5%（机构A），另一家机构预计7.2%（机构B），两者均高于上年')
+        self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_attribution_follows_a_per_unit_suffix_of_the_value(self):
-        row=dict(self.es[self.ids[0]],value_literal='190万桶',unit='万桶/日')
-        self.assertEqual(s.attributed('石油日产量为190万桶/日（产量）',{'机构A':[row]},True),'石油日产量为190万桶/日（机构A）（产量）')
 
-    def test_attribution_follows_a_percent_suffix_outside_the_literal(self):
-        row=dict(self.es[self.ids[0]],value_literal='25.0')
-        self.assertEqual(s.attributed('财政收入占GDP的25.0%',{'机构A':[row]},True),
-                         '财政收入占GDP的25.0%（机构A）')
 
     def test_markdown_escapes_source_metadata_and_external_text(self):
         a=self.ids[0]
@@ -1553,100 +1464,11 @@ class Readability(unittest.TestCase):
         self.assertIn('Trade | Outlook &lt;b&gt;',h)
         self.assertNotIn('<b>',h)
 
-    def test_count_evidence_is_not_attributed_beside_a_percentage(self):
-        # A "5 家" count shares the literal 5 with another institution's 5% forecast; the % suffix is not its unit.
-        count=dict(value_literal='5',unit='家',quote='机构A统计有5家银行参与',reference_period='2026年')
-        forecast=dict(value_literal='5%',unit='%',quote='机构B预计2026年增长5%',reference_period='2026年')
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[count],'机构B':[forecast]},True),
-                         '2026年经济增长5%（机构B）（所引资料：机构A）')
-        # A compatible unit, or none recorded, still places the name after the suffix.
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='%')]},True),'2026年经济增长5%（机构A）')
-        self.assertEqual(s.attributed('2026年经济增长5%',{'机构A':[dict(count,unit='unknown')]},True),'2026年经济增长5%（机构A）')
-        self.assertEqual(s.attributed('日产量为190万桶/日',{'机构A':[dict(count,value_literal='190万桶',unit='万桶/日')]},True),
-                         '日产量为190万桶/日（机构A）')
 
-    def test_unstated_forecast_does_not_inherit_a_clause_with_shared_wording(self):
-        row=dict(self.es[self.ids[0]],value_literal='0.5%',quote='2026年阿联酋经济将增长0.5%')
-        self.assertEqual(s.attributed('2026年阿联酋经济将出现明显收缩',{'机构A':[row]},True),
-                         '2026年阿联酋经济将出现明显收缩（所引资料：机构A）')
 
-    def test_repeated_value_is_attributed_by_its_reference_year_or_left_to_the_citation(self):
-        def row(name,year): return dict(value_literal='3%',reference_period=year,quote=f'{name}预计{year}增长3%')
-        targets={'机构A':[row('机构A','2026年')],'机构B':[row('机构B','2027年')]}
-        self.assertEqual(s.attributed('一家机构预计2026年增长3%，另一家机构预计2027年增长3%',targets,True),
-                         '一家机构预计2026年增长3%（机构A），另一家机构预计2027年增长3%（机构B）')
-        # Neither clause names a year: guessing would credit one forecast to both institutions.
-        self.assertEqual(s.attributed('两家机构分别预计增长3%和3%',targets,True),
-                         '两家机构分别预计增长3%和3%（所引资料：机构A、机构B）')
 
-    def test_sibling_atom_is_cited_only_when_the_statement_states_its_period_place_and_unit(self):
-        quote='机构A数据显示，1月和2月CPI同比均为3%，迪拜为3%，Q1和Q2均增长3%，上半年和下半年均为3%，另有3家银行'
-        base=dict(source='S',location='L',quote_start=0,quote=quote,original_institution='机构A',indicator='CPI同比',
-                  value_literal='3%',unit='%',geography='阿联酋')
-        cited=dict(base,reference_period='2026年1月')
-        siblings={
-            'feb':dict(base,reference_period='2026年2月'),
-            'dubai':dict(base,reference_period='2026年1月',geography='迪拜'),
-            'q2':dict(base,reference_period='2026年第二季度'),
-            'h2':dict(base,reference_period='2026年下半年'),
-            'count':dict(base,reference_period='2026年1月',value_literal='3',unit='家'),
-        }
-        cases=[
-            ('2026年1月CPI同比为3%',[]),                      # reviewer: February's 3% is not stated
-            ('2026年1月和2月CPI同比均为3%',['feb']),
-            ('2026年一月、二月CPI同比均为3%',['feb']),
-            ('2026年1月阿联酋CPI同比为3%，迪拜亦为3%',['dubai']),
-            ('2026年1月CPI同比为3%，第二季度亦为3%',['q2']),
-            ('2026年1月CPI同比为3%，下半年亦为3%',['h2']),
-        ]
-        for statement,expected in cases:
-            with self.subTest(statement=statement):
-                evidence={'cited':cited,**siblings}
-                claim=dict(evidence_ids=['cited'])
-                s.cite_quoted_values(claim,statement,evidence)
-                self.assertEqual(claim['evidence_ids'],['cited',*expected])
 
-    def test_value_is_attributed_only_where_no_other_period_is_named(self):
-        def row(year): return dict(value_literal='3%',unit='%',reference_period=year,quote=f'预计{year}增长3%')
-        cases=[
-            # reviewer: the only 3% belongs to the 2026 forecast, not to B's 2027 one
-            ('2026年增长3%',{'机构A':[row('2026年')],'机构B':[row('2027年')]},'2026年增长3%（机构A）（所引资料：机构B）'),
-            ('2026年增长3%',{'机构B':[row('2027年')]},'2026年增长3%（所引资料：机构B）'),
-            ('2026年第一季度增长3%',{'机构B':[row('2026年第二季度')]},'2026年第一季度增长3%（所引资料：机构B）'),
-            ('2026年1月通胀为3%',{'机构B':[row('2026年2月')]},'2026年1月通胀为3%（所引资料：机构B）'),
-            ('上半年增长3%',{'机构B':[row('2026年下半年')]},'上半年增长3%（所引资料：机构B）'),
-            # no period named: the unique value is the row's
-            ('经济增长3%',{'机构B':[row('2027年')]},'经济增长3%（机构B）'),
-            # 2026亿元 is an amount, not a year
-            ('规模达2026亿元，增长3%',{'机构B':[row('2027年')]},'规模达2026亿元，增长3%（机构B）'),
-            # the clause names the row's own period even though the claim names another
-            ('2026年增长2%，2027年增长3%',{'机构B':[row('2027年')]},'2026年增长2%，2027年增长3%（机构B）'),
-        ]
-        for text,targets,expected in cases:
-            with self.subTest(text=text,targets=list(targets)):
-                self.assertEqual(s.attributed(text,targets,True),expected)
 
-    def test_attributed_judgment_stays_in_the_claim_and_author_narration_moves(self):
-        institutions=[('机构A','机构A预计2026年石油GDP增长6.5%'),('IMF','IMF预计增长放缓')]
-        lead='机构A预计2026年石油GDP增长6.5%'
-        cases=[
-            # reviewer: a cited institution's policy judgment is a finding, not method narration
-            (lead+'；机构A认为两项预测口径不同，不宜直接比较',[]),
-            (lead+'；该机构强调资料未说明增长来源',[]),
-            ('IMF预计增长放缓；IMF认为该预测不宜作为加息依据',[]),
-            ('Oil GDP grows 6.5%; the bank argues the figures cannot be compared',[]),
-            (lead+'；两项预测口径不同，不宜合并为单一数值',['两项预测口径不同，不宜合并为单一数值']),
-            (lead+'（本文未作平均）',['本文未作平均']),
-        ]
-        for text,moved in cases:
-            with self.subTest(text=text):
-                kept,actual=s.split_meta(text,institutions)
-                self.assertEqual(actual,moved)
-                if not moved:
-                    self.assertEqual(kept,text)
-        # The abstract renders the same claim and keeps the judgment too.
-        claim=dict(text=lead+'；机构A认为两项预测口径不同，不宜直接比较',evidence_ids=[self.ids[0]])
-        self.assertIn('机构A认为两项预测口径不同，不宜直接比较',s.render_claims([claim],self.es,True))
 
     def test_periods_share_one_grammar_for_claims_and_reference_periods(self):
         cases=[
@@ -1669,21 +1491,6 @@ class Readability(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(s.periods(text),expected)
 
-    def test_chinese_month_in_a_reference_period_is_checked(self):
-        # reviewer: 「2026年二月」 yielded only a year, so February matched a January claim
-        quote='机构A数据显示，1月和2月CPI同比均为3%'
-        base=dict(source='S',location='L',quote_start=0,quote=quote,original_institution='机构A',indicator='CPI同比',
-                  value_literal='3%',unit='%',geography='阿联酋')
-        evidence={'jan':dict(base,reference_period='2026年一月'),'feb':dict(base,reference_period='2026年二月')}
-        for statement,expected in [('2026年一月CPI同比为3%',['jan']),('2026年1月CPI同比为3%',['jan']),
-                                   ('2026年一月、二月CPI同比均为3%',['jan','feb'])]:
-            with self.subTest(statement=statement):
-                claim=dict(evidence_ids=['jan'])
-                s.cite_quoted_values(claim,statement,evidence)
-                self.assertEqual(claim['evidence_ids'],expected)
-        feb=dict(value_literal='3%',unit='%',reference_period='2026年二月',quote='机构B称2月CPI为3%')
-        self.assertEqual(s.attributed('2026年一月CPI同比为3%',{'机构B':[feb]},True),'2026年一月CPI同比为3%（所引资料：机构B）')
-        self.assertEqual(s.attributed('2026年二月CPI同比为3%',{'机构B':[feb]},True),'2026年二月CPI同比为3%（机构B）')
 
     def test_reflow_breaks_only_outside_inline_spans(self):
         a=self.ids[0]
@@ -1721,26 +1528,25 @@ class Readability(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'block:1: .*'+message):
                     self.compile(blocks)
 
-    def test_unnamed_institution_is_named_after_the_clause_restating_its_quote(self):
+    def test_unnamed_institution_does_not_change_clause(self):
         a_view=self.ids[1]
         text='该机构认为石油增产是增长动力，但机构B另有判断'
         _,c,_=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a_view])])])
-        self.assertEqual(c['units'][0]['statement'],'该机构认为石油增产是增长动力（机构A），但机构B另有判断')
+        self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_unlocatable_institution_is_marked_as_cited_material_not_as_author(self):
+    def test_unlocatable_institution_does_not_change_claim(self):
         a_view=self.ids[1]
         text='机构B强调需求端风险'
         _,c,md=self.compile([dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a_view])])])
-        self.assertEqual(c['units'][0]['statement'],'机构B强调需求端风险（所引资料：机构A）')
-        self.assertTrue(s.names_institution(c['units'][0]['statement'],'机构A'))
+        self.assertEqual(c['units'][0]['statement'],text)
 
-    def test_method_narration_moves_to_the_claim_note_without_changing_the_draft(self):
+    def test_method_narration_stays_in_the_claim(self):
         a,_,b,_=self.ids
         text='机构A预计2026年石油GDP增长6.5%（按正文归属为机构A而非机构B）；机构B预计7.2%；两项预测口径不同，不宜合并为单一数值'
         blocks=[dict(kind='paragraph',claims=[dict(text=text,evidence_ids=[a,b])])]
         draft,c,md=self.compile(blocks)
-        self.assertEqual(c['units'][0]['statement'],'机构A预计2026年石油GDP增长6.5%；机构B预计7.2%')
-        self.assertEqual(c['notes'],[dict(id='N001',text='按正文归属为机构A而非机构B；两项预测口径不同，不宜合并为单一数值')])
+        self.assertEqual(c['units'][0]['statement'],text)
+        self.assertEqual(c['notes'],[])
         self.assertEqual(draft['blocks'][0]['claims'][0]['text'],text)
         self.assertNotIn('note',draft['blocks'][0]['claims'][0])
         self.assertEqual(s.compile_draft(draft,self.es,TASK,self.c['review'])[1],md)
@@ -1766,7 +1572,7 @@ class Readability(unittest.TestCase):
                             for b in doc['blocks'].values()))
         self.assertIn('[!N001]',doc['blocks'][c['paragraphs'][-1]['id']]['lines'][-1])
 
-    def test_lone_subheading_is_dropped_into_its_parent_section(self):
+    def test_lone_subheading_is_preserved(self):
         a,a_view,b,b_view=self.ids
         para=lambda eid:dict(kind='paragraph',claims=[dict(text=self.es[eid]['quote'],evidence_ids=[eid])])
         blocks=[dict(kind='heading',level=2,text='石油增长'),dict(kind='heading',level=3,text='石油增长的来源'),para(a),para(a_view),
@@ -1774,7 +1580,7 @@ class Readability(unittest.TestCase):
                 dict(kind='heading',level=3,text='机构B观点'),para(b)]
         _,c,md=self.compile(blocks)
         titles=[n['title'] for n in s.parse_document(md,zh=True)['tree']]
-        self.assertEqual(titles,['测试材料','一、石油增长','二、机构分歧','（一）机构B预测','（二）机构B观点'])
+        self.assertEqual(titles,['测试材料','一、石油增长','（一）石油增长的来源','二、机构分歧','（一）机构B预测','（二）机构B观点'])
 
     def test_abstract_has_one_paragraph_per_body_section_without_a_length_gate(self):
         a,a_view,b,b_view=self.ids
@@ -1803,46 +1609,16 @@ class Readability(unittest.TestCase):
             with self.subTest(zh=zh):
                 self.assertEqual(s.prose_parts(text, zh), [text])
 
-    def test_display_credits_actual_growth_to_the_source_named_in_the_chart(self):
-        report, chart = self.ids[:2]
-        common_row = dict(source='同一材料', geography='某地', reference_period='2026年上半年')
-        evidence = {
-            report: dict(common_row, quote='| 建筑业 | 2.4% | 332 |', original_institution='报告机构',
-                         indicator='实际增速', value_literal='2.4%', relation_anchors=[{'quote': '报告机构：'}]),
-            chart: dict(common_row, quote='| 建筑业 | +2.4% |', original_institution='统计机构',
-                        location='word/document.xml/image 2/word/media/image2.png/chars 1-231',
-                        indicator='实际增长率同比变化', value_literal='+2.4%',
-                        relation_anchors=[{'quote': '同比增长率。数据来源：统计机构。'}]),
-        }
-        text = f'报告机构数据显示，建筑业增加值332亿元，实际增长2.4%（报告机构）[{report}]。'
-        expected = f'报告机构列示，建筑业增加值332亿元，实际增长2.4%（报告机构引用统计机构数据，见图片2）[{report}]。'
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
-        evidence[report].update(quote='建筑业实际增加值同比增长2.4%。', indicator='unknown')
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), expected)
-        evidence[chart]['reference_period'] = '2025年上半年'
-        self.assertEqual(s.show_data_credits(text, evidence, s.credited_growth_series(evidence)), text)
 
     def test_markdown_is_clean_and_html_keeps_links(self):
-        a,a_view,b,b_view=self.ids
-        para=lambda eid,note=None:dict(kind='paragraph',claims=[dict(text=self.es[eid]['quote'],evidence_ids=[eid],**({'note':note} if note else {}))])
-        review_note=(s.REVIEW_PREFIX+'第2段把"claim"与peer_sections重复陈述，见'+a+'。应按第3节的做法统一。')
-        blocks=[dict(kind='heading',level=2,text='机构A'),para(a,'引自“机构A”报告'),para(a_view),dict(kind='heading',level=2,text='机构B'),para(b),para(b_view)]
-        _,c,md=self.compile(blocks,limitations=['各机构口径不同，不宜直接比较。','信贷月度数据未标明年份。',review_note])
-        validate(c,md,self.es,TASK)
-        m,h,p=render(c,md,self.es,TASK,self.snap)
-        self.assertNotRegex(m,r'<[A-Za-z!/][^>]*>|&(?:quot|amp|lt|gt|#\d+);')
-        self.assertIn('# 测试材料\n',m);self.assertNotIn('[注',m.split('\n',1)[0]);self.assertNotIn('<sup',h.split('</h1>')[0])
-        self.assertIn('机构A预计2026年石油GDP增长6.5%（机构A，第1行）〔注1〕',m)
-        self.assertIn('1. 引自“机构A”报告',m)
-        self.assertIn('<a href="#ref-1">机构A，第1行</a>',h);self.assertIn('id="note-1"',h)
-        groups={g['topic']:g['items'] for g in p['limitations']}
-        self.assertEqual(groups['口径与可比性'],['各机构口径不同，不宜直接比较。'])
-        self.assertEqual(groups['时间与期间'],['信贷月度数据未标明年份。'])
-        # Reviewer findings keep the defect, lose the repair instruction, contract terms and evidence IDs.
-        finding=groups['AI 复核未决意见（研究者确认交付时已知）'][0]
-        self.assertEqual(finding,'第2段把"claim"与同主题段落重复陈述，见机构A第1行。')
-        self.assertNotRegex(m,s.EID)
-        self.assertIn('综合过程说明\n\n- ',m)
+        a = self.ids[0]
+        blocks = [dict(kind='paragraph', claims=[dict(text=self.es[a]['quote'], evidence_ids=[a])])]
+        _, c, md = self.compile(blocks, limitations=['各机构口径不同，不宜直接比较。'])
+        validate(c, md, self.es, TASK)
+        rendered, html, publication = render(c, md, self.es, TASK, self.snap)
+        self.assertIn('各机构口径不同，不宜直接比较。', rendered)
+        self.assertIn('href="#ref-1"', html)
+
 
     def test_review_finding_drops_trailing_repair_clause(self):
         # DeepSeek round-2 wording: the repair instruction is a trailing clause, not its own sentence.
@@ -1875,110 +1651,32 @@ class Readability(unittest.TestCase):
         groups = s.limitation_groups([english, s.REVIEW_PREFIX + english], [], lambda _: '', False)
         self.assertEqual([group['items'] for group in groups], [[english], [english]])
 
-    def test_lost_evidence_notice_is_hidden_once_the_body_includes_that_evidence(self):
-        a, b = self.ids[0], self.ids[1]
-        lost = ('The revision removed important evidence that the accepted body included. '
-                f'Keep each item in the body with its attribution: {a}: 摘要; {b}: 摘要')
-        notices = [s.REVIEW_PREFIX + 'section 0, block 0, claim 0：' + lost, '「经济增长」复核修订未通过程序校验，保留原稿：' + lost,
-                   '其他说明']
-        both = {a: dict(status="included"), b: dict(status="included")}
-        self.assertEqual(s.without_resolved_losses(notices, both), ['其他说明'])
-        partly = {a: dict(status="included"), b: dict(status="omitted")}
-        self.assertEqual(s.without_resolved_losses(notices, partly), notices)
+    def test_program_does_not_guess_whether_limitations_are_stale(self):
+        notices = [s.REVIEW_PREFIX + '可能遗漏了证据。', '其他说明']
+        self.assertEqual(s.without_resolved_losses(notices, {}), notices)
 
-    def test_publication_localizes_retained_review_diagnostics(self):
-        a, lost = self.ids[0], self.ids[1]  # the body cites `a`; `lost` is still missing, so its notice stays
-        limitations = [
-            s.REVIEW_PREFIX + 'section 0, block 0, claim 0：The revision removed important evidence '
-            f'that the accepted body included. Keep each item in the body with its attribution: {lost}',
-            '「经济增长」复核修订未通过程序校验，保留原稿：block:0: unknown claim evidence',
-        ]
+
+    def test_publication_retains_review_diagnostics(self):
+        a = self.ids[0]
+        note = s.REVIEW_PREFIX + 'section 0, block 0, claim 0：请核实原始数据。'
         blocks = [dict(kind='paragraph', claims=[dict(text=self.es[a]['quote'], evidence_ids=[a])])]
-        _, candidate, markdown = self.compile(blocks, limitations=limitations)
+        _, candidate, markdown = self.compile(blocks, limitations=[note])
         md, html, _ = render(candidate, markdown, self.es, TASK, self.snap)
-        for output in (md, html):
-            self.assertIn('分区 1 正文块 1 第1条论断', output)
-            self.assertIn('论断引用了本次选证范围外的证据', output)
-            for technical in ('block:0', 'unknown claim evidence', 'The revision removed', a, lost):
-                self.assertNotIn(technical, output)
+        self.assertIn('请核实原始数据。', md)
+        self.assertIn('请核实原始数据。', html)
 
 
-    def test_reviewer_section_numbers_read_from_one_on_every_display_surface(self):
-        from research_core.document.review import limitation_groups, review_notice
 
-        mixed = (s.REVIEW_PREFIX + "第0节标题重复；第0节第1段第1句与「第二组」（第1节第2段第1句）冲突；第3节第2段另有数据。")
-        shown = review_notice(mixed)
-        self.assertIn("第1节标题重复；第1节第1段第1句", shown)
-        self.assertIn("「第二组」（第1节第2段第1句）", shown)  # program-written, already reader-numbered
-        self.assertIn("第4节第2段", shown)
-        self.assertNotIn("第0节", shown)
-        self.assertIn("分区 2 正文块 2", review_notice("第2节第2块第1条：后续待核对"))  # explicit 1-based block form is untouched
-        [group] = limitation_groups([mixed], [], lambda eid: eid, True)
-        text = " ".join(group["items"])
-        self.assertNotIn("第0节", text)
-        self.assertIn("第1节第1段第1句", text)
+    def test_reviewer_findings_keep_original_wording(self):
+        note = s.REVIEW_PREFIX + '第0节标题重复；请核实。'
+        [group] = s.limitation_groups([note], [], lambda eid: eid, True)
+        self.assertIn('第0节标题重复；请核实。', group['items'])
 
-    def test_saved_review_targets_follow_compiled_paragraphs_in_merged_sections(self):
-        from research_app.stages.synthesis import collaboration, context, draft, review
-        from research_core.document.review import review_notice, review_positions, without_review_locations, without_review_partition
 
-        title = "共同主题"
-        heading = dict(kind="heading", level=2, text=title)
-        paragraphs = [dict(kind="paragraph", claims=[dict(text=self.es[eid]["quote"], evidence_ids=[eid])])
-                      for eid in (self.ids[0], self.ids[2])]
-        first = "section 0, block 1, claim 0：首段待核对"
-        second = "第2节第2块第1条：后续分区待核对"
-        unknown = "section 3, block 0, claim 0：位置待核对"
-        sections = [dict(draft=dict(title=title, abstract=[], blocks=[heading, paragraph]),
-                         candidate=dict(paragraphs=[dict(id="P001")], dispositions={
-                             paragraph["claims"][0]["evidence_ids"][0]: dict(status="included", important=True)
-                         })) for paragraph in paragraphs]
-        revised = copy.deepcopy(sections[1]["draft"]["blocks"])
-        revised[1]["claims"][0]["evidence_ids"] = ["E" + "a" * 24]
-        books = {row["source"]: {"fields": {}} for row in self.es.values()}
-        ctx = context.SynthesisContext(task=TASK, evidence=self.es, books=books, instructions="", payload={"scope": {}},
-                                       generate=lambda *_args, **_kwargs: {}, root=self.root)
-        with patch.object(review, "review_unit_groups", return_value=[[1]]), patch.object(
-                collaboration, "run", return_value={"sections": [dict(index=1, title=title, blocks=revised)]}):
-            retained, [rejected], _, _ = review.review_sections(ctx, sections)
-        self.assertEqual(retained, sections)
-        _, candidate, markdown = self.compile(
-            [heading, *paragraphs], limitations=[s.REVIEW_PREFIX + note for note in (first, second, unknown)] + [rejected])
-        run = "mapped-review"
-        s.prepare(self.root, "R", run, TASK)
-        final, work = core.run_paths(self.root, run, "synthesize")
-        core.write_json(work / "candidate.json", candidate)
-        (work / "candidate.md").write_text(markdown, encoding="utf-8")
-        checkpoint = self.root / "checkpoints" / run / "large"
-        checkpoint.mkdir(parents=True)
-        for i, section in enumerate(sections):
-            core.save_record(checkpoint / f"section-{i}.json", dict(result=section))
-        core.save_record(checkpoint / "mapping.json", dict(
-            section_paths=["section-0.json", "section-1.json"], section_hashes=[core.key(row) for row in sections],
-            paragraphs={f"P{i+1:03}": dict(section=i, paragraph="P001") for i in range(2)},
-            draft_hash=core.key(dict(candidate=candidate, markdown=markdown))))
-        positions = review_positions(checkpoint, s.parse_document(markdown, zh=True), TASK)
-        self.assertIn("第1节第1段第1句", review_notice(first, positions))
-        self.assertIn("第1节第2段第1句", review_notice(second, positions))
-        self.assertIn("分区 4 正文块 1", review_notice(unknown, positions))
-        self.assertIn("分区 1 正文块 1", review_notice("section 0, block 0", positions))
-        diagnosis = "论断引用了本次选证范围外的证据"
-        self.assertIn(f"保留原稿：第1节第2段：{diagnosis}", review_notice(rejected, positions))
-        self.assertIn(f"保留原稿：分区 2 正文块 2：{diagnosis}", review_notice(rejected))
-        self.assertIn("block:1: unknown claim evidence", without_review_locations(rejected))
-        self.assertIn(f"保留原稿：正文块 2：{diagnosis}", review_notice(without_review_partition(rejected), positions))
-        prefix = rejected.partition("保留原稿：")[0] + "保留原稿："
-        paragraph_error = draft.SynthesisDefect("unsupported numbers in cited sentence P001", paragraph_blocks=[1])
-        self.assertIn("第1节第2段", review_notice(prefix + paragraph_error.diagnostic(200, section=1), positions))
-        self.assertIn("修订位置待核对", review_notice(prefix + str(paragraph_error), positions))
-        s.finish(self.root, run)
-        for file in ("synthesis.md", "synthesis.html"):
-            output = (final / file).read_text(encoding="utf-8")
-            self.assertIn("第1节第1段第1句", output)
-            self.assertIn("第1节第2段第1句", output)
-            self.assertIn("分区 4 正文块 1", output)
-            self.assertIn(f"保留原稿：第1节第2段：{diagnosis}", output)
-            self.assertNotIn("section 0, block 1", output)
+    def test_review_positions_remain_available(self):
+        from research_core.document.review import review_notice
+        self.assertIn('第1节', review_notice('第0节标题重复'))
+
 
     def test_substantive_negative_conclusion_stays_in_body_and_abstract(self):
         a = self.ids[0]

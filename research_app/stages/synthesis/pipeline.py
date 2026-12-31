@@ -17,6 +17,8 @@ from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod, repair as repair_mod, review as review_mod
+from research_app.stages.synthesis import deduplicate as deduplicate_mod
+from research_app.stages.synthesis import wire as wire_mod
 
 
 def previous_section(index, *, previous_large, previous_receipt):
@@ -50,6 +52,8 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
     section_payload = {key: payload[key] for key in ("task", "scope")}
     section_payload.update(evidence=subset, feedback=[], section=section["title"],
                            outline=list(dict.fromkeys(row["title"] for row in outline["sections"])))
+    if necessary := context_mod.source_necessary_context(evidence, subset):
+        section_payload['necessary_source_context'] = necessary
     if prior:
         section_payload.update(prior_headings=prior["headings"],
                                prior_statements=prior["statements"])
@@ -62,7 +66,13 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         "Use at most two levels of subordinate headings (level 2 or 3). "
         "Use brief topic phrases for headings and put the main finding in the first cited body sentence. "
         "Start a paragraph for each distinct argument. Write each evidence-backed claim as one concise sentence. "
-        "Account for all and only the supplied section evidence.")
+        "Account for all and only the supplied section evidence. Preserve the precise uncertainty of every "
+        "limitation: if evidence does not establish whether the requested scope applies at all, do not "
+        "narrow this to whether its entire scope is covered. Preserve source time relationships.")
+    if necessary:
+        section_instructions += ("\nThe supplied necessary_source_context contains selected source text assigned "
+                                 "to other sections. Use it to interpret this section's evidence, including table "
+                                 "notes; do not treat it as a section evidence ID or claim it is missing.")
     if prior:
         section_instructions += (
             "\nEarlier parts of the same section already used the supplied prior_headings and stated the supplied "
@@ -103,6 +113,11 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             section_title=section["title"], section_number=index + 1, restore=restore)
         result = dict(candidate=candidate, draft=draft)
     if cached or inherited:
+        borrowed = set(result.get('borrowed_evidence', ()))
+        permitted = context_mod.source_necessary_evidence(evidence, subset)
+        if borrowed - permitted.keys():
+            raise ValueError('已保存分节借用的证据不属于同源必要上下文')
+        subset.update({eid: permitted[eid] for eid in borrowed})
         candidate, markdown = document.compile_draft(result["draft"], subset, task,
                                                         result["candidate"]["review"], max_heading_level=3)
         candidate["references"] = references.reference_rows(candidate, subset, books)
@@ -114,7 +129,7 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         if inherited:
             result = dict(result, candidate=candidate)
     if not cached:
-        common.save_record(section_path, dict(identity=identity, result=result))
+        common.save_record(section_path, dict(identity=identity, result=result), overwrite=section_path.is_file())
     return result
 
 
@@ -130,18 +145,13 @@ def build_group(group, generate, *, ctx, outline, revision):
 
 
 def merged_validation(ctx, candidate_sections, outline):
-    evidence, task, zh = ctx.evidence, ctx.task, ctx.zh
-    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections)
+    evidence, task = ctx.evidence, ctx.task
+    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, candidate_sections, evidence)
     try:
         body, markdown, _ = document.compile_body(draft, evidence, task)
     except ValueError as exc:
         raise draft_mod.locate_defect(exc, draft, task) from exc
-    document.validate_sections(document.parse_document(markdown, zh=zh))
     return draft, dispositions, mapping, summaries, body, markdown
-
-
-def strip(text):
-    return re.sub(r"^(?:[一二三四五六七八九十百]+、|（[^）]+）|\d+\.\s*)", "", text).strip()
 
 
 def revalidated(ctx, draft, section, *, title):
@@ -151,54 +161,23 @@ def revalidated(ctx, draft, section, *, title):
     """
     part = section["draft"]
     subset = {eid: ctx.evidence[eid] for eid in section["candidate"]["dispositions"]}
+    permitted = context_mod.source_necessary_evidence(ctx.evidence, subset)
+    cited = {eid for block in draft['blocks'] for eid in draft_mod.block_evidence(block)}
+    foreign = cited - subset.keys()
+    if foreign - permitted.keys():
+        raise ValueError('分节修订引用超出同源必要证据')
+    subset.update({eid: permitted[eid] for eid in foreign})
     candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
         draft, subset, ctx.task, ctx.books, section_title=title,
         retained=context_mod.retained_evidence(section["candidate"]), importance=part.get("important_evidence"),
         limitations=part.get("limitations", []), allow_open_omissions=True)
-    return dict(candidate=candidate, markdown=markdown, draft=normalized)
+    return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                borrowed_evidence=sorted(set(section.get('borrowed_evidence', ())) | foreign))
 
-
-def repeated_heading_repair(ctx, candidate_sections, outline, message, attempt):
-    """Rename only the later subheading that duplicates an earlier section's heading."""
-    evidence, generate, root, task = ctx.evidence, ctx.generate, ctx.root, ctx.task
-    match = re.fullmatch(r"duplicate section headings: (.+) / (.+)", message)
-    if not match:
-        return None
-    earlier, later = strip(match[1]), strip(match[2])
-    for index in reversed(range(len(candidate_sections))):
-        section = candidate_sections[index]
-        blocks = section["draft"]["blocks"]
-        hit = next((i for i, block in enumerate(blocks) if block.get("kind") == "heading"
-                    and strip(str(block.get("text", ""))) == later), None)
-        if hit is None:
-            continue
-        subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-        text = (f"This heading duplicates or nearly duplicates the earlier heading「{earlier}」of another part "
-                "of the article. Replace it with a distinct, more specific topic phrase; keep the heading's "
-                "level and do not change its meaning.")
-        defect = draft_mod.SynthesisDefect(text, blocks={hit: [text]})
-        title = outline["sections"][index]["title"]
-        repaired = repair_mod.targeted_repair(generate, root / f"merge-repair-{index}", section["draft"], defect, subset,
-                                   task, section_title=title, attempt=attempt)
-        updated = list(candidate_sections)
-        updated[index] = revalidated(ctx, repaired, section, title=title)
-        return updated
-    return None
 
 
 def merge_with_repairs(ctx, candidate_sections, outline, review_notes):
-    budget = synthesis_contracts_mod.MERGE_HEADING_REPAIRS
-    for attempt in range(budget + 1):
-        try:
-            return candidate_sections, merged_validation(ctx, candidate_sections, outline)
-        except ValueError as exc:
-            repaired = repeated_heading_repair(ctx, candidate_sections, outline, str(exc), attempt) if attempt < budget else None
-            if repaired is None:
-                raise
-            note = "终稿重复小标题已定向修复：" + str(exc)[:200]
-            if repaired != candidate_sections and note not in review_notes:
-                review_notes.append(note)
-            candidate_sections = repaired
+    return candidate_sections, merged_validation(ctx, candidate_sections, outline)
 
 
 def save_sections(ctx, sections):
@@ -321,7 +300,7 @@ def semantic_defect(index, *, issues, located):
         if issue.get("suggestion"):
             detail += "建议：" + issue["suggestion"]
         messages.setdefault(issue["block"], []).append(detail)
-        sentences.setdefault(issue["block"], {})[issue["claim"]] = dict(claim=issue["claim"])
+        sentences.setdefault(issue["block"], {})[issue.get("claim")] = dict(claim=issue.get("claim"))
     return draft_mod.SynthesisDefect("AI semantic review findings", blocks=messages,
                            sentences={block: list(rows.values()) for block, rows in sentences.items()})
 
@@ -332,25 +311,38 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
     # returned, not raised, and handled in section order below exactly as a serial run would.
     section, title = sections[index], outline["sections"][index]["title"]
     subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-    named = sorted({other for number in located[index] for other in issues[number]["sections"]})
-    deletions = []
+    permitted = context_mod.source_necessary_evidence(evidence, subset)
+    named = set()
+    for number in located[index]:
+        issue = issues[number]
+        block = issue.get('block')
+        if type(block) is int and 0 <= block < len(section['draft']['blocks']):
+            sources = {evidence[eid]['source'] for eid in draft_mod.block_evidence(section['draft']['blocks'][block])
+                       if eid in evidence}
+            named.update(eid for eid in issue.get('evidence_ids', [])
+                         if eid in permitted and permitted[eid]['source'] in sources)
+    subset.update({eid: permitted[eid] for eid in named})
+    context_ids = {eid for number in located[index] for eid in issues[number].get('evidence_ids', [])} - subset.keys()
+    support_context = {eid: context_mod.synthesis_evidence_view(evidence[eid]) for eid in context_ids}
     try:
         repaired = repair_mod.targeted_repair(
             generate, root / f"semantic-repair-{index}", section["draft"],
             semantic_defect(index, issues=issues, located=located), subset, task, section_title=title, attempt=0,
-            advisory=True, deletions=deletions,
-            sentences=patch_mod.sentences({other: sections[other]["draft"] for other in named}))
+            advisory=True, support_context=support_context, migration=True,
+            additional_evidence={eid for number in located[index] for eid in issues[number].get("evidence_ids", [])})
     except ValueError as exc:
         return exc
-    return repaired, [dict(row, section=index) for row in deletions]
+    return repaired
 
 
-def check_abstract(result, *, ctx, abstract_repairs, included):
+def check_abstract(result, *, ctx, abstract_repairs, included, units, latest=None):
     evidence, generate, root, zh = ctx.evidence, ctx.generate, ctx.root, ctx.zh
     raw = deepcopy(result)
+    if latest is not None:
+        latest[:] = [raw]
     try:
         document.draft_fields(result, ("abstract",), label="global abstract")
-        repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh)
+        repair_mod.abstract_claim_errors(result["abstract"], evidence, included, zh, units)
     except ValueError as error:
         failure = error
     else:
@@ -358,10 +350,10 @@ def check_abstract(result, *, ctx, abstract_repairs, included):
     # A rejected abstract gets one sentence-level patch with the evidence that holds the reported number.
     if abstract_repairs[0]:
         abstract_repairs[0] -= 1
-        patched = repair_mod.repair_global_abstract(generate, root, result["abstract"], evidence, included, zh)
+        patched = repair_mod.repair_global_abstract(generate, root, result["abstract"], evidence, included, zh, units)
         if patched is not None:
             try:
-                repair_mod.abstract_claim_errors(patched, evidence, included, zh)
+                repair_mod.abstract_claim_errors(patched, evidence, included, zh, units)
             except ValueError as again:
                 failure = again
             else:
@@ -401,21 +393,13 @@ def build_sections(ctx, outline, revision):
             for section in group]
 
 
-def unbacked_deletions(sections, before):
-    """Sections whose review deleted a sentence, but the sentence kept for it did not pass the program checks."""
-    places = patch_mod.duplicate_places({index: section["draft"] for index, section in enumerate(sections)})
-    return [index for index, (section, original) in enumerate(zip(sections, before))
-            if set(section["draft"].get("duplicate_evidence", ()))
-            - set(original["draft"].get("duplicate_evidence", ())) - places.keys()]
-
-
 def review_and_merge(ctx, outline, sections):
     """Advisory review of the sections, then the merged program validation with bounded heading repairs.
 
     Returns the sections, the merged document, the process notes and the AI opinions left open.
     """
     before_review = deepcopy(sections)
-    sections, review_notes, review_opinions, review_material = review_mod.review_sections(ctx, sections)
+    sections, review_notes, review_opinions, review_material, duplicates = review_mod.review_sections(ctx, sections)
     reverted = []
     for index, section in enumerate(sections):
         allowed = set(section["candidate"]["dispositions"])
@@ -433,12 +417,6 @@ def review_and_merge(ctx, outline, sections):
         review_opinions = review_material
         review_notes.append("复核修订引用了本节证据集之外的证据，已保留复核前原稿："
                             + ", ".join(map(str, reverted)))
-    # A deletion rests on the sentence kept for it: losing that sentence restores the deleted one.
-    while lost := unbacked_deletions(sections, before_review):
-        for index in lost:
-            sections[index] = before_review[index]
-        review_opinions = review_material
-        review_notes.append("复核删除重复句所保留的句子未通过程序校验，已保留复核前原稿：" + ", ".join(map(str, lost)))
     try:
         sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
     except (host.ModelTransportError, host.OutputTruncated):
@@ -453,7 +431,7 @@ def review_and_merge(ctx, outline, sections):
         reason = exc.diagnostic(300) if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:300]
         review_notes.append("复核修订引入终稿程序校验失败，已保留复核前原稿：" + reason)
         sections, merged = merge_with_repairs(ctx, sections, outline, review_notes)
-    return sections, merged, review_notes, review_opinions
+    return sections, merged, review_notes, review_opinions, duplicates
 
 
 def global_audit(ctx, outline, sections, merged):
@@ -472,13 +450,14 @@ def global_audit(ctx, outline, sections, merged):
         if payload.get(key):
             global_payload[key] = payload[key]
     issue_path = root / "global-issues.json"
-    identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate)])
+    identity = common.key([global_prompt, global_payload, collaboration.execution_key(generate),
+                           wire_mod.REVIEW_EVIDENCE_PROTOCOL])
     def validate_global(result):
         common.fields(result, ("issues",), label="global body audit")
         issues = result["issues"]
         for issue in issues:
-            common.fields(issue, ("sections", "problem"),
-                          ("block", "claim", "type", "evidence_ids", "suggestion"), label="global section issue")
+            common.fields(issue, ("sections", "problem", "type"),
+                          ("block", "claim", "evidence_ids", "suggestion", "other"), label="global section issue")
             indices = issue["sections"]
             if (not isinstance(indices, list) or not indices
                     or any(type(i) is not int or not 0 <= i < len(sections) for i in indices)
@@ -494,10 +473,21 @@ def global_audit(ctx, outline, sections, merged):
                 raise ValueError("全局问题的 claim 必须是整数句子序号或 null")
             if issue.get("block") is not None:
                 slots = patch_mod.claim_slots(sections[indices[0]]["draft"]["blocks"][block])
-                if not slots or claim is None or not 0 <= claim < len(slots):
-                    issue["claim"] = None
+                if claim is not None and (not slots or not 0 <= claim < len(slots)):
+                    issue["block"] = issue["claim"] = None
             if issue.get("type", "other") not in synthesis_contracts_mod.SEMANTIC_ISSUE_TYPES:
                 raise ValueError("全局问题类型无效")
+            if issue.get('type') == 'repeated_fact':
+                other = issue.get('other')
+                drafts = {index: section['draft'] for index, section in enumerate(sections)}
+                first = (indices[0], issue.get('block'), issue.get('claim'))
+                if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
+                        or any(type(other[key]) is not int for key in ('section', 'block'))
+                        or other['claim'] is not None and type(other['claim']) is not int
+                        or patch_mod.sentence_at(drafts, first) is None
+                        or patch_mod.sentence_at(drafts, (other['section'], other['block'], other['claim'])) is None
+                        or first == (other['section'], other['block'], other['claim'])):
+                    raise ValueError('重复意见必须提供两处不同的有效原文位置')
             if (not isinstance(issue.get("evidence_ids", []), list)
                     or any(eid not in evidence for eid in issue.get("evidence_ids", []))
                     or not isinstance(issue.get("suggestion", ""), str)):
@@ -510,38 +500,90 @@ def global_audit(ctx, outline, sections, merged):
         return record["issues"]
 
     def audit_global():
-        _, found = calls.checked_call(
-            generate, global_prompt, global_payload, validate_global, attempts=3, error_prefix="全局正文审查校验失败：",
-            reject=lambda response, exc: draft_mod.save_rejected(root, "global-audit", response, exc))
+        try:
+            _, found = calls.checked_call(
+                generate, global_prompt, global_payload, validate_global, attempts=3, error_prefix="全局正文审查校验失败：",
+                reject=lambda response, exc: draft_mod.save_rejected(root, "global-audit", response, exc))
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except ValueError as exc:
+            found = [dict(sections=[0], problem="全局审查输出未通过格式校验，待研究者复核：" + str(exc)[:300])]
         return dict(identity=identity, issues=found), found
 
-    issues = calls.cached(issue_path, audit_global, read=read_global, reused=generate)
+    if issue_path.is_file() and common.load_record(issue_path).get("identity") != identity:
+        record, issues = audit_global()
+        common.save_record(issue_path, record, overwrite=True)
+    else:
+        issues = calls.cached(issue_path, audit_global, read=read_global, reused=generate)
     return issues, common.key(dict(identity=identity, issues=issues))
 
 
-def apply_deletions(ctx, outline, sections, merged, deletions, review_notes):
-    """Delete the repeated sentences once every rewrite is settled, so each check reads the sentence that stays.
-
-    Returns the sections, the merged document, the (section, block, claim) locations deleted and where the
-    survivors moved. A deletion that fails a check keeps its sentence and is disclosed.
-    """
+def record_duplicates(ctx, outline, sections, judged, uncertain):
+    """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
-    revised, refused, moved = patch_mod.delete_duplicates(drafts, deletions)
-    for number, reason in refused.items():
-        row = deletions[number]
-        title = outline["sections"][row["section"]]["title"]
-        found = patch_mod.sentence_at(drafts, (row["section"], row["block"], row["claim"]))
-        sentence = patch_mod.sentence_text(*found)[:80] if found else ""
-        review_notes.append(f"「{title}」重复句删除未通过程序检查，保留原稿：“{sentence}”（{reason}）")
-    try:
-        trial = [revalidated(ctx, revised[index], section, title=outline["sections"][index]["title"])
-                 if revised[index] != drafts[index] else section for index, section in enumerate(sections)]
-        trial_merged = merged_validation(ctx, trial, outline)
-    except ValueError as exc:
-        review_notes.append("重复句删除后未通过程序校验，保留原稿：" + str(exc)[:200])
-        return sections, merged, set(), {}
-    return trial, trial_merged, {(row["section"], row["block"], row["claim"])
-                                 for number, row in enumerate(deletions) if number not in refused}, moved
+    titles = {index: row["title"] for index, row in enumerate(outline["sections"])}
+    recorded = {}
+    for row in deduplicate_mod.deduplicate(ctx, drafts, titles, judged):
+        a, b = row['first'], row['second']
+        label = ('模型判为重复' if row['verdict'] == 'redundant' else
+                 '模型判为部分重复' if row['verdict'] == 'partial' else '拿不准')
+        reason = ('证据超出单次判断容量，未送交 AI' if row['verdict'] == 'oversized' else
+                  'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else '')
+        def source(unit):
+            notes = ''.join(f"；附注：{note}" for note in (unit['note'], unit['block_note']) if note)
+            return f"{unit['title']} {patch_mod.place_name(unit['place'])}：{unit['text']}{notes}"
+        uncertain.append(f"{label}：{source(a)}；{source(b)}；"
+                         f"相同数值：{'、'.join(row['numbers'])}；{reason}")
+        recorded[frozenset((a['place'], b['place']))] = len(uncertain) - 1
+    return recorded
+
+
+def verify_global_repairs(ctx, index, before, after, issues, numbers):
+    """A changed location is not a resolution; assess each finding against both drafts and evidence."""
+    relevant = {str(number): issues[number] for number in numbers}
+    ids = {eid for issue in relevant.values() for eid in issue.get("evidence_ids", [])}
+    ids.update(eid for draft in (before, after) for block in draft["blocks"]
+               for eid in draft_mod.block_evidence(block))
+    payload = dict(task=ctx.task, issues=relevant, before=before["blocks"], after=after["blocks"],
+                   evidence={eid: context_mod.synthesis_evidence_view(ctx.evidence[eid])
+                             for eid in sorted(ids) if eid in ctx.evidence})
+    necessary = context_mod.source_necessary_evidence(ctx.evidence, payload['evidence'])
+    if necessary:
+        payload['necessary_source_evidence'] = {eid: context_mod.synthesis_evidence_view(row)
+                                                for eid, row in necessary.items()}
+    prompt = ("Verify each global review finding against the before and after section and supplied source evidence. "
+              "A changed location alone does not resolve a finding. Check that supported substantive information "
+              "was preserved or correctly removed, including information moved to other blocks, and that scope and "
+              "period relationships remain supported. Return only {\"checks\":{\"issue_id\":"
+              "{\"status\":\"resolved|unresolved\",\"reason\":\"source-based reason\"}}}. "
+              "Omitted findings remain unresolved; do not infer a resolution.")
+    identity = common.key(["global-repair-verification-1", prompt, payload, collaboration.execution_key(ctx.generate)])
+    path = ctx.root / "global-repair-verification" / (identity + ".json")
+    def check(result):
+        common.fields(result, ("checks",), label="global repair verification")
+        checks = result["checks"]
+        if not isinstance(checks, dict) or not checks.keys() <= relevant.keys():
+            raise ValueError("verification checks must name supplied issues")
+        for row in checks.values():
+            common.fields(row, ("status", "reason"), label="global repair check")
+            if row["status"] not in ("resolved", "unresolved") or not common.nonempty(row["reason"]):
+                raise ValueError("verification requires status and reason")
+        return checks
+    def run():
+        try:
+            result, checks = calls.checked_call(ctx.generate, prompt, payload, check, attempts=2,
+                                                error_prefix="Global repair verification failed: ")
+        except (host.ModelTransportError, host.OutputTruncated):
+            raise
+        except ValueError:
+            result, checks = {"checks": {}}, {}
+        return dict(identity=identity, result=result), checks
+    def read(record):
+        if record["identity"] != identity:
+            raise ValueError("Global repair verification checkpoint mismatch")
+        return check(record["result"])
+    checks = calls.cached(path, run, read=read, reused=ctx.generate)
+    return {int(key) for key, row in checks.items() if row["status"] == "resolved"}
 
 
 def apply_audit(ctx, outline, sections, merged, issues, review_notes):
@@ -554,9 +596,13 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
     # program check (section and merged) or the original stays. Findings left unrepaired are disclosed.
     located = {}
     for number, issue in enumerate(issues):
-        if issue.get("block") is not None and issue.get("claim") is not None:
+        block = issue.get('block')
+        note_target = (block is not None and issue.get('claim') is None
+                       and sections[issue['sections'][0]]['draft']['blocks'][block].get('kind') == 'table'
+                       and 'note' in sections[issue['sections'][0]]['draft']['blocks'][block])
+        if issue.get("type") != "repeated_fact" and block is not None and (issue.get("claim") is not None or note_target):
             located.setdefault(issue["sections"][0], []).append(number)
-    resolved, deletions = set(), []
+    resolved = set()
     # Each located finding funds one attempt. Batch findings in the same section into a single call.
     repair_indices = list(located)
 
@@ -569,7 +615,7 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
         try:
             if isinstance(outcome, ValueError):
                 raise outcome
-            repaired, removals = outcome
+            repaired = outcome
             updated = revalidated(ctx, repaired, section, title=title)
             diagnostic_section = None
             if updated["draft"]["blocks"] != part["blocks"]:
@@ -577,28 +623,14 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
                 trial[index] = updated
                 merged = merged_validation(ctx, trial, outline)
                 sections = trial
-            elif not removals:
+            else:
                 raise ValueError("定向修改未改动任何正文块")
         except ValueError as exc:
             reason = (exc.diagnostic(200, section=diagnostic_section)
                       if isinstance(exc, draft_mod.SynthesisDefect) else str(exc)[:200])
             review_notes.append(f"「{title}」AI 语义审查意见的定向修改未通过程序校验，保留原稿：" + reason)
             continue
-        deletions += removals
-        for number in located[index]:
-            block, claim = (issues[number][field] for field in ("block", "claim"))
-            old_group, old_position = patch_mod.claim_slots(part["blocks"][block])[claim]
-            new_group, new_position = patch_mod.claim_slots(sections[index]["draft"]["blocks"][block])[claim]
-            old, new = old_group[old_position], new_group[new_position]
-            # A finding can be answered in the note alone: a missing report date added, or a wrong note deleted.
-            if repair_mod.patch_key(old) != repair_mod.patch_key(new):
-                resolved.add(number)
-    sections, merged, deleted, moved = apply_deletions(ctx, outline, sections, merged, deletions, review_notes)
-    resolved |= {number for index, numbers in located.items() for number in numbers
-                 if (index, issues[number]["block"], issues[number]["claim"]) in deleted}
-    if deleted:  # open findings are disclosed by position, so they follow the sentences that shifted
-        for issue in issues:
-            patch_mod.relocate(issue, issue["sections"][0], moved)
+        resolved.update(verify_global_repairs(ctx, index, part, updated["draft"], issues, located[index]))
     if repair_indices:
         save_sections(ctx, sections)
     common.save_record(root / "global-resolution.json", dict(resolved=sorted(resolved)), overwrite=True)
@@ -610,36 +642,91 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
     _, _, _, _, body, markdown = merged
-    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections)
-    open_issues = [issue for number, issue in enumerate(issues) if number not in resolved]
+    draft, dispositions, mapping, summaries = plan_mod.assemble_sections(outline, sections, ctx.evidence)
+    open_issues = [issue for number, issue in enumerate(issues)
+                   if number not in resolved and issue.get('type') != 'repeated_fact']
     parsed = document.parse_document(markdown, zh=zh)
     locations = assembled_section_locations(parsed, mapping, zh)
     location_args = dict(sections=sections, mapping=mapping, task=task)
     draft["omissions"].update(duplicate_reasons(dispositions, locations=locations, zh=zh, **location_args))
     included = {eid for eid, decision in dispositions.items() if decision["status"] != "omitted"}
     abstract_payload = dict(task=task, scope=payload["scope"], title=outline["title"], sections=summaries)
+    abstract_evidence = {eid: row for eid, row in evidence.items() if eid in included}
+    abstract_payload['evidence'] = context_mod.source_evidence_context(abstract_evidence, included)
     abstract_repairs = [synthesis_contracts_mod.SYNTHESIS_ABSTRACT_REPAIRS]
+    latest_abstract = []
+    abstract_notices = []
     section_paths = [f"section-{index}.json" for index in range(len(outline["sections"]))]
+    receipt = dict(paragraphs=mapping, section_paths=section_paths,
+                   section_hashes=[common.key(section) for section in sections])
+    receipt_path = root / "mapping.json"
+    previous = common.load_record(receipt_path) if receipt_path.exists() else None
+    if previous is not None:
+        if {k: v for k, v in previous.items() if k not in {"draft_hash", "abstract_identity"}} != receipt:
+            raise ValueError("分节合并凭据与实际稿件不一致")
+        if "abstract_identity" not in previous:
+            # Bind a legacy receipt before a new abstract checkpoint can be created.
+            # Multiple completed checkpoints cannot identify which one produced it.
+            completed = list((root / "abstract-review").glob("*/receipt.json"))
+            if len(completed) == 1:
+                identity = common.load_record(completed[0]).get("identity")
+                if identity == completed[0].parent.name:
+                    previous["abstract_identity"] = identity
+                    common.save_record(receipt_path, previous, overwrite=True)
     # The consistency check edits only draft limitations. Open findings are already the outcome of
     # bounded review and are retained individually, even when their text repeats another finding.
     statements, context = context_mod.opinion_context(body["units"], evidence)
+    # Limitations may concern selected source material omitted from the body.
+    context.update(context_mod.source_evidence_context(evidence, set(evidence)))
+    notes = [reader_finding(issue, locations=locations, **location_args) for issue in open_issues]
+    abstract_payload['unresolved_review_findings'] = [*review_opinions, *notes]
     audit = {}
+    withheld = [text for text in draft["limitations"] if text.startswith("扣下：")]
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-limitations") as pool:
         # Unit notices are program-owned and re-derived at compilation, not judged for currency.
         limitations_check = pool.submit(review_mod.current_limitations, [
-            text for text in draft["limitations"] if not text.startswith(document.UNIT_PREFIX[zh])], statements, generate,
-                                        root / "limitations.json", evidence=context)
-        result = collaboration.run(generate,
+            text for text in draft["limitations"] if not text.startswith((document.UNIT_PREFIX[zh], "扣下："))], statements, generate,
+                                        root / "limitations.json", evidence=context, retained=[*review_opinions, *notes],
+                                        task=task, sections=summaries)
+        try:
+            result = collaboration.run(generate,
             "Synthesize global abstract from the accepted section bodies. Return only {abstract:[{text,evidence_ids}]}. "
             "Use only evidence actually supporting accepted body claims. No new facts or conclusions. "
-            "If nothing was included, use []. " + synthesis_contracts_mod.ABSTRACT_CLAIMS_RULE,
+            "If nothing was included, use []. " + synthesis_contracts_mod.ABSTRACT_CLAIMS_RULE
+            + " Every abstract claim must cite at least one included evidence ID. The supplied evidence maps each "
+            "ID to its source text, anchors and scope; use those records to assess and cite support. "
+            + " unresolved_review_findings are body statements whose accuracy is still disputed: do not carry "
+            "the disputed assertion into the abstract. Do not expand an abbreviation that the accepted body leaves "
+            "abbreviated.",
             abstract_payload, stage="synthesis", checkpoint=root / "abstract-review",
-            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included),
+            protocol=collaboration.SYNTHESIS_ABSTRACT_PROTOCOL,
+            expected={"abstract": "list"}, audit=audit, validate_result=partial(check_abstract, ctx=ctx, abstract_repairs=abstract_repairs, included=included,
+                                    units=body["units"], latest=latest_abstract),
             invalid_output=host.InvalidModelOutput,
             review_scope="Review only the abstract for fidelity to the accepted body, source attribution, "
-                         "numerical accuracy, qualifications and exact included-evidence support. "
+                         "numerical accuracy, qualifications and exact included-evidence support. Report an abstract "
+                         "sentence that repeats an assertion disputed in unresolved_review_findings or expands an "
+                         "abbreviation the accepted body does not expand. "
                          "Do not revise or reopen the accepted body.")
-    kept = limitations_check.result()
+        except collaboration.ReviewBlocked as exc:
+            raw = latest_abstract[-1].get('abstract', []) if latest_abstract else []
+            claims = raw if isinstance(raw, list) else []
+            accepted = []
+            for index, claim in enumerate(claims):
+                try:
+                    repair_mod.abstract_claim_errors([claim], evidence, included, zh, body["units"])
+                except (ValueError, KeyError, TypeError) as error:
+                    abstract_notices.append(f'扣下：摘要第 {index + 1} 句：{claim}（{error}）')
+                else:
+                    accepted.append(claim)
+            if not accepted:
+                abstract_notices.append('摘要未能生成可核验的句子，留待研究者补充。')
+            abstract_notices.append(collaboration.OPEN_PREFIX + '摘要复核未完成：' + str(exc)[:300])
+            result = {'abstract': accepted}
+            audit['receipt_hash'] = '未完成'
+    if included and not result['abstract'] and not abstract_notices:
+        abstract_notices.append('摘要未能生成可核验的句子，留待研究者补充。')
+    kept = [*withheld, *abstract_notices, *limitations_check.result()]
     draft["abstract"] = result["abstract"]
     other_opinions = [*review_opinions, *collaboration.open_notes(audit)]
     review = dict(method="same_context", origin="分节证据及逻辑审查；全局审查凭据 " + audit_key
@@ -655,29 +742,43 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
         candidate["references"] = references.reference_rows(candidate, evidence, books)
         return candidate, text
 
-    notes = [reader_finding(issue, locations=locations, **location_args) for issue in open_issues]
     candidate, markdown = compile_final(notes, review_notes)
-    receipt = dict(paragraphs=mapping, section_paths=section_paths,
-                   section_hashes=[common.key(section) for section in sections])
-    receipt_path = root / "mapping.json"
-    if receipt_path.exists():
-        previous = common.load_record(receipt_path)
-        if {k: v for k, v in previous.items() if k != "draft_hash"} != receipt:
+    identity = audit.get("identity")
+    old_identity = previous.get("abstract_identity") if previous else None
+    if any(value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value))
+           for value in (identity, old_identity)):
+        raise ValueError("分节合并凭据与实际稿件不一致")
+    changed = bool(identity and old_identity and identity != old_identity)
+    archive = root / "mapping-revisions"
+    prior_version = archive / (identity + ".json") if changed else None
+    check = common.load_record(prior_version) if prior_version and prior_version.exists() else (None if changed else previous)
+    if check is not None:
+        if (check.get("abstract_identity", identity) != identity
+                or {k: v for k, v in check.items() if k not in {"draft_hash", "abstract_identity"}} != receipt):
             raise ValueError("分节合并凭据与实际稿件不一致")
         previous_notes = dict.fromkeys(tuple(map(strip_locations, review_notes))
                                        for strip_locations in (without_review_partition, without_review_locations))
         for process_notes, version in product(previous_notes, (None, "partition", "local", "original")):
-            if previous["draft_hash"] == common.key(dict(candidate=candidate, markdown=markdown)):
+            if check["draft_hash"] == common.key(dict(candidate=candidate, markdown=markdown)):
                 break
             legacy = notes if version is None else [
                 legacy_finding(issue, summaries=summaries, version=version, **location_args) for issue in open_issues]
             candidate, markdown = compile_final(legacy, process_notes)
-        if previous["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
+        if check["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
             raise ValueError("分节合并凭据与实际稿件不一致")
     document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)
-    if not receipt_path.exists():
+    if previous is None or changed:
+        if changed:
+            old_path = archive / (old_identity + ".json")
+            if old_path.exists():
+                if common.load_record(old_path) != previous:
+                    raise ValueError("分节合并凭据与实际稿件不一致")
+            else:
+                common.save_record(old_path, previous)
         receipt["draft_hash"] = common.key(dict(candidate=candidate, markdown=markdown))
-        common.save_record(receipt_path, receipt)
+        if identity:
+            receipt["abstract_identity"] = identity
+        common.save_record(receipt_path, receipt, overwrite=changed)
     return candidate, markdown
 
 
@@ -686,10 +787,38 @@ def run(ctx):
     revision = revision_of(ctx)
     outline = plan_mod.synthesis_outline(ctx, ctx.root / "outline.json")
     sections = build_sections(ctx, outline, revision)
-    sections, merged, review_notes, review_opinions = review_and_merge(ctx, outline, sections)
+    judged, uncertain, review_notes = {}, [], []
+    record_duplicates(ctx, outline, sections, judged, [])
+    sections, merged, notes, review_opinions, duplicates = review_and_merge(ctx, outline, sections)
+    review_notes += notes
     save_sections(ctx, sections)
     issues, audit_key = global_audit(ctx, outline, sections, merged)
+    for issue in issues:
+        if issue.get('type') == 'repeated_fact':
+            duplicates.append(review_mod.duplicate_finding(sections, dict(issue, section=issue['sections'][0]),
+                                                           ctx.evidence))
     sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes)
+    # Review and revision can change sentences: only pairs not judged before are asked about.
+    recorded = record_duplicates(ctx, outline, sections, judged, uncertain)
+    def judge_changed(units):
+        prompt = ('Judge whether the two supplied current draft units repeat the same assertion. Return only '
+                  '{"verdicts":[{"pair":1,"verdict":"redundant"}]}; verdict is redundant, analysis, '
+                  'partial, different, or uncertain. Mark partial when a fact repeats but either unit has unique '
+                  'fields. Use each unit’s cited evidence to distinguish scopes and preserve substantive analysis.')
+        return deduplicate_mod.judge(ctx, units, [(0, 1)], prompt=prompt)[0]
+    for finding in duplicates:
+        notice = review_mod.final_duplicate_notice(sections, finding, ctx.evidence, judge_changed)
+        if notice:
+            pair = frozenset((place['section'], place['block'], place.get('claim')) for place in finding['places'])
+            if pair in recorded and not notice.startswith('原审查位置已变化或失效'):
+                uncertain[recorded[pair]] += '；' + notice
+            else:
+                uncertain.append(notice)
+                if not notice.startswith('原审查位置已变化或失效'):
+                    recorded[pair] = len(uncertain) - 1
+    common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(uncertain))),
+                       overwrite=True)
+    save_sections(ctx, sections)
     return finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved)
 
 
@@ -722,8 +851,8 @@ def synthesis_job(folder, state, generate):
                 or frozen.get("source_context", {}) != source_context):
             raise ValueError("综合所用的输入、任务或来源上下文已变化，请重新发起。")
     instructions = (
-        "Synthesize all evidence under this task. Return the structured draft defined below. "
-        "The host derives numbering, citation markers, mappings, bibliography and review receipt.\n" + synthesis_contracts_mod.SYNTHESIS
+        "Synthesize all evidence under this task. Return the structured draft defined below.\n"
+        + synthesis_contracts_mod.SYNTHESIS
         + "\n" + synthesis_contracts_mod.PARAGRAPH_CONTEXT_RULE)
     payload = {"task": task, "scope": snapshot["objective"], "evidence": evidence,
                "feedback": state["feedback"]}
@@ -772,6 +901,8 @@ def synthesis_job(folder, state, generate):
     common.save_record(work / "usage.json", usage, overwrite=True)
     projects.save(work / "candidate.json", candidate)
     common.atomic(work / "candidate.md", markdown.encode())
+    notices = common.load_record(checkpoint / 'large' / 'numeric-duplicate-notices.json')
+    common.atomic(work / 'duplicate-notices.md', document.duplicate_notices_markdown(notices))
     state["phase"] = "draft_review"
 
 

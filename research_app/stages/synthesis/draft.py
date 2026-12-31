@@ -1,12 +1,15 @@
 """Synthesis drafting: draft validation, stored drafts and section units."""
 from collections import defaultdict, Counter
 from copy import deepcopy
+import json
 import re
 from pathlib import Path
 
 from research_core import common
 from research_core import document
 from research_core.document.review import locate_review_blocks
+from research_core.document.syntax import ids
+from research_core.document.validate import unit_statement
 from research_app import calls, host, references
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod
@@ -74,6 +77,22 @@ def block_evidence(block):
 
     walk(block)
     return found
+
+
+def table_note_error(block, evidence):
+    """Mechanical citation and number errors in an independently cited table note."""
+    if not isinstance(block, dict) or 'note_evidence_ids' not in block:
+        return None
+    try:
+        if block.get('kind') != 'table' or not block.get('note'):
+            raise ValueError('note evidence requires a table note')
+        refs = ids(block['note_evidence_ids'], document.EID, 'note evidence')
+        if not refs <= evidence.keys():
+            raise ValueError('unknown note evidence')
+        document.validate_claim_support(unit_statement(block['note']), refs, evidence, 'note', source_locators=True)
+    except (ValueError, KeyError, TypeError) as exc:
+        return str(exc)
+    return None
 
 
 def locate_defect(exc, draft, task, *, body=None, abstract=False):
@@ -161,6 +180,12 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     importance = list(dict.fromkeys([*(importance or []), *declared]))
     revision["limitations"] = list(limitations)
     zh = task["language"].lower().startswith("zh")
+    note_errors = {index: error for index, block in enumerate(revision['blocks'])
+                   if (error := table_note_error(block, evidence))}
+    if note_errors:
+        raise SynthesisDefect('invalid table note evidence',
+                              blocks={index: [error] for index, error in note_errors.items()},
+                              sentences={index: [dict(claim=None)] for index in note_errors})
     try:
         body, markdown, used = document.compile_body(
             revision, evidence, task, max_heading_level=3 if section_title is not None else 4)
@@ -171,7 +196,7 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     # Evidence of a deleted repeated sentence is stated by the sentence kept for it, so it is never missing.
     duplicates = set(revision.get("duplicate_evidence", ())) & evidence.keys()
     required = {eid for eid, row in evidence.items() if document.required_importance(row)} - duplicates
-    if section_title is not None and required and not body["units"]:
+    if section_title is not None and required and not body["units"] and not allow_open_omissions:
         raise EmptySectionDraft(section_number if section_number is not None else section_title, required)
     if importance is None or not importance:
         # An initial draft that names no important evidence is recorded by its actual citations, disclosed.
@@ -180,17 +205,10 @@ def validate_draft(draft, evidence, task, books, *, section_title=None, section_
     revision["limitations"] = list(limitations)
     revision["important_evidence"] = list(importance)
     covered = document.covered_evidence(body["units"], evidence)
+    covered.update(eid for note in body['notes'] for eid in note.get('evidence_ids', ()))
     missing = sorted(required - covered)  # hard: the program's own floor
     # The model's own report is advice, never a block.
     suggested = sorted(set(importance) - required - covered - duplicates)
-    if retained:
-        lost = sorted(eid for eid in retained["included"] - covered - duplicates
-                      if eid in retained["important"] or eid in set(importance) | required)
-        if lost:
-            raise SynthesisDefect(
-                "The revision removed important evidence that the accepted body included. "
-                "Keep each item in the body with its attribution: "
-                + "; ".join(f"{eid}: {evidence[eid]['summary']}" for eid in lost), missing=lost)
     revision["omissions"] = program_omissions(evidence, used, covered, set(importance) | required, zh, required,
                                               duplicates)
     review = dict(method="same_context", origin="后台语义审查",
@@ -255,6 +273,76 @@ def save_rejected(checkpoint, stage, response, reason, request=None):
         common.save_record(path, record)
 
 
+def withhold_invalid(draft, evidence, task, section_title):
+    """Remove individually invalid claims after repair, recording their original text and position."""
+    from research_app.stages.synthesis import patch as patch_mod
+
+    revised = deepcopy(draft)
+    notices, kept = [], []
+    zh = task["language"].lower().startswith("zh")
+
+    def withhold(position, content, reason):
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        notices.append(f"扣下：{section_title}，{position}：{text}（{reason}）")
+
+    for block_index, block in enumerate(revised.get("blocks", [])):
+        if isinstance(block, dict) and block.get("kind") == "heading":
+            kept.append(block)
+            continue
+        if error := table_note_error(block, evidence):
+            withhold(f"块 {block_index} 附注", block.pop('note', ''), error)
+            block.pop('note_evidence_ids', None)
+        before = len(notices)
+        for group in patch_mod.claim_groups(block) or ():
+            for position in reversed(range(len(group))):
+                if not isinstance(group[position], dict):
+                    withhold(f"块 {block_index}", group.pop(position), "不是带证据的语句对象")
+        slots = patch_mod.claim_slots(block)
+        if not slots and len(notices) == before:
+            withhold(f"块 {block_index}", block, "结构不符合正文块契约")
+            continue
+        errors = patch_mod.claim_errors(block, evidence, zh) if slots else {}
+        for ordinal in reversed(list(errors)):
+            group, position = slots[ordinal]
+            claim = group[position]
+            original = patch_mod.claim_sentence(claim)
+            reason = errors[ordinal]
+            if block.get("kind") == "table" and isinstance(claim.get("cells"), list):
+                refs = claim.get("evidence_ids", [])
+                rejected = []
+                for cell_index, cell in enumerate(claim["cells"]):
+                    try:
+                        if isinstance(cell, dict):
+                            from research_core.document.calculation import calculate
+                            calculate(cell['calculation'], refs, evidence)
+                        else:
+                            document.validate_claim_support(cell, refs, evidence, "cell", tabular=True)
+                    except (ValueError, KeyError, TypeError) as exc:
+                        if isinstance(cell, dict) or "unsupported numbers" in str(exc):
+                            rejected.append((cell_index, cell, str(exc)))
+                if rejected:
+                    trial = deepcopy(block)
+                    trial["rows"] = [deepcopy(claim)]
+                    for cell_index, _, _ in rejected:
+                        trial["rows"][0]["cells"][cell_index] = "—"
+                    if not patch_mod.claim_errors(trial, evidence, zh):
+                        for cell_index, cell, error in rejected:
+                            claim["cells"][cell_index] = "—"
+                            withhold(f"块 {block_index} 行 {ordinal} 列 {cell_index}", cell, error)
+                        continue
+            del group[position]
+            withhold(f"块 {block_index} 项 {ordinal}", original, reason)
+        if block.get("kind") in {"ul", "ol"}:
+            block["items"] = [item for item in block["items"] if item]
+        if patch_mod.claim_slots(block):
+            kept.append(block)
+        elif block.get("note"):
+            withhold(f"块 {block_index} 附注", block["note"], "所在正文块的语句均已扣下")
+    revised["blocks"] = patch_mod.without_empty_headings(kept)
+    revised["limitations"] = list(dict.fromkeys([*revised.get("limitations", []), *reversed(notices)]))
+    return revised, notices
+
+
 def build_unit(generate, checkpoint, task, evidence, books, instructions, payload, *, section_title,
                section_number=None, max_repairs=synthesis_contracts_mod.SYNTHESIS_MAX_REPAIRS, restore=None):
     """Draft and validate within the shared repair bound, redrafting an empty section at most once."""
@@ -262,33 +350,51 @@ def build_unit(generate, checkpoint, task, evidence, books, instructions, payloa
     draft = stored_draft(generate, checkpoint, instructions, payload, expected)
     importance, limitations = None, []
     redrafted = False
+    missing_attempted = False
     tried = set()
     for attempt in range(max_repairs + 1):
         try:
             candidate, markdown, normalized, importance, limitations = validate_draft(
                 draft, evidence, task, books, section_title=section_title, section_number=section_number,
                 importance=importance, limitations=limitations,
-                allow_open_omissions=attempt == max_repairs, restore=restore)
+                allow_open_omissions=attempt == max_repairs or redrafted or missing_attempted, restore=restore)
             return dict(candidate=candidate, markdown=markdown, draft=normalized,
                         importance=importance, limitations=limitations)
         except EmptySectionDraft as exc:
-            if redrafted:
-                raise EmptySectionDraft(exc.section, exc.missing, redrafted=True) from exc
             if attempt or not max_repairs:
                 raise
             draft = stored_draft(generate, checkpoint, instructions, payload, expected,
                                  validation_feedback=str(exc))
             redrafted = True
         except SynthesisDefect as exc:
-            if attempt == max_repairs or (not exc.blocks and not exc.missing):
+            if attempt == max_repairs:
+                withheld, notices = withhold_invalid(draft, evidence, task, section_title)
+                if not notices:
+                    raise
+                candidate, markdown, normalized, importance, limitations = validate_draft(
+                    withheld, evidence, task, books, section_title=section_title, section_number=section_number,
+                    importance=importance, limitations=limitations, allow_open_omissions=True, restore=restore)
+                return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                            importance=importance, limitations=limitations)
+            if not exc.blocks and not exc.missing:
                 raise
             try:
+                missing_attempted = missing_attempted or bool(exc.missing)
                 draft = repair_mod.targeted_repair(generate, checkpoint, draft, exc, evidence, task,
                                         section_title=section_title,
                                         attempt=attempt, tried=tried)
+            except (host.ModelTransportError, host.OutputTruncated):
+                raise
             except ValueError:
                 if exc.blocks:
-                    raise
+                    withheld, notices = withhold_invalid(draft, evidence, task, section_title)
+                    if not notices:
+                        raise
+                    candidate, markdown, normalized, importance, limitations = validate_draft(
+                        withheld, evidence, task, books, section_title=section_title, section_number=section_number,
+                        importance=importance, limitations=limitations, allow_open_omissions=True, restore=restore)
+                    return dict(candidate=candidate, markdown=markdown, draft=normalized,
+                                importance=importance, limitations=limitations)
                 # A missing-only repair that cannot produce a usable patch is disclosed, not hidden.
                 candidate, markdown, normalized, importance, limitations = validate_draft(
                     draft, evidence, task, books, section_title=section_title, section_number=section_number,

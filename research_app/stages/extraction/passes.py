@@ -329,11 +329,16 @@ def attach_source_context(item, chunk, chunks, visible):
                 item["indicator"] = row_label(item["quote"])
             elif not YEAR_COLUMN.fullmatch(legacy_label):
                 item["indicator"] = legacy_label
-    for field in validate.SOURCE_TEXT_FIELDS:
-        value = item.get(field)
-        if common.nonempty(value) and not validate.anchored_source_field(item, field):
-            # Unprinted provenance is left unspecified rather than invented.
+    # Unprinted provenance is left unspecified rather than invented; kept, it would cost the whole record.
+    for field in (*validate.SOURCE_TEXT_FIELDS, 'attribution', 'event_time'):
+        if not common.nonempty(value := item.get(field)):
+            continue
+        printed = (validate.anchored_source_field(item, field) if field in validate.SOURCE_TEXT_FIELDS
+                   else validate.anchored_text(item, value))
+        if not printed:
             item[field] = None
+    if item.get('attribution') is None:
+        item.pop('attribution', None)
 
 
 def unique_names(text, names):
