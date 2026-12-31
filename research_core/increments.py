@@ -33,8 +33,7 @@ def diagnostic_category(error):
         return "invalid_reference"
     if message.startswith(("existing numeric series", "duplicate requires equivalent numeric",
                            "duplicate contains a different comparable numeric", "numeric correction",
-                           "correction must", "same observation period", "update must",
-                           "Use the supplied annualized basis")):
+                           "correction must", "same observation period", "update must")):
         return "numeric_series"
     if message.startswith(("choose a semantic relation", "relation must", "related_ids contains duplicate",
                            "reason must", "current assertion already", "new information requires",
@@ -66,7 +65,7 @@ PROMPT = """比较每个目标与其候选：同一数值序列（指标定义�
 supplement：同一事项的更早期间数据，或新增的实质细节、条件
 5. conflict：可比断言不一致或同期不同值且无修订说明。
 6. new：完整范围无相关项；范围不完整或关系不明判 pending。
-只返回 JSON 对象，每个目标 T 键对应 {"relation":"关系名","related_ids":["C键"],"increment":"增量","reason":"理由"}，不得添加其他顶层键。C 键只能取该目标 candidates 中的唯一 ID，并在 candidate_pool 查找。reason 为非空中文；increment 为字符串。new 的 related_ids 和 increment 均为空；duplicate 的 increment 为空；pending 可为空。supplement、later_observation_or_event、conflict、corroboration 的 related_ids 和 increment 均非空。数值修订引用一个数值候选且 increment 为空。duplicate 只能引用 equivalence_candidates。若提供 validation_feedback，修正该目标并返回全部四字段。"""
+只返回 JSON 对象，每个目标 T 键对应 {"relation":"关系名","related_ids":["C键"],"increment":"增量","reason":"理由"}，不得添加其他顶层键。C 键只能取该目标 candidates 中的唯一 ID，并在 candidate_pool 查找。reason 为非空中文；increment 为字符串。new 的 related_ids 和 increment 均为空；duplicate 的 increment 为空；pending 可为空。supplement、later_observation_or_event、conflict、corroboration 的 related_ids 和 increment 均非空。数值修订引用一个数值候选且 increment 为空，reason 根据原文说明修订方向及理由。duplicate 只能引用 equivalence_candidates。若提供 validation_feedback，修正该目标并返回全部四字段。"""
 
 TEXT_FIELDS = ("summary", "quote", "subjects", "indicator", "geography", "reference_period", "event_time",
                "publication_date", "value", "unit", "value_literal", "basis", "qualifier",
@@ -127,11 +126,11 @@ def comparable_signature(atom):
 
 
 def batch_signature(atom):
-    """Identity of one assertion inside a single document, or None when it is not certain.
+    """Identify a candidate pair inside one document, or None when uncertain.
 
-    Wording (summary) and location (relation_anchors) are ignored; period and indicator must be
-    known. The number must occur exactly once in the quotation, so its position and the words
-    around it (which carry the direction) identify the assertion among several in one sentence."""
+    Summary and location (relation_anchors) are ignored; period and indicator must be
+    known. The number must occur exactly once in the quotation. A match alone does not
+    establish that differently worded summaries describe the same assertion."""
     known = lambda v: nonempty(v) and v != "unknown"
     squeeze = lambda text: "".join(str(text or "").split())
     quote, literal = squeeze(atom.get("quote")), squeeze(atom.get("value_literal"))
@@ -139,11 +138,9 @@ def batch_signature(atom):
             or not known(atom.get("indicator")) or not known(atom.get("reference_period"))):
         return None
     at = quote.index(literal)
-    summary = str(atom.get("summary") or "")
     return key([atom["source_hash"], quote, at, [atom.get(k) for k in (
         "value", "value_literal", "unit", "reference_period", "indicator", "basis", "qualifier",
-        "geography", "original_institution", "subjects")],
-        bool(DECLINE.search(summary)), bool(RISE.search(summary.replace("负增长", "")))])
+        "geography", "original_institution", "subjects")]])
 
 
 def source_details(project):
@@ -208,44 +205,6 @@ def release_date(atom):
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
         return None
-
-
-DECLINE = re.compile(r"decreas|declin|\bfell\b|\bfall|contract|\bdrop|negative|下降|下滑|下跌|减少|萎缩|收缩|回落|降幅|跌幅|负增长", re.I)
-RISE = re.compile(r"increas|\bgr[eo]w|\bros[ei]|\brise|expan|上升|上涨|增长|增加|提高|扩张|增幅", re.I)
-
-
-def signed_value(atom):
-    """Signed number from printed sign or adjacent source verb; None when not unambiguous.
-
-    Atoms keep a verbal decrease as a positive value plus decline wording in the quote."""
-    literal, quote = str(atom.get("value_literal") or ""), str(atom.get("quote") or "")
-    try:
-        from research_core.numbers import normalize_number
-        number = Decimal(normalize_number(str(atom.get("value"))))
-    except InvalidOperation:
-        return None
-    if not number.is_finite() or not literal or quote.count(literal) != 1:
-        return None
-    if number < 0 or literal.lstrip().startswith(("-", "−")):
-        return -abs(number)
-    # Only wording after the preceding number can describe this value.
-    before = re.split(r"\d", quote[:quote.index(literal)][-40:])[-1]
-    down = bool(DECLINE.search(before))
-    up = bool(RISE.search(before.replace("负增长", "")))
-    if down and up:
-        return None
-    return -number if down else number
-
-
-def revision_note(prior, atom):
-    """Direction and size of a numeric revision, computed by the host, never by the model."""
-    a, b = signed_value(prior), signed_value(atom)
-    if a is None or b is None or prior.get("unit") != atom.get("unit"):
-        return "程序未能确定修订方向，以前后原文为准"
-    delta = b - a
-    if not delta:
-        return f"程序计算：{a} 修订为 {b}，数值未变"
-    return f"程序计算：由 {a} 修订为 {b}（{'上修' if delta > 0 else '下修'} {abs(delta)}）"
 
 
 def latest_preceding(target, prior_id, candidates):
@@ -349,14 +308,6 @@ def decision(row, allowed, complete, *, target=None, candidates=None, entries=No
                     latest = max(newer.values())
                     raise ValueError("update must use the latest estimate for the referenced observation period: "
                                      + ", ".join(alias for alias, day in newer.items() if day == latest))
-        bases = [str(atom.get("basis") or "") for atom in
-                 [target, *(candidates[k][1] for k in ids)]]
-        annualized = r"annualized|annualised|年化|折年率"
-        yoy = r"同比|year[- ]on[- ]year|year[- ]over[- ]year|\byoy\b"
-        if (all(re.search(annualized, basis, re.I) and not re.search(yoy, basis, re.I)
-                for basis in bases)
-                and re.search(yoy, row["reason"] + " " + row["increment"], re.I)):
-            raise ValueError("Use the supplied annualized basis; do not describe it as year-on-year.")
     if relation == "corroboration" and candidates is not None:
         if not all(independent_origin(target, candidates[k][1], entries, origins) for k in ids):
             raise ValueError("same release, same-source or copied content is not independent corroboration")
@@ -461,29 +412,23 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                         and any(k not in targets[alias]["independent_candidates"] for k in ids)):
                     raw.update(relation="pending", increment="",
                                reason="引用包含同源或同一发布的信息，不能确认独立佐证；实质关系待判断")
-                if (raw["relation"] in {"update", "correction"} and isinstance(ids, list)
+                if (raw["relation"] == "update" and isinstance(ids, list)
                         and ids and all(isinstance(k, str) and k in local for k in ids)
                         and len(ids) == len(set(ids))):
                     resolved = [latest_preceding(atom, k, local) for k in ids]
                     if resolved != ids:
                         raw["related_ids"] = list(dict.fromkeys(resolved))
-                        if raw["relation"] == "update":
-                            raw["increment"] = atom["summary"]
-                            raw["reason"] = "同一观测序列的前期引用已定位至最新明确估计"
-                        else:
-                            raw["reason"] = "同一观测的后续修订，引用最新明确的先前估计"
+                        raw["increment"] = atom["summary"]
+                        raw["reason"] = "同一观测序列的前期引用已定位至最新明确估计"
                     if (raw["relation"] == "update" and isinstance(raw.get("increment"), str)
                             and all(same_numeric_series(atom, local[k][1], same_period=False)
                                     for k in raw["related_ids"])):
                         raw["increment"] = atom["summary"]
-                    if (raw["relation"] == "correction" and len(raw["related_ids"]) == 1
-                            and atom.get("value") is not None):
-                        prior = local[raw["related_ids"][0]][1]
-                        if prior.get("value") is not None:
-                            raw["increment"] = ("此前：" + prior["summary"] + "；本次：" + atom["summary"]
-                                                + "；" + revision_note(prior, atom))
-                            # A model-written reason must not carry its own numeric direction downstream.
-                            raw["reason"] = "同一观测的后续修订；方向与幅度由程序按原文数值计算"
+                if (raw["relation"] == "correction" and isinstance(ids, list) and len(ids) == 1
+                        and ids[0] in local and atom.get("value") is not None):
+                    prior = local[ids[0]][1]
+                    if prior.get("value") is not None:
+                        raw["increment"] = ("此前原文：" + prior["quote"] + "；本次原文：" + atom["quote"])
                 row = decision(raw, local, coverage in {"all", "retrieved"}, target=atom,
                                candidates=local, entries=entries, origins=origins)
             except (ValueError, KeyError, TypeError) as exc:
@@ -539,6 +484,11 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
             rows[eid] = check_target(raw, item)
             save_record(paths[eid], raw)
 
+        def withhold(item):
+            # Still invalid after its one repair: only this judgment is left open, and not checkpointed.
+            rows[item[0]] = dict(relation="pending", related_ids=[], increment="",
+                                 reason="模型判断经一次修复仍未通过校验，本条暂记待判断")
+
         if missing:
             envelope_category = None
             for attempt in range(2):
@@ -582,16 +532,15 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                     failures.append(failure)
             diagnostic(dict(event="base_validation", pack=pack_number, targets=len(missing),
                             success=len(missing) - len(failures), failed=len(failures), failures=failures))
-            errors = []
             for item, error in invalid:
                 alias = target_ids[item[0]]
                 isolated = {"targets": {alias: targets[alias]}}
                 try:
                     response = request(isolated, error, raw.get(alias), repair=True)
-                except invalid_output as exc:
+                except invalid_output:
                     diagnostic(dict(event="repair_validation", pack=pack_number, round=1,
                                     target=alias, category="format_error"))
-                    errors.append(str(exc))
+                    withhold(item)
                     continue
                 try:
                     repaired = response_rows(response, isolated["targets"])
@@ -604,9 +553,7 @@ def compare_candidates(rows, generate, rank, entries, origins, checkpoint, *, re
                         event.update(reference_diagnostics(repaired.get(alias) if isinstance(repaired, dict) else None,
                                                            targets[alias]["candidates"], targets[alias]["candidates"]))
                     diagnostic(event)
-                    errors.append(str(exc))
-            if errors:
-                raise ValueError("增量评估响应未通过校验：" + "; ".join(errors))
+                    withhold(item)
         for eid, atom, candidates, count, coverage in pending:
             store(eid, atom, rows[eid], candidates, len(candidates), count, "model", coverage)
         pending.clear()

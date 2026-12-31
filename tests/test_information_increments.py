@@ -136,14 +136,14 @@ class InformationIncrements(TestCase):
             increments.decision(dict(duplicate, relation="correction", increment="Revised GDP"),
                                 candidates, True, target=target, candidates=candidates, entries={}, origins={})
 
-    def test_annualized_rate_is_not_year_on_year(self):
+    def test_basis_semantics_are_not_programmatically_judged(self):
         atom = dict(next(iter(self.current.values())), basis="quarterly annualized rate")
         previous = dict(atom, basis="quarterly annualized rate")
         args = dict(target=atom, candidates={"b:x": ("old", previous)}, entries={}, origins={})
         row = dict(relation="duplicate", related_ids=["b:x"], increment="", reason="同一季度年化降幅")
         self.assertEqual(increments.decision(row, {"b:x"}, True, **args), row)
-        with self.assertRaisesRegex(ValueError, "annualized basis"):
-            increments.decision(dict(row, reason="同一季度同比降幅"), {"b:x"}, True, **args)
+        self.assertEqual(increments.decision(dict(row, reason="同一季度同比降幅"),
+                                             {"b:x"}, True, **args)["relation"], "duplicate")
         actual_yoy = dict(atom, basis="year-on-year")
         self.assertEqual(increments.decision(dict(row, reason="比较同比与年化"), {"b:x"}, True,
                                              **dict(args, target=actual_yoy))["relation"], "duplicate")

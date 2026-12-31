@@ -102,6 +102,7 @@ class SharedIncrements(unittest.TestCase):
     def test_revision_uses_anchored_publication_context_and_numeric_peers(self):
         first, meta = self.atom("advance", "GDP decreased 0.3%", period="2025Q1", value="0.3")
         first["value_literal"] = "0.3%"
+        first.update(basis="annualized", unit="%", quote="GDP decreased 0.3% annualized. Year-on-year GDP increased 2.0%.")
         title = "GDP advance estimate"
         meta["bibliography"] = {"title": dict(value=title, quote="Title: " + title, status="原件提取")}
         metadata, metadata_fields = self.atom("header", title, value=None)
@@ -110,6 +111,7 @@ class SharedIncrements(unittest.TestCase):
             self.add(metadata, metadata_fields)
         second, second_meta = self.atom("second", "GDP decreased 0.2%", period="2025Q1", value="0.2")
         second["value_literal"] = "0.2%"
+        second.update(basis="annualized", unit="%", quote="GDP decreased 0.2% annualized. Year-on-year GDP increased 2.0%.")
         second_title = "GDP second estimate"
         second_meta["bibliography"] = {
             "title": dict(value=second_title, quote="Title: " + second_title, status="原件提取"),
@@ -125,33 +127,17 @@ class SharedIncrements(unittest.TestCase):
             self.assertEqual(prior["source_context"]["title"]["value"], title)
             self.assertEqual(prior["value"], "0.3")
             self.assertEqual(len(target["candidates"]), 2)
-            # A wrong model-stated direction must not reach downstream context.
+            # The model's direction is retained alongside the original quotations.
             return {"T1": dict(relation="revises_same_observation", related_ids=[peer],
-                                             increment="0.3% to 0.2%", reason="第二次预估下修至下降0.2%")}
+                                             increment="", reason="第二次预估上修，降幅收窄至0.2%")}
 
         results, metrics = self.assess(second, second_meta, generate)
         result, = results.values()
         self.assertEqual(result["relation"], "correction")
         self.assertEqual(result["related_ids"][0]["version_hash"], old)
-        self.assertEqual(result["increment"], "此前：" + first["summary"] + "；本次：" + second["summary"]
-                         + "；程序计算：由 -0.3 修订为 -0.2（上修 0.1）")
-        self.assertNotIn("下修", result["reason"])
+        self.assertEqual(result["increment"], "此前原文：" + first["quote"] + "；本次原文：" + second["quote"])
+        self.assertEqual(result["reason"], "第二次预估上修，降幅收窄至0.2%")
         self.assertEqual(metrics["model_calls"], 1)
-
-    def test_revision_direction_is_computed_only_when_the_sign_is_unambiguous(self):
-        note = library_increments.increments.revision_note
-        def row(quote, literal, value="0.2"):
-            return dict(quote=quote, value_literal=literal, value=value, unit="%")
-        self.assertEqual(note(row("GDP增长0.3%", "0.3%", "0.3"), row("GDP增长0.5%", "0.5%", "0.5")),
-                         "程序计算：由 0.3 修订为 0.5（上修 0.2）")
-        self.assertEqual(note(row("降幅为0.3%", "0.3%", "0.3"), row("下降0.5%", "0.5%", "0.5")),
-                         "程序计算：由 -0.3 修订为 -0.5（下修 0.2）")
-        self.assertEqual(note(row("rose 3% and fell 0.2%", "0.2%"), row("fell 0.2%", "0.2%")),
-                         "程序计算：-0.2 修订为 -0.2，数值未变")
-        unclear = "程序未能确定修订方向，以前后原文为准"
-        self.assertEqual(note(row("0.2% then 0.2%", "0.2%"), row("fell 0.1%", "0.1%", "0.1")), unclear)
-        self.assertEqual(note(row("增长转为下降0.2%", "0.2%"), row("下降0.1%", "0.1%", "0.1")), unclear)
-        self.assertEqual(note(row("fell 1-2%", "1-2%", "1-2"), row("fell 0.1%", "0.1%", "0.1")), unclear)
 
     def test_latest_prior_reference_is_resolved_without_another_model_call(self):
         first, meta = self.atom("first", "GDP decreased 0.3%", period="2025Q1", value="0.3")
@@ -299,11 +285,10 @@ class SharedIncrements(unittest.TestCase):
             return {alias: dict(valid, related_ids=["C999"]) if alias == "T1" else valid
                                   for alias in payload["targets"]}
         checkpoint = self.root / "checkpoint"
-        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
-            library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
+        result, _ = library_increments.assess(self.db, atoms, entries, fail_one, checkpoint)
         self.assertEqual(seen, [["T1", "T2"], ["T1"]])
+        self.assertEqual([row["relation"] for row in result.values()], ["pending", "update"])
         self.assertEqual(len(list(checkpoint.glob("*.json"))), 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
         seen.clear()
         def repair(_, payload):
             seen.append(list(payload["targets"]))
@@ -405,7 +390,7 @@ class SharedIncrements(unittest.TestCase):
         self.assertEqual(row["increment"], "新增2027年观测7.2%")
         self.assertEqual(row["related_ids"][0]["version_hash"], old)
 
-    def test_invalid_alias_never_persists(self):
+    def test_invalid_alias_is_withheld_as_pending(self):
         first, meta = self.atom("one", "2026年石油GDP增速6.5%")
         with storage.transaction(self.db):
             self.add(first, meta)
@@ -413,9 +398,10 @@ class SharedIncrements(unittest.TestCase):
         def generate(prompt, payload):
             return {"T1": dict(relation="later_observation_or_event", related_ids=["C999"],
                                             increment="新增2027年观测", reason="期间更新")}
-        with self.assertRaisesRegex(ValueError, "T1: related_ids"):
-            self.assess(second, meta, generate)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM increments").fetchone()[0], 0)
+        decisions, metrics = self.assess(second, meta, generate)
+        row, = decisions.values()
+        self.assertEqual((row["relation"], row["related_ids"], row["increment"]), ("pending", [], ""))
+        self.assertEqual(metrics["model_calls"], 2)
         self.assertFalse(list((self.root / "checkpoint").glob("*.json")))
 
     def test_large_corpus_does_not_claim_complete_coverage(self):
@@ -544,7 +530,7 @@ class SharedIncrements(unittest.TestCase):
         decisions, _ = self.assess(target, meta, generate)
         self.assertEqual(next(iter(decisions.values()))["coverage"], "retrieved")
 
-    # Same-document duplicates are recognised from the asserted content, not model wording.
+    # Same-document duplicates are identified from the source assertion.
     def batch(self, *rows):
         atoms = {}
         for i, (key, summary, extra) in enumerate(rows):
@@ -554,23 +540,78 @@ class SharedIncrements(unittest.TestCase):
             atoms[atom["id"]] = atom
         return atoms
 
-    def run_batch(self, atoms, calls=None):
+    def run_batch(self, atoms, calls=None, answer=None):
         def generate(prompt, payload):
             if calls is not None:
                 calls.append(payload)
-            return {t: {"relation": "pending", "related_ids": [], "increment": "", "reason": "无同指标"}
-                    for t in payload["targets"]}
+            return {t: answer(t, row, payload) if answer else
+                    {"relation": "pending", "related_ids": [], "increment": "", "reason": "无同指标"}
+                    for t, row in payload["targets"].items()}
         entries = {a["source_id"]: {"versions": {a["source_hash"]: {"body_hash": a["source_id"]}}}
                    for a in atoms.values()}
         return library_increments.assess(self.db, atoms, entries, generate, self.root / "checkpoint")
 
-    def test_same_sentence_in_same_document_is_duplicate_despite_wording(self):
+    def test_same_sentence_with_different_summaries_is_judged_by_model(self):
         atoms = self.batch(("doc", "石油GDP增速6.5%", {}), ("doc", "石油产出速度为六点五", {}))
-        results, metrics = self.run_batch(atoms)
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            self.assertIn(candidate, target["equivalence_candidates"])
+            self.assertEqual(payload["candidate_pool"][candidate]["summary"], atoms["E0"]["summary"])
+            return dict(relation="duplicate", related_ids=[candidate], increment="", reason="同一断言")
+        results, metrics = self.run_batch(atoms, answer=answer)
         (first, second) = [results[storage.atom_version(a["source_hash"], a)] for a in atoms.values()]
         self.assertEqual((first["relation"], second["relation"]), ("new", "duplicate"))
         self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
-        self.assertEqual(metrics["model_calls"], 0)
+        self.assertEqual(second["method"], "model")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_same_sentence_with_opposite_summaries_is_judged_by_model(self):
+        extra = {"quote": "产值3%", "value": "3", "value_literal": "3%"}
+        atoms = self.batch(("doc", "产值增长3%", extra), ("doc", "产值下降3%", extra))
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            self.assertEqual(payload["candidate_pool"][candidate]["summary"], atoms["E0"]["summary"])
+            return dict(relation="conflict", related_ids=[candidate], increment="方向不同", reason="两条摘要方向相反")
+        results, metrics = self.run_batch(atoms, answer=answer)
+        second = results[storage.atom_version(atoms["E1"]["source_hash"], atoms["E1"])]
+        self.assertEqual((second["relation"], second["method"]), ("conflict", "model"))
+        self.assertEqual(second["related_ids"][0]["evidence_id"], "E0")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_matching_summary_still_merges_after_a_different_summary(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {}),
+                           ("doc", "石油产出速度为六点五", {}),
+                           ("doc", "石油产出速度为六点五", {}))
+        results, metrics = self.run_batch(atoms)
+        third = results[storage.atom_version(atoms["E2"]["source_hash"], atoms["E2"])]
+        self.assertEqual((third["relation"], third["method"]), ("duplicate", "exact"))
+        self.assertEqual(third["related_ids"][0]["evidence_id"], "E1")
+        self.assertEqual(metrics["model_calls"], 1)
+
+    def test_opposite_pair_judged_a_same_day_revision_is_withheld_as_pending(self):
+        extra = {"quote": "产值3%", "value": "3", "value_literal": "3%", "publication_date": "2025-06-26"}
+        atoms = self.batch(("doc", "产值下降3%", extra), ("doc", "产值增长3%", extra))
+        def answer(_, target, payload):
+            candidate, = target["candidates"]
+            return dict(relation="revises_same_observation", related_ids=[candidate], increment="",
+                        reason="由下降修订为增长")
+        calls = []
+        results, metrics = self.run_batch(atoms, calls, answer)
+        first, second = (results[storage.atom_version(a["source_hash"], a)] for a in atoms.values())
+        self.assertIn("correction must refer to a preceding estimate", calls[-1]["validation_feedback"])
+        self.assertEqual((first["relation"], second["relation"]), ("new", "pending"))
+        self.assertEqual((second["related_ids"], metrics["model_calls"]), ([], 2))
+
+    def test_every_differently_worded_predecessor_is_a_candidate(self):
+        atoms = self.batch(("doc", "石油GDP增速6.5%", {}),
+                           ("doc", "石油GDP降幅6.5%", {}),
+                           ("doc", "石油产出下降六点五", {}))
+        seen = []
+        def answer(_, target, payload):
+            seen.append(sorted(payload["candidate_pool"][c]["summary"] for c in target["candidates"]))
+            return dict(relation="pending", related_ids=[], increment="", reason="待判断")
+        self.run_batch(atoms, answer=answer)
+        self.assertIn(sorted([atoms["E0"]["summary"], atoms["E1"]["summary"]]), seen)
 
     def test_same_sentence_in_different_documents_is_not_merged(self):
         atoms = self.batch(("a", "石油GDP增速6.5%", {}), ("b", "石油GDP增长六点五", {}))
@@ -595,8 +636,6 @@ class SharedIncrements(unittest.TestCase):
         cases = (
             # the literal occurs twice: its position in the quotation cannot be confirmed
             ("A行业增长3%", "B行业下降3%", {"quote": "A行业增长3%，B行业下降3%", "value": "3", "value_literal": "3%"}),
-            # same number and quotation but the stated direction differs
-            ("产值增长3%", "产值下降3%", {"quote": "产值3%", "value": "3", "value_literal": "3%"}),
         )
         for first, second, extra in cases:
             atoms = self.batch(("doc", first, extra), ("doc", second, extra))

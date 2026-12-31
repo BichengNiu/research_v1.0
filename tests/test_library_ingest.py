@@ -410,8 +410,10 @@ class SharedIntake(unittest.TestCase):
         folder, _ = self.initialize([("second.txt",
             "机构A认为石油增产是增长动力。\n".encode())])
         self.accepted(folder)
-        with self.assertRaises(ValueError):
-            library_ingest.publish_batch(self.root, folder, lambda *_: {"invalid": True})
+        def unavailable(*_):
+            raise host.ModelTransportError("provider unavailable")
+        with self.assertRaisesRegex(host.ModelTransportError, "provider unavailable"):
+            library_ingest.publish_batch(self.root, folder, unavailable)
         self.assertFalse(any(p.is_file() for p in (self.root / "sources").rglob("*")))
         def concurrent(prompt, payload):
             with closing(storage.open_library(self.root / "research.db")) as db:
